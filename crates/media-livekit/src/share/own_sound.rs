@@ -32,6 +32,7 @@ use crate::capture::sound::{SoundOut, SoundSource};
 use crate::rights::allowed;
 use crate::sent::Sent;
 use crate::share::Awake;
+use crate::share::open_shares::ShareKey;
 use crate::share::sound::Kind;
 use crate::taking_out::UNTIL_GONE;
 
@@ -57,6 +58,8 @@ pub(crate) struct OwnSound {
 struct Now {
     /// The sound the share that is on can have.
     offered: Option<Arc<dyn SoundSource>>,
+    /// Which share that is, for the name of its track.
+    share: ShareKey,
     /// Which sound is captured, or is to be.
     kind: Kind,
     /// How often the share came to show something else since it started: a word about the sound
@@ -128,21 +131,30 @@ impl OwnSound {
     /// A share is on whose sound is `sound`, if it can have any, or none is on any more. It's
     /// off until [`turn_on`](Self::turn_on). A program's sound goes on.
     pub(crate) fn offer(&self, sound: Option<Arc<dyn SoundSource>>) -> Silenced {
-        self.offer_after(sound, |_| 0)
+        self.offer_after(sound, |now| now.switched = 0)
+    }
+
+    /// As [`offer`](Self::offer), of the `share` that is on now.
+    pub(crate) fn offer_of(
+        &self,
+        share: ShareKey,
+        sound: Option<Arc<dyn SoundSource>>,
+    ) -> Silenced {
+        self.offer_after(sound, |now| (now.switched, now.share) = (0, share))
     }
 
     /// The share shows something else now, whose sound is `sound`.
     pub(crate) fn offer_next(&self, sound: Option<Arc<dyn SoundSource>>) -> Silenced {
-        self.offer_after(sound, |switched| switched + 1)
+        self.offer_after(sound, |now| now.switched += 1)
     }
 
     fn offer_after(
         &self,
         sound: Option<Arc<dyn SoundSource>>,
-        count: impl Fn(u64) -> u64,
+        which: impl FnOnce(&mut Now),
     ) -> Silenced {
         let mut now = self.lock();
-        now.switched = count(now.switched);
+        which(&mut now);
         let before = self.silence(&mut now, Kind::Screen);
         now.offered = sound;
         if now.offered.is_some() {
@@ -403,7 +415,11 @@ impl OwnSound {
             };
             // A new one each time: the server takes one it dropped no more.
             let source = RtcAudioSource::Native(playing.source.clone());
-            let track = LocalAudioTrack::create_audio_track(now.kind.track(), source);
+            let name = match now.kind {
+                Kind::Screen => now.share.track(now.kind.track()),
+                Kind::Program => now.kind.track().to_owned(),
+            };
+            let track = LocalAudioTrack::create_audio_track(&name, source);
             now.in_stereo = Some(track.rtc_track().send_in_stereo());
             let track = LocalTrack::Audio(track);
             self.sent.expect(&track);

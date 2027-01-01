@@ -332,6 +332,9 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("restart", About, "Updates"),
         ("tell me when", Notifications, ROOM_BELLS),
         ("bell", Notifications, ROOM_BELLS),
+        ("screen reader", Notifications, SAY_MESSAGES),
+        ("narrator", Notifications, SAY_MESSAGES),
+        ("read aloud", Notifications, SAY_MESSAGES),
         ("version", About, "Version"),
         ("about", About, "About and updates"),
     ] {
@@ -564,6 +567,22 @@ fn going_to_another_page_yourself_ends_the_search(cx: &mut TestAppContext) {
     cx.update(|_, cx| view.update(cx, |p, cx| p.go_to(SettingsTab::Sounds, cx)));
     cx.run_until_parked();
     assert!(cx.update(|_, cx| cx.try_global::<Sought>().is_none()));
+}
+
+#[gpui::test]
+fn keeping_the_call_in_view_is_on_and_a_press_turns_it_off(cx: &mut TestAppContext) {
+    let (view, cx, _rt, client) = panel(cx, SettingsTab::About);
+    assert!(client.keeps_call_in_view(), "nothing kept yet");
+    // Found by other words too, and brought into view.
+    type_in(&view, cx, "picture corner");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(is_marked(KEEP_CALL_IN_VIEW, cx));
+    let row = cx.debug_bounds("voice-keep-call-in-view");
+    let row = row.expect("the row").center();
+    cx.simulate_click(row, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!client.keeps_call_in_view());
 }
 
 #[gpui::test]

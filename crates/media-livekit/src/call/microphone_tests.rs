@@ -13,7 +13,7 @@ use yapp_client_core::call::{MicrophoneState, NoiseSuppression};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::microphone::{Standing, standing};
+use super::microphone::{Standing, Told, standing};
 use super::reconnect_tests::{
     Placed, T, Turn, livekit, pass, placed_in, placed_through, placed_with, turn,
 };
@@ -381,10 +381,9 @@ async fn taking_out_a_microphone_whose_sender_is_gone_ends_nothing() {
     heard.over().await;
 }
 
-/// The microphone published in one session and sent in the next: the SDK counts it as in
-/// the room, the server doesn't have it. That's what a second full reconnect does while
-/// the SDK puts the microphone back after the first. Once the reconnect is over, the
-/// publishing waits for `first`.
+/// The microphone announced in one session and sent in the next. That's what a second full
+/// reconnect does while the SDK puts the microphone back after the first. Once the reconnect
+/// is over, the publishing waits for `first`.
 ///
 /// Nobody looks after the microphone meanwhile, and `you` are in the call through `relay`.
 ///
@@ -401,7 +400,7 @@ async fn taking_out_a_microphone_whose_sender_is_gone_ends_nothing() {
 ///    again itself, and found nothing.
 ///
 /// Only one limit is left, which is the SDK's: the answer has to come within ten seconds.
-async fn publish_across_a_reconnect(
+pub(super) async fn publish_across_a_reconnect(
     you: &Placed,
     relay: &Relay,
     first: impl Future<Output = ()>,
@@ -444,7 +443,7 @@ async fn publish_across_a_reconnect(
 /// Wait until a reconnect waits for its turn, while `track` is being published and the server
 /// hasn't answered. To publish it once more is refused at once, unless something is in line:
 /// then that would wait too. So one look tells, however slow the machine.
-async fn a_reconnect_is_in_line(me: &LocalParticipant, track: &LocalTrack) {
+pub(super) async fn a_reconnect_is_in_line(me: &LocalParticipant, track: &LocalTrack) {
     let in_line = async {
         loop {
             let again = pin!(me.publish_track(track.clone(), microphone_publish_options()));
@@ -461,10 +460,34 @@ async fn a_reconnect_is_in_line(me: &LocalParticipant, track: &LocalTrack) {
     in_line.expect("a reconnect waits");
 }
 
-/// The same with nobody looking after it from then on, to have a look at it.
+/// The microphone sent, and never announced: the SDK counts it as in the room, the server
+/// doesn't have it. Nobody looks after it from then on, to have a look at it.
 pub(super) async fn send_it_unasked(you: &Placed, relay: &Relay) {
-    publish_across_a_reconnect(you, relay, std::future::ready(())).await;
+    you.call.keeper.abort();
+    you.wait(|you| you.call.keeper.is_finished()).await;
+    let me = you.call.room.local_participant();
+    for sid in you.sids(TrackSource::Microphone) {
+        take_out(&me, &sid).await;
+    }
+    you.no_microphone_is_carried().await;
+    relay.keep_the_next_to_yourself();
+    let track = LocalTrack::Audio(you.call.microphone.track());
+    (me.publish_track(track, microphone_publish_options()).await).unwrap();
     assert_eq!(you.sids(TrackSource::Microphone).len(), 1);
+}
+
+/// Upstream's SDK sends it over the new connection without a word, and the server drops it,
+/// or gives it the place of the next sound that's announced.
+#[tokio::test(flavor = "multi_thread")]
+async fn announced_just_before_a_reconnect_its_announced_in_the_new_connection_too() {
+    let Some((heard, relay)) = heard_with_relay().await else {
+        return;
+    };
+    publish_across_a_reconnect(&heard.you, &relay, std::future::ready(())).await;
+    assert!(heard.comes_through().await, "with nobody to put it right");
+    assert_eq!(heard.carried().await, 1);
+    assert_eq!(heard.you.sids(TrackSource::Microphone).len(), 1);
+    heard.over().await;
 }
 
 /// Look after your microphone from here on, as a call does; what's said of it.
@@ -532,6 +555,64 @@ async fn a_microphone_put_back_late_isnt_there_twice() {
     assert!(heard.comes_through().await, "the one in its place");
     assert_eq!(heard.carried().await, 1);
     heard.over().await;
+}
+
+/// Puts your microphone back into the room as the SDK does after a reconnect, once the
+/// server has seen the one before go: until then it answers nothing about the same track.
+async fn put_back_by_the_sdk(you: &Placed) {
+    you.no_microphone_is_carried().await;
+    let (microphone, room) = (&you.call.microphone, &you.call.room);
+    let track = LocalTrack::Audio(microphone.track());
+    let me = room.local_participant();
+    let back = me.publish_track(track, microphone_publish_options()).await;
+    // As the call does when the SDK says so.
+    microphone.republished(room, &back.unwrap()).await;
+}
+
+/// The SDK puts the microphone back while it's being announced anew: `during` the look that
+/// takes it out, or before the next one. Talking aside waits until that's done, so it has to
+/// be some time.
+async fn put_back_while_its_announced_anew(during: bool) {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    let you = &heard.you;
+    let (microphone, room) = (&you.call.microphone, &you.call.room);
+    you.call.keeper.abort();
+    you.wait(|you| you.call.keeper.is_finished()).await;
+    microphone.announce_anew();
+    let mut look = Box::pin(microphone.stands(room));
+    if during {
+        // From then on the look goes on only once it's polled again, however long that takes.
+        tokio::select! {
+            biased;
+            () = you.wait(|you| you.sids(TrackSource::Microphone).is_empty()) => {}
+            found = &mut look => panic!("found {found:?} before anyone looked"),
+        }
+        put_back_by_the_sdk(you).await;
+    }
+    assert_eq!((&mut look).await, Standing::Missing, "taken out");
+    drop(look);
+    if !during {
+        put_back_by_the_sdk(you).await;
+    }
+    let (keeper, _said) = keep(you);
+    you.wait(|you| you.call.microphone.is_announced(&you.call.room) == Told::Yes)
+        .await;
+    assert!(heard.comes_through().await);
+    assert_eq!(heard.carried().await, 1, "once");
+    keeper.abort();
+    heard.over().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn put_back_while_its_announced_anew_that_still_ends() {
+    put_back_while_its_announced_anew(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn put_back_just_before_its_published_anew_that_still_ends() {
+    put_back_while_its_announced_anew(false).await;
 }
 
 /// The reconnect is over before the SDK has put the microphone back, so the app does too:

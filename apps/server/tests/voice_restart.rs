@@ -1434,8 +1434,7 @@ async fn whoever_had_no_connection_as_the_other_came_back_is_offered_it_then(poo
     drop(alice_ws);
     choose("talk").await;
     let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
-    let hers = told_of_direct(&mut alice_ws).await;
-    assert_eq!(hers, Some(DirectOffer::StillOffered));
+    assert_eq!(told_of_direct(&mut alice_ws).await, OFFERED);
     assert_eq!(told_of_direct(&mut bob_ws).await, OFFERED);
 }
 

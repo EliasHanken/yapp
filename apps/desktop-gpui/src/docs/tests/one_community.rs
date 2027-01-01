@@ -208,7 +208,7 @@ fn a_page_opened_from_a_mention_brings_you_to_its_community(cx: &mut TestAppCont
     f.sees("Paragraph", "How we work");
     assert_eq!(f.stands_in(), Some(work));
     assert!(f.has("ListItem", "Channel general"), "{:#?}", f.named());
-    f.keys("escape");
+    f.click("open-docs");
     f.sees("TreeItem", "Handbook. Ada, just now");
     assert!(!f.has("Group", "Gamers"));
 }

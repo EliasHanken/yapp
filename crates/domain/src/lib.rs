@@ -6,6 +6,7 @@ mod address;
 mod channel_event;
 mod channel_use;
 mod code_block;
+mod command_name;
 pub mod command_option;
 mod custom_emoji;
 mod direct;
@@ -55,6 +56,7 @@ pub use channel_event::{
 };
 pub use channel_use::{ChannelUse, ChannelUses, MAX_ROLES_PER_USE};
 pub use code_block::{CodeBlock, code_blocks};
+pub use command_name::{COMMAND_NAME_CHARS, command_name, plain_letters};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
@@ -86,12 +88,13 @@ pub use game::{
     MAX_GAMES,
 };
 pub use ids::{
-    AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
-    DeliveryId, DocCommentId, DocEditId, DocId, DocMentionId, DocPictureId, FriendRequestId,
-    GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError, InstallationId, InteractionId,
-    InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId, ProgramTableId,
-    RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId,
-    StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
+    AccessTokenId, AppId, AskId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId,
+    CustomEmojiId, DeliveryId, DocCommentId, DocEditId, DocId, DocMentionId, DocPictureId,
+    FriendRequestId, GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError,
+    InstallationId, InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId,
+    ProfileImageId, ProgramTableId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId,
+    SectionId, SessionId, SoundId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId,
+    WorkspaceId, spread,
 };
 pub use known::Known;
 pub use look::{
@@ -100,7 +103,8 @@ pub use look::{
     MAX_NEW_NAMES_PER_DAY, made_up_look,
 };
 pub use mention::{
-    MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names, mentions,
+    MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names,
+    mentioning_only, mentions, mentions_bot,
 };
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,

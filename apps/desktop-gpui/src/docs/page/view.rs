@@ -20,8 +20,10 @@ use super::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside,
     LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, PreviousDoc, Together,
 };
+use crate::call_in_view::{
+    Place as CallPlace, ROOM_ABOVE, ROOM_HIGH, ROOM_WIDE, beside_call, redraw_after_this,
+};
 use crate::icons::{Icon, icon};
-use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
@@ -35,7 +37,7 @@ use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::Tooltip;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{GoBack, Here};
 
 pub(super) const KEYS: &str = "Up and Down move through the list. Enter opens.";
 pub(super) const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s inside, Left hides \
@@ -43,9 +45,8 @@ pub(super) const TREE_KEYS: &str = "Up and Down move through the list. Right sho
 
 const ONLY_SOME: &str = "Only some see it";
 
-/// A window this wide shows a doc's name in the header. In a narrower one it's only over the
-/// text, right below.
-const NAME_FROM: f32 = 760.0;
+/// A window this wide has room in the header for five pictures of who's here.
+const PICTURES_FROM: f32 = 760.0;
 /// In a window this wide there's room to say what it means that there's no connection: beside five
 /// pictures and "+3". In a narrower one that's in the tooltip.
 const STATUS_FROM: f32 = 1100.0;
@@ -54,9 +55,71 @@ const FACES_FROM: f32 = 620.0;
 /// In a window this wide the comments stand beside the text, and else under it.
 const BESIDE_FROM: f32 = 1040.0;
 /// How wide they are beside it.
-const COMMENTS_WIDE: f32 = 320.0;
+pub(super) const COMMENTS_WIDE: f32 = 320.0;
+/// Around the column of text.
+pub(super) const AROUND: f32 = 24.0;
+/// The least the list of docs is beside your call's picture.
+const LIST_LEAST: f32 = 560.0;
 
 impl DocsPage {
+    /// How wide the window is, without what your call has of it.
+    pub(super) fn wide(&self, window: &Window) -> Pixels {
+        let call = match self.call {
+            Some(CallPlace::BesidePage) => ROOM_WIDE,
+            _ => 0.0,
+        };
+        window.viewport_size().width - px(call)
+    }
+
+    /// Your call's picture is there from now on, or isn't (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, place: Option<CallPlace>, cx: &mut Context<Self>) {
+        if self.call == place {
+            return;
+        }
+        self.call = place;
+        redraw_after_this(cx);
+    }
+
+    /// Whether your call's picture has room beside what's open, `wide` with it, such that no
+    /// row and no line of text moves up or down when it comes or goes.
+    pub(crate) fn has_room_for_call(&self, wide: f32, window: &Window) -> bool {
+        // What you write in there has a header of its own.
+        if self.writing.is_some() {
+            return false;
+        }
+        let whole = window.viewport_size().width;
+        let less = whole - px(ROOM_WIDE);
+        if self.seeing.is_none() {
+            match &self.inside {
+                Some(inside) if matches!(inside.part, Part::History(_)) => {
+                    return Self::history_is_as_roomy(less, whole);
+                }
+                None if self.bin.is_some() => return Self::bin_is_as_roomy(less),
+                None => return wide >= ROOM_WIDE + LIST_LEAST,
+                Some(_) => {}
+            }
+        }
+        // The column of text keeps its width.
+        // Comments beside it are wider with the picture over them than the room is.
+        wide >= ROOM_ABOVE + COLUMN + 2.0 * AROUND
+    }
+
+    pub(super) fn beside_page(&self) -> bool {
+        self.call == Some(CallPlace::BesidePage)
+    }
+
+    /// Whether comments stand beside the text, as far as the window goes.
+    pub(crate) fn comments_beside(&self, window: &Window, cx: &App) -> bool {
+        let inside = self.inside.as_ref();
+        let shown = inside.filter(|inside| {
+            let live = inside.live();
+            matches!(inside.part, Part::Newest)
+                && live.is_some_and(|live| live.read(cx).comments_shown().is_some())
+        });
+        let alone = self.writing.is_none() && self.seeing.is_none();
+        alone && shown.is_some() && window.viewport_size().width >= px(BESIDE_FROM)
+    }
+
     pub(super) fn header(&self) -> Div {
         div()
             .flex_none()
@@ -82,7 +145,7 @@ impl DocsPage {
             .child(name)
     }
 
-    /// The header over what's inside: the way back, its name, and what you can do with it.
+    /// The header over what's inside: the way back, where it is, and what you can do with it.
     fn render_header_inside(
         &self,
         inside: &Inside,
@@ -97,26 +160,15 @@ impl DocsPage {
             None => inside.text.loaded().is_some(),
         };
         let wide = window.viewport_size().width;
-        let small = wide < px(NAME_FROM);
         // Over a page people type in, what's seldom needed is behind ⋯.
         let more = live.filter(|_| read);
         let more = more.and_then(|_| self.render_more(&inside.about, cx));
         let in_menu = more.is_some();
-        let header = self
-            .header()
-            .child(
-                back_to("docs-back", "Docs", Some(keys::BACK.here(cx)), &t)
-                    .track_focus(&self.back)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_back(window, cx);
-                    })),
-            )
-            .map(|d| match small {
-                true => d.child(div().flex_1()),
-                false => d
-                    .child(way_back::inside(&t))
-                    .child(self.heading(inside.about.title.clone().into())),
-            });
+        let title = inside.about.title.clone();
+        let names = self.way_over(&inside.about);
+        let to = names[0].0.clone();
+        let tree = self.render_tree_button(window, cx);
+        let way = self.render_way(&to, names, Here::new("docs-title", title), cx);
         let status = live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
             IconButton::new("docs-copy", Icon::Copy, "Copy as Markdown")
@@ -124,7 +176,9 @@ impl DocsPage {
                 .debug_selector(|| "docs-copy".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.copy_as_markdown(cx)))
         };
-        header
+        self.header()
+            .children(tree)
+            .children(way)
             .children(status)
             .children(live.and_then(|live| self.render_people(live, wide, cx)))
             .when(read && !in_menu, |d| d.child(copy()))
@@ -222,10 +276,9 @@ impl DocsPage {
     /// ⋯ over a page people type in, with what can be done with it.
     fn render_more(&self, about: &DocSummaryDto, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (t, id) = (self.theme, about.id);
-        let menu = (self.menu_for(about)?)
-            .separator()
-            .item(MenuItem::new(DocAction::Copy, "Copy as Markdown").icon(Icon::Copy))
-            .item(MenuItem::new(DocAction::History, "History").icon(Icon::Pending));
+        if !self.may_change(about) {
+            return None;
+        }
         let more = icon_button("docs-more", Icon::More, "More", &t)
             .aria_label(SharedString::from(format!("Menu for {}", about.title)))
             .debug_selector(|| "docs-more".to_owned())
@@ -233,8 +286,13 @@ impl DocsPage {
                 this.menu.button_clicked(id, click, window, cx);
                 cx.notify();
             }));
-        let shown = (self.menu.target() == Some(&id)).then_some(menu);
+        let is_asked = self.menu.target() == Some(&id);
+        let shown = is_asked.then(|| self.menu_for(about)).flatten();
         let shown = shown.and_then(|menu| {
+            let menu = menu
+                .separator()
+                .item(MenuItem::new(DocAction::Copy, "Copy as Markdown").icon(Icon::Copy))
+                .item(MenuItem::new(DocAction::History, "History").icon(Icon::Pending));
             (self.menu).render(menu, |this| &mut this.menu, Self::choose_from_menu, &t, cx)
         });
         let more = div().relative().flex_none().child(more).children(shown);
@@ -320,53 +378,6 @@ impl DocsPage {
             .into_any_element()
     }
 
-    /// Where a doc stands, over its name: the workspace and what it's in, each to go to.
-    fn render_way(&self, about: &DocSummaryDto, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
-        let place = self.place(about.workspace_id);
-        let place = place.map(|p| (p.name.clone(), None));
-        let over = self.way_to(about).into_iter();
-        let over = over.map(|doc| (doc.title.clone(), Some(doc.clone())));
-        let parts = place.into_iter().chain(over).enumerate();
-        let parts = parts.map(|(ix, (name, doc))| {
-            let name = SharedString::from(name);
-            let part = reachable(div().id(("doc-way", ix)))
-                .role(Role::Link)
-                .aria_label(name.clone())
-                .debug_selector(move || format!("doc-way-{ix}"))
-                .max_w(px(240.0))
-                .truncate()
-                .px(Theme::space(1))
-                .rounded(px(t.radius.sm))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .cursor_pointer()
-                .hover(|s| s.bg(c.hover).text_color(c.text))
-                .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(cx.listener(move |this, _, _, cx| this.go_to(doc.clone(), cx)))
-                .child(name);
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .when(ix > 0, |d| d.child(way_back::inside(&t)))
-                .child(part)
-        });
-        div()
-            .id("doc-way")
-            .role(Role::Navigation)
-            .aria_label("Where this page is")
-            .ml(px(-4.0))
-            .mb(Theme::space(1))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .text_size(px(t.size.small))
-            .text_color(c.muted)
-            .children(parts)
-            .into_any_element()
-    }
-
     /// What the pointer does to a text that's read.
     pub(super) fn on_heard(&self, cx: &Context<Self>) -> OnHeard {
         let page = cx.entity().downgrade();
@@ -430,7 +441,7 @@ impl DocsPage {
             .flex_1()
             .min_h_0()
             .p(Theme::space(6))
-            .child(self.column(about, Some(under.into_any_element()), words, cx))
+            .child(self.column(about, Some(under.into_any_element()), words))
             .scrolls_with(&self.text_scroll, &t)
             .into_any_element()
     }
@@ -470,21 +481,30 @@ impl DocsPage {
             .min_h_0()
             .min_w_0()
             .p(Theme::space(6))
-            .child(self.column(about, under, live.clone().into_any_element(), cx))
+            .child(self.column(about, under, live.clone().into_any_element()))
             .scrolls_with(&scroll, &self.theme);
         let Some(comments) = live.read(cx).comments_shown().cloned() else {
             return page.into_any_element();
         };
         let line = self.theme.colors.line;
         let both = div().flex_1().min_h_0().flex();
-        match window.viewport_size().width >= px(BESIDE_FROM) {
+        let (column, under_call) = match self.call {
+            Some(CallPlace::AboveComments) => (ROOM_ABOVE, ROOM_HIGH),
+            _ => (COMMENTS_WIDE, 0.0),
+        };
+        match self.wide(window) >= px(BESIDE_FROM) {
             true => both.child(page).child(
                 div()
                     .flex_none()
-                    .w(px(COMMENTS_WIDE))
+                    .w(px(column))
+                    .h_full()
+                    .pt(px(under_call))
+                    .bg(self.theme.colors.sidebar)
                     .border_l_1()
                     .border_color(line)
-                    .child(comments),
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(comments)),
             ),
             false => both.flex_col().child(page).child(
                 div()
@@ -511,7 +531,7 @@ impl DocsPage {
         let writes_too = !now.reads();
         let page = cx.entity().downgrade();
         let most = match wide {
-            _ if wide >= px(NAME_FROM) => here::AT_MOST,
+            _ if wide >= px(PICTURES_FROM) => here::AT_MOST,
             _ if wide >= px(FACES_FROM) || now.people().len() + now.unnamed_people() <= 2 => 2,
             _ => 0,
         };
@@ -638,14 +658,8 @@ impl DocsPage {
         Some(button.into_any_element())
     }
 
-    /// A page's name over its `words`, with where it stands and what's to know about it.
-    fn column(
-        &self,
-        about: &DocSummaryDto,
-        under: Option<AnyElement>,
-        words: AnyElement,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// A page's name over its `words`, with what's to know about it.
+    fn column(&self, about: &DocSummaryDto, under: Option<AnyElement>, words: AnyElement) -> Div {
         let (t, c) = (self.theme, self.theme.colors);
         div()
             .w_full()
@@ -653,7 +667,6 @@ impl DocsPage {
             .mx_auto()
             .flex()
             .flex_col()
-            .child(self.render_way(about, cx))
             .child(
                 div()
                     .text_size(px(t.size.title + 9.0))
@@ -677,9 +690,12 @@ impl Render for DocsPage {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
         self.text_menu.settle(window, cx);
+        self.way_menu.settle(window, cx);
         self.overview_settles(window, cx);
-        // Back in the list all of them are asked for.
-        if let Some(left) = self.follow_reading().filter(|_| !self.shows_list()) {
+        self.settle_tree(window, cx);
+        // Back in the list all of them are asked for, unless that was told what changed.
+        let asks = |this: &Self| !this.shows_list() || !this.overview.missed;
+        if let Some(left) = self.follow_reading().filter(|_| asks(self)) {
             self.reload(left, cx);
         }
         self.mind_the_list(cx);
@@ -690,7 +706,8 @@ impl Render for DocsPage {
             window.focus(&self.focus_handle(cx), cx);
         }
         let seeing = self.seeing.as_ref().filter(|_| self.writing.is_none());
-        let shown: Vec<AnyElement> = match (&self.writing, &self.inside) {
+        // A header of its own above, which stays as wide as it is.
+        let mut shown: Vec<AnyElement> = match (&self.writing, &self.inside) {
             _ if seeing.is_some() => {
                 let shown = seeing.map(|seeing| self.render_seeing(seeing, cx));
                 shown.into_iter().flatten().collect()
@@ -720,6 +737,11 @@ impl Render for DocsPage {
                 vec![self.render_overview(cx)]
             }
         };
+        // The list and the text you write have their header in them.
+        let header = (shown.len() > 1).then(|| shown.remove(0));
+        let gives = self.beside_page() && header.is_some();
+        let body = div().flex_1().min_h_0().flex().flex_col().children(shown);
+        let under = beside_call(gives, self.beside_tree(body, window, cx));
         let live = self.inside.as_ref().and_then(Inside::live);
         let live = live.filter(|_| self.writing.is_none());
         let wrong = live.and_then(|live| live.read(cx).went_wrong().cloned());
@@ -785,7 +807,7 @@ impl Render for DocsPage {
                 }
             }))
             .on_action(cx.listener(|this, _: &BackInDocs, window, cx| {
-                if !this.go_back(window, cx) {
+                if !this.leave_tree(window, cx) && !this.go_back(window, cx) {
                     cx.propagate();
                 }
             }))
@@ -809,7 +831,8 @@ impl Render for DocsPage {
                 cx.emit(DocsAsk::Say(says.into()));
             }))
             .on_action(cx.listener(Self::show_text_menu))
-            .children(shown)
+            .children(header)
+            .child(under)
             .children(wrong)
             .children(not_told)
             .children(self.render_text_menu(cx))

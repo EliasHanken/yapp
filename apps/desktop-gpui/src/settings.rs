@@ -961,11 +961,10 @@ impl SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .child(
-                    div()
-                        .text_color(c.muted)
-                        .child(format!("People can only join with an invite link.{joins}")),
-                )
+                .child(note(
+                    format!("People can only join with an invite link.{joins}"),
+                    &t,
+                ))
                 .child(
                     div().flex().child(
                         button::primary_button("create-invite", "Copy a new invite link", true, &t)
@@ -1293,13 +1292,16 @@ impl Paged for SettingsPanel {
         }
     }
 
+    fn more_of(&self, tab: SettingsTab) -> Option<&'static str> {
+        let no_codes = tab == SettingsTab::Account && self.recovery.needs_codes();
+        no_codes.then_some("No saved recovery codes")
+    }
+
     fn beside(&self, tab: SettingsTab, cx: &App) -> Option<AnyElement> {
         match tab {
             // A quiet reminder: the account has no saved recovery codes.
             SettingsTab::Account if self.recovery.needs_codes() => Some(
                 div()
-                    .id("settings-account-dot")
-                    .aria_label("No saved recovery codes")
                     .size(px(6.0))
                     .rounded_full()
                     .bg(self.theme.colors.accent)
@@ -1549,6 +1551,79 @@ mod tests {
         }
     }
 
+    /// And what a page says once it knows more: that there's nothing, or what to do.
+    #[gpui::test]
+    fn and_what_it_says_where_there_is_nothing(cx: &mut TestAppContext) {
+        type Filled = fn(&mut SettingsPanel);
+        let pages: [(SettingsTab, Filled, &[&str]); 4] = [
+            (
+                SettingsTab::Blocked,
+                |p| p.blocked = Remote::Loaded(Vec::new()),
+                &[
+                    "You haven't blocked anyone.",
+                    "People you block can't message you one-to-one, and their messages in \
+                     channels stay collapsed. In voice they're muted for you, but they can still \
+                     hear you. They aren't told.",
+                ],
+            ),
+            (
+                SettingsTab::RateLimits,
+                |p| p.rate_limits = Some(Remote::Loaded(Vec::new())),
+                &[
+                    "No one has hit a limit since the server started.",
+                    "Who was slowed down lately, newest first. Kept in memory until the server \
+                     restarts.",
+                ],
+            ),
+            (
+                SettingsTab::Invites,
+                |p| p.invites = Some(Remote::Loaded(Vec::new())),
+                &["People can only join with an invite link."],
+            ),
+            (
+                SettingsTab::Account,
+                |p| p.recovery.pretend_left(Remote::Loaded(Some(0))),
+                &["None left. Make new ones so you can set a new password if you forget it."],
+            ),
+        ];
+        for (tab, fill, says) in pages {
+            let (view, cx, _rt, _client) = panel(cx, tab);
+            view.update(cx, |p, cx| {
+                fill(p);
+                p.select_tab(tab, cx);
+                cx.notify();
+            });
+            let tree = a11y_tree::tree(cx);
+            tree.explains(says);
+            assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+            // The dot beside Account, read after the tab's name.
+            let dot = "No saved recovery codes";
+            let account = tree.with_role("Tab").into_iter();
+            let mut account = account.filter(|n| n.label.as_deref() == Some("Account"));
+            let says = account.next().and_then(|n| n.description.as_deref());
+            let there = tab == SettingsTab::Account;
+            assert_eq!(says, there.then_some(dot), "{tab:?}");
+            assert_eq!(tree.times_said(dot), usize::from(there));
+        }
+    }
+
+    #[gpui::test]
+    fn why_it_isnt_known_how_many_codes_are_left_is_said_at_once(cx: &mut TestAppContext) {
+        const WHY: &str = "Can't reach the server.";
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Account);
+        view.update(cx, |p, cx| {
+            p.recovery.pretend_left(Remote::Failed(WHY.into()));
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(cx);
+        assert!(
+            tree.said().contains(&("Assertive", WHY)),
+            "{:?}",
+            tree.said()
+        );
+        assert_eq!(tree.times_said(WHY), 1);
+    }
+
     fn has_label(cx: &mut VisualTestContext, label: &str) -> bool {
         let tree = a11y_tree::tree(cx);
         tree.nodes.iter().any(|n| n.label.as_deref() == Some(label))
@@ -1646,6 +1721,44 @@ mod tests {
         .unwrap();
         redraw(&view, cx);
         assert!(has_label(cx, "Sample notification: Notifications are off"));
+    }
+
+    #[gpui::test]
+    fn when_new_messages_are_said_is_chosen_and_kept_beside_the_rest(cx: &mut TestAppContext) {
+        use yapp_client_core::{NotificationPrefs, SayMessages};
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let chosen = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let mut strips = tree.with_role("RadioGroup").into_iter();
+            let strip = strips.find(|n| n.label.as_deref() == Some(find::SAY_MESSAGES));
+            let choices = tree.children_of(strip.expect("the choice"));
+            let on = choices
+                .into_iter()
+                .filter(|n| n.toggled.as_deref() == Some("True"));
+            on.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(chosen(cx), ["Not in a call"], "until you choose");
+        let before = NotificationPrefs {
+            previews: false,
+            ..client.notification_prefs()
+        };
+        rt.block_on(client.set_notification_prefs(before)).unwrap();
+        for (press, label, say_messages) in [
+            ("say-messages-Never", "Never", SayMessages::Never),
+            ("say-messages-Always", "Always", SayMessages::Always),
+        ] {
+            crate::form::testing::press(cx, press);
+            let now = NotificationPrefs {
+                say_messages,
+                ..before
+            };
+            let kept = crate::form::testing::run_jobs_until(&rt, cx, |_| {
+                client.notification_prefs() == now
+            });
+            assert!(kept, "{label}");
+            redraw(&view, cx);
+            assert_eq!(chosen(cx), [label]);
+        }
     }
 
     #[gpui::test]

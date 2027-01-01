@@ -35,12 +35,12 @@
 //! ```sh
 //! YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
 //!   YAPP_TEST_LIVEKIT_SECRET=secret \
-//!   cargo test --release -p yapp-media-livekit --test share_bench -- --ignored \
+//!   cargo test --release -p yapp-media-livekit --test media_livekit share_bench:: -- --ignored \
 //!   --nocapture --test-threads=1
 //! ```
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -272,6 +272,7 @@ async fn measure(
 
 async fn bench(pool: PgPool, size: FrameSize, fps: u32) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     println!(
         "=== {}x{} at {fps} fps, generated frames, phases of {:?}",
         size.width,

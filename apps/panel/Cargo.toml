@@ -22,7 +22,10 @@ path = "src/main.rs"
 yapp-app-content = { path = "../../crates/app-content" }
 yapp-bot = { path = "../../crates/yapp-bot" }
 yapp-domain = { path = "../../crates/domain" }
+# What the app says to this program when it starts it; for the tests also where the app puts it.
+yapp-helper-program = { path = "../../crates/helper-program" }
 yapp-protocol = { path = "../../crates/protocol" }
+yapp-quiet-start = { path = "../../crates/quiet-start" }
 yapp-server-address = { path = "../../crates/server-address" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -47,11 +50,13 @@ whoami = "2"
 # A safe wrapper, so there's no `unsafe` here.
 nix = { version = "0.31", default-features = false, features = ["signal", "term"] }
 
+[target.'cfg(windows)'.dependencies]
+# Where Windows looks for programs now; already in the tree through tokio.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
 [dev-dependencies]
 # The server itself (AGPL), and a client that sees what people see.
 yapp-client-core = { path = "../../crates/client-core" }
-# The app's part: where it puts this program, and the line that starts it.
-yapp-helper-program = { path = "../../crates/helper-program" }
 yapp-server = { path = "../server", features = ["testing"] }
 axum = "0.8"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }

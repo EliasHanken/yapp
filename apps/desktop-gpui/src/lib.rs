@@ -36,6 +36,7 @@ mod call_controls;
 mod call_delay;
 mod call_details;
 mod call_faces;
+mod call_in_view;
 mod call_lost;
 mod call_menu;
 mod call_question;
@@ -118,10 +119,10 @@ mod gif_images;
 mod gif_library;
 mod gif_play;
 mod gif_shelf;
+mod going_here;
 #[cfg(test)]
 mod hidden_notes_tests;
 mod icons;
-mod id_set;
 mod idle;
 mod image_viewer;
 mod image_zoom;
@@ -142,6 +143,8 @@ mod local_time;
 mod logs;
 #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
 pub mod look;
+#[cfg(test)]
+mod marks_go_back_tests;
 mod member_roles;
 mod mention_pills;
 mod mentions;
@@ -159,6 +162,7 @@ mod moving_picture;
 mod muting;
 mod new_direct;
 mod new_item;
+mod news_said;
 mod notice;
 mod notifications;
 mod number_link;
@@ -259,6 +263,7 @@ mod thread_summary;
 mod thrown;
 mod toasting;
 mod tone;
+mod try_a_bot;
 mod trying_out;
 mod typing;
 mod ui;
@@ -279,6 +284,8 @@ mod watchers;
 mod watching;
 mod welcome;
 mod welcome_page;
+#[cfg(test)]
+mod what_is_explained_tests;
 #[cfg(test)]
 mod what_is_open_tests;
 mod whats_new;
@@ -382,6 +389,11 @@ pub fn run() {
         install_quick_capture(cx);
         #[cfg(target_os = "macos")]
         pop_out::ports::install(pop_out::mac::ports(), cx);
+        // For now only to try it (#851).
+        #[cfg(all(windows, debug_assertions))]
+        if let Some(ports) = pop_out::windows::ports() {
+            pop_out::ports::install(ports, cx);
+        }
         quitting::listen(cx);
         quitting::close_the_client(cx);
         match bridge::data_dir() {
@@ -431,6 +443,8 @@ pub fn run() {
             cx.activate(true);
         }
     });
+    #[cfg(windows)]
+    quitting::close_what_is_left();
     drop(rt);
 }
 

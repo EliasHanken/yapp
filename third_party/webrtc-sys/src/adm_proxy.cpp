@@ -15,6 +15,7 @@
  */
 
 #include "livekit/adm_proxy.h"
+#include "livekit/capture_processing.h"
 #include "livekit/device_by_id.h"
 
 #include <string>
@@ -493,17 +494,87 @@ int32_t AdmProxy::ActiveAudioLayer(AudioLayer* audioLayer) const {
   });
 }
 
+int32_t AdmProxy::CountingTransport::RecordedDataIsAvailable(
+    const void* samples,
+    size_t count,
+    size_t bytes_per_sample,
+    size_t channels,
+    uint32_t rate,
+    uint32_t delay_ms,
+    int32_t drift,
+    uint32_t level,
+    bool key_pressed,
+    uint32_t& new_level) {
+  RecordedInHand in_hand;
+  webrtc::AudioTransport* to = to_;
+  return to ? to->RecordedDataIsAvailable(samples, count, bytes_per_sample,
+                                          channels, rate, delay_ms, drift,
+                                          level, key_pressed, new_level)
+            : 0;
+}
+
+int32_t AdmProxy::CountingTransport::RecordedDataIsAvailable(
+    const void* samples,
+    size_t count,
+    size_t bytes_per_sample,
+    size_t channels,
+    uint32_t rate,
+    uint32_t delay_ms,
+    int32_t drift,
+    uint32_t level,
+    bool key_pressed,
+    uint32_t& new_level,
+    std::optional<int64_t> captured_ns) {
+  RecordedInHand in_hand;
+  webrtc::AudioTransport* to = to_;
+  return to ? to->RecordedDataIsAvailable(
+                  samples, count, bytes_per_sample, channels, rate, delay_ms,
+                  drift, level, key_pressed, new_level, captured_ns)
+            : 0;
+}
+
+int32_t AdmProxy::CountingTransport::NeedMorePlayData(size_t count,
+                                                      size_t bytes_per_sample,
+                                                      size_t channels,
+                                                      uint32_t rate,
+                                                      void* samples,
+                                                      size_t& out,
+                                                      int64_t* elapsed_ms,
+                                                      int64_t* ntp_ms) {
+  webrtc::AudioTransport* to = to_;
+  if (!to) {
+    out = 0;
+    return -1;
+  }
+  return to->NeedMorePlayData(count, bytes_per_sample, channels, rate, samples,
+                              out, elapsed_ms, ntp_ms);
+}
+
+void AdmProxy::CountingTransport::PullRenderData(int bits_per_sample,
+                                                 int rate,
+                                                 size_t channels,
+                                                 size_t frames,
+                                                 void* data,
+                                                 int64_t* elapsed_ms,
+                                                 int64_t* ntp_ms) {
+  if (webrtc::AudioTransport* to = to_) {
+    to->PullRenderData(bits_per_sample, rate, channels, frames, data,
+                       elapsed_ms, ntp_ms);
+  }
+}
+
 int32_t AdmProxy::RegisterAudioCallback(webrtc::AudioTransport* transport) {
   return RunOnWorker([this, transport] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    audio_transport_ = transport;
+    counting_transport_.set(transport);
+    audio_transport_ = transport ? &counting_transport_ : nullptr;
 
     // Register with both ADMs so they're ready when we switch modes
     if (synthetic_adm_) {
-      synthetic_adm_->RegisterAudioCallback(transport);
+      synthetic_adm_->RegisterAudioCallback(audio_transport_);
     }
     if (platform_adm_) {
-      platform_adm_->RegisterAudioCallback(transport);
+      platform_adm_->RegisterAudioCallback(audio_transport_);
     }
     return 0;
   });

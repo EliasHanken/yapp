@@ -1,6 +1,6 @@
 //! What the tests put between a call and the media server's signalling, to lose or hold back
-//! what it answers, have what the call says come late, or read which size of a picture it
-//! asks for. Sound and video don't pass here.
+//! what it answers, have what the call says come late or not at all, or read which size of a
+//! picture it asks for. Sound and video don't pass here.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +24,12 @@ const ANNOUNCED: u8 = 0x32;
 /// How a message from the call begins that says how a track is wanted: field 7 of LiveKit's
 /// `SignalRequest`, an `UpdateTrackSettings`.
 const TRACK_SETTING: u8 = 0x3a;
+
+/// And one that announces a track: field 4, an `AddTrackRequest`.
+const ANNOUNCES: u8 = 0x22;
+
+/// What a track the media server never heard of is called, as far as the call knows.
+const UNHEARD_OF: &str = "TR_never_announced";
 
 /// How late a message from the call is that comes late.
 const LATE: Duration = Duration::from_millis(300);
@@ -51,6 +57,9 @@ struct Answers {
     /// came. More wait.
     announced: watch::Sender<usize>,
     announced_so_far: AtomicUsize,
+    /// The next track the call announces isn't told to the server, and the call hears that it
+    /// was.
+    never_announced: AtomicBool,
 }
 
 impl Default for Answers {
@@ -60,6 +69,7 @@ impl Default for Answers {
             held: watch::Sender::new(false),
             announced: watch::Sender::new(usize::MAX),
             announced_so_far: AtomicUsize::new(0),
+            never_announced: AtomicBool::new(false),
         }
     }
 }
@@ -135,6 +145,17 @@ impl Relay {
         self.answers.announced.send_replace(many);
     }
 
+    /// How many the server said were announced since they were last held, let through or not.
+    pub(super) fn announced_so_far(&self) -> usize {
+        self.answers.announced_so_far.load(Ordering::SeqCst)
+    }
+
+    /// The next track the call announces is one the server never hears of, and the call takes
+    /// it for announced: it's sent all the same.
+    pub(super) fn keep_the_next_to_yourself(&self) {
+        self.answers.never_announced.store(true, Ordering::SeqCst);
+    }
+
     /// From now on one message in `one_in` from the call comes late, and those behind it
     /// wait, as when a packet is lost and sent again. Sound doesn't go through here, so it
     /// overtakes them.
@@ -157,12 +178,13 @@ async fn relay(
         let server = TcpStream::connect(&server).await.unwrap();
         let (from_call, to_call) = call.into_split();
         let (from_server, to_server) = server.into_split();
-        let answers = answers.clone();
-        let (late, sizes) = (late.clone(), sizes.clone());
+        let to_call = Arc::new(tokio::sync::Mutex::new(to_call));
+        let (answers, answers_too) = (answers.clone(), answers.clone());
+        let (late, sizes, answer) = (late.clone(), sizes.clone(), to_call.clone());
         let (mut cut, mut cut_too) = (cuts.subscribe(), cuts.subscribe());
         yapp_client_core::spawning::spawn(async move {
             tokio::select! {
-                _ = say(from_call, to_server, &late, &sizes) => {}
+                _ = say(from_call, to_server, &late, &sizes, &answers_too, &answer) => {}
                 _ = cut.changed() => {}
             }
         });
@@ -181,6 +203,8 @@ async fn say(
     mut to: OwnedWriteHalf,
     late: &AtomicU64,
     sizes: &Mutex<Vec<(u32, u32)>>,
+    answers: &Answers,
+    to_call: &ToCall,
 ) -> std::io::Result<()> {
     // As much as one packet holds.
     let mut some = [0; 1_400];
@@ -199,13 +223,67 @@ async fn say(
         if one_in > 0 && (seed >> 33).is_multiple_of(one_in) {
             tokio::time::sleep(LATE).await;
         }
-        for message in said.messages(&some[..n]) {
+        for (whole, message) in said.messages(&some[..n]) {
             if message.first() == Some(&TRACK_SETTING) {
                 sizes.lock().unwrap().extend(size_wanted(&message));
             }
+            if message.first() == Some(&ANNOUNCES)
+                && answers.never_announced.swap(false, Ordering::SeqCst)
+            {
+                let answer = as_if_announced(&message).unwrap();
+                to_call.lock().await.write_all(&answer).await?;
+                continue;
+            }
+            to.write_all(&whole).await?;
         }
-        to.write_all(&some[..n]).await?;
     }
+}
+
+type ToCall = Arc<tokio::sync::Mutex<OwnedWriteHalf>>;
+
+/// What the server would answer to an `AddTrackRequest` that it takes, as a frame.
+fn as_if_announced(request: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = &request[1..];
+    number(&mut rest)?; // How long it is: to the end.
+    let mut track = text(1, UNHEARD_OF.as_bytes());
+    let mut id = Vec::new();
+    while !rest.is_empty() {
+        let key = number(&mut rest)?;
+        match (key >> 3, key & 7) {
+            // Its kind, and whether it's muted: their fields in a `TrackInfo` too.
+            (field, 0) => {
+                let value = u8::try_from(number(&mut rest)?).ok();
+                let field = match field {
+                    3 => 2,
+                    6 => 4,
+                    8 => 9, // Where it's from.
+                    _ => continue,
+                };
+                track.extend([field << 3, value?]);
+            }
+            (field, _) => {
+                let length = usize::try_from(number(&mut rest)?).ok()?;
+                let (value, after) = rest.split_at_checked(length)?;
+                rest = after;
+                match field {
+                    1 => id = text(1, value),
+                    2 => track.extend(text(3, value)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let answer = text(ANNOUNCED >> 3, &[id, text(2, &track)].concat());
+    // One whole binary frame, unmasked, short enough for a length of one byte.
+    let length = u8::try_from(answer.len()).ok().filter(|n| *n < 126)?;
+    Some([vec![0x82, length], answer].concat())
+}
+
+/// `value` as protobuf writes what has a length, under 128 bytes, in `field`.
+fn text(field: u8, value: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(value.len()).unwrap();
+    assert!(length < 128, "too long for one byte");
+    [&[field << 3 | 2, length], value].concat()
 }
 
 /// What the call said that isn't a whole message yet.
@@ -217,20 +295,23 @@ struct Said {
 }
 
 impl Said {
-    /// The messages that are whole with `more`. A client masks its own.
-    fn messages(&mut self, more: &[u8]) -> Vec<Vec<u8>> {
+    /// What's whole with `more`, as it was sent, and what each message says. A client masks
+    /// its own. The request that opens the WebSocket says nothing.
+    fn messages(&mut self, more: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
         self.rest.extend(more);
+        let mut whole = Vec::new();
         if !self.open {
             let Some(end) = self.rest.windows(4).position(|four| four == b"\r\n\r\n") else {
-                return Vec::new();
+                return whole;
             };
-            self.rest.drain(..end + 4);
+            whole.push((self.rest.drain(..end + 4).collect(), Vec::new()));
             self.open = true;
         }
-        std::iter::from_fn(|| self.message()).collect()
+        whole.extend(std::iter::from_fn(|| self.message()));
+        whole
     }
 
-    fn message(&mut self) -> Option<Vec<u8>> {
+    fn message(&mut self) -> Option<(Vec<u8>, Vec<u8>)> {
         let (long, short) = (self.rest.get(2..)?, self.rest[1] & 0x7f);
         let (length, head) = match short {
             126 => (u64::from(u16::from_be_bytes(*long.first_chunk()?)), 4),
@@ -239,13 +320,11 @@ impl Said {
         };
         let end = head + 4 + usize::try_from(length).unwrap();
         let mask: [u8; 4] = *self.rest.get(head..end)?.first_chunk()?;
-        let masked = self.rest.drain(..end).skip(head + 4);
-        Some(
-            masked
-                .zip(mask.iter().cycle())
-                .map(|(b, m)| b ^ m)
-                .collect(),
-        )
+        let whole: Vec<u8> = self.rest.drain(..end).collect();
+        let masked = whole[head + 4..].iter();
+        let message = masked.zip(mask.iter().cycle()).map(|(b, m)| b ^ m);
+        let message = message.collect();
+        Some((whole, message))
     }
 }
 
@@ -283,21 +362,16 @@ fn number(rest: &mut &[u8]) -> Option<u64> {
 }
 
 /// Frame by frame, after the handshake's reply; the server's aren't masked.
-async fn pass_on(
-    mut from: OwnedReadHalf,
-    mut to: OwnedWriteHalf,
-    answers: &Answers,
-) -> std::io::Result<()> {
+async fn pass_on(mut from: OwnedReadHalf, to: ToCall, answers: &Answers) -> std::io::Result<()> {
     let mut reply = Vec::new();
     while !reply.ends_with(b"\r\n\r\n") {
         reply.push(from.read_u8().await?);
     }
-    to.write_all(&reply).await?;
+    to.lock().await.write_all(&reply).await?;
     if !reply.starts_with(b"HTTP/1.1 101") {
-        tokio::io::copy(&mut from, &mut to).await?;
+        tokio::io::copy(&mut from, &mut *to.lock().await).await?;
         return Ok(());
     }
-    let to = Arc::new(tokio::sync::Mutex::new(to));
     loop {
         let mut frame = vec![from.read_u8().await?, from.read_u8().await?];
         let more = match frame[1] {

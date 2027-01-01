@@ -189,6 +189,15 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   memory. `~InternalSource` now stops the queue first
   (`crates/media-livekit/tests/audio_source.rs`). Reported upstream, open on 2026-12-22:
   [livekit/rust-sdks#1862](https://github.com/livekit/rust-sdks/issues/1862).
+- `rtp_sender` (both crates): `RtpSender::set_active` stops one sender and starts it again by
+  its encodings. A stopped one isn't handed any sound, and what waited for its encoder is
+  dropped by when it returns: a mute is looked at only as the encoder gets to it. It waits for
+  that encoder, and holds up libwebrtc's worker thread meanwhile, so never call it on the app's
+  thread. `RtpSender::hold_encoder` lets a test have the encoder be late.
+  `crates/media-livekit/src/call/handing.rs`, and its tests in `call/aside_tests/held_up.rs`.
+- `src/adm_proxy.cpp`, `src/capture_processing.{cpp,rs}`: `nothing_in_hand` says whether a
+  recorded piece is on its way from the device to those that send it. The transport that the
+  device gets counts each one as it comes and once it's handed on.
 
 ### Offering it upstream
 
@@ -247,10 +256,30 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   --lib enabled_tests` with this `Cargo.toml` as `--manifest-path`, `LK_CUSTOM_WEBRTC` as an
   absolute path, and our `webrtc-sys` and `libwebrtc` as `--config patch.crates-io.….path`
   (it changes `Cargo.lock`: put that back). Not offered yet.
+- **And** in `src/rtc_engine/mod.rs` (`add_track`, `create_sender`) and
+  `src/room/participant/local_participant.rs`: a track is sent over the connection it was
+  announced over, or announced again. Upstream announces and sends it in two steps, and a
+  full reconnect in between had it sent where the server never heard of it. LiveKit then
+  gives it the place of the next sound that's announced, such as a share's: it says that it
+  receives your microphone, and nobody hears you. `crates/media-livekit/src/call/`:
+  `announced_just_before_…` in `microphone_tests.rs`, `after_two_reconnects_and_a_share_…`
+  in `aside_tests.rs`. Not offered yet.
+- **And** in `src/room/mod.rs` (`republishing`): the room says `Reconnected` once every track
+  is back, also those a reconnect before that one was still publishing. Upstream says it when
+  the last reconnect's own are, so we took your camera or share for lost and ended it. The
+  same after a resume (`handle_resumed`).
+  `…_on_its_way_back_through_a_second_reconnect_…` in
+  `crates/media-livekit/src/call/reconnect_tests.rs`. Not offered yet.
+- **And** in `src/room/mod.rs` and `src/room/e2ee/manager.rs` (`on_local_track_published`): a
+  track that another thread unpublishes just as it's published is left alone. Upstream
+  unwraps the track and its transceiver, which are gone by then, and the panic ends whatever
+  published it. `crates/media-livekit/tests/taken_out_meanwhile.rs`. Not offered yet.
 - **And** in `src/rtc_engine/mod.rs`, `src/rtc_engine/rtc_session.rs` and `src/room/mod.rs`:
   what goes to the log never holds an access token. Upstream writes the text of a server's
   refusal, which can quote it, and the whole of an event or a signal that takes long, of which
   one brings a new token. Ours writes the status and the event's or signal's name. `crates/yapp-bot-voice/tests/redaction.rs`. Not offered yet.
+- **And** in `src/room/track/local_audio_track.rs` and `mod.rs`: `LocalAudioTrack::rtc_sender`
+  and `rtc_sender_number` say what sends a track now, and whether that's another than before.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 
@@ -283,3 +312,26 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   upstream's), re-apply the `YAPP` lines if still needed, and run
   `cargo test -p yapp-media-livekit --lib noise`. Drop the copy once a crates.io
   release builds here without RUSTSEC findings.
+
+## tract-linalg 0.22.6 (the arithmetic under tract)
+
+- **Upstream**: [sonos/tract](https://github.com/sonos/tract), `linalg/`, as published on
+  crates.io. MIT OR Apache-2.0; both texts are here.
+- **Used through** `[patch.crates-io]` in the root `Cargo.toml`, by everything that runs on
+  tract: DeepFilterNet3 (`crates/media-livekit/src/noise/dfn3.rs`) and the camera's effects.
+- **Why a copy**: on a Mac it uses Apple's AMX unit unless the Mac is virtual. An M6 has none:
+  the first AMX instruction ends the program (SIGILL), as soon as Strong noise suppression runs,
+  which is the default. tract 0.23.0 asks the same question, and there's no setting
+  to turn it off.
+- **What we changed**:
+  - `src/arm64.rs`: `has_amx` says yes only to the chips in `chip_has_amx`, M1 to M5. Every other
+    one uses the NEON routines, which each Apple chip has. `apple_get_syscall` gives an empty
+    name if the system doesn't say, where upstream ends the thread; and both are `pub`, for our
+    tests (`crates/media-livekit/src/noise/tests.rs`).
+  - `Cargo.toml`: upstream's own warnings allowed, and no benches. They, `Cargo.lock` and
+    `Cargo.toml.orig` aren't copied.
+- **Checked** on an M6 (macOS 27.3.1): the tests in `crates/media-livekit/src/noise/` and
+  `camera/effects/` pass, and DeepFilterNet3 takes 0.6 ms for each 10 ms of sound (median;
+  0.9 ms at the 99th percentile).
+- **Updating**: copy the release `tract-onnx` asks for, and re-apply the `YAPP` lines. Drop the
+  copy once upstream asks the Mac what it has.

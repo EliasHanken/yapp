@@ -16,7 +16,7 @@ use super::{TWICE, Waits, Worker};
 use crate::bridge::May;
 use crate::checked::Checked;
 use crate::job::shown::{self, Inside};
-use crate::job::{self, How};
+use crate::job::{self, Ended, How, Theirs};
 use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{Asked, AtWork, Job, Made, Not, REST, Show};
 use crate::own::Own;
@@ -36,8 +36,6 @@ const NOTHING_TO_ADD: &str = "Say with add what goes into the page, or with how 
 const NO: &str = "Your person said no, or nobody was there. Do without that page.";
 const ONE_AT_A_TIME: &str = "Your person is being asked about something else now, so this wasn't asked. Go \
     on with what needs no yes, and call this again once that one is answered.";
-/// The first line of a page whose job ended without a result.
-const ENDED: &str = "**Ended without a result.** The channel says why.";
 /// How long the AI waits to hear whether its result is in the page.
 const RESULT_WAITS: Duration = Duration::from_secs(15);
 /// One that couldn't be handed on.
@@ -150,12 +148,29 @@ impl Docs {
         self.jobs.all_mut().for_each(|job| job.stops(&why));
     }
 
-    /// The job of this `order` is over, and the channel may have its `result`. The last that its
-    /// message says: `how` it ended, and where people find it, if they do.
-    pub(super) fn ends(&mut self, order: MessageId, how: String, result: bool) -> String {
+    /// Something that the job it's on needs got a `no`. Its page says so too, also under a result that
+    /// stands there already.
+    pub(super) fn hears_a_no(&mut self, no: Option<&'static str>) {
+        if let (Some(job), Some(no)) = (&mut self.jobs.now, no) {
+            job.hears_a_no(no);
+        }
+    }
+
+    /// The job of this `order` is over, `ended`, and the channel may have its `result`. The last that
+    /// its message says: `how` it ended, and where people find it, if they do.
+    pub(super) fn ends(
+        &mut self,
+        order: MessageId,
+        ended: Ended,
+        how: String,
+        result: bool,
+    ) -> String {
         self.how = None;
-        let why = if result { REST } else { ENDED };
-        let Some(job) = self.jobs.ends(why) else {
+        let why = match result {
+            true => REST.to_owned(),
+            false => shown::on_a_page_without_a_result(ended),
+        };
+        let Some(job) = self.jobs.ends(&why) else {
             return how;
         };
         let text = with_the_page(&how, job);
@@ -294,13 +309,20 @@ impl Worker {
         let Some(job) = self.docs.jobs.now.as_mut().filter(|job| job.has_page()) else {
             return call.say(Ok(shown::SEEN.to_owned()));
         };
-        let mut show = json!({ "steps": steps(&now.job, true), "result": call.with["result"],
-            "not_checked": call.with["not_checked"] });
+        // What the channel leaves out, as there are no words in it, isn't open here either.
+        let outcome = now.job.result.as_ref();
+        let text = |name: &str, theirs: Option<&Theirs>| theirs.and(call.with[name].as_str());
+        let needs_you = text("needs_you", outcome.and_then(|o| o.needs_you.as_ref()));
+        let not_done = text("not_done", outcome.and_then(|o| o.not_done.as_ref()));
+        let is_done = outcome.is_some_and(|o| o.ended(now.no.is_some()) == Ended::Done);
+        let mut show = json!({ "steps": steps(&now.job, is_done), "result": call.with["result"],
+            "not_checked": call.with["not_checked"], "needs_you": needs_you,
+            "not_done": not_done });
         if let Some(how) = &self.docs.how {
             show["how"] = how.as_str().into();
         }
         let shows = Show::read(&show, &self.setup.secrets);
-        match shows.and_then(|show| job.shows(show)) {
+        match shows.and_then(|show| job.shows(show.after_a_no(now.no))) {
             Ok(_) => self.docs.result = Some((call, Instant::now() + RESULT_WAITS)),
             Err(why) => call.say(Err(why)),
         }
@@ -441,6 +463,8 @@ impl Worker {
     /// Bring the pages of the jobs up to now.
     pub(super) fn writes(&mut self) {
         let now = Instant::now();
+        self.docs
+            .hears_a_no(self.now.as_ref().and_then(|job| job.no));
         for then in self.docs.jobs.next(now) {
             // The result is said in the channel anyway, whole if no page has it.
             let Then::Write(job, write) = then else {

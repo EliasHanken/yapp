@@ -13,12 +13,12 @@ use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::super::nameable::Nameable;
 use super::super::super::reader::COLUMN;
+use super::super::way::Way;
 use super::super::{DocsPage, Inside};
 use super::row::Writers;
 use super::when::When;
 use super::{History, Which, WithoutChanges};
 use crate::icons::Icon;
-use crate::keys;
 use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
@@ -28,7 +28,7 @@ use crate::ui::load_failed::retry_button;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::waiting::SLOW;
-use crate::ui::way_back::{self, back_to};
+use crate::ui::way_back::Here;
 
 /// In a window this wide the version stands beside the list. In a narrower one it takes its place.
 const BESIDE_FROM: f32 = 900.0;
@@ -50,8 +50,8 @@ pub(super) enum Room {
 }
 
 impl Room {
-    fn of(window: &Window) -> Room {
-        match window.viewport_size().width {
+    fn of(wide: gpui::Pixels) -> Room {
+        match wide {
             wide if wide >= px(ROOMY_FROM) => Room::Full,
             wide if wide >= px(BESIDE_FROM) => Room::Small,
             _ => Room::Narrow,
@@ -68,9 +68,14 @@ impl DocsPage {
         faces.filter_map(|who| who.avatar).collect()
     }
 
+    /// Whether it looks the same in a window `less` wide as in one that's `whole`.
+    pub(in super::super) fn history_is_as_roomy(less: gpui::Pixels, whole: gpui::Pixels) -> bool {
+        Room::of(less) == Room::of(whole)
+    }
+
     /// Before it's drawn: it goes by how much room the window has.
     pub(in super::super) fn fit_history(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.mind_history(Room::of(window) == Room::Narrow, cx);
+        self.mind_history(Room::of(self.wide(window)) == Room::Narrow, cx);
     }
 
     /// The header over the history: the way back to the page, or to the list.
@@ -82,45 +87,23 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, title) = (self.theme, inside.about.title.clone());
-        let is_narrow = Room::of(window) == Room::Narrow;
-        let (to, name, says): (SharedString, SharedString, SharedString) =
-            match (is_narrow, history.is_open) {
-                (true, true) => {
-                    let name = SharedString::from(self.version_name(history));
-                    let says = format!("{title}, {name}").into();
-                    ("History".into(), name, says)
-                }
-                (true, false) => {
-                    let says = format!("History of {title}").into();
-                    ("Page".into(), "History".into(), says)
-                }
-                (false, _) => {
-                    let says = format!("History of {title}").into();
-                    (title.into(), "History".into(), says)
-                }
-            };
+        let is_narrow = Room::of(self.wide(window)) == Room::Narrow;
+        let mut names = self.way_into(&inside.about);
+        let mut here = Here::new("docs-title", "History");
+        here.says = format!("History of {title}").into();
+        let to = match is_narrow && history.is_open {
+            true => {
+                names.push((here.name, Way::Back));
+                here.name = self.version_name(history).into();
+                here.says = format!("{title}, {}", here.name).into();
+                "History"
+            }
+            false => &title[..],
+        };
+        let way = self.render_way(to, names, here, cx);
         let has_text = history.text().is_some();
-        let back = back_to("docs-back", to, Some(keys::BACK.here(cx)), &t)
-            .flex_shrink_1()
-            .min_w_0()
-            .max_w(px(320.0))
-            .track_focus(&self.back)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.go_back(window, cx);
-            }));
-        let heading = div()
-            .id("docs-title")
-            .role(Role::Heading)
-            .aria_label(says)
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(name);
         self.header()
-            .child(back)
-            .child(way_back::inside(&t))
-            .child(heading)
+            .children(way)
             .when(has_text, |d| {
                 d.child(
                     icon_button("docs-copy", Icon::Copy, "Copy this version as Markdown", &t)
@@ -165,7 +148,7 @@ impl DocsPage {
                     .into_any_element();
             }
         }
-        let room = Room::of(window);
+        let room = Room::of(self.wide(window));
         let list = (room != Room::Narrow || history.shows_only_list())
             .then(|| self.render_versions(history, room, window, cx));
         let version = (!history.shows_only_list()).then(|| self.render_version(history, room, cx));

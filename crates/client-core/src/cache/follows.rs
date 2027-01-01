@@ -28,6 +28,8 @@ pub struct FollowedThread {
     pub root_id: MessageId,
     /// Others' replies after your read mark.
     pub unread: u32,
+    /// You've just unfollowed it, and the server hasn't answered: don't show it.
+    pub leaving: bool,
 }
 
 /// Others' replies in the thread under `?1` after `?3` (a thread seq), `?2` being you.
@@ -232,6 +234,7 @@ impl Cache {
                         channel_id,
                         root_id,
                         unread: u32::try_from(n).unwrap_or(u32::MAX),
+                        leaving: false,
                     })
                 })
                 .collect()

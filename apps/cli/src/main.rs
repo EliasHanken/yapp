@@ -630,7 +630,7 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
             return app::dev::run(dir, &cli.server, replay_directory(cli, wait)).await;
         }
         app::AppCmd::Check { folder, json } => {
-            return panel_helper::check::run(folder, *json).await;
+            return panel_helper::check::run(folder, &[], *json).await;
         }
         app::AppCmd::Run { folder, at, link } => {
             let server = at.as_ref().unwrap_or(&cli.server);

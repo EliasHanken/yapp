@@ -47,7 +47,7 @@ fn handle(window: &Window) -> Option<HWND> {
     }
 }
 
-fn keep_out_of_captures(window: HWND) -> Result<()> {
+pub(crate) fn keep_out_of_captures(window: HWND) -> Result<()> {
     // SAFETY: Windows checks the handle, and refuses one that's gone or another program's.
     unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) }
 }

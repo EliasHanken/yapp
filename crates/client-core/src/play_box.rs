@@ -100,7 +100,7 @@ async fn run(
     mut draws: mpsc::Receiver<Draw>,
     news: &impl Fn(BoxNews),
 ) -> io::Result<End> {
-    let mut child = Command::new(program)
+    let mut child = Command::from(yapp_quiet_start::command(program))
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

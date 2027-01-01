@@ -4,9 +4,11 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 
-use crate::made_up_console::{Console, Does, Home, OURS, TOKEN, read, words};
 use serde_json::{Value, json};
 use yapp_agent::folder::gits_below;
+
+use crate::made_up_console::{Console, Does, Home, OURS, TOKEN, read, words};
+use crate::made_up_program::makes_program;
 
 const NOW: &str = "2.1.358";
 
@@ -307,7 +309,7 @@ fn asked_for_its_version_claude_gets_the_named_variables_alone() {
     let home = Home::new();
     let claude = home.path.join("bin/claude");
     let script = "#!/bin/sh\nenv > \"$(dirname \"$0\")/env\"\necho 1.0.0\n";
-    fs::write(claude, script).unwrap();
+    makes_program(&claude, script);
     let mut run = home.terminal(OURS);
     run.env("GITHUB_TOKEN", "not for it").arg("check");
     let said = words(&run.output().unwrap());
@@ -662,6 +664,25 @@ fn ask_me_asks_in_an_auto_console_too() {
     let mut console = Console::open(&home, &atlas, &home.shop(), "2.1.359");
     assert_eq!(console.hello["capabilities"], json!({ "tools": {} }));
     assert!(matches!(console.runs("ls", "auto"), Does::Refuses(_)));
+}
+
+#[test]
+fn in_auto_a_folder_goes_only_after_a_question() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    fs::create_dir_all(home.shop().join("photos")).unwrap();
+    fs::create_dir_all(home.shop().join("node_modules")).unwrap();
+    // A disk may keep whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(home.prepare_auto(&atlas).status.success());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::create_dir_all(home.shop().join("try/deep")).unwrap();
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    assert_eq!(console.runs("rm -rf photos", "auto"), Does::Asks);
+    assert_eq!(console.runs("ls; rm -r photos", "auto"), Does::Asks);
+    for goes_on in ["rm -rf node_modules", "rm -rf try", "rm README.md", "ls"] {
+        assert_eq!(console.runs(goes_on, "auto"), Does::GoesOn, "{goes_on}");
+    }
 }
 
 /// Claude Code asks before these in a console started in "Ask me", and in Auto it doesn't.

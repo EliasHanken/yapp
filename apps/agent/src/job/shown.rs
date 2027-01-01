@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use yapp_domain::DocId;
 
-use super::{By, How, Job, Outcome, Theirs};
-use crate::command::{Does, Program};
+use super::{By, Ended, How, Job, Outcome, Theirs, Why};
+use crate::command::{Does, Program, Use};
 
 /// The most steps that are shown. The others are counted.
 const STEPS: usize = 6;
@@ -34,6 +34,22 @@ pub fn work(job: &Job, took: Duration, beside: Beside) -> String {
     }
     lines.push(foot(job, took, beside));
     lines.join("\n")
+}
+
+/// The same once the job has a tab, called `title`: the plan stands there.
+pub fn on_a_tab(job: &Job, took: Duration, beside: Beside, title: &str) -> String {
+    let mut lines = vec![promise(job)];
+    if beside.asks {
+        lines.push("**Waits for a yes, at my computer**".to_owned());
+    }
+    let foot = foot(job, took, beside);
+    lines.push(format!("{foot} · watch it on the tab **{title}**"));
+    lines.join("\n")
+}
+
+/// `how` a job with a tab ended.
+pub fn stays_on_the_tab(how: &str, title: &str) -> String {
+    format!("{how} It's on the tab **{title}**.")
 }
 
 fn promise(job: &Job) -> String {
@@ -106,12 +122,43 @@ pub fn time(took: Duration) -> String {
     }
 }
 
-/// What becomes of the message that changed, once the result has its own.
-pub fn done(took: Duration) -> String {
-    format!("Done in {}.", time(took))
+/// The one word for how a job ended.
+pub fn word(ended: Ended) -> &'static str {
+    match ended {
+        Ended::Done => "Done",
+        Ended::NeedsYou => "Needs you",
+        Ended::NotFinished => "Not finished",
+        Ended::Stopped => "Stopped",
+        Ended::CutOff => "Cut off",
+    }
 }
 
-/// What it says instead if a question of the AI's got a no: "Done" would be more than there is.
+/// What becomes of the message that changed, once the job is over. `no` is what wasn't allowed, if
+/// no result says it.
+pub fn over(ended: Ended, took: Duration, no: Option<&str>) -> String {
+    let word = word(ended);
+    let after = match took.as_secs() {
+        0..60 => "less than a minute".to_owned(),
+        _ => time(took),
+    };
+    match (ended, no) {
+        (Ended::Done, _) => format!("{word} in {}.", time(took)),
+        (Ended::Stopped, _) => {
+            format!("{word} after {after}. What it made so far is still there.")
+        }
+        (Ended::NotFinished, Some(no)) => format!("{word}, after {after}. {no}"),
+        (Ended::NeedsYou | Ended::NotFinished | Ended::CutOff, _) => {
+            format!("{word}, after {after}.")
+        }
+    }
+}
+
+/// The top of its page if there's no result.
+pub fn on_a_page_without_a_result(ended: Ended) -> String {
+    format!("**{}.** The channel says why.", word(ended))
+}
+
+/// What a question of the AI's that got a no comes to.
 pub const NO_TO_A_COMMAND: &str = "You said no to a command, so that part isn't done.";
 pub const NO_ANSWER: &str = "Nobody said yes to a command, so that part isn't done.";
 pub const TOO_LONG_TO_ASK: &str = "A command was too long to show you, so it didn't run that way.";
@@ -124,24 +171,49 @@ pub const GIVEN_UP: &str = "The AI didn't wait for this any longer, so nothing c
 /// The same after a Stop in YAPP.
 pub const STOPPED_BEFORE: &str = "You said stop, so nothing comes of this question.";
 
-pub fn stopped(took: Duration) -> String {
-    let took = time(took);
-    format!("Stopped after {took}. What it made so far is still there.")
-}
-
 /// Why each step is refused by now, as a console says it (`told`). Here it's no console.
 pub fn refuses_all(told: &str) -> String {
     told.replace("My console", "My program")
         .replace("my console", "my program")
 }
 
-pub fn ended(took: Duration) -> String {
-    format!("Ended after {}.", time(took))
+/// What a result begins with, in the message and on the page. Nothing if what was asked is done.
+/// `needs_you` is what the AI waits for. `no` is what the program knows of what wasn't allowed: it
+/// holds whatever the AI says.
+pub fn begins_with(needs_you: Option<&str>, no: Option<&str>, not_done: bool) -> Option<String> {
+    let ended = Ended::with_a_result(needs_you.is_some(), not_done, no.is_some());
+    match ended {
+        Ended::NeedsYou => needs_you.map(|needs| format!("**{}:** {needs}", word(ended))),
+        Ended::NotFinished => Some(match no {
+            Some(no) => format!("{NOT_ALL_DONE} {no}"),
+            None => NOT_ALL_DONE.to_owned(),
+        }),
+        Ended::Done | Ended::Stopped | Ended::CutOff => None,
+    }
 }
 
-/// The result, in a message of its own. `name` is the agent's.
-pub fn result(job: &Job, outcome: &Outcome, name: &str) -> String {
+/// What `outcome` begins with. `no` as in [`begins_with`].
+pub fn begins(outcome: &Outcome, no: Option<&str>) -> Option<String> {
+    let needs_you = outcome.needs_you.as_ref().map(Theirs::as_str);
+    begins_with(needs_you, no, outcome.not_done.is_some())
+}
+
+const NOT_ALL_DONE: &str = "**Not all of it is done.**";
+
+/// The result, in a message of its own. `name` is the agent's, and `no` as in [`begins_with`].
+pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> String {
+    let needs_you = outcome.needs_you.as_ref().map(Theirs::as_str);
+    let begins = begins(outcome, no)
+        .map(|begins| format!("{begins}\n\n"))
+        .unwrap_or_default();
     let mut lines = Vec::new();
+    if let Some(not_done) = outcome.not_done.as_ref().map(Theirs::as_str) {
+        lines.push(format!("Not done: {not_done}"));
+    }
+    // Else it's at the top.
+    if let Some(no) = no.filter(|_| needs_you.is_some()) {
+        lines.push(format!("Not done: {no}"));
+    }
     if let Some(place) = &outcome.place {
         lines.push(format!("Where: {}", place.as_str()));
     }
@@ -157,9 +229,10 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str) -> String {
     }
     lines.push(match &outcome.not_checked {
         Some(open) => format!("Not checked: {}", open.as_str()),
-        None => format!("{name} says it left nothing open."),
+        None if begins.is_empty() => format!("{name} says it left nothing open."),
+        None => format!("Not checked: nothing that {name} knows of."),
     });
-    format!("{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
+    format!("{begins}{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
 }
 
 /// Under a [`result`] that's cut.
@@ -181,12 +254,24 @@ pub fn cant_go_on(why: &str) -> String {
     format!("I can't go on: {why} What I made so far is still there.")
 }
 
+/// What's said of `why` in place of a result.
+pub fn why(why: Why) -> String {
+    match why {
+        Why::Instead(said) => said,
+        Why::Unsafe(why) => format!("I can't go on. {why} What I made so far is still there."),
+    }
+}
+
 pub const DIED: &str = "the AI on my computer ended in the middle.";
 pub const WONT_START: &str = "the AI on my computer doesn't start. It says there why.";
 pub const REFUSED: &str = "the AI won't do this one.";
 pub const TOO_LONG: &str = "this was too long for one go. Write to me and I take it up from here.";
-pub const LEFT_ITS_WALLS: &str = "the AI on my computer switched to a way of working that I don't \
+/// Of the kind that no result silences, like the next one.
+pub const LEFT_ITS_WALLS: &str = "The AI on my computer switched to a way of working that I don't \
     allow, so I ended it.";
+/// What a job that goes on after [`refuses_all`] comes to.
+pub const REFUSED_ALL: &str = "Something wasn't right on my computer, so my program refused my steps. \
+    The channel says what.";
 
 /// To the message of a job that was going on when the program ended.
 pub fn cut_off(ago: Duration) -> String {
@@ -239,7 +324,10 @@ pub fn asks_here(
     let (wants, is_all) = wants(does);
     let mut said = format!("\n{name} wants to {wants}\n");
     if let Some(what_for) = what_for {
-        said += &format!("{name} says what it's for:\n\n{}\n\n", titled(what_for));
+        said += &format!(
+            "Why, in the words of {name} and not ours, each line after a >:\n\n{}\n\n",
+            in_its_words(what_for)
+        );
     }
     said += REACHES;
     let lines = match command.lines {
@@ -269,45 +357,115 @@ fn wants(does: &Does) -> (String, bool) {
             "run a command. We can't tell what it does.".to_owned(),
             false,
         ),
-        Does::Changes { changes, deletes } => {
-            let named = [("delete", deletes), ("make or change", changes)];
-            let named = named.iter().filter(|(_, files)| !files.is_empty());
-            let told: Vec<_> = named.map(|(what, files)| (what, names(files))).collect();
-            let is_all = told.iter().all(|(_, (_, is_all))| *is_all);
-            let told: Vec<_> = told
-                .iter()
-                .map(|(what, (names, _))| format!("{what} {names}"))
-                .collect();
-            (format!("{}, in its folder.", told.join(", and ")), is_all)
-        }
-        Does::Starts { programs, more } => {
-            let one = |program: &Program| match program {
-                Program::Named(name) => (false, name.clone()),
-                Program::InTheFolder(file) => (true, file.clone()),
-            };
-            let of = |inside: bool| {
-                let programs = programs.iter().map(one).filter(|(is, _)| *is == inside);
-                programs.map(|(_, name)| name).collect::<Vec<_>>()
-            };
+        Does::Changes { changes, deletes } => to_files(changes, deletes),
+        Does::Partly {
+            changes,
+            deletes,
+            programs,
+            unclear,
+        } => {
             let mut told = Vec::new();
-            for (inside, programs) in [(false, of(false)), (true, of(true))] {
-                let what = match (inside, programs.len()) {
-                    (_, 0) => continue,
-                    (false, 1) => "start another program:",
-                    (false, _) => "start other programs:",
-                    (true, _) => "start something from its folder, which it may have written:",
-                };
-                told.push(format!("{what} {}", names(&programs).0));
+            if !changes.is_empty() || !deletes.is_empty() {
+                told.push(to_files(changes, deletes).0);
             }
-            let more = if *more {
-                " It does other things too."
-            } else {
-                ""
-            };
-            let told = told.join(", and ");
-            (format!("{told}. We can't tell what it does.{more}"), false)
+            if !programs.is_empty() {
+                let begins = if told.is_empty() {
+                    ""
+                } else {
+                    "It also wants to "
+                };
+                told.push(format!("{begins}{}", starts(programs)));
+            }
+            if !unclear.is_empty() {
+                let programs = names(unclear).0;
+                told.push(format!("The rest we can't tell for certain: {programs}."));
+            }
+            (told.join(" "), false)
         }
     }
+}
+
+/// What it does to files, and whether that's all of them.
+fn to_files(changes: &[String], deletes: &[String]) -> (String, bool) {
+    let named = [("delete", deletes), ("make or change", changes)];
+    let named = named.iter().filter(|(_, files)| !files.is_empty());
+    let told: Vec<_> = named.map(|(what, files)| (what, names(files))).collect();
+    let is_all = told.iter().all(|(_, (_, is_all))| *is_all);
+    let told: Vec<_> = told
+        .iter()
+        .map(|(what, (names, _))| format!("{what} {names}"))
+        .collect();
+    (format!("{}, in its folder.", told.join(", and ")), is_all)
+}
+
+/// What it starts, and what's known of that.
+fn starts(programs: &[Program]) -> String {
+    let (mut other, mut inside, mut told) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut of_the_project, mut of_git) = (false, false);
+    for program in programs {
+        match program {
+            Program::Named(name) => other.push(name.clone()),
+            Program::InTheFolder(file) => inside.push(file.clone()),
+            Program::Tool { name, to } => {
+                let is_projects = matches!(to, Use::Tests | Use::Script(_));
+                of_the_project |= is_projects;
+                of_git |= !is_projects;
+                let to = used_to(to);
+                let to = format!("{to}, with {}", quoted(name));
+                if !told.contains(&to) {
+                    told.push(to);
+                }
+            }
+        }
+    }
+    let unknown = [other.as_slice(), &inside].concat();
+    if !other.is_empty() {
+        let what = match other.len() {
+            1 => "start another program:",
+            _ => "start other programs:",
+        };
+        told.push(format!("{what} {}", names(&other).0));
+    }
+    if !inside.is_empty() {
+        let what = "start something from its folder, which it may have written:";
+        told.push(format!("{what} {}", names(&inside).0));
+    }
+    let mut said = format!("{}.", told.join(", and "));
+    if of_the_project {
+        said += " What runs is up to the project's own files, which it may have changed.";
+    }
+    if of_git {
+        said += " The project's own settings can make \"git\" do more than that.";
+    }
+    if !unknown.is_empty() {
+        let what = match (unknown.len(), unknown.len() == programs.len()) {
+            (1, true) => "it does".to_owned(),
+            (1, false) => format!("{} does", names(&unknown).0),
+            (_, true) => "these do".to_owned(),
+            (_, false) => format!("{} do", names(&unknown).0),
+        };
+        said += &format!(" We can't tell what {what}.");
+    }
+    said
+}
+
+fn used_to(to: &Use) -> String {
+    let words = match to {
+        Use::Tests => "run the project's tests",
+        Use::Script(name) => return format!("run {} of the project", quoted(name)),
+        Use::Looks => "look at what changed in the project",
+        Use::Keeps => "put changes into the project's history on this computer",
+        Use::Discards => "throw away changes in the project that may be kept nowhere else",
+        Use::Cleans { ignored: false } => "delete files that \"git\" doesn't keep",
+        Use::Cleans { ignored: true } => {
+            "delete files that \"git\" doesn't keep, also those it was told to leave out, such as .env"
+        }
+        Use::Sends { can_replace: false } => "send the project's changes to where its settings say",
+        Use::Sends { can_replace: true } => {
+            "send the project's changes to where its settings say, where it can replace or delete what's there"
+        }
+    };
+    words.to_owned()
 }
 
 /// The first few of `all`, and whether nothing of them is left out.
@@ -365,6 +523,16 @@ const TITLE_SHOWN: usize = 100;
 pub fn titled(title: &str) -> String {
     let rows = Marked::new(&cut(title, TITLE_SHOWN)).map(|title| title.rows.join("\n"));
     rows.unwrap_or_else(|| "| ?".to_owned())
+}
+
+/// What it says of something of its own, on one line of its own words. Not in rows like a command's or a
+/// title's: it could be taken for more of that.
+fn in_its_words(text: &str) -> String {
+    let rows = titled(text);
+    let rows = rows.lines().filter_map(|row| row.get(2..));
+    rows.map(|row| format!("> {row}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// So much of a name is shown inside a sentence.
@@ -604,7 +772,7 @@ mod tests {
         job.finishes(&with, &[]).unwrap_err();
         with["not_checked"] = "whether the hotel takes dogs".into();
         job.finishes(&with, &[]).unwrap();
-        let said = |job: &Job| result(job, job.result.as_ref().unwrap(), "Atlas");
+        let said = |job: &Job| result(job, job.result.as_ref().unwrap(), "Atlas", None);
         assert_eq!(
             said(&job),
             "The page is there.\nIt says Checked – all of it\n\n\
@@ -621,11 +789,45 @@ mod tests {
         );
         // Never of itself.
         assert!(!nothing.contains("\nChecked:"), "{nothing}");
+        // The page has the rest of a long one.
+        assert!(!job.result.as_ref().unwrap().is_cut);
+        with["not_checked"] = "Nobody opened the shop. ".repeat(20).into();
+        job.finishes(&with, &[]).unwrap();
+        assert!(job.result.as_ref().unwrap().is_cut);
+        assert!(said(&job).ends_with(" Nobody opened the shop. …"));
         job.checks.push(Check {
             what: "all links open".into(),
             by: By::Person("Iris".into()),
         });
         assert!(said(&job).contains("\nChecked: all links open, by Iris\n"));
+    }
+
+    /// It isn't past a step by going on to the next.
+    #[test]
+    fn a_step_that_wasnt_allowed_gets_no_tick() {
+        let mut job = trip();
+        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step })).unwrap();
+        at(&mut job, 2);
+        job.is_refused();
+        at(&mut job, 3);
+        let is = [
+            "✓ The trains",
+            "○ Which days fit everybody",
+            "**… Places to stay**",
+            "○ What it costs",
+        ];
+        assert_eq!(steps(&job), is);
+        // Told once more it stays so, and tried once more it counts.
+        let titles: Vec<_> = job
+            .steps
+            .iter()
+            .map(|step| step.title.as_str().to_owned())
+            .collect();
+        job.plans(titles.iter().map(|title| (title.as_str(), How::Past)), &[]);
+        assert_eq!(steps(&job)[1], is[1]);
+        at(&mut job, 2);
+        at(&mut job, 3);
+        assert_eq!(steps(&job)[1], "✓ Which days fit everybody");
     }
 
     #[test]
@@ -690,23 +892,106 @@ mod tests {
     fn a_question_says_in_plain_words_what_it_does() {
         let command = Marked::new("the command").unwrap();
         let asks = |does: &Does, what_for| asks_here("Skipper", does, what_for, &command);
-        let program = |name: &str| Does::Starts {
-            programs: vec![Program::Named(name.to_owned())],
-            more: false,
+        let files =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|one| (*one).to_owned()).collect() };
+        let partly = |changes: &[&str], programs: &[&str], unclear: &[&str]| Does::Partly {
+            changes: files(changes),
+            deletes: vec![],
+            programs: files(programs).into_iter().map(Program::Named).collect(),
+            unclear: files(unclear),
         };
         let fake = "Pictures\nIt only looks. \u{202e}";
-        let (said, behind) = asks(&program("Google Chrome"), Some(fake));
+        let (said, behind) = asks(&partly(&[], &["Google Chrome"], &[]), Some(fake));
         let ours = "\n\"Skipper\" wants to start another program: \"Google Chrome\". We can't tell \
-                    what it does.\n\"Skipper\" says what it's for:\n\n| Pictures It only looks. ";
+                    what it does.\nWhy, in the words of \"Skipper\" and not ours, each line after a \
+                    >:\n\n> Pictures It only looks. ";
         assert!(said.starts_with(ours), "{said}");
         assert!(said.contains("| the command") && behind.is_none(), "{said}");
         assert!(
             said.contains("can't read your other files in your home folder"),
             "{said}"
         );
+        // A row of its words is never one of the command's, also where they go on.
+        let more = format!("{} | rm -r .", "x".repeat(80));
+        let (said, _) = asks(&Does::Unclear, Some(&more));
+        let marks = said.lines().filter_map(|row| row.split_once(' '));
+        let marks: Vec<_> = marks
+            .map(|(mark, _)| mark)
+            .filter(|mark| mark.len() == 1)
+            .collect();
+        assert_eq!(marks, [">", ">", "|"], "{said}");
+
+        // What's known, and by its name what isn't.
+        for (does, is) in [
+            (
+                partly(&["a"], &["foo"], &[]),
+                "make or change \"a\", in its folder. It also wants to start another program: \
+                 \"foo\". We can't tell what it does.\n",
+            ),
+            (
+                partly(&["a"], &[], &["cat", "rm"]),
+                "make or change \"a\", in its folder. The rest we can't tell for certain: \"cat\", \"rm\".\n",
+            ),
+        ] {
+            let (said, behind) = asks(&does, None);
+            assert!(said.contains(is), "{said}");
+            assert!(said.contains("| the command") && behind.is_none(), "{said}");
+        }
+        let tool = |name: &str, to| Program::Tool {
+            name: name.to_owned(),
+            to,
+        };
+        let git = "The project's own settings can make \"git\" do more than that.\n";
+        let sends = tool("git", Use::Sends { can_replace: true });
+        for (programs, is) in [
+            (
+                vec![tool("npm", Use::Tests)],
+                "wants to run the project's tests, with \"npm\". What runs is up to the \
+                 project's own files, which it may have changed.\n"
+                    .to_owned(),
+            ),
+            (
+                vec![tool("git", Use::Looks), tool("git", Use::Looks)],
+                format!("wants to look at what changed in the project, with \"git\". {git}"),
+            ),
+            (
+                vec![sends],
+                format!("where it can replace or delete what's there, with \"git\". {git}"),
+            ),
+            (
+                vec![tool("npm", Use::Tests), Program::Named("foo".into())],
+                "and start another program: \"foo\". What runs is up to the project's own files, \
+                 which it may have changed. We can't tell what \"foo\" does.\n"
+                    .to_owned(),
+            ),
+            (
+                vec![
+                    Program::Named("foo".into()),
+                    Program::InTheFolder("./tool.sh".into()),
+                ],
+                "which it may have written: \"./tool.sh\". We can't tell what these do.\n"
+                    .to_owned(),
+            ),
+            (
+                vec![tool("git", Use::Cleans { ignored: true })],
+                format!(
+                    "wants to delete files that \"git\" doesn't keep, also those it was told to leave \
+                     out, such as .env, with \"git\". {git}"
+                ),
+            ),
+        ] {
+            let (changes, deletes, unclear) = (vec![], vec![], vec![]);
+            let does = Does::Partly {
+                changes,
+                deletes,
+                programs,
+                unclear,
+            };
+            let (said, _) = asks(&does, None);
+            assert!(said.contains(&is), "{said}");
+        }
 
         // It's all told, so the command comes only if it's asked for.
-        let files = |names: &[&str]| names.iter().map(|one| (*one).to_owned()).collect();
         let changes = |changes: &[&str], deletes: &[&str]| Does::Changes {
             changes: files(changes),
             deletes: files(deletes),

@@ -739,7 +739,7 @@ fn a_console_that_asks_says_so_at_once() {
     let done = channel.wants_to("1", "Write", now).1;
     shows(&mut channel, &done, there, now);
     tells(&mut channel, Tells::About("1", "/shop/birds.txt"), now);
-    let done = tells(&mut channel, Tells::Asks("Write"), now);
+    let done = tells(&mut channel, Tells::Asks("Write", ""), now);
     let told = answered(&done, &order);
     assert!(
         told.contains("asks for a yes to write `birds.txt`"),
@@ -751,14 +751,78 @@ fn a_console_that_asks_says_so_at_once() {
     assert!(channel.types(now));
     let soon = now + QUICK;
     channel.wants_to("2", "Bash", now);
-    let done = tells(&mut channel, Tells::Asks("Bash"), soon);
+    let done = tells(&mut channel, Tells::Asks("Bash", ""), soon);
     let text = shows(&mut channel, &done, there, soon);
     assert!(text.contains("- Runs a command: the console asked for a yes"));
     // What's typed in the console is its person's, who sits there.
     let mut typed = greeted(&me);
     tells(&mut typed, Tells::TurnBegan, now);
     step(&mut typed, "1", "Bash", now);
-    assert_eq!(tells(&mut typed, Tells::Asks("Bash"), now), []);
+    assert_eq!(tells(&mut typed, Tells::Asks("Bash", ""), now), []);
+}
+
+/// Its person may be away, and what waits there is a folder of theirs.
+#[test]
+fn before_a_folder_goes_the_channel_hears_which() {
+    let me = me();
+    let now = Instant::now();
+    let (mut channel, order) = at_work(&me, now);
+    let what = |name: &str| Deletes {
+        whole: vec![name.to_owned()],
+        ..Deletes::default()
+    };
+    let asks = |channel: &mut Channel, command: &str| {
+        let done = tells(channel, Tells::Asks("Bash", command), now);
+        done.into_iter().find_map(|one| match one {
+            Do::Say(id, text) if id == order.id => Some(text),
+            _ => None,
+        })
+    };
+    // The hook for the command can be faster than the one for the step.
+    tells(
+        &mut channel,
+        Tells::Deletes("1", "rm 1", &what("photos")),
+        now,
+    );
+    channel.wants_to("1", "Bash", now);
+    let told = asks(&mut channel, "rm 1").unwrap();
+    assert!(
+        told.contains("asks for a yes to delete the folder `photos`, and waits"),
+        "{told}"
+    );
+    // Two at once: the question is about the one with this command.
+    tells(
+        &mut channel,
+        Tells::Deletes("2", "rm 2", &what("music")),
+        now,
+    );
+    channel.wants_to("2", "Bash", now);
+    channel.wants_to("3", "Bash", now);
+    assert!(asks(&mut channel, "rm 1").unwrap().contains("`photos`"));
+    assert!(asks(&mut channel, "rm 2").unwrap().contains("`music`"));
+    // If it can't be told which, none is named, and it's said all the same.
+    for unknown in ["", "something else"] {
+        let told = asks(&mut channel, unknown).unwrap();
+        assert!(
+            told.contains("a command that deletes a folder, or could"),
+            "{told}"
+        );
+    }
+    // A name that's no plain one isn't said.
+    tells(
+        &mut channel,
+        Tells::Deletes("3", "rm 3", &what("**x** @all")),
+        now,
+    );
+    let told = asks(&mut channel, "rm 3").unwrap();
+    assert!(
+        told.contains("a command that deletes a folder, or could"),
+        "{told}"
+    );
+    // Ten for one order, and then no more than of any other question.
+    let told: Vec<_> = (0..9).filter_map(|_| asks(&mut channel, "rm 1")).collect();
+    assert_eq!(told.len(), 4);
+    assert!(told[3].contains("and maybe more"), "{told:?}");
 }
 
 /// Stop comes between our yes to a step and the console's question about it.
@@ -769,12 +833,12 @@ fn a_question_after_stop_is_answered_with_no() {
     let (mut channel, _) = at_work(&me, now);
     step(&mut channel, "1", "Bash", now);
     stops(&mut channel, &me, MessageId::new(), now);
-    assert!(channel.told(Tells::Asks("Bash"), now).0);
+    assert!(channel.told(Tells::Asks("Bash", ""), now).0);
     assert!(channel.open.is_none() && channel.turn.is_none());
     // A question that's open by then is for the person to answer.
     let (mut channel, _) = at_work(&me, now);
     step(&mut channel, "1", "Bash", now);
-    tells(&mut channel, Tells::Asks("Bash"), now);
+    tells(&mut channel, Tells::Asks("Bash", ""), now);
     let text = stops(&mut channel, &me, MessageId::new(), now);
     assert!(text.contains("say no there"), "{text}");
 }
@@ -1453,6 +1517,69 @@ fn a_job_waits_for_the_other_agent_too() {
     }
 }
 
+/// The list in the channel says no more of a job than its page does.
+#[test]
+fn a_job_that_isnt_all_done_isnt_called_done() {
+    let me = me();
+    let now = Instant::now();
+    for (more, is) in [
+        (json!({}), "**Done**"),
+        (json!({ "not_done": "The rest" }), "**Not finished**"),
+        (json!({ "needs_you": "A name" }), "**Needs you**"),
+    ] {
+        for is_told in [true, false] {
+            let (mut channel, order) = at_work(&me, now);
+            let there = MessageId::new();
+            let begun = channel.wants_to("1", "Read", now).1;
+            shows(&mut channel, &begun, there, now);
+            channel.shows(begins()).unwrap();
+            let mut end = json!({ "result": "It holds", "not_checked": "Nothing" });
+            for (name, text) in more.as_object().unwrap() {
+                end[name] = text.clone();
+            }
+            channel.shows(job(end)).unwrap();
+            tells(&mut channel, Tells::Ended("1", true), now);
+            channel.posted(MessageId::new(), Some(order.id), now);
+            // Nobody may tell us of the end.
+            let done = match is_told {
+                true => ends(&mut channel, End::Done, now),
+                false => channel.tick(now + 2 * QUIET),
+            };
+            let says = shows(&mut channel, &done, there, now);
+            assert!(says.starts_with(is), "{says}");
+        }
+    }
+}
+
+/// Whether that came before its result or after, or it gave none.
+#[test]
+fn a_job_whose_steps_were_all_refused_isnt_called_done() {
+    let me = me();
+    let now = Instant::now();
+    for (before, after) in [(true, false), (false, true), (false, false)] {
+        let (mut channel, order) = at_work(&me, now);
+        let there = MessageId::new();
+        let begun = channel.wants_to("1", "Read", now).1;
+        shows(&mut channel, &begun, there, now);
+        channel.shows(begins()).unwrap();
+        if before {
+            channel.shut("Another mode.", now);
+        }
+        if before || after {
+            let end = json!({ "result": "It holds", "not_checked": "Nothing" });
+            channel.shows(job(end)).unwrap();
+        }
+        if !before {
+            channel.shut("Another mode.", now);
+        }
+        tells(&mut channel, Tells::Ended("1", true), now);
+        channel.posted(MessageId::new(), Some(order.id), now);
+        let done = ends(&mut channel, End::Done, now);
+        let says = shows(&mut channel, &done, there, now);
+        assert!(says.starts_with("**Not finished**"), "{says}");
+    }
+}
+
 /// A Stop ends what earlier jobs still had to write too, at the computer as well.
 #[test]
 fn a_stop_calls_off_the_jobs_before_it_too() {
@@ -1507,7 +1634,7 @@ fn a_secret_in_an_order_doesnt_get_into_its_page() {
             "It stands in the channel.",
         ),
         ("@atlas use th3-se\u{200d}cret", "It stands in the channel."),
-        ("@atlas look at\u{200b} it", "  @atlas look at it"),
+        ("@atlas look at\u{200b} it", "@atlas look at it"),
     ] {
         let mut channel = greeted(&me);
         let order = said(&me, me.owner, asked);

@@ -13,7 +13,7 @@ use super::handover::Handover;
 use super::making::WRITES;
 use super::review::{Review, Target};
 use super::status::{State, delivery_line};
-use super::{AppsPage, writes};
+use super::{AppsPage, Kind, kind_of, writes};
 use crate::app_scopes::scope_meaning;
 use crate::icons::Icon;
 use crate::remote::Remote;
@@ -21,6 +21,7 @@ use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
 use crate::ui::check_box::check_row;
 use crate::ui::empty_state::empty_state;
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
@@ -30,12 +31,14 @@ use crate::voice_rooms;
 /// What making your own is, wherever it's offered.
 pub(crate) const MAKE_YOUR_OWN: &str =
     "A page beside a channel's chat. You say what it shows, and an AI you use writes it.";
+/// The same where there are bots that answer to make too.
+const PANEL_OR_BOT: &str = "A page beside a channel's chat, or a bot that answers what people write \
+                            to it. You say what it does, and an AI you use writes it.";
 
 impl Render for AppsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hand_keys(window, cx);
         let t = self.theme;
-        let c = t.colors;
         let page = div()
             .track_focus(&self.focus)
             .flex()
@@ -49,11 +52,14 @@ impl Render for AppsPage {
             return page.child(rooms.clone());
         }
         let notice = self.notice.clone().map(|n| outcome(n, &t));
-        page.child(div().text_color(c.muted).child(format!(
-            "Apps add commands, buttons and panels to {}. Each runs as a bot that may \
+        page.child(note(
+            format!(
+                "Apps add commands, buttons and panels to {}. Each runs as a bot that may \
                  only do what you approve here.",
-            self.workspace_name
-        )))
+                self.workspace_name
+            ),
+            &t,
+        ))
         .children(self.render_from_yapp(cx))
         .children(self.may_make().then(|| self.render_make(cx)))
         .child(match &self.review {
@@ -74,24 +80,23 @@ impl AppsPage {
 
     fn render_make(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let (title, says) = match self.client.server_makes_bots() {
+            true => ("A panel or a bot of your own", PANEL_OR_BOT),
+            false => ("A panel of your own", MAKE_YOUR_OWN),
+        };
         div()
             .flex()
             .flex_col()
             .items_start()
             .gap(Theme::space(2))
-            .child(section_label("A panel of your own", &t))
+            .child(section_label(title, &t))
             .child(
                 secondary_button("apps-make", "Make your own", &t)
                     .debug_selector(|| "apps-make".into())
                     .track_focus(&self.make_button)
                     .on_click(cx.listener(|this, _, _, cx| this.make(None, cx))),
             )
-            .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(t.colors.muted)
-                    .child(MAKE_YOUR_OWN),
-            )
+            .child(note(says, &t).text_size(px(t.size.caption)))
     }
 
     fn render_install(&self, cx: &mut Context<Self>) -> Div {
@@ -319,12 +324,18 @@ impl AppsPage {
                         ),
                     )
                     .children(yours.then(|| {
-                        let name = i.bot.display_name.clone();
-                        secondary_button(("apps-start", ix), "How to start it", &t)
+                        let (name, kind) = (i.bot.display_name.clone(), kind_of(i));
+                        let label = match kind {
+                            Kind::Panel => "How to start it",
+                            Kind::Bot => "Open its page",
+                        };
+                        secondary_button(("apps-start", ix), label, &t)
+                            // Each card has one.
+                            .aria_label(format!("{label}: {name}"))
                             .when_some(self.start_buttons.get(&id), |d, keys| d.track_focus(keys))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.start(id, name.clone(), cx)),
-                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start(id, name.clone(), kind, cx)
+                            }))
                     }))
                     .children(self.plays(i).then(|| {
                         let (bot, name) = (i.bot.id, i.bot.display_name.clone());

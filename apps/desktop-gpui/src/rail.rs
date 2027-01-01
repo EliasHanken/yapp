@@ -1,19 +1,22 @@
 //! The rail down the window's left edge: Home (`your_place.rs`), then your workspaces' icons,
 //! and a button for a new one. The open one has a ring around it. On an icon's corner is a red
 //! number for what's for you there, or else a quiet dot for what's new; under it a speaker
-//! while a friend is in a voice room. While the sidebar is away, your call is at its foot (`sidebar.rs`).
+//! while a friend is in a voice room. Pointing at one, or ⌘I on it, says more of that
+//! (`rail/pointed.rs`).
+//! While the sidebar is away, your call is at its foot (`sidebar.rs`).
 
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::WorkspaceView;
 
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::new_item::NewItem;
-use crate::shell::Shell;
+use crate::shell::{CloseTopmost, Shell};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -21,10 +24,14 @@ use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::named;
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::shortcut;
 use crate::unread::{self, Attention};
 use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
 use crate::workspace_menu::{Hangs, MenuFor};
+
+mod pointed;
+
+pub(crate) use pointed::{ICON_CONTEXT, Pointed, WhatsThere};
 
 /// Room around an icon for its ring: a gap, then the ring.
 const RING: f32 = 2.0;
@@ -57,6 +64,13 @@ impl Rail {
     pub(crate) fn has_keys(&self, window: &Window) -> bool {
         let mut all = self.keys.iter().chain([&self.yours]);
         all.any(|keys| keys.is_focused(window))
+    }
+
+    /// Where the rail ends, level with the top of its icon `at`.
+    fn beside(&self, at: usize) -> Option<Point<Pixels>> {
+        let icon = self.scroll.bounds_for_item(at)?;
+        let top = icon.top() + self.scroll.offset().y;
+        Some(point(self.scroll.bounds().right(), top))
     }
 
     /// Before each draw: bring the icon that has the keys into view, or else the open one,
@@ -95,8 +109,16 @@ pub(crate) fn ringed(place: Stateful<Div>, size: f32, open: bool, t: &Theme) -> 
         .cursor_pointer()
 }
 
-/// What a workspace's icon says to a screen reader; `talks` if a friend is in a voice room.
-fn spoken(name: &str, open: bool, attention: &Attention, talks: bool) -> SharedString {
+/// What a workspace's icon says to a screen reader; `talks` if a friend is in a voice room,
+/// else how many are `in_voice`. Who's online would have to be asked for first, and come after
+/// the rest was said.
+fn spoken(
+    name: &str,
+    open: bool,
+    attention: &Attention,
+    talks: bool,
+    in_voice: usize,
+) -> SharedString {
     let mut said = named(format!("Workspace {name}"), open);
     match attention {
         Attention::None => {}
@@ -105,6 +127,8 @@ fn spoken(name: &str, open: bool, attention: &Attention, talks: bool) -> SharedS
     }
     if talks {
         said.push_str(", a friend is in a voice room");
+    } else if in_voice > 0 {
+        said.push_str(&format!(", {in_voice} in voice"));
     }
     said.into()
 }
@@ -165,10 +189,16 @@ impl Shell {
         let held = (self.workspace_menu.target()).is_some_and(|menu| menu.from == Hangs::Rail);
         self.rail
             .settle(self.workspaces.len(), self.ws_ix, held, window, cx);
+        let card = self.keyed_card(window);
         self.fetch_icons(cx);
         let talks = self.where_friends_talk();
+        let rooms = self.how_many_in_rooms();
         let icons: Vec<_> = (0..self.workspaces.len())
-            .map(|i| self.render_rail_icon(i, talks.contains(&self.workspaces[i].id), cx))
+            .map(|i| {
+                let ws = &self.workspaces[i];
+                let there = ws.channels.iter().filter_map(|c| rooms.get(&c.id));
+                self.render_rail_icon(i, talks.contains(&ws.id), there.sum(), cx)
+            })
             .collect();
         let icons = div()
             .id("rail")
@@ -217,6 +247,7 @@ impl Shell {
             .children(yours.into_iter().flatten())
             .child(icons)
             .children(self.render_call_in_rail(cx))
+            .children(card.map(|card| deferred(card).with_priority(1)))
     }
 
     /// Start fetching the pictures on icons, so they show.
@@ -243,11 +274,12 @@ impl Shell {
     }
 
     /// The icon of the workspace at `i`, with its ring, its marks and its menu; `talks` if a
-    /// friend is in a voice room there.
+    /// friend is in a voice room there, and `in_voice` how many are.
     fn render_rail_icon(
         &self,
         i: usize,
         talks: bool,
+        in_voice: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -258,18 +290,25 @@ impl Shell {
             from: Hangs::Rail,
         };
         let open = i == self.ws_ix && !self.in_your_place();
+        let id = ws.id;
         let size = t.layout.rail_tile;
         let tile = ringed(div().id(("ws", i)), size, open, &t)
             .debug_selector(move || format!("ws-{i}"))
             .role(Role::Button)
-            .aria_label(spoken(&ws.name, open, &attention, talks))
+            .aria_label(spoken(&ws.name, open, &attention, talks, in_voice))
             .track_focus(&self.rail.keys[i])
-            .tooltip(Tooltip::with_keys(
-                ws.name.clone(),
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.points_at_icon(id, *over, cx);
+            }))
+            .on_mouse_exit(cx.listener(|this, _, _, _| this.left_window_from_icon()))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| this.moved_on_icon(id, cx)))
+            .tooltip(pointed::card(
+                cx.weak_entity(),
+                id,
                 keys::WORKSPACE.keys.get(i).copied(),
-                t,
             ))
             .on_click(cx.listener(move |this, press, window, cx| {
+                this.pointed.drop_keyed();
                 this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                     this.switch_workspace(i, cx)
                 })
@@ -286,6 +325,19 @@ impl Shell {
                 .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
                     this.workspace_menu.keyed(menu_for, window, cx);
                     cx.notify();
+                }))
+                .key_context(ICON_CONTEXT)
+                .aria_description(format!(
+                    "{} says what's going on there",
+                    shortcut::spoken(keys::WHATS_THERE.shown())
+                ))
+                .on_action(cx.listener(move |this, _: &WhatsThere, window, cx| {
+                    this.toggle_whats_there(id, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
+                    if !this.close_whats_there(window, cx) {
+                        cx.propagate();
+                    }
                 }))
                 .children(self.render_workspace_menu(ws, Hangs::Rail, cx))
             })

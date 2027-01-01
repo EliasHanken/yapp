@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use time::macros::datetime;
@@ -285,6 +287,43 @@ async fn pending_reconciles_to_sent_by_client_message_id() {
     );
 }
 
+/// Two look at a channel over and over while messages are sent there, one opening it anew and
+/// one refreshing it: what was written is always there, being sent or sent.
+#[tokio::test]
+async fn a_message_stays_in_view_as_it_goes_from_being_sent_to_sent() {
+    const MESSAGES: usize = 500;
+    let f = fixture().await;
+    let written = Arc::new(AtomicUsize::new(0));
+    let times_missing = |anew: bool| {
+        let (cache, x, written) = (f.cache.clone(), f.x, written.clone());
+        std::thread::spawn(move || {
+            let mut view = cache.open_channel(x).unwrap();
+            let mut missing = 0;
+            loop {
+                let at_least = written.load(Ordering::SeqCst);
+                match anew {
+                    true => view = cache.open_channel(x).unwrap(),
+                    false => view.refresh().unwrap(),
+                }
+                missing += usize::from(view.len() < at_least);
+                if at_least == MESSAGES {
+                    return missing;
+                }
+            }
+        })
+    };
+    let (opening, refreshing) = (times_missing(true), times_missing(false));
+    for n in 1..=MESSAGES {
+        let sent = msg(f.x, n as i64, &f.me, "hi");
+        let (key, body) = (sent.client_message_id, MessageBody::parse("hi").unwrap());
+        (f.cache.enqueue_send(f.x, key, body, f.me.clone(), 0).await).unwrap();
+        written.store(n, Ordering::SeqCst);
+        f.cache.apply_messages(vec![sent]).await.unwrap();
+    }
+    let missing = (opening.join().unwrap(), refreshing.join().unwrap());
+    assert_eq!(missing, (0, 0), "times it was gone: opened, refreshed");
+}
+
 #[tokio::test]
 async fn contiguous_seq_stops_at_hole_and_advances_when_filled() {
     let f = fixture().await;
@@ -349,6 +388,24 @@ async fn unread_history_is_counted_once_as_it_loads_back() {
     f.cache.apply_messages(page(4..=20)).await.unwrap();
     assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), 57);
     assert!(f.cache.holds_unread(f.x, f.me.id).unwrap(), "back to 4");
+}
+
+/// The server has said that there's more than has come: what's unread isn't all counted.
+#[tokio::test]
+async fn a_channel_is_still_catching_up_until_its_newest_messages_are_here() {
+    let f = fixture().await;
+    let a = user("a");
+    let page = |r: std::ops::RangeInclusive<i64>| r.map(|n| msg(f.x, n, &a, "m")).collect();
+    let behind = || f.cache.still_catching_up().unwrap();
+    assert!(behind().is_empty());
+    f.cache.apply_messages(page(1..=2)).await.unwrap();
+    f.cache.apply_messages(page(5..=5)).await.unwrap();
+    assert_eq!(behind(), [f.x].into(), "3 and 4 are on their way");
+    f.cache.apply_messages(page(3..=4)).await.unwrap();
+    assert!(behind().is_empty());
+    f.cache.apply_messages(page(7..=7)).await.unwrap();
+    f.cache.set_read(f.x, seq(7)).await.unwrap();
+    assert!(behind().is_empty(), "read on another device");
 }
 
 /// What waits in a conversation: not what's silent, or by someone blocked.

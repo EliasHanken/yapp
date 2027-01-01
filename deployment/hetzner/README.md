@@ -21,7 +21,7 @@ end.
 
 | File | What it is | Where it runs |
 |---|---|---|
-| `cloud-init.yaml` | First boot: `ops` user, SSH keys only, no root, nftables, security updates, journald 14 days, Tailscale | A template; `render-user-data.sh` fills it for `hcloud server create` |
+| `cloud-init.yaml` | First boot: `ops` user, SSH keys only, no root, nftables, security updates, Tailscale | A template; `render-user-data.sh` fills it for `hcloud server create` |
 | `render-user-data.sh` | Fills the template from the SSH public key and the Tailscale key file (0600) | The Mac; writes `out/user-data.yaml` (0600, git-ignored) |
 | `firewall-rules.json` | The Hetzner Cloud firewall: 80, 443, 7881/tcp, 50000–60000/udp, ICMP. Never 22 | `hcloud firewall create --rules-file` |
 | `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), Borg, the users and units, the YAPP server's settings | On the server as root, once or again |
@@ -36,7 +36,9 @@ end.
 | `box/restore-backup.sh` | Restores a Borg archive into an empty server | On a new or throwaway server |
 | `storagebox-authorized-keys.sh` | The Storage Box's `authorized_keys`: servers forced to `borg serve --append-only`, the founder's admin key not | The founder's Mac |
 | `init-backup-repo.sh` | Creates the Borg repository with the admin key, and exports its key | The founder's Mac, once |
-| `prune-backups.sh` | `borg check`, then prune to 14 daily and 8 weekly, then compact; admin key only | The founder's Mac |
+| `prune-backups.sh`, `prune-look.py` | A look for odd or missing archives, then 14 daily and 8 weekly stay, `borg check` of all that stays, then compact; admin key only | The founder's Mac, weekly |
+| `prune-reminder.ics` | A calendar entry for that, every week | The founder's calendar, once |
+| `box/setup-cleaning.sh`, `box/clean-old.sh`, `systemd/yapp-clean-old.*`, `systemd/journald-yapp.conf` | Every day, the copies from before an update past 14 days go; with `--machine-logs`, all logs into journald for 14 days | On the server as root; `setup.sh` runs it |
 | `check.sh`, `tests/` | Offline checks, and tests with fake `borg` and `pg_dump` | `scripts/check.sh` and CI |
 | `.github/workflows/server-release.yml` | Builds the server on Ubuntu 24.04 and publishes `server-v<version>` | GitHub Actions, started by hand |
 
@@ -141,10 +143,14 @@ rsync -aR deployment/hetzner scripts ops@yapp-1:/tmp/yapp-setup/
 ssh ops@yapp-1
 sudo rm -rf /opt/yapp-setup && sudo mv /tmp/yapp-setup /opt/yapp-setup
 sudo chown -R root:root /opt/yapp-setup && sudo chmod -R u=rwX,go=rX /opt/yapp-setup
-printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\n' \
+printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\nMACHINE_LOGS_14_DAYS=yes\n' \
   chat.example.org media.example.org ops@example.org > site.conf
 sudo /opt/yapp-setup/deployment/hetzner/box/setup.sh site.conf
 ```
+
+`MACHINE_LOGS_14_DAYS=yes` is for a machine that is YAPP's alone, like this one: every program's
+logs are then kept 14 days, and rsyslog is off. Leave it out where other things run too; then
+giving the logs an end is yours (threat model T54).
 
 The scripts live in `/opt/yapp-setup` (root's, readable by all), not in a home
 directory, because the `yapp` and `yapp-backup` users run some of them.
@@ -317,18 +323,67 @@ database. The team's data must go in **before** that, while the database is stil
    **The last command must not open an SFTP session**: the forced command runs Borg
    instead. If it does open one, the Storage Box ignores `command=`, and the server
    could delete backups. Stop and tell the lead (T49's evidence).
-7. **[Founder] Pruning**, weekly or monthly, from your Mac only:
+7. **[Founder] Pruning, once a week**, from your Mac only. Open `prune-reminder.ics` once
+   and your calendar reminds you every Sunday. The command:
 
    ```sh
    BORG_REPO=ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg \
      deployment/hetzner/prune-backups.sh ~/.ssh/yapp-borg-admin
    ```
 
-   It runs `borg check`, lists the newest archives, and asks you to confirm they look
-   right (one a night, none missing). Then it keeps 14 daily and 8 weekly and compacts.
-   Pruning in normal mode makes permanent anything a hacked server marked deleted. If a
-   server might have been compromised, **don't prune**: follow Borg's append-only
-   recovery notes (linked above) first.
+   It asks for the passphrase once, lists the archives with those that go (14 daily and 8
+   weekly stay), and asks you to confirm. The rest needs nobody: it deletes exactly those,
+   reads all that stays (`borg check --verify-data`), looks again whether anything was written
+   meanwhile, and compacts.
+   The reading downloads the whole repository, about a minute and a half for each GB at
+   100 Mbit/s, so 20 GB is half an hour. **Done every week, what somebody
+   deletes is out of the last backup after 11 weeks** (10 weeks, and up to one
+   until you run it). Each week you skip adds one, and each night without a backup adds a day:
+   12 weeks after a week's outage. Past 11 weeks, `journalctl -u yapp-backup` says so every
+   night.
+
+   A backup that was cut off leaves a part, named `….checkpoint`. It goes too, once a later
+   backup is whole.
+
+   No timer on the server can do this: its key may only add, so that whoever breaks in
+   can't take the backups away. **But compacting makes final what a hacked server
+   deleted or overwrote**; until then [Borg can bring it
+   back](https://borgbackup.readthedocs.io/en/stable/usage/notes.html). So the script looks
+   before it, and says `ODD:` when an archive is gone since the last clearing, a night is
+   missing or double, or one has a strange name, or a time that is in the future or not the one
+   in its name. It then takes only
+   `prune anyway`. A night the server was down, or a backup you started by hand, explains
+   itself. **If one is gone and you didn't delete it, stop:** the server may be compromised, so
+   follow Borg's append-only recovery notes. If it says `stopped:`, nothing is final yet either.
+
+   An archive that is odd by its name or time stays, and is `ODD:` each time. **Only if it has a
+   name you gave it yourself**, take it away with the plain command, and mind the name: without
+   one, Borg means the whole repository.
+
+   ```sh
+   BORG_RSH="ssh -i ~/.ssh/yapp-borg-admin -o IdentitiesOnly=yes" borg delete \
+     --remote-path borg-1.2 ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg::the-name
+   ```
+
+   Then run the clearing, and stop if it says that one is gone: a hacked server can make an
+   archive that takes a good one along. For the same reason, delete no other odd one, also not
+   one of ours with a time in the future. Follow the recovery notes.
+
+   **What no list shows:** somebody with the server's key could overwrite data while it reads. So
+   it reads the repository's `transactions` file before and after, where Borg on the Storage Box
+   writes a line for each change made with a server's key, and stops if there's a new one. It
+   also stops if the file can't be read, or if its last line is over an hour older than the
+   newest archive: then the Storage Box no longer holds the server's key to adding. Don't compact
+   by hand then; find out why. Two gaps stay: the second or so between the last look and Borg's
+   own lock, and a Storage Box that stopped doing so since the last night's backup, which the
+   next one shows.
+
+   That every byte is there still doesn't prove that a server starts from it: only the rehearsal
+   (section 8) does.
+
+   What the last clearing left is remembered in `~/.config/yapp-deploy/backups-left.json` (ids,
+   names and times). Without that file, the first time and on another computer, it can't know
+   whether old archives are gone: it says from when the oldest is, and you say whether that's right.
 
 ## 8. Restore rehearsal (before strangers arrive, then monthly)
 
@@ -392,6 +447,32 @@ here.
    `authorized_keys` again without `yapp-restore.pub`. Note the date and the result in
    the beta report.
 
+### After a restore
+
+A restore, and a rollback with `--restore`, bring back what was deleted since the copy was
+made. Accounts whose owners asked before the copy go again by themselves. The others:
+
+1. **Accounts asked to be deleted since.** While the old machine or its journal is there
+   (14 days), with the copy's time in UTC:
+
+   ```sh
+   journalctl -u yapp-server --since '2026-12-30 03:15 UTC' | grep -E 'account deletion (asked for|cancelled)'
+   ```
+
+   Each line has the account's id and `delete_messages`. For each one that wasn't cancelled
+   afterwards, with the time from its line, and its last word `true` or `false` as there:
+
+   ```sh
+   sudo -u yapp psql -d yapp -c "INSERT INTO account_deletions (user_id, requested_at, delete_messages) VALUES ('<id>', '<time>', false) ON CONFLICT DO NOTHING"
+   ```
+
+   The server empties the account 7 days after that time, or within a minute if they're over.
+2. **Messages deleted since are back**, and no list says which. Tell people, so they can
+   delete them again. If the journal is gone too, tell them the same about accounts.
+
+A list that does both is designed, not built:
+[Deleting again after a restore](../../docs/plans/2026-12-30-deleting-again-after-a-restore.md).
+
 ## 9. Rollback
 
 - **The new release fails and added no migration:** `sudo
@@ -403,14 +484,25 @@ here.
   `yapp_failed_<time>` and the data as `data.failed-<time>`, and restores the backup
   `deploy.sh` took just before. That backup records which release it was made under,
   and the rollback refuses one that doesn't match the release it goes back to.
-  Messages sent between the deploy and the rollback are only in the kept copies.
+  Messages sent between the deploy and the rollback are only in the kept copies. Nothing
+  deletes those by itself: once you have what you need from them, `sudo -u postgres dropdb
+  yapp_failed_<time>` and `sudo rm -r /var/lib/yapp/data.failed-<time>`, within 14 days like
+  the other copies. What was deleted since the deploy is back: see "After a restore".
+- **To a release from before the daily cleaning** (one without `box/clean-old.sh`): its timer
+  then fails every day, and the copies made before an update stay. Until you're on a newer
+  release again, run it once a week from the one you left, which is still there:
+  `sudo /opt/yapp/releases/<newer>/deployment/hetzner/box/clean-old.sh`. It leaves the machine's
+  old log files alone; journald's own 14 days go on without it.
 - **Webhook secrets (the release with migration 0061):** its first start seals apps'
   webhook secrets, and no older binary can read them. Going back past it is always the
   `--restore` rollback above. A secret rotated after the deploy is lost with the kept
   copy, so that app's developer rotates it again.
   Pre-deploy backups live in `/var/lib/yapp-predeploy/<release they were made under>` (root's
-  only); the newest and the previous release's are kept, and a re-deploy of the current
-  release keeps them as they are. The rollback refuses while anyone but the server or the
+  only); the newest and the previous release's are kept, for 14 days (`<release>.migration` beside
+  each, the number of its newest migration, stays longer), and a re-deploy of the
+  current release keeps them as they are. After those 14 days, going back past a migration
+  means restoring a nightly archive (section 8) made under the older release, and losing
+  everything since. The rollback refuses while anyone but the server or the
   backup is connected to the database, and pauses the nightly backup while it runs.
 - **The server is gone:** see below.
 
@@ -522,8 +614,15 @@ Up to a day of messages is lost (T49). In this order:
   them, run `box/setup.sh` again, then `sudo systemctl restart livekit` when nobody is in a
   call. Don't copy the file by hand: LiveKit doesn't start with its webhook before `setup.sh`
   has added `LIVEKIT_WEBHOOK_API_KEY` to `/etc/livekit/keys.env`.
-- **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
-  14 days. Caddy's logs show which route was asked for, with "…" for every id,
+- **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `journalctl -t postgres`,
+  `/var/log/caddy/`. Kept 14 days: journald closes its file every day and deletes it after
+  14, and Caddy starts a new one every midnight and deletes the old ones 12 or 13 days later.
+  That is with `MACHINE_LOGS_14_DAYS=yes` in `site.conf`. A server set up before
+  `box/setup-cleaning.sh` gets it once, by hand, after its first deploy of a release that has
+  it: `sudo /opt/yapp/current/deployment/hetzner/box/setup-cleaning.sh --machine-logs`, then the Caddyfile (above)
+  **with `--restart`**, when nobody minds a moment without a connection: at a mere reload Caddy keeps
+  its old rule for a file it already writes. What was logged before is gone 14 days later. `systemctl
+  list-timers yapp-clean-old.timer` and `journalctl -u yapp-clean-old` say when it last ran and what went. Caddy's logs show which route was asked for, with "…" for every id,
   secret and query string (the Caddyfile says which).
 
 ## 11. Moving to a new domain
@@ -572,7 +671,7 @@ the server moves from `chat.example.org` to `chat.example.com`.
    The same release is signed once for each.
 
 **Taking the old name away.** Not before a month has passed without an app on it. Caddy
-keeps 14 days of logs, so look every two weeks:
+keeps at least 12 days of logs, so look every ten days:
 
 ```sh
 sudo sh -c 'zgrep -h "\"host\":\"chat.example.org\"" /var/log/caddy/yapp*.log*' \
@@ -646,6 +745,12 @@ Each of these is an assumption in the files above, not a checked fact:
    `/run/yapp-bots` and the key file comes out `-rw-r----- yapp yapp-bots`; that a restart
    of the server restarts it; and its memory (`systemctl show yapp-bots -p MemoryPeak`),
    which should be under 30 MB.
-10. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
+10. The cleaning, **not tried on a machine yet**: that rsyslog is on the image at all and stays off
+   after `systemctl mask`, that PostgreSQL's lines come in `journalctl -t postgres`, and that
+   `yapp-clean-old.service` may delete in `/var/log` and `/var/lib/yapp-predeploy` from its
+   sandbox (`sudo systemctl start yapp-clean-old && journalctl -u yapp-clean-old`).
+11. The Storage Box: that `scp -P 23` with the admin key reads `yapp-borg/transactions`, and that
+   its Borg writes a line there for each night's backup. `prune-backups.sh` stops if not.
+12. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
    the backup timer instead). Borg: `--exclude` on an absolute path matches the archived
    path without its leading `/`.

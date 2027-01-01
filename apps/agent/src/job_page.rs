@@ -29,6 +29,8 @@ use yapp_bot::types::{DocChange, DocEditId, DocId, MakePageRequest, picture_addr
 use yapp_domain::{DocPictureId, DocTitle, MessageId};
 
 use crate::checked::Checked;
+use crate::job::Ended;
+use crate::job::shown::{begins_with, word};
 use crate::own::{Kind, Own};
 use crate::pace::{Pace, Request};
 pub use made::Made;
@@ -53,9 +55,14 @@ const PART_BYTES: usize = 8000;
 /// With what nobody checked it fits into one message of the channel, should there be no page.
 const RESULT_BYTES: usize = 2900;
 const NOT_CHECKED_BYTES: usize = 1000;
+const OPEN_BYTES: usize = 600;
+/// All of these together.
+const END_BYTES: usize = RESULT_BYTES + NOT_CHECKED_BYTES;
 const HOW_BYTES: usize = 16_000;
 const ASKED_CHARS: usize = 1000;
 const SHOWS_CHARS: usize = 120;
+/// How much of a result tells where the page begins.
+const BELOW_CHARS: usize = 80;
 
 /// How the first line of the page begins until the job ends. When it began comes after it.
 const AT_WORK: &str = "**Working on it** since";
@@ -83,6 +90,10 @@ const SHUT_OTHERS: &str = "Its page gets no more, as other people can see it now
     for it was chosen.";
 const TOO_MANY: &str = "It has no page: I've made as many as I may for now.";
 const GONE: &str = "It has no page: that couldn't be made or changed.";
+/// Nobody answered for long, so it isn't known what got there.
+const MAYBE_A_PAGE: &str = "YAPP didn't answer for long, so its page may be in Docs or not.";
+const MAYBE_NOT_ALL: &str =
+    "YAPP didn't answer for long, so its page in Docs may not have all of it.";
 
 /// What the AI is told.
 const NO_PAGE: &str = "There's no page for this job, so the channel sees only how many steps are done. \
@@ -101,6 +112,8 @@ struct Call {
     add: Option<String>,
     result: Option<String>,
     not_checked: Option<String>,
+    needs_you: Option<String>,
+    not_done: Option<String>,
     how: Option<String>,
 }
 
@@ -139,6 +152,11 @@ pub struct Show {
     /// What came of it. With it the page is finished.
     result: Option<Checked>,
     not_checked: Option<Checked>,
+    /// What it waits for its person with, and what was asked and isn't done.
+    needs_you: Option<Checked>,
+    not_done: Option<Checked>,
+    /// What wasn't allowed, in our words.
+    no: Option<&'static str>,
     /// Code and tests, for a page of their own inside this one.
     how: Option<Checked>,
 }
@@ -167,6 +185,9 @@ impl Show {
             add: checked(call.add)?,
             result: checked(call.result)?,
             not_checked: checked(call.not_checked)?,
+            needs_you: checked(call.needs_you)?,
+            not_done: checked(call.not_done)?,
+            no: None,
             how: checked(call.how)?,
         };
         match show.wrong() {
@@ -174,6 +195,58 @@ impl Show {
             None if show.says_ours() => Err(format!("Not shown. {NOT_OURS}")),
             None => Ok(show),
         }
+    }
+
+    /// Something wasn't allowed meanwhile, so it isn't told as done.
+    pub fn after_a_no(mut self, no: Option<&'static str>) -> Show {
+        self.no = no;
+        self
+    }
+
+    /// What the page begins with once it's over: what its person has to do comes first.
+    fn begins(&self, no: Option<&str>) -> String {
+        let begins = begins_with(self.needs_you.as_deref(), no, self.not_done.is_some());
+        begins.unwrap_or_else(|| format!("**{}.**", word(Ended::Done)))
+    }
+
+    /// The top of the page once it's over.
+    fn end(&self) -> Option<String> {
+        let (result, not_checked) = (self.result.as_deref()?, self.not_checked.as_deref()?);
+        let begins = self.begins(self.no);
+        // Else it's in what it begins with.
+        let no = self.no.filter(|_| self.needs_you.is_some());
+        let open = [self.not_done.as_deref(), no];
+        let not_done: String = open.into_iter().flatten().map(not_done).collect();
+        Some(format!(
+            "{begins}\n\n{result}\n\n{not_done}**Not checked:** {not_checked}"
+        ))
+    }
+
+    /// The top of the page knows of the no `there`, and this says what's known now.
+    fn begins_anew(&self, there: Option<&str>) -> Piece {
+        // The words below tell it from the same ones elsewhere. The server makes spaces of tabs.
+        let below = self.result.as_deref().and_then(|text| text.lines().next());
+        let below = below.and_then(|line| line.split('\t').next());
+        let below: String = below
+            .unwrap_or_default()
+            .chars()
+            .take(BELOW_CHARS)
+            .collect();
+        let no = self.no.filter(|_| self.needs_you.is_some());
+        let no = no.map(not_done).unwrap_or_default();
+        let (was, now) = (self.begins(there), self.begins(self.no));
+        Piece::put(
+            format!("{was}\n\n{below}"),
+            format!("{now}\n\n{no}{below}"),
+            Some(format!("\n{now}\n\n{no}")),
+        )
+    }
+
+    /// How the job ended by its result, if there's one.
+    fn ended(&self) -> Option<Ended> {
+        let (needs_you, not_done) = (self.needs_you.is_some(), self.not_done.is_some());
+        let ended = Ended::with_a_result(needs_you, not_done, self.no.is_some());
+        self.result.as_ref().map(|_| ended)
     }
 
     /// How a job was made, for one whose result comes later.
@@ -185,8 +258,9 @@ impl Show {
 
     fn says_ours(&self) -> bool {
         let steps = self.steps.iter().flatten().map(|step| &step.text);
-        let texts = [&self.add, &self.result, &self.not_checked, &self.how];
-        let mut texts = texts.into_iter().flatten().chain(steps);
+        let ends = [&self.not_checked, &self.needs_you, &self.not_done];
+        let texts = [&self.add, &self.result, &self.how].into_iter().chain(ends);
+        let mut texts = texts.flatten().chain(steps);
         texts.any(|text| says_ours(text))
     }
 
@@ -222,6 +296,8 @@ impl Show {
                 NOT_CHECKED_BYTES,
                 END_LINES,
             ),
+            ("needs_you", &self.needs_you, OPEN_BYTES, END_LINES),
+            ("not_done", &self.not_done, OPEN_BYTES, END_LINES),
             ("how", &self.how, HOW_BYTES, ADDS_LINES),
         ] {
             let fits = |text: &Checked| {
@@ -240,9 +316,31 @@ impl Show {
                     .to_owned(),
             );
         }
-        (self.how.is_some() && self.result.is_none())
-            .then(|| "how comes with the result.".to_owned())
+        let ends = [
+            &self.result,
+            &self.not_checked,
+            &self.needs_you,
+            &self.not_done,
+        ];
+        if ends
+            .iter()
+            .filter_map(|text| text.as_deref())
+            .map(str::len)
+            .sum::<usize>()
+            > END_BYTES
+        {
+            return Some(format!(
+                "result, needs_you, not_done and not_checked: up to {END_BYTES} letters in all."
+            ));
+        }
+        let with_it = [&self.how, &self.needs_you, &self.not_done];
+        (self.result.is_none() && with_it.iter().any(|text| text.is_some()))
+            .then(|| "how, needs_you and not_done come with the result.".to_owned())
     }
+}
+
+fn not_done(open: &str) -> String {
+    format!("**Not done:** {open}\n\n")
 }
 
 fn says_ours(text: &str) -> bool {
@@ -354,6 +452,8 @@ struct There {
     /// How many of the added pieces.
     added: usize,
     end: bool,
+    /// What the end says wasn't allowed.
+    no: Option<&'static str>,
     how: bool,
     /// The end is that it was stopped.
     stopped: bool,
@@ -399,6 +499,8 @@ pub struct Job {
     how: Option<String>,
     /// The AI gave the result itself.
     finished: bool,
+    /// The AI's word with that.
+    result: Option<Show>,
     stopped: bool,
     page: Page,
     /// Why it has none, or gets no more.
@@ -428,6 +530,7 @@ impl Job {
             end: None,
             how: None,
             finished: false,
+            result: None,
             stopped: false,
             page,
             no_page: "",
@@ -508,17 +611,17 @@ impl Job {
                 "This job is finished already, with its result. Answer your person now.".to_owned(),
             );
         }
-        if let Some(add) = show.add {
+        if let Some(add) = &show.add {
             self.adds(add.to_string())?;
         }
-        self.steps = show.steps.unwrap_or(std::mem::take(&mut self.steps));
-        if let (Some(result), Some(not_checked)) = (show.result, show.not_checked) {
-            self.end = Some(format!(
-                "**Done.**\n\n{}\n\n**Not checked:** {}",
-                &*result, &*not_checked
-            ));
-            self.how = show.how.map(|how| how.to_string());
+        if let Some(steps) = &show.steps {
+            self.steps.clone_from(steps);
+        }
+        if let Some(end) = show.end() {
+            self.end = Some(end);
+            self.how = show.how.as_ref().map(|how| how.to_string());
             self.finished = true;
+            self.result = Some(show);
         }
         Ok(match self.page {
             Page::None => NO_PAGE.to_owned(),
@@ -546,6 +649,20 @@ impl Job {
 
     pub fn is_finished(&self) -> bool {
         self.finished
+    }
+
+    /// How it ended, by the result that the AI gave.
+    pub fn ended(&self) -> Option<Ended> {
+        self.result.as_ref().and_then(Show::ended)
+    }
+
+    /// Something wasn't allowed once the AI had given its result: that isn't told as done then.
+    pub fn hears_a_no(&mut self, no: &'static str) {
+        let result = self.result.as_mut().filter(|_| self.finished);
+        if let Some(result) = result.filter(|result| result.no != Some(no)) {
+            result.no = Some(no);
+            self.end = result.end();
+        }
     }
 
     /// Whether the AI gave the result, and it isn't known yet what becomes of that.
@@ -695,7 +812,10 @@ impl Job {
             Err(Not::Lost) => {
                 self.failed += 1;
                 if self.failed >= TRIES {
-                    return self.has_none(GONE);
+                    return self.has_none(match self.page {
+                        Page::There(_) => MAYBE_NOT_ALL,
+                        Page::In(_) | Page::None => MAYBE_A_PAGE,
+                    });
                 }
                 let again = Some(now + AGAIN);
                 self.sending = Some(Sending { again, ..sending });
@@ -797,6 +917,7 @@ impl Job {
             Page::There(page) => page,
         };
         let mut then = self.there.clone();
+        let no = self.result.as_ref().and_then(|result| result.no);
         if self.shut && !self.stopped {
             if self.there.end {
                 return None;
@@ -829,6 +950,13 @@ impl Job {
             });
             then.end = true;
             then.stopped = self.stopped;
+            then.no = no;
+        } else if let Some(result) = self.result.as_ref().filter(|_| {
+            let stands = self.has_its_result() && !self.stopped;
+            stands && self.there.no != no
+        }) {
+            pieces.push(result.begins_anew(self.there.no));
+            then.no = no;
         } else if self.stopped && self.misses_something() && !self.there.no_more {
             pieces.push(Piece {
                 change: DocChange::Append {
@@ -957,8 +1085,9 @@ impl AtWork {
 }
 
 /// The owner's words as they stand in the page: as a block of code, so the names in them call nobody.
-/// They were asked for in the channel, and somebody named may not be there. No line of theirs ends
-/// the block, or looks like one of ours.
+/// They were asked for in the channel, and somebody named may not be there. A quote would let their
+/// links, ticks and names through, as a page has no way to write a sign that does nothing. No line of
+/// theirs ends the block, and one that begins with a sign stands two in: ours never do.
 fn quoted(asked: &Checked) -> String {
     let mut short: String = asked.chars().take(ASKED_CHARS).collect();
     if short.len() < asked.len() {
@@ -966,7 +1095,14 @@ fn quoted(asked: &Checked) -> String {
     }
     let ticks = short.split(|c| c != '`').map(str::len).max();
     let fence = "`".repeat(ticks.unwrap_or_default().max(2) + 1);
-    let lines: Vec<_> = short.lines().map(|line| format!("  {line}")).collect();
+    let is_plain = |c: char| c == '@' || c.is_alphanumeric() || c.is_whitespace();
+    let lines = short
+        .lines()
+        .map(|line| match line.starts_with(is_plain) || line.is_empty() {
+            true => line.to_owned(),
+            false => format!("  {line}"),
+        });
+    let lines: Vec<_> = lines.collect();
     format!("{fence}\n{}\n{fence}", lines.join("\n"))
 }
 

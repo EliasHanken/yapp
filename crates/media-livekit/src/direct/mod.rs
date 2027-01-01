@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 
 use livekit::prelude::{LocalAudioTrack, RtcAudioSource};
 use livekit::webrtc::audio_track::RtcAudioTrack;
+#[cfg(test)]
+use livekit::webrtc::rtp_sender::RtpSender;
 use livekit::webrtc::stats::RtcStats;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -50,10 +52,6 @@ use path::Path;
 use pulse::{Pulse, Turn, beats};
 use sdp::Addresses;
 use switch::{Want, Way};
-
-/// A connection that hasn't worked by then won't: two devices on one network find each
-/// other within a second or two.
-const CONNECTING: Duration = Duration::from_secs(20);
 
 /// How long a connection that ends still brings your voice, so they can change to the
 /// media server's copy first.
@@ -126,6 +124,8 @@ struct State {
     /// You talk aside: it has a track of its own in the room, for those you chose, and
     /// nobody else is to hear it.
     aside: bool,
+    /// Who sends your voice is being changed: the tracks follow once that's done.
+    waits: bool,
     /// Your voice is for nobody in the call.
     withheld: bool,
     /// The call is over.
@@ -142,6 +142,8 @@ struct State {
     current: Option<Live>,
     /// Each connection that still sends, the ones that are ending too, and to whom.
     sending_on: Vec<(String, Weak<Path>)>,
+    /// Whether those are handed what you say, and so is one that begins.
+    active: bool,
 }
 
 /// Someone who is in the call, or was.
@@ -182,6 +184,7 @@ impl Direct {
                 may_speak: true,
                 in_the_room: true,
                 aside: false,
+                waits: false,
                 withheld: false,
                 stopped: false,
                 reconnecting: false,
@@ -191,8 +194,24 @@ impl Direct {
                 present: HashSet::new(),
                 current: None,
                 sending_on: Vec::new(),
+                active: true,
             }),
         }))
+    }
+
+    /// What sends `source` directly where there's no call around it.
+    #[cfg(test)]
+    pub(crate) fn alone(source: RtcAudioSource) -> Direct {
+        use yapp_client_core::call::PersonVolumes;
+        Direct::new(Beside {
+            source,
+            voices: Arc::default(),
+            own_volumes: Arc::new(OwnVolumes::new(false, PersonVolumes::new())),
+            hear: None,
+            set_chain: None,
+            events: CallEvents::channel().0,
+            patience: Patience::default(),
+        })
     }
 
     /// Sends your voice directly, too, or silence.
@@ -203,6 +222,9 @@ impl Direct {
     }
 
     fn carry_out_sending(&self, state: &mut State) {
+        if state.waits {
+            return;
+        }
         let send = state.sends();
         state.each_sending(|path| path.send(send));
         if send {
@@ -227,6 +249,28 @@ impl Direct {
         self.carry_out_sending(&mut state);
     }
 
+    /// Libwebrtc may have whoever asks anything of it wait from now on, or not any more. Until
+    /// then the microphone's gate alone keeps you silent, which it does at once.
+    pub(crate) fn waits(&self, waits: bool) {
+        let mut state = self.lock();
+        state.waits = waits;
+        self.carry_out_sending(&mut state);
+    }
+
+    /// Whether what you say is handed to any direct connection there is, once this comes back
+    /// ([`crate::call`]'s `handing`), or to one that begins later: it waits. False if one
+    /// couldn't be told.
+    pub(crate) fn set_active(&self, active: bool) -> bool {
+        // Not under the lock, which the app takes.
+        let paths: Vec<_> = {
+            let mut state = self.lock();
+            state.active = active;
+            let paths = state.sending_on.iter();
+            paths.filter_map(|(_, path)| path.upgrade()).collect()
+        };
+        paths.iter().all(|path| path.set_active(active))
+    }
+
     /// While your voice is for nobody in the call nothing of you goes out directly either.
     pub(crate) fn withheld(&self, withheld: bool) {
         let mut state = self.lock();
@@ -245,6 +289,13 @@ impl Direct {
     pub(crate) fn knows_the_voice_of(&self, identity: &str) -> bool {
         let state = self.lock();
         state.people.get(identity).is_some_and(|person| person.here)
+    }
+
+    /// What sends your voice directly, and theirs as it comes, played or not.
+    #[cfg(test)]
+    pub(crate) fn ends(&self) -> (RtpSender, RtcAudioTrack) {
+        let state = self.lock();
+        state.current.as_ref().expect("a connection").path.ends()
     }
 
     /// Plays what comes directly, or not.
@@ -433,7 +484,7 @@ impl Direct {
         if !state.has(identity) {
             return Err(not_here());
         }
-        let (deafened, sends) = (state.deafened, state.sends());
+        let (deafened, sends, active) = (state.deafened, state.sends(), state.active);
         let person = state.people.entry(identity.to_owned()).or_default();
         // Not heard until their microphone is in the room.
         person.hush(deafened);
@@ -447,7 +498,7 @@ impl Direct {
             let hear = route.ear(Way::Direct, unless_silent(audible, hear));
             (identity.to_owned(), hear)
         });
-        let path = Path::new(self.0.call.source.clone(), sends, gate, ear)?;
+        let path = Path::new(self.0.call.source.clone(), sends, active, gate, ear)?;
         let path = Arc::new(path);
         if let Some(before) = state.current.take() {
             before.end();
@@ -519,11 +570,9 @@ impl Direct {
 
     /// Says this side is there, and listens whether the other is, until it's over.
     async fn beat(&self, the_try: DirectTry, path: &Path, route: &Route) {
-        let started = Instant::now();
-        let mut worked = false;
-        let mut pulse = Pulse::default();
+        let mut pulse = Pulse::new(Instant::now());
         let mut beats = beats();
-        while !path.is_over() && (worked || started.elapsed() < CONNECTING) {
+        while !path.is_over() {
             let look_by = pulse.look_by(path.last_beat());
             let quiet = async {
                 match look_by {
@@ -542,11 +591,12 @@ impl Direct {
             // Read before the clock: a beat that comes in between isn't in the future.
             let last = path.last_beat();
             let turn = pulse.look(Instant::now(), last);
-            if took_over || turn == Some(Turn::Quiet) {
-                self.turned(the_try, false);
-            } else if turn == Some(Turn::Works) {
-                worked = true;
-                self.turned(the_try, true);
+            match turn {
+                Some(Turn::Unreached) => return,
+                Some(Turn::Works) => self.turned(the_try, true),
+                Some(Turn::Quiet) => self.turned(the_try, false),
+                None if took_over => self.turned(the_try, false),
+                None => {}
             }
         }
     }

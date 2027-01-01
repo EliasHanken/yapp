@@ -5,7 +5,8 @@
 //! or from a reminder coming due). Each change is a [`ClientEvent::RemindersChanged`]
 //! naming the reminders that came due and that this device hasn't told of yet (kept in
 //! the cache, so a restart doesn't tell again), and those no longer due anywhere, so
-//! the app can take their notifications away. "Pick a time…" is [`form`].
+//! the app can take their notifications away. One you clear is gone from the list on the
+//! click, and back if the server says no ([`crate::at_once`]). "Pick a time…" is [`form`].
 
 pub mod form;
 
@@ -19,6 +20,7 @@ use yapp_protocol::http::MessageDto;
 use yapp_protocol::reminders::{ReminderDto, RemindersResponse, SetReminderRequest};
 
 use crate::api::{Api, ApiError, transport};
+use crate::at_once::{AtOnce, Change};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::Result;
@@ -29,6 +31,8 @@ pub(crate) struct Reminders {
     held: Mutex<Held>,
     /// One read of the list at a time, so an older answer never replaces a newer one.
     reading: tokio::sync::Mutex<()>,
+    /// Those you're clearing.
+    clearing: AtOnce<MessageId, ()>,
 }
 
 #[derive(Default)]
@@ -44,6 +48,7 @@ impl Reminders {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// As the server last said, with those you're clearing.
     pub(crate) fn list(&self) -> Vec<ReminderDto> {
         self.lock().list.clone()
     }
@@ -105,6 +110,18 @@ fn no_longer_due(before: &[ReminderDto], after: &[ReminderDto]) -> Vec<MessageId
 }
 
 impl Shared {
+    fn say_reminders_changed(&self, cleared: Vec<MessageId>) {
+        let _ = self.events.send(ClientEvent::RemindersChanged {
+            newly_due: Vec::new(),
+            cleared,
+        });
+    }
+
+    /// A change made here, held and told.
+    fn change_reminders(&self, change: impl FnOnce(&mut Vec<ReminderDto>)) {
+        self.say_reminders_changed(self.reminders.change(change));
+    }
+
     /// Read the list from the server and say what changed.
     pub(crate) async fn refresh_reminders(&self) -> Result<()> {
         let _turn = self.reminders.reading.lock().await;
@@ -174,11 +191,18 @@ impl ClientHandle {
     /// Your reminders, due ones first (the latest first), then waiting ones (the
     /// soonest first).
     pub fn reminders(&self) -> Vec<ReminderDto> {
-        self.shared.reminders.list()
+        // Looked at first, as in [`crate::at_once::Over`]: one that's over in between is held.
+        let clearing = self.shared.reminders.clearing.now();
+        let mut list = self.shared.reminders.list();
+        list.retain(|r| !clearing.contains(&(r.message.id, ())));
+        list
     }
 
     /// Your reminder on `message`, if you have one.
     pub fn reminder_on(&self, message: MessageId) -> Option<ReminderDto> {
+        if self.shared.reminders.clearing.shown(&message).is_some() {
+            return None;
+        }
         (self.shared.reminders.lock().list.iter())
             .find(|r| r.message.id == message)
             .cloned()
@@ -205,29 +229,49 @@ impl ClientHandle {
             remind_at: at,
             only_if_no_reply,
         };
-        let set = self.shared.api.set_reminder(channel, message, &req).await?;
-        let cleared = self.shared.reminders.change(|list| {
-            list.retain(|r| r.message.id != message);
-            list.push(set.clone());
-        });
-        let _ = (self.shared.events).send(ClientEvent::RemindersChanged {
-            newly_due: Vec::new(),
-            cleared,
-        });
-        Ok(set)
+        // After the clearing you asked for before it, or that would take this one along.
+        let change = self.change_reminder(message, None);
+        let ask = async {
+            let set = self.shared.api.set_reminder(channel, message, &req).await?;
+            self.shared.change_reminders(|list| {
+                list.retain(|r| r.message.id != message);
+                list.push(set.clone());
+            });
+            Ok(set)
+        };
+        change.settle_each(ask).await
+    }
+
+    /// A change of yours to the reminder on `message`, gone meanwhile if it `shows` so.
+    fn change_reminder(
+        &self,
+        message: MessageId,
+        shows: Option<()>,
+    ) -> Change<MessageId, (), impl Fn() + Send + use<>> {
+        let look = self.shared.clone();
+        (self.shared.reminders.clearing).change(message, shows, move || {
+            look.say_reminders_changed(Vec::new());
+        })
     }
 
     /// Clear your reminder on `message` (in `channel`): done, or not wanted. On every
-    /// device.
-    pub async fn clear_reminder(&self, channel: ChannelId, message: MessageId) -> Result<()> {
-        self.shared.api.clear_reminder(channel, message).await?;
-        let cleared =
-            (self.shared.reminders).change(|list| list.retain(|r| r.message.id != message));
-        let _ = (self.shared.events).send(ClientEvent::RemindersChanged {
-            newly_due: Vec::new(),
-            cleared,
-        });
-        Ok(())
+    /// device. While connected it's gone here from this call on, before what it returns is
+    /// awaited, and back if the server refuses.
+    pub fn clear_reminder(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let change = self.change_reminder(message, self.shows_at_once().then_some(()));
+        let sh = self.shared.clone();
+        async move {
+            let ask = async {
+                sh.api.clear_reminder(channel, message).await?;
+                sh.change_reminders(|list| list.retain(|r| r.message.id != message));
+                Ok(())
+            };
+            change.settle(ask).await
+        }
     }
 }
 

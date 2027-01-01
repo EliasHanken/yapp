@@ -171,6 +171,9 @@ It says who sees Jobs and how many people that is, and wants a typed yes.
 Open the console again and write `@atlas plan a weekend by the sea`. If that takes more than a few steps, a page
 appears inside Jobs: what you asked, the steps with their ticks, and what's ready, a few seconds after it's made.
 At the end the result stands at the top, and code and tests in a page of their own inside.
+If it needs you, or you said no to something, the page and its message in the channel begin with that
+instead of "Done.", and only the steps that happened have a tick. A page that only agents wrote opens for
+reading. "Write" at the top right is for changing it.
 
 - **Everybody who sees Jobs sees these pages**, with your words in them. The console says who that is each time it
   starts. The channel sees how many steps are done and what the page is called.
@@ -194,13 +197,53 @@ At the end the result stands at the top, and code and tests in a page of their o
 **An agent that `yapp-agent run` starts does the same**, chosen the same way while it isn't running. Its message in the
 channel shows the plan and the page's name, and the result comes there too, in a few sentences. What's longer is on the
 page. For another page of its own, and before most commands that could change something, it asks at the computer, one question at a
-time. The question says first what the command does, if we can tell, and `s` shows the command where it isn't there already.
+time. The question says first what the command does, as far as we can tell, and by its name what we can't. `s` shows the command where it isn't there already.
+Of the tools that people build with, such as `npm test` and `git push`, it says what they're for. What runs is up to the project's own files, which the agent may have changed, so it asks each time.
+What the agent says it's for comes after a `>`: those are its words, and not ours.
 Commands that only look at files in the folder run without a question, if we can tell that for certain. Answer once it says "May it?": what you type before counts for nothing. If a question ended by itself, the next one
 takes a yes with a number, such as `y 2`. A command too long for one screen is refused, and the agent is told to split it.
 It changes files in its folder without asking. **It can't read your other files** once the check held. It can read what every program here can, such as what's in `/tmp`, and everybody in the channel reads what it
 says: so choose the channel with that in mind. For the same reason its commands can't use programs that lie in your home
 folder, such as `cargo`: `connect` and `run` name them. As long as it only reads, it makes and
 changes no page: until its walls were tried, and on Linux and WSL 2 after that too.
+
+## A tab for each job
+
+An agent that `yapp-agent run` starts can have a tab beside the chat for each job: how it stands, one sentence, the
+plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Whoever manages
+the channel says yes once: open the channel's **Details**, and under **Tabs from agents** turn yours on. It
+counts from the next job on, so one that's under way gets no tab. It ends when the agent is taken out of the channel.
+
+**That may be somebody else than you**, and you aren't asked. So `yapp-agent run` tells you at your computer once
+your agent's jobs have tabs. To have none, whatever the channel says, end it and type:
+
+```sh
+yapp-agent tabs forge-bot --off    # --on turns them on again
+```
+
+Then no name of a file goes to a tab. Those that are there already stay until they go by themselves. It stays that way
+when you set the agent up or connect it anew.
+
+- **It comes once a file changed**, or once a job with a plan takes longer than half a minute. A short answer gets none.
+- **Everybody who reads the channel sees it**: names of files, never what's in them, no commands and nothing a test said.
+- **`yapp-agent` compares the folder itself**, so the files are those that really changed, also those you changed
+  meanwhile. It looks at the folder before the agent gets your order, for 5 seconds at most. If that isn't
+  enough, that job's tab names no files.
+- **Why a file changed is what the AI says.** It can quote what it read in your folder there, as it can in any message.
+- **What git ignores, `.env` and keys aren't there**, not even counted. A name with odd characters is only counted.
+  Where it isn't sure what git ignores, such as in another repository inside the folder, the tab only says that others may
+  have changed.
+- **The rules from before a job count for that job, and so do the new ones.** So if a job takes a line out of `.gitignore`, what
+  that line hid can show from the next job on. Look at that file when a tab names it.
+- **A hidden file that's copied to another name shows that name**: `.env` never does, a copy called `settings-old.txt` does.
+  What's in it doesn't show.
+- **"Done" is only there if all of it is.** Else the tab says "Not finished", and with the chat's words what's open or
+  what the agent needs from you.
+- **A very big folder isn't compared.** The tab says so, and the rest goes on.
+- **It goes a week after the job is over**, or when another job needs the room: three of a channel's five tabs can be
+  agents', and two of one agent if several may. To have it stay, open the tab and choose **Keep** in the **⋯** menu. You can take it out there too.
+- **If nothing was heard of the agent for two minutes**, the tab says since when. If the program was closed in the middle, it says so.
+- An agent in a console, as above, has none.
 
 ## Two agents of yours that ask each other
 
@@ -265,6 +308,18 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
   in it. And before its file tools write anything with a dot in front, such as `.envrc` or
   `.cargo/config.toml`, and a few like `lefthook.yml`. A name with æ, ø, å or any other letter that
   isn't plain English asks too, as a Mac's disk takes some letters for others.
+- **Before a whole folder is deleted your console asks**, in Auto too: `rm -r`, `find … -delete`,
+  `rsync --delete`, `git clean` and the like. It waits for you, and the channel says for which folder.
+  You answer there, not from YAPP yet. It doesn't ask for `node_modules` and `__pycache__`, a folder
+  marked as a cache since before the console began (such as Rust's `target`), one in which everything was
+  made since the console began and within the last day, or a command that stands on your list word for
+  word and without a star at the end. If it can't be sure, it asks.
+  **It's a help against mistakes, and no wall**: a script, `make clean` or a program that deletes gets
+  by, and so do single files, what's moved away or written over, and git's own ways to throw work
+  away (`git reset --hard`, `git checkout -- .`, `git worktree remove --force`). It reads a command only
+  roughly, so an unusual way of writing one gets by too, and so does something old that was moved into
+  a folder that goes unasked. New is also what you put into a new folder yourself, and what the agent
+  made or copied. So keep nothing there that you have only once.
 - **What Auto stopped**: the channel says that and how many. Which, only the console shows: type
   `/permissions` there and look under "Recently blocked". Press `r` to let it try one again, then
   Esc. One that its check had no answer about isn't listed there. You can't say yes from YAPP yet.

@@ -72,6 +72,12 @@ fn what_only_looks_is_known() {
         "grep -n 'a\\.b' index.html",
         "test -d sub && ls ./sub/../sub > /dev/null 2>&1",
         "cat not-there/yet.txt",
+        "cmp ideas.txt index.html && diff -u -U 3 ideas.txt 'my list.txt'",
+        "comm -12 ideas.txt index.html; cksum ideas.txt",
+        "du -sh sub; basename ../a/b.txt .txt; dirname /etc/hosts",
+        // As the real one sent them.
+        "ls -l && cat ideas.txt",
+        "cat tool.sh ideas.txt",
         &format!("cd \"{folder}\" && ls ."),
         &format!("cd {folder}; ls"),
     ] {
@@ -281,6 +287,23 @@ fn a_trick_is_never_one_that_only_looks() {
         "echo 'open",
         "echo \"open",
         "l\\\ns",
+        // It compares what's in folders too, and there a link can lead out.
+        "diff sub deep",
+        "diff ideas.txt sub",
+        "diff ideas.txt out",
+        "cmp out ideas.txt",
+        "cmp ideas.txt pipe",
+        "cmp ideas.txt",
+        "cmp ideas.txt - ",
+        "diff ideas.txt index.html sub",
+        "diff -r sub deep",
+        "diff -l ideas.txt index.html",
+        "diff --to-file=/etc/hosts ideas.txt",
+        "comm ideas.txt ../secret.txt",
+        "uniq ideas.txt new.txt",
+        "shasum -c ideas.txt",
+        "du -L sub",
+        "du -I x sub",
         // Files.
         "echo x > new.txt",
         "echo x >> ideas.txt",
@@ -402,9 +425,11 @@ fn from_further_down_a_name_is_told_whole() {
     assert_eq!(does("rm a.txt", further), deletes("sub/a.txt"));
     let whole = shop.folder.join("a.txt").display().to_string();
     assert_eq!(does(&format!("rm {whole}"), further), deletes(&whole));
-    let starts = Does::Starts {
+    let starts = Does::Partly {
+        changes: vec![],
+        deletes: vec![],
         programs: vec![Program::InTheFolder("sub/../tool.sh".into())],
-        more: false,
+        unclear: vec![],
     };
     assert_eq!(does("../tool.sh", further), starts);
     // After a `cd` to the folder it counts from there.
@@ -473,6 +498,24 @@ fn what_it_changes_and_deletes_is_told_by_name() {
         ),
         ("rm a > b", changes(&["b"], &["a"])),
         ("echo a | grep a > b", changes(&["b"], &[])),
+        // As the real one sent it: what's made there leads nowhere else.
+        (
+            "cp -n ideas.txt new.txt && ls -l new.txt && cmp ideas.txt new.txt",
+            changes(&["new.txt"], &[]),
+        ),
+        ("rm -rf sub; touch a", changes(&["a"], &["sub"])),
+        ("rm -rf sub && mkdir sub", changes(&["sub"], &["sub"])),
+        ("rm -v ideas.txt | tail -1", changes(&[], &["ideas.txt"])),
+        ("echo x > a; echo y > b", changes(&["a", "b"], &[])),
+        ("mkdir a && cp ideas.txt a/b", changes(&["a", "a/b"], &[])),
+        (
+            "cat ideas.txt | grep x > new.txt",
+            changes(&["new.txt"], &[]),
+        ),
+        (
+            "for f in a b; do rm \"$f\"; done",
+            changes(&[], &["a", "b"]),
+        ),
     ] {
         assert_eq!(shop.does(command), does, "{command}");
     }
@@ -484,21 +527,12 @@ fn what_it_changes_and_deletes_is_told_by_name() {
         "rm a -r",
         // It follows links on a Mac.
         "cp -r sub new",
-        // By then a name can lead elsewhere, or be another file's.
-        "mv m/a z && cat z/l",
-        "mv m/a z\ncat z/l",
-        "mv notes.txt old && rm -rf old",
-        "rm -rf sub; touch a",
-        "echo x > a; echo y > b",
-        "mkdir a && ./tool.sh",
-        "for f in a b; do rm \"$f\"; done",
         // Both parts of these run at once.
         "cat z/l | mv m/a z",
         "mv m/a z | cat z/l",
-        "cat ideas.txt | grep x > new.txt",
+        "cp -R m z | cat z/l",
         "rm -- a",
         "rm",
-        "rm ideas.txt; rm ../secret.txt",
         "cp /etc/hosts a",
         "cp -t sub ideas.txt",
         "touch -r out a",
@@ -509,14 +543,65 @@ fn what_it_changes_and_deletes_is_told_by_name() {
     }
 }
 
+/// What's known is told, and what isn't by its name.
+#[test]
+fn a_part_that_isnt_clear_takes_nothing_from_the_others() {
+    let shop = Shop::new();
+    let all = |all: &[&str]| all.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
+    for (command, changes, deletes, programs, unclear) in [
+        // By then a name can lead elsewhere, or be another file's.
+        (
+            "mv m/a z && cat z/l",
+            &["m/a", "z"][..],
+            &[][..],
+            &[][..],
+            &["cat"][..],
+        ),
+        ("mv m/a z\ncat z/l", &["m/a", "z"], &[], &[], &["cat"]),
+        ("cp -a m z && cat z/l", &["z"], &[], &[], &["cat"]),
+        ("cp -R m z && cat z/l", &["z"], &[], &[], &["cat"]),
+        ("mv a b && rm -rf b", &["a", "b"], &[], &[], &["rm"]),
+        ("mv a b && echo x > c", &["a", "b"], &[], &[], &["echo"]),
+        ("cp ideas.txt a && cat out", &["a"], &[], &[], &["cat"]),
+        (
+            "rm ideas.txt; rm ../secret.txt",
+            &[],
+            &["ideas.txt"],
+            &[],
+            &["rm"],
+        ),
+        ("cp ideas.txt a && node a", &["a"], &[], &["node"], &[]),
+        ("node a > b", &["b"], &[], &["node"], &[]),
+        ("node a; cp ideas.txt b", &[], &[], &["node"], &["cp"]),
+        // At once, so nobody knows what the name says by then.
+        ("cp ideas.txt a | node b", &[], &[], &["node"], &["cp"]),
+        ("rm -rf . | foo", &[], &[], &["foo"], &["rm"]),
+        ("rm -rf . | cat a | foo", &[], &[], &["foo"], &["rm", "cat"]),
+    ] {
+        let does = Does::Partly {
+            changes: all(changes),
+            deletes: all(deletes),
+            programs: all(programs).into_iter().map(Program::Named).collect(),
+            unclear: all(unclear),
+        };
+        assert_eq!(shop.does(command), does, "{command}");
+    }
+}
+
 #[test]
 fn another_program_is_told_by_name() {
     let shop = Shop::new();
-    let starts = |program: Program, more| Does::Starts {
+    let starts = |program: Program, unclear: &[&str]| Does::Partly {
+        changes: vec![],
+        deletes: vec![],
         programs: vec![program],
-        more,
+        unclear: unclear.iter().map(|one| (*one).to_owned()).collect(),
     };
     let named = |name: &str| Program::Named(name.to_owned());
+    let tool = |name: &str, to| Program::Tool {
+        name: name.to_owned(),
+        to,
+    };
     let chrome = "\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"";
     for (command, does) in [
         (
@@ -526,31 +611,47 @@ fn another_program_is_told_by_name() {
                 "{chrome} --headless \"--screenshot=$TMPDIR/a.png\" \"file://$PWD/index.html\" \
                  2>/dev/null\nls -la \"$TMPDIR\""
             ),
-            starts(named("Google Chrome"), false),
+            starts(named("Google Chrome"), &["ls"]),
         ),
-        ("node a.js".into(), starts(named("node"), false)),
+        ("node a.js".into(), starts(named("node"), &[])),
+        // As one says it who builds something.
+        (
+            "npm test 2>&1 | tail -20".into(),
+            starts(tool("npm", Use::Tests), &[]),
+        ),
+        (
+            "node --test && ls -la".into(),
+            starts(tool("node", Use::Tests), &[]),
+        ),
+        (
+            "git diff --stat; git diff".into(),
+            starts(tool("git", Use::Looks), &[]),
+        ),
         (
             "node a.js; rm ideas.txt".into(),
-            starts(named("node"), true),
+            starts(named("node"), &["rm"]),
         ),
-        ("rm \"$X\"; node a.js".into(), starts(named("node"), true)),
+        (
+            "rm \"$X\"; node a.js".into(),
+            starts(named("node"), &["rm"]),
+        ),
         (
             "./tool.sh".into(),
-            starts(Program::InTheFolder("./tool.sh".into()), false),
+            starts(Program::InTheFolder("./tool.sh".into()), &[]),
         ),
         // It says that it's an app and is none.
         #[cfg(target_os = "macos")]
         (
             "/Applications/../tmp/Notes.app/x".into(),
-            starts(named("/Applications/../tmp/Notes.app/x"), false),
+            starts(named("/Applications/../tmp/Notes.app/x"), &[]),
         ),
         (
             "/usr/../tmp/Notes.app/x".into(),
-            starts(named("/usr/../tmp/Notes.app/x"), false),
+            starts(named("/usr/../tmp/Notes.app/x"), &[]),
         ),
         (
             "/tmp/Notes.app/x".into(),
-            starts(named("/tmp/Notes.app/x"), false),
+            starts(named("/tmp/Notes.app/x"), &[]),
         ),
     ] {
         assert_eq!(shop.does(&command), does, "{command}");
@@ -559,4 +660,319 @@ fn another_program_is_told_by_name() {
     assert_eq!(shop.does("/not-there/../tmp/x"), Does::Unclear);
     assert_eq!(shop.does("\"$X\" ls"), Does::Unclear);
     assert_eq!(shop.does("$X ls"), Does::Unclear);
+}
+
+/// Once a link is gone, and a folder stands where it was, a `..` after it leads elsewhere.
+#[test]
+fn a_name_isnt_known_once_a_link_on_its_way_is_gone() {
+    let shop = Shop::new();
+    let folder = &shop.folder;
+    std::fs::create_dir_all(folder.join("one/two/three")).unwrap();
+    std::fs::create_dir_all(folder.join("box")).unwrap();
+    for (link, to) in [
+        ("way", "one/two/three"),
+        ("box/way", "../one/two/three"),
+        ("round", "way/../../x"),
+    ] {
+        symlink(to, folder.join(link)).unwrap();
+    }
+    std::fs::write(folder.join("one/x"), "").unwrap();
+    // As the disk is now, all these are in the folder.
+    for name in ["way/../../x", "box/way/../../x", "round"] {
+        assert_eq!(shop.does(&format!("cat {name}")), Does::OnlyLooks, "{name}");
+    }
+    let partly = |does: Does| match does {
+        Does::Partly { unclear, .. } => unclear,
+        other => panic!("{other:?}"),
+    };
+    for (command, isnt) in [
+        ("rm way; mkdir way; cat way/../../x", &["mkdir", "cat"][..]),
+        (
+            "rm way; mkdir way; echo x > way/../../x",
+            &["mkdir", "echo"],
+        ),
+        ("rm way; mkdir way; ls ./way/../../x", &["mkdir", "ls"]),
+        (
+            "rm way; mkdir way; cp ideas.txt way/../../x",
+            &["mkdir", "cp"],
+        ),
+        ("rm way; mkdir way; rm way/../../x", &["mkdir", "rm"]),
+        (
+            "rm -r box; mkdir -p box/way; cat box/way/../../../x",
+            &["mkdir", "cat"],
+        ),
+        (
+            "rm -r box; mkdir -p box/way; echo x > box/way/../../../x",
+            &["mkdir", "echo"],
+        ),
+        // Through another link, whose way leads over the one that's gone.
+        ("rm way; mkdir way; cat round", &["mkdir", "cat"]),
+        ("rm way; mkdir way; echo x > round", &["mkdir", "echo"]),
+        // What was there is something else by then.
+        ("rm way; cat way/x", &["cat"]),
+        (
+            "for f in way round; do rm way; mkdir way; cat \"$f\"; done",
+            &["mkdir", "cat", "rm"],
+        ),
+    ] {
+        assert_eq!(partly(shop.does(command)), isnt, "{command}");
+    }
+    // At once: whichever comes first.
+    for command in ["cat way/../../x | rm way | mkdir way", "rm way | cat round"] {
+        assert_eq!(shop.does(command), Does::Unclear, "{command}");
+    }
+    assert_eq!(
+        shop.does("rm way; mkdir way; ./way/../../tool"),
+        Does::Unclear
+    );
+}
+
+/// What's copied into a folder can be written through a link that's in there.
+#[test]
+fn a_copy_into_a_folder_is_told_only_if_no_link_waits_there() {
+    let shop = Shop::new();
+    let boxed = shop.folder.join("box");
+    std::fs::create_dir_all(boxed.join("sub")).unwrap();
+    symlink("/etc/hosts", boxed.join("ideas.txt")).unwrap();
+    assert_eq!(shop.does("cp ideas.txt box"), Does::Unclear);
+    assert_eq!(shop.does("cp -R sub box"), Does::Unclear);
+    let changes = Does::Changes {
+        changes: vec!["box".into()],
+        deletes: vec![],
+    };
+    assert_eq!(shop.does("cp index.html box"), changes);
+}
+
+/// It says "the project's tests" of those in its folder alone.
+#[test]
+fn tests_from_elsewhere_arent_the_projects() {
+    let shop = Shop::new();
+    let named = |name: &str| vec![Program::Named(name.to_owned())];
+    for (command, is) in [
+        ("node --test /tmp/a.js", named("node")),
+        ("node --test ../a.js", named("node")),
+        ("node --test out", named("node")),
+        ("pytest /tmp/a.py", named("pytest")),
+        ("go test example.org/x", named("go")),
+        (
+            "node --test sub/a.js",
+            vec![Program::Tool {
+                name: "node".into(),
+                to: Use::Tests,
+            }],
+        ),
+    ] {
+        let Does::Partly { programs, .. } = shop.does(command) else {
+            panic!("{command}");
+        };
+        assert_eq!(programs, is, "{command}");
+    }
+}
+
+/// `git` takes a name for a folder if there's one, and runs what lies in it.
+#[test]
+fn a_push_is_known_only_to_what_is_no_folder() {
+    let shop = Shop::new();
+    let push = |command: &str| match shop.does(command) {
+        Does::Partly { programs, .. } => {
+            let is_told = |one: &Program| {
+                matches!(
+                    one,
+                    Program::Tool {
+                        to: Use::Sends { .. },
+                        ..
+                    }
+                )
+            };
+            programs.iter().any(is_told)
+        }
+        _ => false,
+    };
+    for command in [
+        "git push",
+        "git push origin main",
+        "git push origin main 2>&1 | tail -5",
+    ] {
+        assert!(push(command), "{command}");
+    }
+    for command in [
+        "git push sub main",
+        "git push deep main",
+        "git push dangling main",
+        "mkdir origin && git push origin main",
+        "cp -R sub origin; git push",
+        "./tool.sh; git push origin main",
+        "echo x > a; git push origin main",
+        "git push origin main | mkdir origin",
+        "git push origin main | ./tool.sh",
+    ] {
+        assert!(!push(command), "{command}");
+    }
+    for there in ["origin", "origin.git"] {
+        let shop = Shop::new();
+        std::fs::create_dir(shop.folder.join(there)).unwrap();
+        for command in ["git push", "git push origin main"] {
+            let named = vec![Program::Named("git".into())];
+            let does = shop.does(command);
+            assert!(matches!(does, Does::Partly { programs, .. } if programs == named));
+        }
+    }
+}
+
+/// Whatever stands beside it: what changes something never runs unasked.
+#[test]
+fn a_part_that_changes_something_is_never_only_a_look() {
+    let shop = Shop::new();
+    let files = [".", "..", "./", "''", "*", "a", "sub", "ideas.txt"];
+    let writers = [
+        "rm -rf",
+        "rm",
+        "cp ideas.txt",
+        "cp sub/ideas.txt",
+        "cp -R sub",
+        "mv ideas.txt",
+        "mv",
+        "mkdir",
+        "mkdir -p",
+        "touch",
+        "echo x >",
+        "echo x >>",
+        "foo",
+        "./tool.sh",
+        "git push",
+    ];
+    let readers = [
+        "cat",
+        "ls",
+        "head",
+        "wc -l",
+        "grep x",
+        "grep -r x",
+        "cmp ideas.txt",
+        "du",
+        "test -e",
+        "echo",
+    ];
+    let commands = |programs: &[&str]| -> Vec<String> {
+        let each = |program| files.iter().map(move |file| format!("{program} {file}"));
+        programs.iter().flat_map(each).collect()
+    };
+    let (writers, readers) = (commands(&writers), commands(&readers));
+    for writer in &writers {
+        assert_ne!(shop.does(writer), Does::OnlyLooks, "{writer}");
+        for reader in readers
+            .iter()
+            .map(String::as_str)
+            .chain(["ls", "cat", "pwd"])
+        {
+            for by in [" | ", "; ", " && ", " || ", " & "] {
+                for command in [
+                    format!("{writer}{by}{reader}"),
+                    format!("{reader}{by}{writer}"),
+                ] {
+                    assert_ne!(shop.does(&command), Does::OnlyLooks, "{command}");
+                }
+            }
+        }
+        for other in &writers {
+            let command = format!("{writer} | {other}");
+            assert_ne!(shop.does(&command), Does::OnlyLooks, "{command}");
+        }
+    }
+}
+
+/// What only looks goes unasked, so none of these ever does.
+#[test]
+fn deleting_a_folder_never_only_looks() {
+    let shop = Shop::new();
+    std::fs::create_dir_all(shop.folder.join("photos/old")).unwrap();
+    for command in [
+        "rm -r photos",
+        "rm -rf ./photos/",
+        "ls; rm -r photos",
+        "ls && rm -r photos",
+        "ls | rm -r photos",
+        "ls photos & rm -r photos",
+        "ls $(rm -r photos)",
+        "cat <(rm -r photos)",
+        "for one in photos; do rm -r \"$one\"; done",
+        "rm \"$@\"",
+        "rm -r \"${list[@]}\"",
+        "ls | xargs rm -r",
+        "find photos -delete",
+        "find photos -exec rm -r {} +",
+        "rsync -a --delete old/ photos/",
+        "git clean -fd",
+        "sh -c 'rm -r photos'",
+    ] {
+        assert_ne!(shop.does(command), Does::OnlyLooks, "{command}");
+    }
+}
+
+/// Any other script can write files and start programs, so there it's one that we don't know.
+#[test]
+fn one_replacement_by_sed_is_told_and_no_other() {
+    let shop = Shop::new();
+    let sed = |rest: &str| match cfg!(target_os = "macos") {
+        true => format!("sed -i '' {rest}"),
+        false => format!("sed -i {rest}"),
+    };
+    let changes = |files: &[&str]| Does::Changes {
+        changes: files.iter().map(|file| (*file).to_owned()).collect(),
+        deletes: vec![],
+    };
+    for (rest, files) in [
+        (
+            "'s/less > FREE_FROM/less >= FREE_FROM/' ideas.txt",
+            &["ideas.txt"][..],
+        ),
+        (
+            "'s/a\\/b/c/g' ideas.txt index.html",
+            &["ideas.txt", "index.html"],
+        ),
+        ("'s/a/w e/2' ideas.txt", &["ideas.txt"]),
+    ] {
+        assert_eq!(shop.does(&sed(rest)), changes(files), "{rest}");
+    }
+    let unknown = Does::Partly {
+        changes: vec![],
+        deletes: vec![],
+        programs: vec![Program::Named("sed".into())],
+        unclear: vec![],
+    };
+    for rest in [
+        "'s/a/id/e' ideas.txt",
+        "'s/a/b/w out.txt' ideas.txt",
+        "'s/a/b/gw out.txt' ideas.txt",
+        "'s/a/b/;w out.txt' ideas.txt",
+        "'s/a/b/;e id' ideas.txt",
+        "'s/[/]a/b/' ideas.txt",
+        "'s/a/b' ideas.txt",
+        "'s/a/b/\\e' ideas.txt",
+        "'s|a|b|' ideas.txt",
+        "'1e id' ideas.txt",
+        "'w out.txt' ideas.txt",
+        "-e 's/a/b/' ideas.txt",
+        "-f ideas.txt index.html",
+        "'s/a/b/\nw out.txt' ideas.txt",
+        "'s/a/b\\\nw x/' ideas.txt",
+    ] {
+        assert_eq!(shop.does(&sed(rest)), unknown, "{rest}");
+    }
+    for command in [
+        "sed 's/a/b/' ideas.txt",
+        "sed -n 1,5p ideas.txt",
+        "sed -i.bak 's/a/b/' ideas.txt",
+    ] {
+        assert_eq!(shop.does(command), unknown, "{command}");
+    }
+    // Files elsewhere, or none.
+    for rest in [
+        "'s/a/b/' ../secret.txt",
+        "'s/a/b/' out",
+        "'s/a/b/'",
+        "'s/a/b/' ideas.txt -n",
+    ] {
+        assert_eq!(shop.does(&sed(rest)), Does::Unclear, "{rest}");
+    }
 }

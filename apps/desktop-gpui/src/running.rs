@@ -45,6 +45,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::list::FACE;
+use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
@@ -126,6 +127,8 @@ pub enum RunEvent {
     AppsChanged,
     /// Go to this panel in this channel (Apps).
     OpenPanel(ChannelId, yapp_client_core::panels::PanelKey),
+    /// Go to this channel, to write this command of a bot you made (Apps).
+    TryBot(ChannelId, String),
     /// Open the editor of this channel.
     EditChannel(ChannelId),
     /// Make a channel here.
@@ -1155,10 +1158,11 @@ impl RunPanel {
                 .child(strip)
                 .child(crate::tone::what_it_does(now, &t))
                 .child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(t.colors.muted)
-                        .child("For everyone here who hasn't chosen their own in Settings."),
+                    note(
+                        "For everyone here who hasn't chosen their own in Settings.",
+                        &t,
+                    )
+                    .text_size(px(t.size.caption)),
                 )
                 .into_any_element(),
         )

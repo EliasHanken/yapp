@@ -11,9 +11,15 @@
 #
 # Otherwise it leaves out integration tests (tests/) of crates that neither changed nor
 # depend, however indirectly, on one that did; dev-dependencies count, so a change to the
-# server still runs the client's tests against it. Unit tests always run, all of them:
+# server still runs the client's tests against it. Unit tests are always built, all of them:
 # cargo can't pick them by crate without building the dependencies again (`-p` resolves
-# their features differently than `--workspace`).
+# their features differently than `--workspace`). They also run, but for one crate's.
+#
+#   git diff --name-only origin/main... | scripts/affected-tests.sh --left-out
+#
+# prints the crates whose unit tests needn't run: the call engine's, by the same rule, as they
+# take seven minutes. They read no file outside their crate. scripts/run-tests-but.sh leaves
+# them out.
 #
 # CI runs the parts beside each other, each on a machine of its own:
 #   media   the call engine's tests, and every library's unit tests: cargo can't pick
@@ -30,6 +36,8 @@ cd "$(dirname "$0")/.."
 
 all_parts=(media server app)
 if [ "${1:-}" = --parts ]; then printf '%s\n' "${all_parts[@]}"; exit; fi
+left_out=false
+if [ "${1:-}" = --left-out ]; then left_out=true; shift; fi
 [ $# -gt 0 ] || set -- "${all_parts[@]}"
 for part in "$@"; do
     case " ${all_parts[*]} " in
@@ -40,7 +48,7 @@ done
 
 files="$(cat)"
 # One stream, not arguments or extra files: Windows' jq takes neither long nor from bash.
-{ cargo metadata --format-version 1 --no-deps --locked && jq -Rs . <<<"$files" && jq -Rs . <<<"$*"; } | jq -rs '
+{ cargo metadata --format-version 1 --no-deps --locked && jq -Rs . <<<"$files" && jq -Rs . <<<"$*" && echo $left_out; } | jq -rs '
     (.[0].workspace_root | gsub("\\\\"; "/")) as $root
     | (.[2] | rtrimstr("\n") | split(" ")) as $parts
     | [.[0].packages[] | {
@@ -50,7 +58,8 @@ files="$(cat)"
                elif .name | IN("yapp-server", "yapp-client-core") then "server"
                else "app" end),
         uses: [.dependencies[].name],
-        tests: [.targets[] | select(.kind == ["test"]) | .name]
+        # Not those with `test = false`: scripts/one-test.sh builds them, for one file at a time.
+        tests: [.targets[] | select(.kind == ["test"] and .test) | .name]
       }] as $crates
     # The crate each changed file is in; none for a file outside them all.
     | [.[1] | split("\n")[] | select(. != "")
@@ -62,8 +71,9 @@ files="$(cat)"
         | if . == $known then . else and_dependents end;
     ($owners == [] or any($owners[]; . == [])) as $everything
     | (if $everything then [$crates[].name] else $owners | add | unique | and_dependents end) as $affected
-    | (if any($parts[]; . == "media") then "--lib" else empty end),
+    | if .[3] then "yapp-media-livekit" | select(IN($affected[]) | not) else
+      (if any($parts[]; . == "media") then "--lib" else empty end),
       (if any($parts[]; . == "app") then "--bins", "--exclude", "yapp-desktop", (if $everything then "--examples" else empty end)
        else empty end),
       ([$crates[] | select((.name | IN($affected[])) and (.part | IN($parts[]))) | .tests[]]
-        | unique[] | "--test", .)' | tr -d '\r'
+        | unique[] | "--test", .) end' | tr -d '\r'

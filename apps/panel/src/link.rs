@@ -2,6 +2,7 @@
 //! app's token, once. What it's linked to is kept in `.yapp/link.toml`; the token outside the
 //! folder ([`crate::tokens`]), or in `.yapp/bot-token` where that can't be. The code is never kept.
 
+use std::fmt;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -67,6 +68,18 @@ pub enum Origin {
     Elsewhere,
 }
 
+/// Another helper holds the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy;
+
+impl fmt::Display for Busy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("What's in this folder is running already, in another window.")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// A folder with a panel's program, held by this helper alone.
 #[derive(Debug)]
 pub struct Folder {
@@ -93,11 +106,10 @@ impl Folder {
         let held = held.with_context(|| format!("Can't write in {}", path.display()))?;
         match held.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                bail!("The panel in this folder is running already, in another window.")
-            }
+            Err(TryLockError::WouldBlock) => return Err(Busy.into()),
             Err(TryLockError::Error(e)) => {
-                return Err(e).context("Can't tell whether this folder's panel is running already");
+                return Err(e)
+                    .context("Can't tell whether what's in this folder is running already");
             }
         }
         Ok(Folder {
@@ -122,12 +134,11 @@ impl Folder {
     /// What's known of where `link` comes from. All that's in the folder may be somebody else's
     /// word, so only what the helper wrote down outside it makes it this one's.
     pub fn origin(&self, link: &Link) -> Origin {
-        let is_here = link.computer_id.is_some() && link.computer_id == self.here.id;
-        match (&self.tokens, self.token_outside(link)) {
-            _ if !is_here => Origin::Elsewhere,
-            (Some(tokens), Some(_)) if tokens.is_of_folder(link, &self.path) => Origin::Here,
-            (_, Some(_)) => Origin::Elsewhere,
-            (_, None) => Origin::Unsure,
+        match self.token_outside(link) {
+            _ if !is_of(&self.here, link) => Origin::Elsewhere,
+            _ if is_from_here(&self.path, link, &self.here, self.tokens.as_ref()) => Origin::Here,
+            Some(_) => Origin::Elsewhere,
+            None => Origin::Unsure,
         }
     }
 
@@ -169,9 +180,14 @@ impl Folder {
     /// Move the token of `link` out of the folder, where helpers before this one kept it. The
     /// link as it is then, if there was one to move. After an error the folder works as it did.
     pub fn move_token_out(&self, link: &Link) -> Result<Option<Link>> {
-        let Some(tokens) = self.tokens.as_ref().filter(|_| self.token_is_in_it()) else {
+        let Some(tokens) = self.tokens.as_ref() else {
             return Ok(None);
         };
+        if !self.token_is_in_it() {
+            // One that was never finished opens nothing here, but may be whole.
+            let _ = secrets::remove_token(&self.path);
+            return Ok(None);
+        }
         let file = secrets::token_file(&self.path);
         let token = secrets::token_in(&self.path)?;
         let link = match tokens.of(link) {
@@ -192,7 +208,7 @@ impl Folder {
                 moved
             }
         };
-        std::fs::remove_file(&file).with_context(|| {
+        secrets::remove_token(&self.path).with_context(|| {
             format!(
                 "it's kept outside now, but {} is still there",
                 file.display()
@@ -206,6 +222,14 @@ impl Folder {
         match self.client(link) {
             Ok(client) => !client.me().await.is_err_and(|e| is_unknown(&e)),
             Err(_) => false,
+        }
+    }
+
+    /// The server doesn't know the token of `link` any more: this folder has none then, and only a
+    /// new code links it.
+    pub fn forget_token(&self, link: &Link) {
+        if let Some(tokens) = &self.tokens {
+            tokens.forget(link, &self.path);
         }
     }
 
@@ -243,9 +267,7 @@ impl Folder {
                 link.kept = Some(tokens.keep(&link, &self.path, &token)?);
                 self.keep(&link)?;
                 // The ones from before open something else, or nothing.
-                if self.token_is_in_it() {
-                    std::fs::remove_file(&in_it)?;
-                }
+                secrets::remove_token(&self.path)?;
                 if let Some(before) = before {
                     tokens.forget(&before, &self.path);
                 }
@@ -306,6 +328,17 @@ fn link_file(folder: &Path) -> PathBuf {
     secrets::dir(folder).join("link.toml")
 }
 
+fn is_of(here: &Computer, link: &Link) -> bool {
+    link.computer_id.is_some() && link.computer_id == here.id
+}
+
+/// Whether `link` was made in `folder` on the computer `here`, and its token is in `tokens`. For
+/// a folder that isn't held.
+pub fn is_from_here(folder: &Path, link: &Link, here: &Computer, tokens: Option<&Tokens>) -> bool {
+    is_of(here, link)
+        && tokens.is_some_and(|all| all.of(link).is_some() && all.is_of_folder(link, folder))
+}
+
 /// What `folder` is linked to, if it is.
 pub fn of(folder: &Path) -> Result<Option<Link>> {
     let file = link_file(folder);
@@ -330,9 +363,10 @@ pub fn is_refused(e: &yapp_bot::Error) -> bool {
     is_unknown(e) || is_switched_off(e) || matches!(e, yapp_bot::Error::TokenRefused(_))
 }
 
-/// The server doesn't know this token (any more).
+/// The server doesn't know this token (any more), in its own words: a 401 alone may be from
+/// something in between, such as a proxy that wants a password.
 pub fn is_unknown(e: &yapp_bot::Error) -> bool {
-    matches!(e, yapp_bot::Error::Api { status: 401, .. })
+    matches!(e, yapp_bot::Error::Api { status: 401, .. }) && e.is(ErrorCode::Unauthorized)
 }
 
 /// The app is there but switched off, so its token may work again.
@@ -351,7 +385,7 @@ pub fn no_longer_linked(name: &str) -> String {
 /// Nothing was linked here.
 pub fn not_linked() -> anyhow::Error {
     anyhow!(
-        "This folder isn't linked to a panel yet. Copy the line with --link from YAPP and run it \
+        "This folder isn't linked to YAPP yet. Copy the line with --link from YAPP and run it \
          here."
     )
 }
@@ -669,6 +703,9 @@ mod tests {
         let link = held.link_to(&server, CODE).await.unwrap();
         assert!(held.token_is_in_it() && link.kept.is_none());
         let token = std::fs::read_to_string(secrets::token_file(folder.path())).unwrap();
+        // A new one that was never finished, from a computer that stopped.
+        let leftover = secrets::dir(folder.path()).join("bot-token.new");
+        std::fs::write(&leftover, &token).unwrap();
         let held = held.with_token_in(Some(own.path()));
         // Until then nobody knows whether it was given away and back.
         assert_eq!(held.origin(&link), Origin::Unsure);
@@ -677,7 +714,9 @@ mod tests {
         assert!(!all_in(folder.path()).contains("yapp_b_"));
         held.client(&moved).unwrap();
         assert_eq!(held.origin(&moved), Origin::Here);
+        std::fs::write(&leftover, &token).unwrap();
         assert_eq!(held.move_token_out(&moved).unwrap(), None, "once");
+        assert!(!all_in(folder.path()).contains("yapp_b_"));
         // The computer stopped before the old file was gone.
         secrets::write(&secrets::token_file(folder.path()), token.trim()).unwrap();
         assert_eq!(held.move_token_out(&moved).unwrap(), Some(moved));

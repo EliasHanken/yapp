@@ -13,6 +13,8 @@
 //!   ([`ensure_none`]).
 //! - **What it said** it may change, where it said it, as with "Working" that turns into "Done".
 //!   Such a change notifies nobody, shows as one, and counts as a message does. It can't delete any.
+//! - **A tab for a job** it makes where whoever manages the channel allows it
+//!   ([`super::panels::jobs`]).
 //! - **While it works** it shows as typing, where it may write. No other bot does.
 //! - **On the bot API** it reaches what's meant for agents ([`super::bot::AgentOrBot`]) and nothing
 //!   else.
@@ -44,6 +46,7 @@ use crate::account;
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
 use crate::apps::developers::Developer;
+use crate::apps::installs::Arrival;
 use crate::apps::limits::Use;
 use crate::apps::live::installation_live;
 use crate::apps::making::{self, manifest};
@@ -128,7 +131,7 @@ async fn make(
     registry::ensure_room(&mut tx, &owner).await?;
     let ids = manifest::ids(&name, NAMELESS, &owner, &config.official_bots);
     let write = |id: &str| manifest::write_agent(id, &name, &scopes);
-    let made = (Origin::Agent, AuditAction::AgentAdded);
+    let made = (Origin::Agent, Arrival::for_all(AuditAction::AgentAdded));
     let (app, installation, bot) =
         making::put_in(&mut tx, config, &owner, workspace, (ids, write), made).await?;
     sqlx::query(
@@ -509,6 +512,10 @@ fn ensure_docs(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(), Ap
 fn ensure_writes(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<Writer, AppError> {
     ensure_docs(state, bot, what)?;
     api::require(bot, Scope::DocsWrite)?;
+    writer(bot)
+}
+
+fn writer(bot: &BotPrincipal) -> Result<Writer, AppError> {
     Ok(Writer {
         bot: bot.user.id,
         username: bot.user.username.clone(),
@@ -517,6 +524,26 @@ fn ensure_writes(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<Writ
         owner: bot.owner.as_ref().ok_or(AppError::NotFound)?.id,
         token: bot.token.clone(),
     })
+}
+
+/// Hold what lets the agent `bot` say anything until `tx` ends ([`Writer::hold`]). Whose it is.
+pub(super) async fn hold(
+    state: &AppState,
+    tx: &mut PgConnection,
+    bot: &BotPrincipal,
+) -> Result<Owned, AppError> {
+    writer(bot)?.hold(state, tx).await?;
+    let owner = bot.owner.as_ref().ok_or(AppError::NotFound)?;
+    Ok(Owned {
+        id: owner.id,
+        name: owner.display_name.clone(),
+    })
+}
+
+/// The owner of an agent, as people read of them.
+pub(super) struct Owned {
+    pub(super) id: UserId,
+    pub(super) name: String,
 }
 
 /// `GET /v1/bot/docs`.

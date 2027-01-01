@@ -4,7 +4,6 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
@@ -15,6 +14,8 @@ use yapp_agent::config::{Config, List};
 use yapp_agent::own::{Kind, Own};
 use yapp_agent::start;
 use yapp_domain::{ChannelId, UserId};
+
+use crate::made_up_program::makes_program;
 
 pub const OURS: &str = env!("CARGO_BIN_EXE_yapp-agent");
 /// Token-shaped and never real.
@@ -46,8 +47,7 @@ impl Home {
             if [ \"$1\" = --version ]; then cat \"$here/version\"; exit; fi\n\
             if [ \"$1 $2\" = \"auth status\" ]; then cat \"$here/signed-in\"; exit; fi\n\
             pwd > \"$here/folder\"; env > \"$here/env\"; printf '%s\\n' \"$@\" > \"$here/args\"\n";
-        fs::write(&claude, script).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        makes_program(&claude, script);
         // Node.js, which becomes the made-up AI tool, and its npm, which fetches an empty bridge.
         let bridge = "node_modules/@agentclientprotocol/claude-agent-acp/dist";
         for (name, script) in [
@@ -67,12 +67,8 @@ impl Home {
             ),
         ] {
             let program = path.join("bin").join(name);
-            fs::write(
-                &program,
-                format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}"),
-            )
-            .unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let script = format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}");
+            makes_program(&program, &script);
         }
         fs::write(path.join("bin/node-version"), "v24.1.0\n").unwrap();
         let home = Home { _dir: dir, path };
@@ -103,8 +99,7 @@ impl Home {
         let planted = tools.join("made-up-node");
         let ran = self.path.join("planted-ran");
         let script = format!("#!/bin/sh\ntouch \"{}\"\necho 2.1.358\n", ran.display());
-        fs::write(&planted, script).unwrap();
-        fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+        makes_program(&planted, &script);
         let claude = self.path.join("bin/claude");
         fs::remove_file(&claude).unwrap();
         let path = format!("{}:/usr/bin:/bin", self.path.join("bin").display());
@@ -112,8 +107,7 @@ impl Home {
             std::os::unix::fs::symlink(&planted, &claude).unwrap();
             return path;
         }
-        fs::write(&claude, "#!/usr/bin/env made-up-node\n").unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        makes_program(&claude, "#!/usr/bin/env made-up-node\n");
         format!("{path}:{}", tools.display())
     }
 
@@ -177,6 +171,7 @@ impl Home {
             ai: None,
             works_with: None,
             pages_in: None,
+            tabs: true,
         };
         config.keep(&own).unwrap();
         let line = start::Line {

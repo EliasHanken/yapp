@@ -100,6 +100,20 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   share is over the faces: a small picture of what you watch, and a line with Watch for each of
   the rest, or one line for more than two. The picture folds to such a line, and begins as one in
   a short window. The box in the settings has neither the time nor the faces.
+- Inside a page, the way back and where you are are two things (`ui/way_back.rs`). Back is a
+  framed icon button with only the arrow, named after where it leads ("Back to Docs") with its key.
+  Beside it is the path, "Docs / Raids / Bosses": the names before the last are `muted` links, the
+  last is the heading. It's there once, at the top. With less room the middle names go behind "…",
+  which has them in a menu, then a long last name is cut. The button and what's at the right end
+  never give way. By Tab: back, the names, the rest. A page in Docs opened from For you says "For
+  you / Raids / Bosses" in that one row, and back leads to For you. From the list of Docs, Events or
+  the message requests, Escape leads there as the back key does, once nothing is open on the page.
+- Beside an open page in Docs stands the tree of pages (`docs/page/side_tree.rs`): 240 wide on the
+  page's own ground with a line at its right, the list's rows with only their names, each level 12
+  further in. The open page has the ground of a chosen row; in a closed folder, the folder has it. A
+  name that's cut is whole in its tooltip. Its button is the first in the header, before back. Without
+  room it lies over the page as the sidebar does, on a scrim, until you choose a page, press beside
+  it, press Escape or go on with Tab.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
 - Your settings and the page that runs a community lie over the app in the middle of the window,
@@ -324,6 +338,17 @@ mockup's colour keeps its other jobs:
   place, a reaction's number rolls, someone joining a call steps in, a side panel slides
   from its edge. Each is under a fifth of a second, plays once, and never for what was
   there already or with reduced motion on. A new one takes its timing from there.
+- Pointing at a workspace in the rail says what goes on there: who's online, who's in voice and
+  what's unread, under its name and shortcut (`rail/pointed.rs`). It's the icon's tooltip, beside
+  the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known
+  is left out, never shown as none; only who is there is asked for, and its line has its place
+  until that comes. While the hint beside Home shows, it goes under that. It says more of the
+  icon's marks: "3 for you" is the red number, and with the speaker, who is in which room. For
+  a screen reader the icon's name has the number and that a friend is in a voice room, or else
+  how many are. Home has a plain tooltip.
+- By keyboard ⌘I on the icon opens that card, as does "What's going on" in the icon's menu
+  (`rail/pointed/by_keys.rs`). A screen reader says it once, when all of it is there. ⌘I again
+  or Escape closes it, and so does going on with Tab.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window (then at most

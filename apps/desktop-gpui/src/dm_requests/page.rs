@@ -27,6 +27,7 @@ use super::keys::{self, Place};
 use super::{asking, block_target, names, others, preview_line};
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
+use crate::call_in_view::{beside_call, redraw_after_this};
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::friends::FriendAction;
@@ -45,11 +46,12 @@ use crate::ui::focus::reachable;
 use crate::ui::keys_to::KeysTo;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::tabs::Tabs;
-use crate::ui::way_back::{self, back_to};
+use crate::ui::way_back::{self, back_button, out_of};
 
 /// A picture beside a message or a request, in points.
 pub(super) const PICTURE: f32 = AvatarSize::Message.px();
@@ -154,6 +156,8 @@ pub struct RequestsPage {
     /// Why the last answer didn't go through.
     pub(super) error: Option<String>,
     images: ProfileImages,
+    /// Whether your call's picture is beside it.
+    beside_call: bool,
     scroll: ScrollHandle,
     pub(super) focus: FocusHandle,
     /// The message requests' rows as last listed, for the keys to go to.
@@ -172,6 +176,7 @@ impl RequestsPage {
     ) -> Self {
         let mut page = RequestsPage {
             theme,
+            beside_call: false,
             rt,
             client,
             tz: TimeZone::system(),
@@ -516,11 +521,10 @@ impl RequestsPage {
                 let key = self
                     .opened_from_the_list()
                     .then(|| crate::keys::BACK.here(cx));
-                d.child(
-                    back_to("requests-back", "Requests", key, &t)
-                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                )
-                .child(way_back::inside(&t))
+                let back = back_button("requests-back", "Requests", key, &t);
+                let go = cx.listener(|this, _, _, cx| this.back(cx));
+                d.child(out_of(back, "Requests", go, &t))
+                    .child(way_back::inside(&t))
             })
             .child(
                 div()
@@ -898,10 +902,8 @@ impl RequestsPage {
                     .gap(px(2.0))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(sentence))
                     .child(
-                        div()
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child("Accept to reply. Nobody is told if you ignore it."),
+                        note("Accept to reply. Nobody is told if you ignore it.", &t)
+                            .text_size(px(t.size.small)),
                     ),
             )
             .child(self.answers(r.id, "request-bar", cx))
@@ -911,6 +913,16 @@ impl RequestsPage {
 impl Focusable for RequestsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+impl RequestsPage {
+    /// Your call's picture is beside what's under the header from now on, or isn't
+    /// (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, gives: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.beside_call, gives) != gives {
+            redraw_after_this(cx);
+        }
     }
 }
 
@@ -970,8 +982,16 @@ impl Render for RequestsPage {
             .flex()
             .flex_col()
             .child(header)
-            .children(error)
-            .child(body)
+            .child(beside_call(
+                self.beside_call,
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(error)
+                    .child(body),
+            ))
     }
 }
 
@@ -1205,6 +1225,7 @@ mod tests {
         let tree = a11y_tree::tree(o.cx);
         let bar = tree.labelled("Mira wants to message you");
         assert_eq!(bar.role, "Group");
+        tree.explains(&["Accept to reply. Nobody is told if you ignore it."]);
         assert_eq!(tree.labelled("Mira").role, "Heading");
         tree.labelled("Back to Requests");
         // No composer: nothing here writes.

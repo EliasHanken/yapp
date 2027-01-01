@@ -20,7 +20,7 @@ use media::{ALL, Asked, FakeMedia, eventually};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, error_code, next_matching};
+use support::{Ctx, Ws, database_now, error_code, next_matching};
 use voice::VOICE_APP;
 use yapp_domain::{ChannelId, MAX_VOICE_PARTICIPANTS, SessionId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
@@ -810,7 +810,7 @@ async fn a_mute_stops_the_microphone_only_and_survives_rejoining(pool: PgPool) {
     })
     .await;
     assert_eq!((sources, reason), (SHOWN.to_vec(), Some(HeldBackBy::Mute)));
-    let left = until.unwrap() - time::OffsetDateTime::now_utc();
+    let left = until.unwrap() - database_now(&h.c.pool).await;
     assert!(
         (59..=60).contains(&(left.whole_seconds() / 60 + 1)),
         "{left}"

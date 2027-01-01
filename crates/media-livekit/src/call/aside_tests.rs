@@ -18,7 +18,7 @@ use yapp_client_core::call::{Aside as Wish, AsideWay, NoiseSuppression, ShareSou
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::microphone_tests::{keep, send_it_unasked};
+use super::microphone_tests::{keep, publish_across_a_reconnect, send_it_unasked};
 use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_through, turn};
 use super::relay::Relay;
 use super::*;
@@ -28,6 +28,7 @@ use crate::reception::Numbers;
 use crate::{Headless, Pace};
 
 mod asking;
+mod held_up;
 mod random;
 
 /// What you say to all.
@@ -53,6 +54,10 @@ const STOPPED: usize = usize::MAX - 1;
 /// Fainter than this is nobody.
 const FAINT: f64 = 100.0;
 
+/// Where your voice begins or ends, a piece may hold a faint click with a bit of every tone.
+/// Louder than this, any of a word is too much; fainter, it's one only if it's most of it.
+const LOUD: f64 = 400.0;
+
 /// The room hears you again this long after you let go: what's said before isn't for it.
 const AGAIN: Duration = Duration::from_millis(300);
 
@@ -69,9 +74,11 @@ const WINDOW: ShareTarget = ShareTarget::Window(3);
 /// any of it is too much.
 fn tone_in(samples: &[i16]) -> Option<usize> {
     let power = samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / samples.len() as f64;
-    if power.sqrt() < FAINT {
+    let level = power.sqrt();
+    if level < FAINT {
         return None;
     }
+    let too_much = if level < LOUD { 0.5 } else { 0.25 };
     // A sine all of whose power is at `hz` gives 1.
     let share = |hz: f64| {
         let (mut re, mut im) = (0.0, 0.0);
@@ -85,11 +92,31 @@ fn tone_in(samples: &[i16]) -> Option<usize> {
     };
     let words = (1..=WORDS).map(|n| (n, share(hz(n))));
     let (word, most) = words.max_by(|a, b| a.1.total_cmp(&b.1))?;
-    match (most > 0.25, share(hz(TO_ALL)) > 0.5) {
+    match (most > too_much, share(hz(TO_ALL)) > 0.5) {
         (true, _) => Some(word),
         (false, true) => Some(TO_ALL),
         // Where one ends or begins, too short to say which.
         (false, false) => None,
+    }
+}
+
+#[test]
+fn only_a_faint_piece_has_to_be_clear_to_be_a_word() {
+    let piece = |level: f64, of_word: f64| {
+        let each = |i: usize| {
+            let at = |hz: f64| (TAU * hz * i as f64 / f64::from(SAMPLE_RATE)).sin();
+            // The rest is no tone anybody says.
+            let sum = of_word.sqrt() * at(hz(7)) + (1.0 - of_word).sqrt() * at(5_000.0);
+            (level * 2f64.sqrt() * sum) as i16
+        };
+        (0..SAMPLE_RATE as usize / 100)
+            .map(each)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tone_in(&piece(230.0, 0.29)), None);
+    assert_eq!(tone_in(&piece(230.0, 0.9)), Some(7));
+    for share in [0.29, 0.9] {
+        assert_eq!(tone_in(&piece(1_000.0, share)), Some(7));
     }
 }
 
@@ -258,6 +285,16 @@ impl Listener {
         voices
     }
 
+    /// Our server says `whose` talking aside is for them. Their own computer's work: it waits
+    /// for nothing on yours, though everyone here shares one libwebrtc.
+    fn is_told(&self, whose: HashSet<String>) -> JoinHandle<()> {
+        let (room, for_you) = (
+            self.placed.call.room.clone(),
+            self.placed.call.for_you.clone(),
+        );
+        tokio::task::spawn_blocking(move || for_you.set(&room, whose))
+    }
+
     fn deafen(&self, deafened: bool) {
         self.placed.call.apply(CallControls {
             send: !deafened,
@@ -270,6 +307,30 @@ impl Listener {
 
     async fn hangs_up(self) {
         Box::new(self.placed.call).hang_up().await;
+    }
+}
+
+/// A microphone that takes what's `said`.
+fn speaking(said: &Said) -> Headless {
+    let says = said.clone();
+    let tones: Vec<_> = (0..=WORDS).map(|n| Headless::tone(hz(n))).collect();
+    Headless {
+        say: Arc::new(move |n, samples| match says.piece() {
+            TO_ALL => tones[TO_ALL](n, samples),
+            NOTHING => samples.fill(0),
+            STOPPED => {
+                samples.fill(0);
+                tokio::task::block_in_place(|| {
+                    while says.now.load(Ordering::SeqCst) == STOPPED {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                });
+            }
+            word => tones[(word - 1) % WORDS + 1](n, samples),
+        }),
+        hear: None,
+        // As a microphone gives it.
+        pace: Pace::Live,
     }
 }
 
@@ -395,27 +456,7 @@ impl Scene {
         let turn = turn().await;
         let media = livekit()?;
         let (channel, said) = (ChannelId::new(), Said::default());
-        let says = said.clone();
-        let tones: Vec<_> = (0..=WORDS).map(|n| Headless::tone(hz(n))).collect();
-        let speaking = Headless {
-            say: Arc::new(move |n, samples| match says.piece() {
-                TO_ALL => tones[TO_ALL](n, samples),
-                NOTHING => samples.fill(0),
-                STOPPED => {
-                    samples.fill(0);
-                    tokio::task::block_in_place(|| {
-                        while says.now.load(Ordering::SeqCst) == STOPPED {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                    });
-                }
-                word => tones[(word - 1) % WORDS + 1](n, samples),
-            }),
-            hear: None,
-            // As a microphone gives it.
-            pace: Pace::Live,
-        };
-        let you = placed_through(url, channel, speaking).await?;
+        let you = placed_through(url, channel, speaking(&said)).await?;
         let listeners = vec![
             Listener::joins(channel, "Bo").await?,
             Listener::joins(channel, "Cem").await?,
@@ -459,6 +500,13 @@ impl Scene {
 
     /// Our server agreed, and says so to all: you talk aside to `to` from now on.
     async fn choose(&mut self, to: &[&str]) {
+        for told in self.chosen(to).await {
+            told.await.unwrap();
+        }
+    }
+
+    /// The same, and how far those who listen are with it.
+    async fn chosen(&mut self, to: &[&str]) -> Vec<JoinHandle<()>> {
         let me = name(&self.you);
         let names = self.names().into_iter();
         let chosen = names.filter(|(who, _)| to.contains(who));
@@ -472,10 +520,11 @@ impl Scene {
         if self.wish.held {
             self.said.is_for(&self.wish.to);
         }
-        for one in &self.listeners {
+        let tells = self.listeners.iter().map(|one| {
             let hears = to.contains(&one.who).then(|| me.clone());
-            one.placed.call.hear_asides(hears.into_iter().collect());
-        }
+            one.is_told(hears.into_iter().collect())
+        });
+        tells.collect()
     }
 
     fn follow_seats(&mut self) {
@@ -949,7 +998,7 @@ async fn who_may_not_speak_any_more_doesnt_talk_aside_either() {
     scene.ends().await;
 }
 
-/// Two reconnects so close together that the SDK sends your ordinary microphone over a
+/// Two reconnects so close together that upstream's SDK sends your ordinary microphone over a
 /// connection where it never announced it. LiveKit gives that one the place of the next.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_two_reconnects_in_a_row_they_hear_you_and_so_does_the_room_after() {
@@ -986,6 +1035,36 @@ async fn after_two_reconnects_in_a_row_they_hear_you_and_so_does_the_room_after(
         }
     }
     scene.no_leaks();
+    scene.ends().await;
+}
+
+/// The same, and you share a window with its sound before anyone finds that your microphone
+/// isn't received. It must not end up in the place of that sound: the media server would say
+/// that it receives it, and the room would never hear you again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_two_reconnects_and_a_share_the_room_hears_you_when_you_let_go() {
+    let Some(relay) = Relay::start().await else {
+        return;
+    };
+    let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
+    publish_across_a_reconnect(&scene.you, &relay, std::future::ready(())).await;
+    let you = &scene.you.call;
+    you.share(ShareSlot::First, WINDOW, true).await.unwrap();
+    you.share_sound(true, 0);
+    let shared = |you: &Placed| !you.sids(TrackSource::ScreenshareAudio).is_empty();
+    scene.you.wait(shared).await;
+    let (keeper, _said) = keep(&scene.you);
+    scene.choose(&["Bo"]).await;
+    let down = scene.hold().await;
+    let hears = scene.heard("Bo").comes(down, true).await;
+    assert!(hears.is_some(), "{:?}", scene.listeners[0].gets().await);
+    let up = scene.let_go().await;
+    for (who, heard) in scene.all() {
+        let again = heard.comes(up + AGAIN, false).await;
+        assert!(again.is_some(), "{who} again");
+    }
+    scene.no_leaks();
+    keeper.abort();
     scene.ends().await;
 }
 

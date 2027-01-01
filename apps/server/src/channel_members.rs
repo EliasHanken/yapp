@@ -13,6 +13,7 @@ use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::apps::agents;
+use crate::apps::panels::jobs;
 use crate::authz;
 use crate::channel_bans;
 use crate::error::AppError;
@@ -36,10 +37,12 @@ pub async fn list(
          FROM users u WHERE u.id IN (",
         authz::readers!("$1"),
         " UNION SELECT dm.user_id FROM channel_members dm JOIN channels d \
-         ON d.id = dm.channel_id WHERE d.id = $1 AND d.kind = 'direct') \
-         ORDER BY lower(u.username)",
+         ON d.id = dm.channel_id WHERE d.id = $1 AND d.kind = 'direct') AND ",
+        crate::apps::live::known_to!("u.id", "$2"),
+        " ORDER BY lower(u.username)",
     ))
     .bind(channel.as_uuid())
+    .bind(viewer.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
@@ -159,6 +162,7 @@ pub async fn remove(
     if !was_added {
         return Err(AppError::NotFound);
     }
+    jobs::left(&mut tx, &[target], &[channel]).await?;
     tx.commit().await?;
     Ok(target)
 }

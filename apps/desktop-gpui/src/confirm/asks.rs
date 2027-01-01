@@ -182,6 +182,8 @@ pub struct PanelGoes<'a> {
     pub seen_by: SeenBy,
     /// The channel is private, and the bot is in it.
     pub bot_inside: Option<BotInside>,
+    /// It's the tab of an agent's job.
+    pub is_job: bool,
 }
 
 /// Who sees a panel.
@@ -213,6 +215,7 @@ pub fn remove_panel(panel: PanelGoes<'_>) -> Ask {
         bot,
         seen_by,
         bot_inside,
+        is_job,
     } = panel;
     let goes = match seen_by {
         SeenBy::You => "Only you see it, so nobody else misses it.",
@@ -220,6 +223,10 @@ pub fn remove_panel(panel: PanelGoes<'_>) -> Ask {
         SeenBy::Everyone => "Its tab goes for everyone who sees it, with the page on it.",
     };
     let stays = match bot_inside {
+        None if is_job => format!(
+            "What {bot} made stays, and so does the chat. If the job still goes on, it goes on \
+             without a tab."
+        ),
         None => format!(
             "{bot} stays, and so does the chat. You can add the panel again, and {bot} fills it \
              anew."
@@ -254,6 +261,19 @@ pub fn remove_panel(panel: PanelGoes<'_>) -> Ask {
             Some(BotInside::LetInByYou) => "Remove both",
             _ => "Remove",
         },
+    }
+}
+
+/// Taking back that the agent `bot` may make tabs in `place`, where it has so many.
+pub fn take_back_tabs(bot: &str, place: &str, tabs: usize) -> Ask {
+    let go = match tabs {
+        1 => "Its tab there goes for everyone, also if somebody kept it.".to_owned(),
+        tabs => format!("Its {tabs} tabs there go for everyone, also those somebody kept."),
+    };
+    Ask {
+        title: format!("No more tabs from {bot} in {place}?"),
+        detail: format!("{go} {bot} still works there, and says in the chat how a job goes."),
+        action: "Remove its tabs",
     }
 }
 
@@ -349,7 +369,7 @@ pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
 pub fn uninstall_app(name: &str, workspace: &str, made: bool) -> Ask {
     let detail = match made {
         true => {
-            "Its bot leaves at once, and its computer can't send pages here any more. Its \
+            "Its bot leaves at once, and its computer can't do anything here any more. Its \
              messages stay. If no other workspace has it, it's gone for good."
         }
         false => {
@@ -361,6 +381,55 @@ pub fn uninstall_app(name: &str, workspace: &str, made: bool) -> Ask {
         title: format!("Uninstall {name} from {workspace}?"),
         detail: detail.into(),
         action: "Uninstall",
+    }
+}
+
+/// Letting everyone in `workspace` use the bot `name` that only its maker had so far, to which
+/// people write `/command`.
+pub fn let_everyone_use_bot(name: &str, command: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Let everyone in {workspace} use {name}?"),
+        detail: format!(
+            "Everyone finds /{command} and can write to it, and your computer answers them. You \
+             can't make it yours alone again: to stop it, disable or uninstall it."
+        ),
+        action: "Let everyone use it",
+    }
+}
+
+/// What starting a bot or panel cuts off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends<'a> {
+    Nothing,
+    /// The computer of this name.
+    Computer(&'a str),
+    /// Another folder on the computer of this name, which is what this one is called.
+    OtherFolder(&'a str),
+}
+
+/// Starting `program` in `folder` for the bot or panel `name`, which cuts off what it `ends`. The
+/// folder is on a line of its own and in quotes: its name may be somebody else's words.
+pub fn start_here(name: &str, program: &str, folder: &str, ends: Ends<'_>) -> Ask {
+    let ends = match ends {
+        Ends::Nothing => String::new(),
+        Ends::Computer(name) => format!(" {name} was linked to it before. It ends there."),
+        Ends::OtherFolder(name) => {
+            format!(" It was in another folder on {name} before. That one stops.")
+        }
+    };
+    // A Mac takes what an app starts for the app itself, and doesn't ask again.
+    let yapps = match cfg!(target_os = "macos") {
+        true => ", and use what you allowed YAPP, such as the microphone",
+        false => "",
+    };
+    Ask {
+        title: format!("Start {name} on this computer?"),
+        detail: format!(
+            "YAPP starts \u{201c}{program}\u{201d} in this folder:\n{folder}\nIt can do all that \
+             you can do on this computer, such as read and change your files{yapps}. Start only \
+             what you asked your AI for.{ends}"
+        ),
+        action: "Start it",
     }
 }
 
@@ -671,6 +740,7 @@ mod tests {
                 bot,
                 seen_by,
                 bot_inside,
+                is_job: false,
             };
             remove_panel(panel).detail
         };

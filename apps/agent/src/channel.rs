@@ -18,6 +18,8 @@ use yapp_domain::{DocEditId, DocId, DocPictureId, MessageId, Seq};
 
 use crate::board::{Board, Show};
 use crate::checked::{Checked, HELD_BACK, looks_like_a_token};
+use crate::deletes::Deletes;
+use crate::job::{Ended, shown};
 use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{self, Asked, AtWork, Job, Made, Not, Write};
 use crate::marks::{marked, seen};
@@ -48,6 +50,8 @@ const STOPS_LATE: Duration = Duration::from_secs(10);
 const LOST: Duration = Duration::from_secs(20);
 /// How often the channel hears that the console waits for a yes, at most.
 const ASKS_EVERY: Duration = Duration::from_mins(1);
+/// How many questions before something is deleted are said for one order, however soon they come.
+const DELETES: u8 = 10;
 /// An app shows somebody as typing for a few seconds. This keeps it there, as often as an app does.
 const TYPES_EVERY: Duration = Duration::from_secs(3);
 /// How often strangers are told whose agent it is.
@@ -216,6 +220,8 @@ struct Open {
     shut: Option<&'static str>,
     /// When the channel last heard that the console waits for a yes.
     asked: Option<Instant>,
+    /// How often it heard that for something that's deleted.
+    deletes: u8,
 }
 
 impl Open {
@@ -234,6 +240,7 @@ impl Open {
             says: 0,
             shut: None,
             asked: None,
+            deletes: 0,
         }
     }
 }
@@ -279,12 +286,15 @@ pub enum Tells<'a> {
     TurnBegan,
     /// Which file the step with this id is about.
     About(&'a str, &'a str),
+    /// The step with this id runs this command, which deletes this, and the console asks before.
+    Deletes(&'a str, &'a str, &'a Deletes),
     /// The step with this id ended, well or not.
     Ended(&'a str, bool),
     /// Auto didn't let the step with this id run.
     Stopped(&'a str),
-    /// The console is about to ask for a yes to a step with this tool.
-    Asks(&'a str),
+    /// The console is about to ask for a yes to a step with this tool, and this command if we're
+    /// told that.
+    Asks(&'a str, &'a str),
     /// All steps that the AI took at once are over.
     AllEnded,
     TurnEnded(End),
@@ -795,7 +805,12 @@ impl Channel {
         let its = self.is_on_the_job();
         let Some(open) = self.open.take() else { return };
         let mut text = how.to_owned();
-        let ended = if open.answered { ANSWERED } else { how };
+        let refused = shown::on_a_page_without_a_result(Ended::NotFinished);
+        let ended = match open.shut {
+            _ if !open.answered => how,
+            Some(_) => &refused,
+            None => ANSWERED,
+        };
         if its && let Some(job) = self.jobs.ends(ended) {
             text += &format!("\n{}", job.line());
         }
@@ -1102,6 +1117,9 @@ impl Channel {
                 }
             }
             Tells::About(id, path) => self.steps.is_about(id, path, &self.secrets),
+            Tells::Deletes(id, command, what) => {
+                self.steps.deletes(id, command, what, &self.secrets);
+            }
             Tells::Ended(id, _) | Tells::Stopped(id) => {
                 match what {
                     Tells::Ended(_, well) => self.steps.ended(id, well),
@@ -1114,16 +1132,27 @@ impl Channel {
                     self.has_stopped();
                 }
             }
-            Tells::Asks(tool) if stops => {
+            Tells::Asks(tool, _) if stops => {
                 ends = true;
                 self.steps.denied(tool);
                 if !self.steps.is_open() {
                     self.has_stopped();
                 }
             }
-            Tells::Asks(tool) => {
+            Tells::Asks(tool, command) => {
                 self.works(now);
-                let asks = self.steps.asks(tool);
+                let (mut asks, deletes) = self.steps.asks(tool, command).unzip();
+                if deletes == Some(true)
+                    && let Some(open) = &mut self.open
+                    && open.deletes < DELETES
+                {
+                    // Each one is said, however soon after another.
+                    open.asked = None;
+                    open.deletes += 1;
+                    if let Some(asks) = asks.as_mut().filter(|_| open.deletes == DELETES) {
+                        *asks += " (and maybe more: from here on I don't say each)";
+                    }
+                }
                 let mut then = self.asks(asks, now);
                 then = self.and_shown(then, now);
                 return (false, then);
@@ -1175,6 +1204,12 @@ impl Channel {
         {
             open.shut = Some(why);
             then.push(Do::Say(open.id, why.to_owned()));
+            // It's about safety, so a result that was given is no "Done" any more.
+            if self.is_on_the_job()
+                && let Some(job) = &mut self.jobs.now
+            {
+                job.hears_a_no(why);
+            }
         }
         self.and_shown(then, now)
     }
@@ -1232,6 +1267,17 @@ impl Channel {
         self.is_over(how);
     }
 
+    /// How what was answered ended, by what the AI showed of its result.
+    fn how_it_came_out(&self) -> String {
+        let job = self.jobs.now.as_ref().filter(|_| self.is_on_the_job());
+        let ended = job.and_then(Job::ended);
+        let ended = ended.unwrap_or(match self.open.as_ref().and_then(|open| open.shut) {
+            Some(_) => Ended::NotFinished,
+            None => Ended::Done,
+        });
+        format!("**{}**", shown::word(ended))
+    }
+
     /// What it was on came to its end.
     fn is_over(&mut self, how: End) {
         let Some(open) = &self.open else { return };
@@ -1245,7 +1291,7 @@ impl Channel {
             )
         });
         let why = match how {
-            End::Done if answered => return self.close("**Done**"),
+            End::Done if answered => return self.close(&self.how_it_came_out()),
             End::Done if waits.is_some() && letter != Some(Kind::Asks) => {
                 // The job goes on with the answer.
                 let job = self.jobs.now.take();
@@ -1254,7 +1300,9 @@ impl Channel {
                 return;
             }
             // Nobody waits for a word about an answer.
-            End::Done if letter == Some(Kind::Answers) => return self.close("**Done**"),
+            End::Done if letter == Some(Kind::Answers) => {
+                return self.close(&self.how_it_came_out());
+            }
             End::Done => "**Ended without an answer.** What it wrote instead stands in my console.",
             End::Limit => "**The plan's limit is reached.** Write again once it's free.",
             End::Failed => "**Ended with an error.** My console says which.",
@@ -1516,7 +1564,7 @@ impl Channel {
             words: words.and_then(|words| Checked::new(words, &self.secrets).ok()),
         };
         let place = self.me.pages_in.as_ref().map(|place| place.page);
-        self.jobs.shows(place, &asked, show)
+        self.jobs.shows(place, &asked, show.after_a_no(open.shut))
     }
 
     /// The AI gave the result of its job, and hears more once it's known whether that's in the page.
@@ -1666,7 +1714,7 @@ impl Channel {
                     self.is_over(how);
                 }
             } else if open.answered && now.duration_since(last) >= QUIET {
-                self.close("**Done**");
+                self.close(&self.how_it_came_out());
             } else if now.duration_since(last) >= GIVEN_UP && self.has_next() {
                 self.close_and_say("**No sign of life for 5 minutes.** I go on with the next one.");
             } else if open.aside && !open.began && now.duration_since(last) >= SILENT {
@@ -1754,7 +1802,10 @@ impl Channel {
             (true, _) if self.steps.asked() => {
                 " My console asked for a yes to one step. If it still does, say no there."
             }
-            (true, true) => " A command still runs, and I can't end that from here.",
+            (true, true) => {
+                " A command still runs, and I can't end that from here: it goes on until it's done. \
+                 To end it now, press Esc in my console."
+            }
             (true, false) => " One step is still open.",
             (false, _) => " The AI may still write a little.",
         };

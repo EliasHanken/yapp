@@ -1,0 +1,309 @@
+# A bot that YAPP starts itself, from its page: whether it answers, whether a black window
+# flashes up, and what's left running after Stop, quitting, signing out and an end by force.
+# `gone` and `seen` fail the look at its end; the other parts are done all the same.
+
+part A bot in a folder with spaces
+like-a-release
+bot ~\my own bots\tulip bot
+bot ~\bøtter på norsk\blåbær æøå
+bot ~\third bot
+bot ~\fourth bot
+bot ~\fifth bot
+fresh alice
+size 1200x960
+light
+watch
+programs
+open apps
+wait 1500
+press Make your own
+wait 1000
+press A bot that answers
+wait 500
+press What's it called?
+type Tulips
+wait 800
+picture 01-name.png
+key enter
+until Choose the folder
+wait 1000
+picture 02-choose.png
+press Choose the folder
+wait 2500
+screen 03-dialog.png
+folder ~\my own bots\tulip bot
+wait 1500
+picture 04-chosen.png
+press Start
+until on this computer?
+names
+picture 05-question.png
+press Start it
+until Running
+picture 06-running.png
+programs
+until Try it in
+wait 3000
+press Try it
+wait 1500
+picture 07-try.png
+type hello
+key enter
+until Answer 1:
+type /tulips hello
+key enter
+until Answer 2:
+type /tulips start
+key enter
+until Two programs go on
+picture 08-answers.png
+programs
+seen
+
+part Stop
+watch
+open apps
+wait 1500
+press Open its page: Tulips
+until Running
+press What it says
+wait 800
+picture 09-what-it-says.png
+press Stop
+gone
+wait 500
+picture 10-stopped.png
+press Start
+until Running
+open #general
+type /tulips slow
+key enter
+wait 3000
+programs
+open apps
+wait 1500
+press Open its page: Tulips
+until Running
+press Stop
+gone
+seen
+
+part With YAPP: quit, and open again
+open #general
+open apps
+wait 1500
+press Open its page: Tulips
+wait 1500
+press Start it when YAPP starts
+wait 500
+press Start
+until Running
+picture 11-with-yapp.png
+open #general
+type /tulips start
+key enter
+until Answer 5:
+programs
+watch
+quit clock
+gone
+app alice
+wait 6000
+programs
+open #general
+type /tulips hello
+key enter
+until Answer 6:
+picture 12-answers-again.png
+seen
+
+part Ended by force
+open #general
+type /tulips start
+key enter
+until Answer 7:
+programs
+kill
+gone
+app alice
+wait 6000
+open #general
+type /tulips hello
+key enter
+until Answer 8:
+programs
+
+part A folder with æøå
+open apps
+wait 1500
+press Open its page: Tulips
+until Running
+press Stop
+gone
+press Choose another
+wait 2500
+folder ~\bøtter på norsk\blåbær æøå
+wait 1500
+press Start
+until on this computer?
+picture 13-question-letters.png
+press Start it
+until Running
+open #general
+type /tulips hello
+key enter
+until Answer 1:
+type /tulips break
+key enter
+wait 4000
+picture 14-broke.png
+open apps
+wait 1500
+press Open its page: Tulips
+until Running
+press What it says
+wait 800
+names
+picture 15-says-letters.png
+
+part Signing out
+programs
+open Sign out of this device
+wait 1000
+press Sign out
+gone
+wait 1500
+picture 16-signed-out.png
+
+part No Python
+python none
+fresh alice
+size 1200x960
+open apps
+wait 1500
+press Open its page: Tulips
+until Choose the folder
+press Choose the folder
+wait 2500
+folder ~\third bot
+wait 1500
+press Start
+until on this computer?
+press Start it
+until This is why
+wait 1000
+picture 17-no-python.png
+names
+gone
+
+part Python installed while YAPP is open
+python installed
+press Start
+until on this computer?
+press Start it
+until Running
+open #general
+type /tulips hello
+key enter
+until Answer 1:
+open apps
+wait 1500
+press Open its page: Tulips
+until Running
+press Stop
+gone
+
+part Only the Store's python3
+python store
+fresh alice
+size 1200x960
+watch
+open apps
+wait 1500
+press Open its page: Tulips
+until Choose the folder
+press Choose the folder
+wait 2500
+folder ~\fifth bot
+wait 1500
+press Start
+until on this computer?
+press Start it
+until This is why
+wait 1000
+picture 18-only-the-store.png
+names
+seen
+gone
+
+part YAPP in a job object: Stop
+python back
+in-a-job
+fresh alice
+size 1200x960
+watch
+open apps
+wait 1500
+press Open its page: Tulips
+until Choose the folder
+press Choose the folder
+wait 2500
+folder ~\fourth bot
+wait 1500
+press Start
+until on this computer?
+press Start it
+until Running
+open #general
+type /tulips start
+key enter
+until Answer 1:
+programs
+open apps
+wait 1500
+press Open its page: Tulips
+until Running
+press Stop
+gone
+seen
+
+part YAPP in a job object: quit
+open #general
+open apps
+wait 1500
+press Open its page: Tulips
+wait 1500
+press Start it when YAPP starts
+press Start
+until Running
+open #general
+type /tulips start
+key enter
+until Answer 2:
+programs
+quit clock
+gone
+
+part YAPP in a job object: ended by force
+app alice
+wait 6000
+open #general
+type /tulips start
+key enter
+until Answer 3:
+programs
+kill
+gone
+
+part YAPP in a job object: signing out
+app alice
+wait 6000
+open #general
+type /tulips start
+key enter
+until Answer 4:
+programs
+open Sign out of this device
+wait 1000
+press Sign out
+gone

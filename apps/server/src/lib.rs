@@ -54,6 +54,7 @@ pub mod members_told;
 pub mod messaging;
 pub mod moderation;
 pub mod mutes;
+pub mod old_sign_ins;
 mod opus_files;
 pub mod passkeys;
 pub mod password_slots;

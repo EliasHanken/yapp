@@ -27,9 +27,6 @@ const ANSWER_BYTES: usize = 64 * 1024;
 const ERRORS_BYTES: usize = 4 * 1024;
 /// How long to go on reading once the program has ended.
 const LEFT_OPEN: Duration = Duration::from_millis(500);
-/// `CREATE_NO_WINDOW`, for starting a process on Windows.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How often to see whether another run is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// How long a Python may take to say which one it is.
@@ -49,9 +46,19 @@ pub struct Stop {
     asked: Arc<watch::Sender<bool>>,
     /// Held while a program runs.
     busy: Arc<Mutex<()>>,
+    /// What a program leaves behind ends with it.
+    ends_all: bool,
 }
 
 impl Stop {
+    /// For programs that leave nothing behind: who started them presses Stop, and means all of it.
+    pub fn of_all() -> Stop {
+        Stop {
+            ends_all: true,
+            ..Stop::default()
+        }
+    }
+
     /// What `work` comes to, which may run programs with this [`Stop`]. Nothing if it's
     /// `interrupted`: then the program under way is asked to end and gets a moment for it,
     /// unless it's `interrupted` again.
@@ -109,7 +116,9 @@ impl fmt::Display for Failure {
             Failure::DidntStart(why) => write!(f, "The program didn't start: {why}"),
             Failure::Ended { how, .. } => write!(f, "The program ended with an error ({how})."),
             Failure::TooSlow(limit) => {
-                write!(f, "The program took more than {} seconds.", limit.as_secs())
+                // A moment of it went before the program started.
+                let limit = limit.as_secs_f32().round();
+                write!(f, "The program took more than {limit} seconds.")
             }
             Failure::NoTurn(limit) => {
                 let limit = limit.as_secs();
@@ -136,7 +145,7 @@ impl Program {
             let python = python.ok_or_else(|| Failure::DidntStart(NO_PYTHON.to_owned()))?;
             run.splice(..1, python);
         }
-        // A program beside `panel.toml`, wherever the helper was started.
+        // A program beside the file that names it, wherever the helper was started.
         if let Some(name) = run.first_mut() {
             let path = Path::new(name.as_str());
             let in_folder = path.is_relative() && path.components().count() > 1;
@@ -164,11 +173,11 @@ impl Program {
 
     /// Start it with `asked`, and give it `limit`. If it takes longer it's asked to end, and
     /// stopped a moment later, with whatever it started. What it leaves behind when it ends by
-    /// itself goes on.
+    /// itself goes on, unless the [`Stop`] is one [`Stop::of_all`].
     pub async fn once(&self, asked: &Asked, limit: Duration) -> Result<Ran, Failure> {
         let started = Instant::now();
-        // Someone who pressed waits, so waiting counts.
-        let (_alone, limit) = match asked.press {
+        // Someone who pressed or wrote waits, so waiting counts.
+        let (_alone, limit) = match asked.used {
             Some(_) => {
                 let alone = timeout(limit, self.alone()).await;
                 let alone = alone.map_err(|_| Failure::NoTurn(limit))??;
@@ -221,10 +230,19 @@ impl Program {
         limit: Duration,
     ) -> Option<std::io::Result<ExitStatus>> {
         let mut heard = pin!(hear.fuse());
+        // Windows has no groups. There the app's job object ends what's left when all stops.
+        let ends_all = self.stop.ends_all && cfg!(unix);
         let run = async {
+            let ended = async {
+                match ends_all {
+                    true => process.wait().await,
+                    false => process.ended().await,
+                }
+            };
+            let mut ended = pin!(ended);
             tokio::select! {
-                () = &mut heard => process.ended().await,
-                ended = process.ended() => {
+                () = &mut heard => ended.await,
+                ended = &mut ended => {
                     // Something it left behind may hold these open for good.
                     let _ = timeout(LEFT_OPEN, &mut heard).await;
                     ended
@@ -270,7 +288,9 @@ impl Program {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.run[0]);
+        // On Windows it has a console of its own, which nobody sees: Ctrl-C and closing our window
+        // would reach all that's on ours, also a game server the program started long ago.
+        let mut command = starts(&self.run[0]);
         command
             .args(&self.run[1..])
             .current_dir(&self.folder)
@@ -279,10 +299,6 @@ impl Program {
             .stderr(Stdio::piped())
             // On Windows, Python writes the system's old encoding into a pipe otherwise.
             .env("PYTHONUTF8", "1");
-        // A console of its own, which nobody sees: Ctrl-C and closing our window would reach
-        // all that's on ours, also a game server the program started long ago.
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
         // Ours may hold a token or a password.
         for (name, _) in std::env::vars_os() {
             if is_ours(&name.to_string_lossy()) {
@@ -302,6 +318,15 @@ impl Program {
     }
 }
 
+/// What starts `program`, also one that was installed since we run.
+fn starts(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = yapp_quiet_start::command(program);
+    #[cfg(windows)]
+    command.env("PATH", crate::path::now());
+    Command::from(command)
+}
+
 const NO_PYTHON: &str = "it needs Python 3, and there's none on this computer. Install it from \
      https://www.python.org/downloads (on Windows, tick \"Add python.exe to PATH\"), then try again.";
 
@@ -319,7 +344,7 @@ fn is_python(name: &str) -> bool {
 /// `python3` that only opens the Store "exists" too, so each is asked which one it is.
 async fn find_python(name: &str) -> Option<Vec<String>> {
     for python in [&[name][..], &["py", "-3"], &["python3"], &["python"]] {
-        let mut ask = Command::new(python[0]);
+        let mut ask = starts(python[0]);
         ask.args(&python[1..])
             .arg("--version")
             .stdin(Stdio::null())
@@ -385,7 +410,7 @@ impl End {
 mod tests {
     use yapp_domain::{ChannelId, UserId};
 
-    use super::super::contract::{By, Press, Why};
+    use super::super::contract::{By, Press, Used, Why};
     use super::*;
 
     const LONG: Duration = Duration::from_secs(10);
@@ -395,7 +420,7 @@ mod tests {
             why: Why::Time,
             channel: ChannelId::new(),
             maker: UserId::new(),
-            press: None,
+            used: None,
             check: true,
         }
     }
@@ -426,6 +451,30 @@ mod tests {
         // One that doesn't read what it's given.
         let ran = run("exec <&-; echo '{}'", LONG).await.unwrap();
         assert_eq!(ran.wrote, b"{}\n");
+    }
+
+    /// A game server that was started long ago stays, but not for who pressed Stop in the app.
+    #[tokio::test]
+    async fn what_it_leaves_behind_ends_with_it_if_all_is_to_end() {
+        let leaves = "sleep 600 >/dev/null 2>&1 & echo $! > pid; echo done";
+        for (stop, stays) in [(Stop::default(), true), (Stop::of_all(), false)] {
+            let folder = tempfile::tempdir().unwrap();
+            let run = ["sh", "-c", leaves].map(str::to_owned).to_vec();
+            let program = Program::find(run, folder.path()).await.unwrap();
+            let ran = program.stopped_by(&stop).once(&asked(), LONG).await;
+            assert_eq!(ran.unwrap().wrote, b"done\n");
+            let pid = std::fs::read_to_string(folder.path().join("pid")).unwrap();
+            let pid = nix::unistd::Pid::from_raw(pid.trim().parse().unwrap());
+            let there = || nix::sys::signal::kill(pid, None).is_ok();
+            for _ in 0..100 {
+                if there() == stays {
+                    break;
+                }
+                sleep(LOOK_AGAIN).await;
+            }
+            assert_eq!(there(), stays);
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        }
     }
 
     /// It says when it's at it, and writes its notes only once it's asked to end.
@@ -495,7 +544,7 @@ mod tests {
         let line = ["sh", "-c", "echo '{}'"].map(str::to_owned).to_vec();
         let program = Program::find(line, folder.path()).await.unwrap();
         let mut press = asked();
-        press.press = Some(Press {
+        press.used = Some(Used::Press(Press {
             button: "in".into(),
             row: None,
             by: By {
@@ -503,7 +552,7 @@ mod tests {
                 name: "Mira".into(),
             },
             pressed_at: time::OffsetDateTime::now_utc(),
-        });
+        }));
         let check = program.alone().await;
         let limit = Duration::from_millis(300);
         let waited = timeout(LONG, program.once(&press, limit)).await.unwrap();

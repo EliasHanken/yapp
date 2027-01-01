@@ -1,8 +1,8 @@
 //! The Events page: what's coming in every channel you read, the soonest first. ↑ ↓ Home
 //! End move, Enter opens one. G says you're going (or takes it back), I that you're
 //! interested, and J joins its voice channel once people gather, also in the one that's
-//! open. An open event is a page inside this one ("‹ Events › Board games"), with everyone
-//! who's going; Escape, the back key and its first half lead back to the row.
+//! open. An open event is a page inside this one ("[‹] Events / Board games"), with everyone
+//! who's going; Escape, the back key and what's before its name lead back to the row.
 //!
 //! The page decides nothing: what's pressed goes to the shell ([`super`]).
 
@@ -30,6 +30,7 @@ use super::next_look::NextLook;
 use super::words;
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
+use crate::call_in_view::{beside_call, redraw_after_this};
 use crate::errors;
 use crate::icons::Icon;
 use crate::keys;
@@ -45,7 +46,7 @@ use crate::ui::pill;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::steady_button;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{self, GoBack, back_button, out_of};
 
 pub(crate) const LIST_CONTEXT: &str = "Events";
 pub(crate) const PAGE_CONTEXT: &str = "EventsPage";
@@ -123,6 +124,8 @@ pub(crate) struct EventsPage {
     back: FocusHandle,
     scroll: ScrollHandle,
     images: ProfileImages,
+    /// Whether your call's picture is beside it.
+    beside_call: bool,
     next_look: NextLook,
 }
 
@@ -144,6 +147,7 @@ impl EventsPage {
     ) -> Self {
         EventsPage {
             theme,
+            beside_call: false,
             rt,
             client,
             tz: TimeZone::system(),
@@ -251,6 +255,11 @@ impl EventsPage {
             inside.may_change = may;
             cx.notify();
         }
+    }
+
+    /// Around all of it that can have the keys.
+    pub(crate) fn scope(&self) -> &FocusHandle {
+        &self.scope
     }
 
     /// The event open inside, if one is.
@@ -428,14 +437,13 @@ impl EventsPage {
                 .into_any_element();
         };
         let name: SharedString = listed.event.name.clone().into();
+        let to = "Events";
+        let back = back_button("events-back", to, Some(keys::BACK.here(cx)), &t);
+        let go = cx.listener(|this, _, window, cx| {
+            this.go_back(window, cx);
+        });
         header
-            .child(
-                back_to("events-back", "Events", Some(keys::BACK.here(cx)), &t)
-                    .track_focus(&self.back)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_back(window, cx);
-                    })),
-            )
+            .child(out_of(back.track_focus(&self.back), to, go, &t))
             .child(way_back::inside(&t))
             .child(
                 div()
@@ -799,6 +807,16 @@ impl EventsPage {
     }
 }
 
+impl EventsPage {
+    /// Your call's picture is beside what's under the header from now on, or isn't
+    /// (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, gives: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.beside_call, gives) != gives {
+            redraw_after_this(cx);
+        }
+    }
+}
+
 impl Render for EventsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (self.theme, self.theme.colors);
@@ -871,7 +889,7 @@ impl Render for EventsPage {
                 }),
             )
             .child(header)
-            .child(body)
+            .child(beside_call(self.beside_call, body))
     }
 }
 

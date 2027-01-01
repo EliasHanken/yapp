@@ -42,6 +42,11 @@ const POLL: &str = "[[commands]]\nname = \"poll\"\ndescription = \"Start a poll\
                     usage = \"<question>\"\n";
 const ROLL: &str = "[[commands]]\nname = \"roll\"\ndescription = \"Roll a die\"\n";
 
+/// How long a bot has to answer under [`patient`], and in all once it asked for more time. A busy
+/// database doesn't take that long. What has to be over goes by [`time_passes`] and not by the clock.
+const AT_FIRST: Duration = Duration::from_secs(10);
+const IN_ALL: Duration = Duration::from_secs(30);
+
 /// Fast polling, development webhooks so a test webhook on 127.0.0.1 is allowed, and
 /// bot limits no test here reaches.
 fn quick() -> Config {
@@ -61,6 +66,24 @@ fn quick() -> Config {
         },
         ..Config::default()
     }
+}
+
+/// [`quick`], with [`AT_FIRST`] and [`IN_ALL`].
+fn patient() -> Config {
+    let mut config = quick();
+    config.delivery.interaction_timeout = AT_FIRST;
+    config.delivery.later_timeout = IN_ALL;
+    config
+}
+
+/// `time` passes for the answer to `id`: it's due that much sooner.
+async fn time_passes(pool: &PgPool, id: InteractionId, time: Duration) {
+    let passes = "UPDATE app_interactions \
+                  SET expires_at = expires_at - make_interval(secs => $2) WHERE id = $1";
+    let passes = sqlx::query(passes)
+        .bind(id.as_uuid())
+        .bind(time.as_secs_f64());
+    assert_eq!(passes.execute(pool).await.unwrap().rows_affected(), 1);
 }
 
 impl Ctx {
@@ -435,9 +458,7 @@ async fn an_ephemeral_answer_reaches_only_the_person_and_isnt_stored(pool: PgPoo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_interaction_is_answered_once_by_its_own_bot_in_time(pool: PgPool) {
-    let mut config = quick();
-    config.delivery.interaction_timeout = Duration::from_millis(400);
-    let c = Ctx::with_config(pool, config).await;
+    let c = Ctx::with_config(pool, patient()).await;
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
     let poll = c
@@ -466,7 +487,7 @@ async fn an_interaction_is_answered_once_by_its_own_bot_in_time(pool: PgPool) {
 
     // Too late.
     let id = c.used(&bob, &poll, "poll").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    time_passes(&c.pool, id, AT_FIRST).await;
     let r = c.answer(&poll.token, id, json!({ "body": "late" })).await;
     assert_eq!(r.status(), StatusCode::GONE);
 
@@ -1451,14 +1472,6 @@ async fn a_channel_named_is_the_channel_and_only_one_the_person_reads(pool: PgPo
 
 // ---- Answering later (`answer.later.v1`) -----------------------------------------------
 
-/// Three seconds and two minutes, a good deal shorter.
-fn hurried() -> Config {
-    let mut config = quick();
-    config.delivery.interaction_timeout = Duration::from_secs(1);
-    config.delivery.later_timeout = Duration::from_secs(4);
-    config
-}
-
 /// The frames about interaction `id` until it's answered, or `within` is over.
 async fn heard(ws: &mut Ws, id: InteractionId, within: Duration) -> Vec<&'static str> {
     use futures_util::StreamExt;
@@ -1491,11 +1504,11 @@ async fn heard(ws: &mut Ws, id: InteractionId, within: Duration) -> Vec<&'static
     heard
 }
 
-/// The bot people write with the SDK, which says nothing of time: `/poll 5` works for five
-/// seconds. One second here is about three, and four are two minutes.
+/// The bot people write with the SDK asks for more time by itself. `/poll 12` is answered when twelve
+/// seconds have passed, which they have as soon as there's more time.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_slow_bot_has_two_minutes_and_not_more(pool: PgPool) {
-    let c = Ctx::with_config(pool, hurried()).await;
+    let c = Ctx::with_config(pool, patient()).await;
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
     let poll = c
@@ -1503,33 +1516,66 @@ async fn a_slow_bot_has_two_minutes_and_not_more(pool: PgPool) {
         .await;
     let token = yapp_bot::BotToken::new(poll.token.clone()).unwrap();
     let client = yapp_bot::Client::new(&format!("http://{}", c.srv.addr), token).unwrap();
-    let bot = yapp_bot::Bot::new(client).command("poll", |i| async move {
-        let took = i.text().parse().unwrap();
-        tokio::time::sleep(Duration::from_secs(took)).await;
-        i.reply(format!("That took {took}")).await.map(drop)
+    let (replied, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let db = c.pool.clone();
+    let bot = yapp_bot::Bot::new(client).command("poll", move |i| {
+        let (replied, db) = (replied.clone(), db.clone());
+        async move {
+            let (id, at_first) = (i.id(), i.expires_at());
+            let took = i.text().parse().unwrap();
+            if took > 0 {
+                while i.expires_at() == at_first {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                time_passes(&db, id, Duration::from_secs(took)).await;
+            }
+            let said = i.reply(format!("That took {took}")).await.map(drop);
+            let too_late = matches!(said, Err(yapp_bot::Error::Expired));
+            replied.send((id, too_late)).unwrap();
+            said
+        }
     });
     let running = tokio::spawn(bot.run());
     let mut bobs = c.gateway_with(&bob, &[ANSWER_LATER]).await;
-    let mut use_it = async |took: &str| {
+    let use_it = async |takes: Duration| {
+        let takes = takes.as_secs().to_string();
         let r = c
-            .use_command(&bob, c.s.a_general, &poll, "poll", took)
+            .use_command(&bob, c.s.a_general, &poll, "poll", &takes)
             .await;
         let started: InteractResponse = r.json().await.unwrap();
-        heard(&mut bobs, started.interaction_id, Duration::from_secs(6)).await
+        started.interaction_id
     };
+    let mut reply = async || {
+        let reply = tokio::time::timeout(IN_ALL, replies.recv()).await;
+        reply.expect("the bot replies").unwrap()
+    };
+    let long = Duration::from_secs(2);
 
-    // The bot may still be connecting.
-    while use_it("0").await != ["message", "answered"] {}
-    assert_eq!(use_it("2").await, ["waiting", "message", "answered"]);
-    assert_eq!(use_it("5").await, ["waiting"], "too late even so");
+    // The bot may still be connecting: it gets this once it has.
+    let quick = use_it(Duration::ZERO).await;
+    assert_eq!(reply().await, (quick, false));
+    assert_eq!(heard(&mut bobs, quick, long).await, ["message", "answered"]);
+
+    // Beside each other, as the bot waits two seconds before it asks.
+    let slow = use_it(AT_FIRST + Duration::from_secs(2)).await;
+    let late = use_it(IN_ALL).await;
+    let mut both = [reply().await, reply().await];
+    both.sort_by_key(|(_, too_late)| *too_late);
+    assert_eq!(both, [(slow, false), (late, true)]);
+    assert_eq!(
+        heard(&mut bobs, slow, long).await,
+        ["waiting", "message", "answered"]
+    );
+    assert_eq!(c.outcome(&bob, late).await, InteractionOutcome::NotAnswered);
     let said = c.history(&bob, c.s.a_general).await;
-    assert_eq!(said.last().unwrap().body, "That took 2");
+    let said: Vec<_> = said.iter().map(|said| said.body.as_str()).collect();
+    assert_eq!(said, ["That took 0", "That took 12"]);
     running.abort();
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn later_is_said_once_by_the_bot_itself_and_in_time(pool: PgPool) {
-    let c = Ctx::with_config(pool, hurried()).await;
+    let c = Ctx::with_config(pool, patient()).await;
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
     let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
@@ -1556,9 +1602,10 @@ async fn later_is_said_once_by_the_bot_itself_and_in_time(pool: PgPool) {
         answer.expires_at.expect("a new time")
     };
     let first = until().await;
-    assert_eq!(first - started.expires_at, time::Duration::seconds(3));
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(until().await, first, "said again, it adds nothing");
+    assert_eq!(first - started.expires_at, IN_ALL - AT_FIRST);
+    time_passes(&c.pool, id, AT_FIRST).await;
+    let again = until().await;
+    assert_eq!(again, first - AT_FIRST, "said again, it adds nothing");
 
     let r = c
         .answer(
@@ -1580,7 +1627,7 @@ async fn later_is_said_once_by_the_bot_itself_and_in_time(pool: PgPool) {
     let r = c.answer(&poll.token, id, later.clone()).await;
     assert_eq!(r.status(), StatusCode::GONE, "it's answered");
     let id = c.used(&bob, &poll, "poll").await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    time_passes(&c.pool, id, AT_FIRST).await;
     let r = c.answer(&poll.token, id, later).await;
     assert_eq!(r.status(), StatusCode::GONE, "too late to ask");
 }
@@ -1589,7 +1636,7 @@ async fn later_is_said_once_by_the_bot_itself_and_in_time(pool: PgPool) {
 /// connects anew before it's done.
 #[sqlx::test(migrations = "./migrations")]
 async fn an_interaction_being_worked_on_isnt_sent_again(pool: PgPool) {
-    let c = Ctx::with_config(pool, hurried()).await;
+    let c = Ctx::with_config(pool, patient()).await;
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
     let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;

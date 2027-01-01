@@ -104,11 +104,13 @@ starred". Editing stickers: Enter asks to delete the one you're on.
    plain scroll areas don't follow Tab.
 3. **Focus you can't see.** The ring on a filled button is the button's own colour: 1.00:1 light, 1.44:1 dark. Switches,
    check rows and Settings tabs show only the hover colour, about 1.1:1.
-4. **Nothing is announced.** AccessKit speaks only nodes with `live` set, and neither GPUI nor we set it. So
-   `ui/problem.rs` and `ui/toast.rs:134` don't do what their comments say. Possible today through
-   `.a11y_synthetic_children(|b| b.parent_node().set_live(..))`; `ui/menu.rs:475` uses the same door. macOS also needs
-   a value on the node, not only a label (`accesskit_macos event.rs:236-299`).
-   The lit row under a search field is silent for the same reason: ⌘K, the pickers and Find in Docs keep the keys in the
+4. **Little is announced.** AccessKit speaks only nodes with `live` set, and GPUI doesn't set it. `ui/say.rs` does,
+   through `.a11y_synthetic_children(|b| b.parent_node().set_live(..))`, for errors, toasts, the notices of a call, the
+   offline line, and what comes to the open channel (#866; when that's quiet is in
+   [notifications.md](../design/notifications.md#read-out-by-a-screen-reader)). Still silent: replies in a thread, posts of a forum, mute,
+   and someone joining your call. macOS also needs a value on the node, not only a label
+   (`accesskit_macos event.rs:236-299`).
+   The lit row under a search field is silent too: ⌘K, the pickers and Find in Docs keep the keys in the
    field, and GPUI passes on an active descendant only from inside what has the keys. The rows say that they're chosen
    and which they are of how many, for whoever goes to them. Speaking them as the arrows move is one job for all of
    these, with `ui::say` (slice 4).
@@ -151,7 +153,9 @@ high-contrast signal, and no tooltip on focus. On macOS a screen reader can't se
 6. Single letters work only while a list has the keys, never while typing (WCAG 2.1.4).
 7. Every pressable thing has a role and a name that says whose: "Unban Bo", not "Unban".
 8. What changes by itself and matters is said once, politely: errors, a toast, mute, someone joining your call, a
-   message in the open channel (at most one line every few seconds). Nothing else.
+   message in the open channel (at most one line every few seconds, and fewer while it goes on; never under Do not
+   disturb, in a muted channel, or in a call unless you chose so). Words with a number that changes are said as they
+   begin, not each time. Nothing else.
 9. A new key goes in the key table, with a check on Norwegian, US and German layouts. Never a key the system, a screen
    reader or a game in YAPP uses. No ⌥ + digit, no AltGr. Windows and Linux never get a second Ctrl twin on macOS.
 10. Held down, only what moves or writes goes on (the table says which). What acts is done once a press, and what a
@@ -173,6 +177,7 @@ messages, then E R T S P M Space Enter ⌫ ⌘E ⌘C · Tab, arrows, Home, End, 
 | ⇧⌘G | GIFs | Free. Letters are safe on all layouts |
 | F6, ⇧F6; on Mac also ⌥⌘→ ⌥⌘← | next, previous part: servers, channels, messages, box, side panel | Mac laptops need fn for F6, hence the pair. Not Ctrl+Alt+arrows on Linux: desktops use them |
 | ⌘/ or `?` outside typing; F1 on Windows and Linux | keys for where you are | `/` is ⇧7 in Norway and still arrives as `cmd-/`: bind **without** key equivalents. The Mac menu bar must not take ⌘? |
+| ⌘I on an icon in the rail | what goes on there, as the pointer shows it | ⌘I is the details elsewhere, so it means the same |
 | ⇧⌘J | jump letters | Free. ⇧⌘Space is a password manager's |
 | ⌘+ ⌘− ⌘0 | text size | Bind `=` and `+`: a key of its own in Norway |
 | ⇧⌘P | the sounds of your call | Free. ⇧⌘S is your screen's; ⇧⌘B sends a file by Bluetooth on some Macs |

@@ -9,6 +9,8 @@
 #   YAPP_DOMAIN=chat.example.org
 #   MEDIA_DOMAIN=media.example.org
 #   ACME_EMAIL=ops@example.org
+#   MACHINE_LOGS_14_DAYS=yes     (only on a machine that is YAPP's alone: every program's
+#                                 logs are then kept 14 days; box/setup-cleaning.sh)
 # To move to a new domain, run box/set-names.sh alone; it explains the optional settings.
 #
 # Safe to run again: it never overwrites a secret it made before, never drops a name the
@@ -20,7 +22,7 @@
 # - Caddy's apt repository: https://caddyserver.com/docs/install
 # - LiveKit v1.14.0 release assets and their SHA-256 digests: from GitHub's release
 #   page (https://github.com/livekit/livekit/releases/tag/v1.14.0), the version the
-#   project tests against (.github/workflows/ci.yml)
+#   project tests against (.github/actions/livekit)
 # - Ubuntu 24.04 ships Postgres 16 and `borgbackup` 1.2 (universe), with local peer
 #   authentication and an included conf.d directory by default (to verify)
 set -euo pipefail
@@ -192,6 +194,9 @@ systemctl enable caddy
 "$here/box/set-names.sh" "$site" --restart
 # The word about web games, beside the updates of each name.
 [ "$ours" = no ] || "$here/box/setup-games.sh"
+# Old copies go by themselves, and with MACHINE_LOGS_14_DAYS=yes the machine's logs too.
+if [ "${MACHINE_LOGS_14_DAYS:-}" = yes ]; then "$here/box/setup-cleaning.sh" --machine-logs
+else "$here/box/setup-cleaning.sh"; fi
 # The server starts with its first deploy (box/deploy.sh), the backup timer once
 # /etc/yapp/backup/backup.env exists (README, "Backups").
 systemctl enable yapp-server yapp-bots

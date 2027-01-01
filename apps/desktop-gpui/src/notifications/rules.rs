@@ -573,8 +573,28 @@ fn deserves(place: &Place, a: &Arrival, me: UserId) -> bool {
         true => !place.muted,
         false => a.mentions_you,
     };
+    is_news(a, me) && for_you
+}
+
+/// Not yours, from someone you blocked, a call's record, sent silently or seen already.
+fn is_news(a: &Arrival, me: UserId) -> bool {
     let told = a.blocked || a.call_record || a.silent || a.in_sight;
-    a.author != me && !told && for_you
+    a.author != me && !told
+}
+
+/// Whether a screen reader says anything of what comes to the channel in front of you now
+/// (`news_said.rs`): quiet where nothing notifies, but for looking at it.
+pub fn says_news(s: &Situation, in_call: bool) -> bool {
+    s.focused && !s.dnd && s.prefs.say_messages.now(in_call)
+}
+
+/// Whether it says `a`, which came to `place`: all that's news, and where you muted it only
+/// what notifies all the same.
+pub fn is_said(place: &Place, a: &Arrival, me: UserId) -> bool {
+    match place.muted {
+        true => deserves(place, a, me),
+        false => is_news(a, me),
+    }
 }
 
 #[cfg(test)]
@@ -761,6 +781,60 @@ mod tests {
 
     fn after(t0: Instant, ms: u64) -> Instant {
         t0 + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn whats_read_out_is_quiet_where_a_notification_would_be() {
+        let hi = || from_bob(1, "hi");
+        let said = |place: &Place, a: Arrival| is_said(place, &a, me());
+        for place in [general(), dm(1), group(2)] {
+            assert!(said(&place, hi()), "{place:?}");
+            let quiet = [
+                Arrival {
+                    author: me(),
+                    ..hi()
+                },
+                Arrival {
+                    blocked: true,
+                    ..hi()
+                },
+                Arrival {
+                    call_record: true,
+                    ..hi()
+                },
+                Arrival {
+                    silent: true,
+                    ..hi()
+                },
+            ];
+            for a in quiet {
+                assert!(!said(&place, a.clone()), "{a:?}");
+            }
+            assert!(!said(&muted(place), hi()));
+        }
+        assert!(said(&muted(general()), mention(hi())));
+        assert!(!said(&muted(group(2)), mention(hi())), "all of it is muted");
+    }
+
+    #[test]
+    fn nothing_is_read_out_behind_another_window_or_under_do_not_disturb() {
+        let here = Situation {
+            focused: true,
+            ..away()
+        };
+        assert!(says_news(&here, false));
+        assert!(!says_news(&here, true), "in a call");
+        assert!(!says_news(&away(), false));
+        assert!(!says_news(&Situation { dnd: true, ..here }, false));
+        let without_notifications = NotificationPrefs {
+            on: false,
+            ..here.prefs
+        };
+        let here = Situation {
+            prefs: without_notifications,
+            ..here
+        };
+        assert!(says_news(&here, false), "those are another choice");
     }
 
     #[test]

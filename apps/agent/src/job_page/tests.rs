@@ -91,7 +91,7 @@ impl Docs {
 const EVERY_FEW_SECONDS: Duration = Duration::from_secs(6);
 const WORKS: &str = "**Working on it** since 2026-12-31 01:05 UTC. This page grows while I work.";
 const FIRST: &str = "**Working on it** since 2026-12-31 01:05 UTC. This page grows while I work.\n\n\
-    ## What was asked\n```\n  @atlas plan a weekend\n  for five\n```\n\n## Steps\n- [ ] Look\n- [ ] Look again\n\n---";
+    ## What was asked\n```\n@atlas plan a weekend\nfor five\n```\n\n## Steps\n- [ ] Look\n- [ ] Look again\n\n---";
 
 #[test]
 fn the_page_grows_and_ends_with_the_result_at_the_top() {
@@ -294,12 +294,23 @@ fn it_goes_by_what_the_server_says() {
     assert_eq!(job.line(), format!("0 of 2 steps done. {GONE}"));
     assert_eq!(job.at_work(), None, "that page is gone");
 
-    let mut job = begins(DocId::new());
-    for n in 0..u32::from(TRIES) {
-        assert!(job.next(now + AGAIN * n, &mut pace).is_some());
-        job.wrote(Err(Not::Lost), now + AGAIN * n);
+    // Nobody answers for long. It may be there all the same.
+    for (is_there, why) in [(false, MAYBE_A_PAGE), (true, MAYBE_NOT_ALL)] {
+        let mut job = begins(DocId::new());
+        if is_there {
+            job.next(now, &mut pace).unwrap();
+            job.wrote(Ok(Some(DocId::new())), now);
+            job.ends("**Ended.**");
+        }
+        for n in 0..u32::from(TRIES) {
+            assert!(job.next(now + AGAIN * n, &mut pace).is_some());
+            job.wrote(Err(Not::Lost), now + AGAIN * n);
+        }
+        assert!(!job.has_page());
+        assert_eq!(job.where_it_is().as_deref(), Some(why));
+        // Whoever comes next says in it that nobody works on it.
+        assert_eq!(job.at_work().is_some(), is_there);
     }
-    assert!(!job.has_page());
 
     // Its page can't be made for long, or not for those who'd see it: the job goes on without.
     for (not, why) in [
@@ -369,6 +380,7 @@ fn a_name_in_what_was_asked_is_no_mention() {
         "```\n@mira\n```\n@mira",
         "x\n````\n@mira\n   `````\n@mira",
         "`@mira`",
+        "# @mira\n\n> [@mira](https://yapp.example) **@mira**\n## Steps\n---",
         &format!("{}\n@mira", "`".repeat(ASKED_CHARS - 6)),
     ] {
         let first = show(json!({ "title": "x", "steps": steps(&[("Look", false)]) }));
@@ -376,6 +388,12 @@ fn a_name_in_what_was_asked_is_no_mention() {
         let docs = Docs::of(&mut job, Instant::now());
         assert!(docs.text.contains("mira"), "{}", docs.text);
         assert_eq!(mentioned_names(&docs.text), [""; 0], "{}", docs.text);
+        // All of it is in the one block, and none of its lines is like one of ours.
+        let blocks = yapp_domain::code_blocks(&docs.text);
+        assert!(matches!(&blocks[..], [one] if one.closed), "{}", docs.text);
+        for ours in ["\n## Steps\n", "\n---"] {
+            assert_eq!(docs.text.matches(ours).count(), 1, "{}", docs.text);
+        }
         assert!(docs.text.ends_with("## Steps\n- [ ] Look\n\n---"));
     }
     // Nor is a line of it taken for one of ours.
@@ -636,11 +654,50 @@ fn the_longest_change_fits() {
         job.shows(show(add)).unwrap();
     }
     let end = json!({ "steps": long(b'k'), "result": "r".repeat(RESULT_BYTES),
-        "not_checked": "n".repeat(NOT_CHECKED_BYTES) });
-    job.shows(show(end)).unwrap();
+        "needs_you": "y".repeat(OPEN_BYTES), "not_checked": "n".repeat(NOT_CHECKED_BYTES - OPEN_BYTES) });
+    let no = crate::job::shown::TOO_LONG_TO_ASK;
+    job.shows(show(end).after_a_no(Some(no))).unwrap();
     docs.takes(&mut job, now);
     assert!(job.is_over());
     const { assert!(2 * MOST_STEPS + 3 <= MAX_DOC_CHANGES) };
+}
+
+#[test]
+fn a_no_after_the_result_changes_what_the_page_begins_with() {
+    let now = Instant::now();
+    let no = "It left its walls.";
+    for (more, begins) in [
+        (
+            json!({}),
+            "**Not all of it is done.** It left its walls.\n\n",
+        ),
+        (
+            json!({ "not_done": "The rest" }),
+            "**Not all of it is done.** It left its walls.\n\n",
+        ),
+        (
+            json!({ "needs_you": "A name", "not_done": "The rest" }),
+            "**Needs you:** A name\n\n**Not done:** It left its walls.\n\n",
+        ),
+    ] {
+        let mut job = super::tests::begins(DocId::new());
+        let mut docs = Docs::of(&mut job, now);
+        let mut end =
+            json!({ "result": "**Done.**\n\nAll\tof it\nholds.", "not_checked": "Nothing" });
+        for (name, text) in more.as_object().unwrap() {
+            end[name] = text.clone();
+        }
+        job.shows(show(end)).unwrap();
+        docs.takes(&mut job, now);
+        let below = docs.text.split_once("\n\n").unwrap().1.to_owned();
+        job.hears_a_no(no);
+        docs.takes(&mut job, now);
+        assert_eq!(docs.text, format!("{begins}{below}"));
+        assert_ne!(job.ended(), Some(Ended::Done));
+        // It's said once.
+        job.hears_a_no(no);
+        assert!(job.is_over());
+    }
 }
 
 #[test]
@@ -662,7 +719,13 @@ fn a_call_that_doesnt_fit_shows_nothing() {
         (json!({ "add": " " }), "add:"),
         (json!({ "add": "x".repeat(ADD_BYTES + 1) }), "add:"),
         (json!({ "result": "All" }), "go together"),
-        (json!({ "how": "cargo test" }), "comes with the result"),
+        (json!({ "how": "cargo test" }), "come with the result"),
+        (json!({ "needs_you": "A yes" }), "come with the result"),
+        (
+            json!({ "result": "r".repeat(RESULT_BYTES), "not_checked": "n",
+            "needs_you": "y".repeat(OPEN_BYTES), "not_done": "d".repeat(OPEN_BYTES) }),
+            "in all",
+        ),
         (json!({ "page": DocId::new() }), "unknown field"),
     ] {
         let said = Show::read(&with, &[]).unwrap_err();

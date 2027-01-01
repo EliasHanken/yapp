@@ -1,6 +1,6 @@
 # Listen together
 
-**Status: approved by the founder** (2026-12-26), with all the picks below. Slices 1, 3 and 4 are built, of 5 all but the tab, and of 6 who listens. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
+**Status: approved by the founder** (2026-12-26), with all the picks below. Slices 1, 3, 4 and 5 are built, and of 6 who listens. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
 Code read on `feat/share-sound-on` at 7aee767c, which this builds on. **To verify** marks what nobody has tried;
 sizes are guesses.
 
@@ -19,7 +19,7 @@ keeping everyone to the same beat.
 
 ### Starting it
 **Share only sound…** is in the call's More menu, in the menu of the share button (right-click, Menu key or ⇧F10) and in
-⌘K. On Windows it's to be a third tab in YAPP's own share picker too (slice 5).
+⌘K. In YAPP's own share picker, on Windows and Linux without Wayland, it's the third tab too: "Screens", "Windows", "Only sound".
 
 ```
 YAPP's own list, a dialog of its own
@@ -333,7 +333,7 @@ this, someone who knows the law should look.
 | 2 | The room gets quieter while someone talks aside to you, with the same part | half a day |
 | 3 | Server and protocol: who shares only sound and who listens, rules, threat model. Nobody sees it yet. Built | 1 day |
 | 4 | Sharing only sound on the Mac, Listen everywhere (Linux too), the sign, keys, menus. Built | 2 days |
-| 5 | Sharing only sound on Windows: the list of programs, built, and the picker's tab, not yet | 1–2 days |
+| 5 | Sharing only sound on Windows: the list of programs, the picker's tab. Built | 1–2 days |
 | 6 | "Bo and Mira listen": built. The ♪ on a screen share before you watch it (`ShareDto.sound`): not yet | half a day |
 
 Order: 0.0.8's share sound first. Slice 4 is best after the call stage's slice 3 (one sign, menus on tiles), and can go

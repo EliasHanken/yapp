@@ -205,6 +205,8 @@ impl Client {
 
     /// The network a session is remembered by, to spare it the per-account login delay:
     /// the exact address, never its /64, which other people may share (a LAN, a tailnet).
+    /// Migration 0004 still says /64, which is how it began. Kept for
+    /// [`crate::old_sign_ins::KEEP_DAYS`] after the session ended.
     pub fn network(&self) -> String {
         self.address.to_string()
     }

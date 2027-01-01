@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 
@@ -564,11 +565,7 @@ impl Render for GamesDialog {
             ))
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
             .when(rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_color(c.muted)
-                        .child("There are no games here any more."),
-                )
+                d.child(note("There are no games here any more.", &t))
             })
             .child(
                 self.list

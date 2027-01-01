@@ -86,7 +86,8 @@ gh run download <run id> -n windows-look -D look                     # once it's
 In the browser it's **Actions → windows-look → Run workflow**, with the name of a file of steps
 in the branch. An older branch merges `main` first. The tour is
 [`scripts/windows-look/tour.txt`](../scripts/windows-look/tour.txt). Beside it, `walk.txt` goes through the
-everyday screens in the smallest window, where things get cut first.
+everyday screens in the smallest window, where things get cut first, and `start-a-bot.txt` starts a bot
+from its page and looks what's left running after Stop, quitting, signing out and an end by force.
 
 It takes seven or eight minutes, and three with other steps for the same code: the programs of the
 last three days are used again. One that fails says which line it was, and `stopped.png` is the
@@ -109,6 +110,19 @@ so it has to be in view. These are only here:
 | `setup` | Makes the installer from this branch's programs, and starts it. A terminal opens beside the YAPP it installs, as beside every debug build |
 | `window Setup` | From now on the steps go to the window with that in its title; `window` alone: to YAPP's again |
 | `windows` | Prints the windows that are on the screen |
+| `part Signing out` | The steps from here to the next `part` belong together. If one can't be done, the look goes on with the next part, and fails at its end |
+| `fresh alice` | Ends the app and opens it as somebody who was never here before, but for what the server knows |
+| `kill` | Ends the app by force |
+| `quit clock`, `quit window` | Quits by the menu of its icon by the clock, or by the window's X where that quits. If YAPP crashes on the way, the look fails at its end |
+| `like-a-release` | Ends the app, and takes its console away, which only a debug build has: without one, a program that YAPP starts can flash up a black window. Open it again with `fresh` |
+| `in-a-job` | What's opened from now on is in a job object, as from some editors and terminals |
+| `python none`, `python store`, `python back` | What the app that's opened next finds of Python: nothing, only the `python3` that opens the Store, or the machine's own |
+| `python installed` | After `python none`: Windows has it again, while the app that's open has the PATH from before |
+| `bot ~\my bots\a bot` | Makes that folder, with the bot from `scripts/windows-look/bot`. `~` is the home folder |
+| `folder ~\my bots\a bot` | Chooses that folder in Windows' own dialog, by its keys. It can't choose the same one twice |
+| `programs` | Prints YAPP and the programs it started, each with what started it |
+| `gone` | None of the programs that YAPP started is left after five seconds, or the look fails |
+| `watch`, `seen` | From `watch` on, notes each window that comes, even for a moment. `seen` prints them, and the look fails if one was a console |
 
 **It can't show** a real microphone, headset or camera, any sound, a real graphics card (Windows
 draws in software here), how fast or smooth it feels, two displays, or a display at 150 %. It's
@@ -292,6 +306,45 @@ prints what each person heard, what their app showed and what the others' tiles 
 connection, and ends with an error if somebody muted was heard or a microphone opened by itself.
 It takes twelve minutes and installs nothing: what makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
 put on the two sides of. It can't take the network interface away, as real Wi-Fi does.
+
+## A real call, without people
+
+Two copies of the real app sit in one call on one of GitHub's Linux machines, each with a
+screen, a microphone and speakers of its own, all made up. They're worked with the mouse and
+the keys, and what the other one hears and sees is measured: a made-up voice by how alike
+its loudness is on both sides, a shared window by its colour, its place and its shape.
+
+```sh
+gh workflow run try-call.yml --ref my-branch                                # a call
+gh workflow run try-call.yml --ref my-branch -F steps=in-view               # the picture in the corner
+gh workflow run try-call.yml --ref my-branch -F steps=cost -F profile=dist  # what that costs
+gh workflow run try-call.yml --ref my-branch -F steps=cameras               # whoever talks, in the corner
+gh workflow run try-call.yml --ref my-branch -F steps=camera-cost -F profile=dist
+gh run download <run> --dir /tmp/call                                       # pictures, logs, numbers
+```
+
+- **`call`**: both are heard, mute is mute, a share is seen only after Watch and then all of
+  it, Switch, Stop, a whole screen, Leave in Settings, the server starting anew, and closing
+  the window and coming back.
+- **`in-view`**: the picture in the corner of the messages: where it is, scrolling, Switch,
+  putting it away and getting it back.
+- **`cost`**: the watcher's processor time on the call's page, in a channel with the corner
+  and without. Only the difference between them says something: the machine has no graphics
+  card, so the processor draws. That part is given by itself.
+- **`cameras`**: three in a call, and one of them reads a channel and a Doc. The corner shows
+  the camera of whoever talks and doesn't jump; the one it shows goes off; only one's own is
+  on; a share comes and goes; X. The other two are a small program with drawn cameras
+  (`crates/media-livekit/examples/on_camera.rs`), and one's own is `YAPP_TEST_CAMERA`. What
+  the app asks the media server for is read on the way (`asked.py`): one camera, small, and
+  none while it can't be seen.
+- **`camera-cost`**: as `cost`, with a camera in the corner.
+
+Run it before a release, and when a change touches the call, shares or what's drawn of them.
+The branch needs the workflow's file: an older one merges main first. New steps go in
+`scripts/try-call/`, a file each, with a line in `run.py`.
+
+It doesn't show how a real microphone, camera, graphics card or Wayland behaves, nor
+anything on Windows and macOS, nor a bad line (that's "Bad internet", above).
 
 ## Without a window
 

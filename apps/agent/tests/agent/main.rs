@@ -7,11 +7,15 @@ mod channel;
 mod check;
 mod connect;
 mod console;
+mod how_it_ended;
 mod job;
 mod made_up_ai;
 mod made_up_console;
+#[path = "../../src/made_up_program.rs"]
+mod made_up_program;
 mod pages;
 mod setup;
+mod tab;
 mod together;
 mod worker;
 mod worker_pages;

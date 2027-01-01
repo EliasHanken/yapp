@@ -35,6 +35,8 @@ use windows::core::{HSTRING, w};
 use super::picture::Drawn;
 use super::{Item, Press, Shows, Taskbar, Told};
 
+pub(crate) mod dark;
+
 /// The taskbar tells of the icon with it.
 const FROM_ICON: u32 = WM_APP;
 /// The app has something new for the icon to show.
@@ -105,6 +107,7 @@ struct Clock(Arc<Asked>);
 
 /// The taskbar, which says to `tell` what becomes of the icon, on a thread of its own.
 pub(super) fn start(tell: impl Fn(Told) + Send + 'static) -> Option<Rc<dyn Taskbar>> {
+    dark::allow();
     let asked = Arc::new(Asked::default());
     let ours = asked.clone();
     let started = std::thread::Builder::new()

@@ -397,6 +397,11 @@ pub const PANELS_2: &str = "panels.v2";
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
 
+/// The server makes a bot that answers its own command ([`crate::making::MakeBotRequest`]), which
+/// only its maker has until they let everyone use it. A server without it has no such routes. An
+/// app without it sees such a bot as any other, once everyone may use it.
+pub const APPS_ANSWER: &str = "apps.answer.v1";
+
 /// Who watches a shared screen in a call ([`crate::company`]): `PUT` and `DELETE
 /// /v1/voice/watching`, and the `voice.company` frame, which reaches only the
 /// devices in the call that name this. An app that names it says so before it receives
@@ -484,6 +489,11 @@ pub const AGENTS_PAGES: &str = "agents.pages.v1";
 /// ([`crate::agents::AgentReadersDto`]), so their owner can be asked first. For agents alone, as
 /// [`AGENTS_PAGES`].
 pub const AGENTS_READERS: &str = "agents.readers.v1";
+
+/// Agents that make a tab for a job, where whoever manages the channel allows it
+/// ([`crate::agent_tabs`]). Listed where [`AGENTS`] is, and for agents in `features` of
+/// `GET /v1/bot/me`.
+pub const AGENTS_TAB: &str = "agents.tab.v1";
 
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
@@ -584,6 +594,8 @@ pub const FEATURES: &[&str] = &[
     GAMES_CARD,
     BOTS_VOICE,
     VOICE_ASK,
+    APPS_ANSWER,
+    AGENTS_TAB,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

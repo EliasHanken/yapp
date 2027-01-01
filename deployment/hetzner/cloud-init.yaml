@@ -6,7 +6,7 @@
 #
 # What this does, and nothing more: an `ops` user with the operator's SSH public key,
 # SSH keys-only and no root login, a host firewall (nftables), unattended security
-# updates, journald kept 14 days, and Tailscale joined with a one-off auth key. The
+# updates, and Tailscale joined with a one-off auth key. The
 # application (Postgres, Caddy, LiveKit, the YAPP server, backups) is set up afterwards
 # over Tailscale by box/setup.sh, so it can be reviewed and run again.
 #
@@ -101,14 +101,6 @@ write_files:
       Unattended-Upgrade::Automatic-Reboot "false";
       Unattended-Upgrade::Remove-Unused-Dependencies "true";
 
-  # Logs hold IP addresses, which are personal data: 14 days (threat model T54).
-  - path: /etc/systemd/journald.conf.d/10-yapp.conf
-    permissions: "0644"
-    content: |
-      [Journal]
-      MaxRetentionSec=14day
-      SystemMaxUse=1G
-
   # The one-off Tailscale key. Deleted as soon as `tailscale up` has used it.
   - path: /root/tailscale-authkey
     permissions: "0600"
@@ -120,7 +112,6 @@ runcmd:
   - [systemctl, enable, --now, nftables]
   - [nft, -f, /etc/nftables.conf]
   - [systemctl, restart, ssh]
-  - [systemctl, restart, systemd-journald]
   - [sh, -c, "install -d -m 0755 /usr/share/keyrings"]
   - [sh, -c, "curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg"]
   - [sh, -c, "curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list"]

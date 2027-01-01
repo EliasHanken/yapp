@@ -14,8 +14,8 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ObjectFit, Render, RenderImage,
-    Styled as _, StyledImage as _, Window, img,
+    App, AppContext as _, Bounds, Context, Corners, Entity, IntoElement, ObjectFit, Pixels, Render,
+    RenderImage, Styled as _, Window, canvas,
 };
 #[cfg(target_os = "macos")]
 use gpui::{div, surface};
@@ -129,12 +129,21 @@ impl Render for Video {
                     .into_any_element(),
                 None => div().size_full().into_any_element(),
             },
-            Drawable::Image(image) => img(image.clone())
-                .size_full()
-                .object_fit(fit)
-                .into_any_element(),
+            Drawable::Image(image) => painted(image.clone(), fit).into_any_element(),
         }
     }
+}
+
+/// `image` in all the room it's given. GPUI's `img` takes the picture's own shape instead: as
+/// wide as its place it was higher than that, and lost its lower edge.
+fn painted(image: Arc<RenderImage>, fit: ObjectFit) -> impl IntoElement {
+    let paint = move |place: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        let whole = fit.get_bounds(place, image.size(0));
+        if let Err(e) = window.paint_image(place, whole, Corners::default(), image, 0, false) {
+            log::warn!("drawing a video: {e:#}");
+        }
+    };
+    canvas(|_, _, _| (), paint).size_full()
 }
 
 /// The video of each share or camera drawn, by which share it is, or whose camera.
@@ -167,6 +176,11 @@ impl<K: Copy + Eq + Hash> Videos<K> {
         // Drawn right after, by the caller: no need to say so.
         video.update(cx, |video, _| video.fit = fit);
         Some(video)
+    }
+
+    /// Whether a picture of `of` came.
+    pub(crate) fn has(&self, of: K) -> bool {
+        self.0.contains_key(&of)
     }
 
     /// How the video of `of` was last asked to fill its place.
@@ -209,6 +223,9 @@ fn drop_picture(shown: &Shown, cx: &mut App) {
         Drawable::Surface(_) => {}
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod place_tests;
 
 #[cfg(test)]
 mod tests {

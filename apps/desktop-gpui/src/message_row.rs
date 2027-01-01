@@ -140,6 +140,9 @@ impl Shell {
         let components = (!collapsed && !being_edited)
             .then(|| self.render_components(&row, cx))
             .flatten();
+        let job_tab = (!collapsed && in_channel && !being_edited)
+            .then(|| self.render_job_tab(&row, cx))
+            .flatten();
         let answers = (!collapsed && in_channel)
             .then(|| row.id.and_then(|m| self.render_answers_under(m, cx)))
             .flatten();
@@ -362,6 +365,7 @@ impl Shell {
                                 None => d.children(gif).children(attachments),
                             })
                             .children(components)
+                            .children(job_tab)
                             .children(answers)
                             .children(poll)
                             .children(event)
@@ -388,6 +392,14 @@ impl Shell {
                     }),
             )
             .into_any_element()
+    }
+
+    /// What a screen reader calls `row`, and says as it comes (`news_said.rs`).
+    pub(crate) fn row_says(&mut self, row: &MessageView, cx: &mut Context<Self>) -> String {
+        let time = time_label(row.created_at_ms, &self.tz);
+        let official = self.is_official(&row.author, cx);
+        let collapsed = self.is_collapsed(row);
+        row_label(row, shown_name(&row.author), &time, collapsed, official)
     }
 
     /// The list of messages above `pane`'s composer, if it's open.

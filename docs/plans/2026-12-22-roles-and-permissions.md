@@ -1174,7 +1174,7 @@ built-in ones. Changing someone's role answers which others went with it.
 **As built, slice 9, the first part** (the Roles page, giving, icon and colour in the lists):
 
 - **One role at a time**: the Settings window is too narrow for the two side by side. The
-  header says where you are ("‹ Roles › Moderator") and leads back to the list, and so do
+  header says where you are ("[‹] Roles / Moderator") and leads back to the list, and so do
   ⌘[ (⌘Ø on a Norwegian Mac; Alt+← on Windows and Linux), a mouse's back button and the
   page's tab. The starting points are a page like that too. ↑ ↓ go through the list, →
   opens a role and ← goes back to it; ⌘S (Ctrl+S) saves, here and on the Profile page. A
@@ -1235,8 +1235,8 @@ built-in ones. Changing someone's role answers which others went with it.
 - **It begins on the page**, so Tab goes to the first thing on it and Shift+Tab to the list.
 - **Where you stand can change while it's open**: the entries follow at once, a page that's
   still yours keeps what isn't saved, and one that isn't gives way to People.
-- **A page inside a page** says so in the header, in both windows: "‹ Roles › Moderator"
-  here, "‹ Developer › Dice" in Settings. The window has the header, the back keys and a
+- **A page inside a page** says so in the header, in both windows: "[‹] Roles / Moderator"
+  here, "[‹] Developer / Dice" in Settings. The window has the header, the back keys and a
   place to scroll of its own for it; the page only says what's open and how to leave it.
 - **The workspace's pages left Settings** (Roles, Apps, Webhooks, AI tools, GitHub), so
   Settings is about you, this device and the server.

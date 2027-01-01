@@ -4,6 +4,8 @@
 //! message there (replying reads what came before). Every device derives this from its
 //! own cache, so sending costs no extra request.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use yapp_domain::{ChannelId, Seq, UserId};
 
@@ -132,6 +134,19 @@ impl Cache {
                 }
                 None => Ok(true),
             }
+        })
+    }
+
+    /// The channels the server has newer messages in than this device was given yet, unless
+    /// they're read: what's unread there isn't all counted ([`Self::unread`]).
+    pub fn still_catching_up(&self) -> Result<HashSet<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id FROM channels WHERE latest_seq > contiguous_seq \
+                 AND latest_seq > last_read_seq",
+            )?;
+            let behind = stmt.query_map([], |r| Ok(ChannelId::from_uuid(uuid_at(r, 0)?)))?;
+            Ok(behind.collect::<rusqlite::Result<_>>()?)
         })
     }
 

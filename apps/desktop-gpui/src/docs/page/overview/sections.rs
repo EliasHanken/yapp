@@ -52,6 +52,8 @@ pub(super) struct Listed<'a> {
     pub nth: (usize, usize),
     /// What's in it, while that isn't shown.
     pub within: Option<Within<'a>>,
+    /// Something in it you may not change, so it can't be picked up. Said in the tree alone.
+    pub holds_fixed: bool,
     /// What was found in its text.
     pub piece: Option<&'a Piece>,
 }
@@ -64,6 +66,7 @@ impl<'a> Listed<'a> {
             line: None,
             nth,
             within: None,
+            holds_fixed: false,
             piece: None,
         }
     }
@@ -87,7 +90,7 @@ impl DocsPage {
         }
     }
 
-    pub(super) fn is_new(&self, doc: &DocSummaryDto) -> bool {
+    pub(in crate::docs::page) fn is_new(&self, doc: &DocSummaryDto) -> bool {
         self.everywhere
             .reads
             .borrow()
@@ -118,12 +121,14 @@ impl DocsPage {
             Remote::Loaded(all) if all.docs.is_empty() => vec![Entry::Quiet("No pages yet.")],
             Remote::Loaded(all) => {
                 let within = tree::within(&all.docs, |doc| self.is_new(doc));
+                let holds_fixed = tree::holding(&all.docs, |doc| !self.may_change(doc));
                 let lines = tree::lines(&all.docs, &self.opened).into_iter();
                 let rows = lines.map(|line| {
                     Entry::Doc(Listed {
                         doc: line.doc,
                         nth: (line.nth, line.of),
                         within: (within.get(&line.doc.id).copied()).filter(|_| !line.open),
+                        holds_fixed: holds_fixed.contains(&line.doc.id),
                         line: Some(line),
                         piece: None,
                     })

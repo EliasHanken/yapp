@@ -284,16 +284,18 @@ pub async fn members(
             standings = standing::those_in(&mut conn, workspace, of).await?;
         }
     }
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool, String)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool, String)> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot', m.role \
          FROM memberships m \
          JOIN users u ON u.id = m.user_id \
-         WHERE m.workspace_id = $1 AND ($2::uuid[] IS NULL OR m.user_id = ANY($2)) \
-         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
+         WHERE m.workspace_id = $1 AND ($2::uuid[] IS NULL OR m.user_id = ANY($2)) AND ",
+        crate::apps::live::known_to!("u.id", "$3"),
+        " ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
                   lower(u.username)",
-    )
+    ))
     .bind(workspace.as_uuid())
     .bind(of.map(standing::ids))
+    .bind(viewer.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     rows.into_iter()

@@ -26,6 +26,7 @@ use time::OffsetDateTime;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{DocId, WorkspaceId};
 
+pub(super) use self::row::LOCK;
 pub(super) use self::sections::Shows;
 
 use self::carrying::{Cargo, Carrying, Over};
@@ -34,7 +35,8 @@ use self::only_for::OnlyFor;
 use self::row::{HERE, ONLY_FOR, WHEN, WHO};
 use self::sections::{Entry, Section};
 use super::view::{KEYS, TREE_KEYS};
-use super::{DocsPage, FindDoc, NewDoc, NewDocFolder, OVERVIEW_CONTEXT, Place, RenameDoc};
+use super::{DocsPage, FindDoc, ForYou, NewDoc, NewDocFolder, OVERVIEW_CONTEXT, Place, RenameDoc};
+use crate::call_in_view::{ROOM_WIDE, beside_call};
 use crate::docs::{Spot, Whose};
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -322,7 +324,10 @@ impl DocsPage {
     /// The list with what's over it, as wide as it's given.
     pub(super) fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
         let drawn = container_query(cx.processor(|this, room: gpui::Size<Pixels>, window, cx| {
-            this.render_overview_in(Room::of(room.width), window, cx)
+            // Its header stays as wide as it is beside your call's picture.
+            let call = if this.beside_page() { ROOM_WIDE } else { 0.0 };
+            let less = Room::of(room.width - px(call));
+            this.render_overview_in(Room::of(room.width), less, window, cx)
         }));
         div()
             .relative()
@@ -335,6 +340,7 @@ impl DocsPage {
     fn render_overview_in(
         &mut self,
         room: Room,
+        less: Room,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -348,8 +354,8 @@ impl DocsPage {
             Shows::Found => (Role::ListBox, format!("Found. {KEYS}")),
         };
         let names =
-            (!is_empty).then(|| column_names("Name", &[HERE, WHO, WHEN, ONLY_FOR], room, &t));
-        let body = self.render_body(room, cx);
+            (!is_empty).then(|| column_names("Name", &[HERE, WHO, WHEN, ONLY_FOR], less, &t));
+        let body = self.render_body(less, cx);
         let list = self.walked(role, label, body, window, cx);
         div()
             .size_full()
@@ -367,26 +373,40 @@ impl DocsPage {
                 this.rename_at_keys(window, cx);
             }))
             .child(self.render_top(room, window, cx))
-            .children(self.render_copies(cx))
-            .children(names.flatten())
-            .child(list)
+            .child(beside_call(
+                self.beside_page(),
+                (div().flex_1().min_h_0().flex().flex_col())
+                    .children(self.render_copies(cx))
+                    .children(names.flatten())
+                    .child(list),
+            ))
             .into_any_element()
     }
 
-    /// The name of the page, the field, folders or latest, the bin, and New.
+    /// The name of the page, after the way back if you came from For you. Then the field, folders or
+    /// latest, the bin, and New.
     fn render_top(&self, room: Room, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let narrow = room == Room::Narrow;
+        let has_way = self.for_you != ForYou::No;
+        // The way back takes the room of the field.
+        let narrow = match room {
+            Room::Narrow => true,
+            Room::Middle => has_way,
+            Room::Wide => false,
+        };
         let has_field = !narrow || self.overview.is_finding() || self.overview.shows_field;
         let top = self.header().gap(Theme::space(2));
+        let top = top.children(has_way.then(|| self.render_way_out(narrow && has_field, cx)));
         let top = match (narrow, has_field) {
             (false, _) => top
-                .child(self.heading("Docs".into()).flex_none())
-                .child(div().flex_1())
+                .when(!has_way, |d| {
+                    d.child(self.heading("Docs".into()).flex_none())
+                        .child(div().flex_1())
+                })
                 .child(self.render_field(window, cx).w(px(FIELD)).min_w(px(96.0)))
                 .child(self.render_ways(window, cx)),
             (true, true) => top.child(self.render_field(window, cx).flex_1().min_w_0()),
             (true, false) => top
-                .child(self.heading("Docs".into()))
+                .when(!has_way, |d| d.child(self.heading("Docs".into())))
                 .child(self.render_find_button(cx))
                 .child(self.render_latest_button(cx)),
         };
@@ -711,7 +731,7 @@ impl DocsPage {
                     _ => Held::of(is_at, has_keys, window),
                 };
                 let row = self.render_listed(listed, (room, held), now, cx);
-                let row = self.picks_up(row, listed.doc, cx).into_any_element();
+                let row = self.picks_up(row, listed, cx).into_any_element();
                 match cargo {
                     Some(cargo) => self.as_landing(row, cargo, Over::Doc(listed.doc.id)),
                     None => row,

@@ -27,7 +27,7 @@ const STUCK_AFTER: Duration = Duration::from_secs(3);
 pub(crate) fn play(client: &ClientHandle, sound: SoundToPlay) {
     let devices = Devices::chosen(client);
     let playing = in_a_thread(move || {
-        if let Err(e) = patiently(devices, sound) {
+        if let Err(e) = patiently(devices, sound, Arc::default()) {
             log::warn!("a sound wasn't played: {e}");
         }
     });
@@ -44,11 +44,14 @@ pub(crate) fn hear(
     sound: SoundToPlay,
 ) -> impl Future<Output = Result<(), String>> + Send + use<> {
     let (over, wait) = oneshot::channel();
+    let moved = Arc::default();
+    #[cfg(test)]
+    HEARD.set(Arc::clone(&moved));
     let started = devices_to_hear_with(client).and_then(|devices| {
         let quiet = client.quiet_call(CallQuiet::Microphone);
         in_a_thread(move || {
             // Nobody may wait any more.
-            let _ = over.send(quietly(devices, sound, quiet));
+            let _ = over.send(quietly(devices, sound, moved, quiet));
         })
     });
     async move {
@@ -59,9 +62,26 @@ pub(crate) fn hear(
 
 const WENT_WRONG: &str = "something went wrong";
 
+#[cfg(test)]
+thread_local! {
+    /// The blocks the speakers took of what this test asked to hear last.
+    static HEARD: std::cell::RefCell<Arc<AtomicU64>> = std::cell::RefCell::default();
+}
+
+/// Whether the speakers have some of what this test asked to hear last.
+#[cfg(test)]
+pub(crate) fn sounds() -> bool {
+    HEARD.with_borrow(|moved| moved.load(Ordering::SeqCst) > 0)
+}
+
 /// The call hears you again before anyone is told that it's over.
-fn quietly(devices: Devices, sound: SoundToPlay, _quiet: QuietCall) -> Result<(), String> {
-    patiently(devices, sound)
+fn quietly(
+    devices: Devices,
+    sound: SoundToPlay,
+    moved: Arc<AtomicU64>,
+    _quiet: QuietCall,
+) -> Result<(), String> {
+    patiently(devices, sound, moved)
 }
 
 /// What plays a sound you ask to hear, unless this run opens no speakers.
@@ -78,9 +98,10 @@ fn in_a_thread(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
     thread.spawn(work).map(drop).map_err(|e| e.to_string())
 }
 
-/// [`run`], given up once the speakers do nothing: opening them may never come back.
-fn patiently(devices: Devices, sound: SoundToPlay) -> Result<(), String> {
-    let (stop, moved) = (sound.stop.clone(), Arc::new(AtomicU64::new(0)));
+/// [`run`], given up once the speakers do nothing: opening them may never come back. `moved`
+/// counts the blocks they took.
+fn patiently(devices: Devices, sound: SoundToPlay, moved: Arc<AtomicU64>) -> Result<(), String> {
+    let stop = sound.stop.clone();
     let (over, wait) = mpsc::channel();
     let blocks = moved.clone();
     let stuck_after = devices.patience(WaitsFor::Speakers, STUCK_AFTER);
@@ -171,14 +192,18 @@ mod tests {
     #[test]
     fn alone_it_plays_to_its_end_or_until_its_stopped() {
         let began = Instant::now();
-        assert_eq!(patiently(speakers(Pretend::Speech), sound()), Ok(()));
+        assert_eq!(
+            patiently(speakers(Pretend::Speech), sound(), Arc::default()),
+            Ok(())
+        );
         assert!(began.elapsed() >= Duration::from_millis(1_400), "all of it");
 
         // Speakers this slow take at least fifteen seconds for all of it.
         let began = Instant::now();
         let slow = sound();
         let stop = slow.stop.clone();
-        let playing = std::thread::spawn(move || patiently(speakers(Pretend::Slow), slow));
+        let playing =
+            std::thread::spawn(move || patiently(speakers(Pretend::Slow), slow, Arc::default()));
         std::thread::sleep(Duration::from_millis(300));
         assert!(!playing.is_finished());
         stop.stop();
@@ -188,11 +213,11 @@ mod tests {
 
     #[test]
     fn without_speakers_or_a_sound_it_says_why() {
-        assert!(patiently(speakers(Pretend::None), sound()).is_err());
+        assert!(patiently(speakers(Pretend::None), sound(), Arc::default()).is_err());
         let bad = SoundToPlay {
             file: Arc::from(*b"no sound"),
             ..sound()
         };
-        assert!(patiently(speakers(Pretend::Speech), bad).is_err());
+        assert!(patiently(speakers(Pretend::Speech), bad, Arc::default()).is_err());
     }
 }

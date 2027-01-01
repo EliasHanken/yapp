@@ -1,5 +1,5 @@
 //! Pages inside a page: a role, a new role, one of your apps. The header then says where you
-//! are ("‹ Roles › Moderator"), and its first half is the way back. The back key
+//! are ("[‹] Roles / Moderator"), and before that is the way back. The back key
 //! ([`keys::BACK_IN_PAGES`]), a mouse's back button and the page's own entry in the list go back too.
 //!
 //! The view keeps what's open in its page, and where the keys go when that changes. This is
@@ -16,7 +16,7 @@ use crate::icons::Icon;
 use crate::keys;
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{self, GoBack, back_button, out_of};
 
 /// What the window keeps for the page inside the one on screen.
 pub(crate) struct Inner {
@@ -115,11 +115,12 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
         .items_center()
         .gap(Theme::space(1))
         .text_size(px(t.size.title))
-        .child(
-            back_to(id("back"), label, Some(key), &t)
-                .track_focus(&frame.inner.back)
-                .on_click(cx.listener(|this: &mut V, _, _, cx| this.go_back(cx))),
-        )
+        .child(out_of(
+            back_button(id("back"), label, Some(key), &t).track_focus(&frame.inner.back),
+            label,
+            cx.listener(|this: &mut V, _, _, cx| this.go_back(cx)),
+            &t,
+        ))
         .child(way_back::inside(&t))
         .child(
             div()

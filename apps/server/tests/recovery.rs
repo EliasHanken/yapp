@@ -22,7 +22,7 @@ use yapp_domain::RecoveryBatchId;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AccountDto, LoginResponse, RecoveryCodesResponse};
 use yapp_protocol::recovery;
-use yapp_protocol::version::{ACCOUNT, FEATURES_HEADER, ONBOARDING};
+use yapp_protocol::version::{ACCOUNT, FEATURES_HEADER, ONBOARDING, PRESENCE};
 use yapp_server::app::Config;
 use yapp_server::client_addr::TrustedProxies;
 use yapp_server::invites;
@@ -1155,7 +1155,13 @@ async fn a_code_that_ended_before_the_server_looked_is_told_too(pool: PgPool) {
     let buf = all_logs();
     let dana = c.sign_up("dana", true).await;
     let id = c.id_of("dana").await;
-    let mut laptop = c.gateway_with(&dana.token, &[ACCOUNT]).await;
+    // Once it has all that came before: a code made while it's still told of those is told twice,
+    // and this counts.
+    let mut laptop = c.gateway_with(&dana.token, &[ACCOUNT, PRESENCE]).await;
+    support::next_matching(&mut laptop, "presence, after codes", |f| {
+        matches!(f, ServerFrame::PresenceSnapshot { .. }).then_some(())
+    })
+    .await;
     let replaced = c.operators_code("dana").await;
     let ended = c.operators_code("dana").await;
     let body = json!({ "current_password": PW, "new_password": NEW_PW });

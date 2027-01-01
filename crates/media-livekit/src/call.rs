@@ -44,6 +44,7 @@ use crate::packets::{self, Packets};
 use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
+use crate::share::open_shares::OpenShares;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, hear_everyone};
 use crate::share::{OwnSound, Sharer, slot_of, source_of};
@@ -56,6 +57,7 @@ use crate::{Audio, LiveKitEngine};
 mod aside;
 mod asking;
 mod fresh_start;
+mod handing;
 mod held_rights;
 mod leaving;
 mod microphone;
@@ -291,8 +293,10 @@ impl LiveKitCall {
         voices.enter(&room.name());
         voices.quieter().start_afresh();
         hear_everyone(&room);
-        let watchers = Arc::new(Watchers::default());
-        let share_sounds = ShareSounds::new(controls.deafened, voices.quieter().clone(), share_ear);
+        let open = OpenShares::default();
+        let watchers = Arc::new(Watchers::new(open.clone()));
+        let quieter = voices.quieter().clone();
+        let share_sounds = ShareSounds::new(controls.deafened, quieter, share_ear, open);
         #[cfg(test)]
         let share_sounds = share_sounds.witnessed_by(share_witness);
         let share_sounds = Arc::new(share_sounds);
@@ -1383,6 +1387,8 @@ mod microphone_tests;
 #[cfg(test)]
 mod mute_tests;
 #[cfg(test)]
+mod next_share_tests;
+#[cfg(test)]
 mod opened_again_tests;
 #[cfg(test)]
 mod receiving_tests;
@@ -1396,6 +1402,8 @@ mod reused_place_tests;
 mod share_sound_tests;
 #[cfg(test)]
 mod sounds_tests;
+#[cfg(test)]
+mod stopped_share_tests;
 #[cfg(test)]
 mod switch_tests;
 #[cfg(test)]

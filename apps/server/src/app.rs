@@ -1372,6 +1372,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/installations/{id}/writes", post(making::let_write))
         .route("/v1/channels/{id}/panels/make", post(making::make))
+        .route("/v1/channels/{id}/bots/make", post(making::make_bot))
+        .route("/v1/installations/{id}/bot", get(making::bot))
+        .route("/v1/installations/{id}/open", post(making::open))
         .route("/v1/app-links", post(making::trade))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
         .route(
@@ -2073,10 +2076,12 @@ async fn spawn_inner(
     crate::apps::panels::spawn_listener(state.clone());
     crate::apps::speaking::spawn_clock(state.clone());
     crate::apps::panels::spawn_lines_sweeper(state.clone());
+    crate::apps::panels::jobs::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
+    crate::old_sign_ins::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
     // Also with docs off: what people wrote isn't kept for longer than was said because of it.
     crate::docs::live::spawn(state.clone());

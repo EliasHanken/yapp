@@ -4,7 +4,6 @@
 //! setting itself, so this does: at start, and again when the window becomes active (at
 //! most once a minute).
 
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use gpui::Context;
@@ -33,7 +32,7 @@ pub fn refresh<T: 'static>(last: &mut Option<Instant>, cx: &mut Context<T>) {
 /// Does the system ask apps for less motion? `false` where it can't be told.
 fn system_prefers_reduced_motion() -> bool {
     let output = |program: &str, args: &[&str]| {
-        Command::new(program)
+        yapp_quiet_start::command(program)
             .args(args)
             .output()
             .ok()
