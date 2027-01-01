@@ -50,6 +50,9 @@ use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
 
+#[cfg(test)]
+pub(crate) use invite_who::SOMEONE_NEW;
+
 /// Said when the channel a link was to open in is gone.
 const LANDING_GONE: &str =
     "The channel the link was to open in is gone. Pick another, or leave the app's default.";
@@ -779,8 +782,7 @@ impl RunPanel {
     }
 
     /// Whether you may undo what `maker` made here: yours, or that of someone below you or
-    /// whose account is gone. With no `maker`, as far as can be told: a link of the server's
-    /// doesn't say whose it is, and the server may refuse.
+    /// whose account is gone.
     fn may_undo(&self, maker: Option<UserId>) -> bool {
         let Some(maker) = maker else {
             return true;

@@ -427,8 +427,8 @@ impl Root {
                 },
             ),
         };
-        let (rt, theme) = (self.rt.clone(), appearance::theme(window, cx));
-        let view = cx.new(|cx| InviteOffer::new(offer, rt, servers, theme, cx));
+        let rt = self.rt.clone();
+        let view = cx.new(|cx| InviteOffer::new(offer, rt, servers, cx));
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -501,7 +501,7 @@ impl Root {
                         }
                     }
                     Err(e) => card.update(cx, |c, cx| {
-                        c.join_failed(crate::errors::user_message(&e, &host), cx)
+                        c.join_failed(crate::errors::user_message(&e, &host), window, cx)
                     }),
                 }
             });
