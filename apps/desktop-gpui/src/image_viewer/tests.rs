@@ -178,17 +178,15 @@ fn closing_the_viewer_stops_the_look_through_history(cx: &mut TestAppContext) {
     let (home, messages) = general(101..=300, &[300], |_| mira.clone());
     let mut o = open(cx, vec![home], messages.clone());
     view_newest(&mut o, &messages);
-    // What opening the channel began is over.
-    o.run_jobs();
-    let jobs = |o: &Opened<'_>| o.rt.metrics().num_alive_tasks();
-    let before = jobs(&o);
     o.cx.simulate_keystrokes("left");
-    assert_eq!(jobs(&o), before + 1, "it looks");
+    let look = o.shell(|s, _, _| s.image_viewer.as_ref().and_then(|v| v.beyond.look()));
+    let look = look.expect("it looks");
+    assert!(!look.is_finished());
     o.cx.simulate_keystrokes("escape");
     assert!(o.shell(|s, _, _| s.image_viewer.is_none()));
     // Enough for a stopped one to go, too little for an answer.
     o.rt.block_on(tokio::task::yield_now());
-    assert_eq!(jobs(&o), before);
+    assert!(look.is_finished());
 }
 
 /// Messages 6 to 100 aren't held, and the server can't be reached.
