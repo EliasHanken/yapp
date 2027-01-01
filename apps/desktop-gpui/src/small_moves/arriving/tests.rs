@@ -5,8 +5,8 @@ use gpui::{
     Window, point, size,
 };
 use yapp_client_core::{ClientEvent, ConnectionState};
-use yapp_domain::{ChannelId, Role};
-use yapp_protocol::http::{MessageDto, UserDto};
+use yapp_domain::{ChannelId, MessageId, Role};
+use yapp_protocol::http::{MessageDto, ThreadDto, UserDto};
 
 use super::*;
 use crate::composer::ComposeTarget;
@@ -47,6 +47,16 @@ impl Chat<'_> {
 
     fn says(&self, n: i64, body: &str) -> MessageDto {
         message(self.channel, n, &self.ann, body)
+    }
+
+    /// Ann's `n`th reply under `root`.
+    fn replies(&self, root: MessageId, n: i64) -> MessageDto {
+        MessageDto {
+            thread_root: Some(root),
+            thread_seq: Some(seq(n)),
+            seq: None,
+            ..self.says(41 + n, "One of many replies")
+        }
     }
 
     fn come(&mut self, messages: Vec<MessageDto>) {
@@ -227,45 +237,66 @@ fn what_you_send_only_lands(cx: &mut TestAppContext) {
     assert_eq!(chat.on_their_way(), 0);
 }
 
+/// The chat with the thread under its last message open, which has `many` replies.
+fn with_thread(cx: &mut TestAppContext, many: i64) -> (Chat<'_>, MessageId) {
+    let mut chat = chat(cx);
+    let asked = chat.says(41, "Lunch at one?");
+    let root = asked.id;
+    let replies = (1..=many).map(|n| chat.replies(root, n));
+    let said = std::iter::once(asked).chain(replies).collect();
+    chat.o
+        .shell(|s, _, _| s.client.pretend_server_has_threads(true));
+    chat.come(said);
+    chat.o.shell(|s, window, cx| {
+        let list = s.list.as_mut().expect("open");
+        let row = list.row(40).expect("a message");
+        s.open_thread(&row, window, cx);
+    });
+    chat.rests();
+    (chat, root)
+}
+
 /// Replies come as messages do, but not those that were said before and are only fetched.
 #[gpui::test]
 fn in_a_thread_too(cx: &mut TestAppContext) {
     for many in [40, 3] {
-        let mut chat = chat(cx);
-        let asked = chat.says(41, "Lunch at one?");
-        let root = asked.id;
-        let reply = |chat: &Chat<'_>, n: i64| MessageDto {
-            thread_root: Some(root),
-            thread_seq: Some(seq(n)),
-            seq: None,
-            ..chat.says(41 + n, "One of many replies")
-        };
-        let mut said = vec![asked];
-        said.extend((1..=many).map(|n| reply(&chat, n)));
-        chat.o
-            .shell(|s, _, _| s.client.pretend_server_has_threads(true));
-        chat.come(said);
-        chat.o.shell(|s, window, cx| {
-            let row = s.list.as_mut().expect("open").row(40).expect("a message");
-            s.open_thread(&row, window, cx);
-        });
-        chat.rests();
+        let (mut chat, root) = with_thread(cx, many);
         let fetching = (chat.o).shell(|s, _, _| {
             let thread = s.thread.as_ref().expect("open");
             thread.list.moves.catch_up()
         });
-        chat.come(vec![reply(&chat, many + 1)]);
+        chat.come(vec![chat.replies(root, many + 1)]);
         assert_eq!(chat.on_their_way(), 0, "{many}: fetched");
         drop(fetching);
-        chat.come(vec![reply(&chat, many + 2)]);
+        chat.come(vec![chat.replies(root, many + 2)]);
         assert_eq!(chat.on_their_way(), 1, "{many}");
         chat.rests();
-        let last = (chat.o)
-            .cx
-            .debug_bounds("thread-composer-box")
-            .expect("drawn");
-        assert!(chat.words(many as usize + 1).bottom() <= last.top());
+        let last = (chat.o.cx).debug_bounds("thread-composer-box");
+        let last = last.expect("drawn").top();
+        assert!(chat.words(many as usize + 1).bottom() <= last);
     }
+}
+
+/// After a lost connection the thread's summary comes first, and tells what is missing.
+#[gpui::test]
+fn what_a_thread_lacked_stands_still(cx: &mut TestAppContext) {
+    let (mut chat, root) = with_thread(cx, 3);
+    let summary = ThreadDto {
+        root_id: root,
+        channel_id: chat.channel,
+        last_seq: seq(4),
+        reply_count: 4,
+        last_reply_at: chat.says(1, "").created_at,
+        repliers: Vec::new(),
+        rev: 1000,
+    };
+    let kept = chat.o.cache.apply_thread(summary);
+    assert!(chat.o.rt.block_on(kept).expect("kept"));
+    chat.come(Vec::new());
+    chat.come(vec![chat.replies(root, 4)]);
+    assert_eq!(chat.on_their_way(), 0, "you were away");
+    chat.come(vec![chat.replies(root, 5)]);
+    assert_eq!(chat.on_their_way(), 1, "this one is new");
 }
 
 /// A row this high, in its room.
