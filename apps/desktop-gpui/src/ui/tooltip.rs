@@ -1,10 +1,10 @@
 //! The hint that appears while the pointer rests on a control: what it does and, if it
-//! has one, its shortcut. An inverted chip (the toast's colours), so it reads apart
+//! has one, its shortcut. An inverted chip (the `toast` colours), so it reads apart
 //! from the page in both themes. Use it on every control that shows only an icon.
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
+    AnyView, App, AppContext as _, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 
 use crate::theme::Theme;
@@ -45,9 +45,12 @@ impl Tooltip {
     }
 }
 
-/// A shortcut drawn as a small framed hint ("⌘Z"), on a toast or tooltip.
-pub fn keys_hint(keys: SharedString, t: &Theme) -> impl IntoElement {
-    let c = t.colors;
+/// A shortcut drawn as a small framed hint ("⌘Z"), its frame and its words in these colours.
+pub fn framed_keys(
+    keys: SharedString,
+    (frame, words): (Hsla, Hsla),
+    t: &Theme,
+) -> impl IntoElement {
     let shown = keys.clone();
     div()
         .debug_selector(move || format!("keys: {shown}"))
@@ -55,9 +58,9 @@ pub fn keys_hint(keys: SharedString, t: &Theme) -> impl IntoElement {
         .px(px(4.0))
         .rounded(px(t.radius.xs))
         .border_1()
-        .border_color(c.toast_line)
+        .border_color(frame)
         .text_size(px(t.size.caption))
-        .text_color(c.toast_muted)
+        .text_color(words)
         .child(keys)
 }
 
@@ -90,6 +93,9 @@ impl Render for Tooltip {
                     .max_w(px(WIDEST))
                     .child(self.text.clone()),
             )
-            .children(self.keys.clone().map(|keys| keys_hint(keys, &t)))
+            .children((self.keys.clone()).map(|keys| {
+                let on_chip = (t.colors.toast_line, t.colors.toast_muted);
+                framed_keys(keys, on_chip, &t)
+            }))
     }
 }

@@ -12,7 +12,6 @@ use gpui::{
 
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::toasting::UNDER_HEADER;
 use crate::ui::focus::reachable;
 use crate::ui::say;
 
@@ -21,8 +20,9 @@ use crate::ui::say;
 /// reader.
 const SHOWN_FOR: Duration = Duration::from_secs(20);
 
-/// Clear of a toast showing at the same time.
-const BELOW_TOAST: f32 = 48.0;
+/// How far under the channel's header what floats near the top begins: clear of the bar that
+/// says how many messages are new (`catching_up.rs`), and of the buttons of something large.
+pub(crate) const UNDER_HEADER: f32 = 48.0;
 
 /// How much longer a notice stays.
 pub(crate) struct Stay {
@@ -113,22 +113,24 @@ impl Shell {
     }
 }
 
-/// The notice, under the channel's header, clear of a toast above it: what happened, `more`
+/// The notice, under the bars at the top and the channel's header: what happened, `more`
 /// about it (such as why what you pressed didn't work), and what you can press.
 pub(crate) fn render(
-    t: &Theme,
+    shell: &Shell,
     id: &'static str,
     text: SharedString,
     more: Option<SharedString>,
     actions: impl IntoIterator<Item = Stateful<Div>>,
 ) -> AnyElement {
+    let t = &shell.theme;
     let c = t.colors;
     let read_out = match &more {
         Some(more) if text.ends_with('?') => format!("{text} {more}").into(),
         Some(more) => format!("{text}. {more}").into(),
         None => text.clone(),
     };
-    let notice = say::politely(div().id(id).role(Role::Status), read_out)
+    let notice = div().id(id).debug_selector(|| "notice".into());
+    let notice = say::politely(notice.role(Role::Status), read_out)
         .max_w(px(520.0))
         .flex()
         .items_center()
@@ -152,7 +154,7 @@ pub(crate) fn render(
         .absolute()
         .left_0()
         .right_0()
-        .top(px(t.layout.header_height + UNDER_HEADER + BELOW_TOAST))
+        .top(shell.bars_end.get() + px(t.layout.header_height + UNDER_HEADER))
         .flex()
         .justify_center()
         .child(notice)

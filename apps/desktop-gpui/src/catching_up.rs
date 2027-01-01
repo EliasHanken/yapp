@@ -31,6 +31,7 @@ use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::message_list::{now_ms, past_label};
 use crate::popover::pressed_at;
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::ghost_button;
@@ -322,7 +323,8 @@ impl Shell {
                         cx.notify();
                     }))
                     .child(format!("{n} new"))
-                    .child(icon(Icon::Unfold, 14.0, c.on_strong)),
+                    .child(icon(Icon::Unfold, 14.0, c.on_strong))
+                    .child(self.toast_room.keeps_off(Part::Messages)),
             )
             .into_any_element()
     }

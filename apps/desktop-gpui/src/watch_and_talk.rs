@@ -20,6 +20,7 @@ use crate::call_controls::BarPlace;
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::replies;
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::sidebar::Sits;
 use crate::stage::stage_mode;
@@ -387,6 +388,7 @@ impl Shell {
                         .child(who),
                 )
                 .child(div().min_w_0().truncate().text_color(c.soft).child(what))
+                .child(self.toast_room.keeps_off(Part::Shell))
                 .into_any_element(),
         )
     }

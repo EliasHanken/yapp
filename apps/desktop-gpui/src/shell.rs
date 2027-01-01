@@ -42,7 +42,7 @@ use crate::people::conversation_name;
 use crate::person_menu::MenuPlace;
 use crate::running::{RunEvent, RunPage, RunPanel, RunTarget};
 use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
-use crate::sections::place;
+use crate::sections::{Part, place};
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab};
@@ -352,6 +352,8 @@ pub struct Shell {
     pub(crate) large_press: crate::watch_and_talk::Presses,
     /// Where the bars at the top of the main area ended when last drawn.
     pub(crate) bars_end: Rc<Cell<gpui::Pixels>>,
+    /// What a toast keeps clear of.
+    pub(crate) toast_room: crate::toasting::ToastRoom,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -866,6 +868,7 @@ impl Shell {
             hearing: Default::default(),
             large_press: Default::default(),
             bars_end: Rc::default(),
+            toast_room: Default::default(),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             cards: crate::settings_popup::Cards::new(cx),
@@ -3713,6 +3716,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.thrown.begin();
+        self.toast_room.begin(Part::Shell, None);
         self.profile_images.set_scale(window.scale_factor());
         self.ready_your_card(window.scale_factor(), cx);
         self.watch_mute_ends(cx);
@@ -4018,6 +4022,11 @@ impl Render for Shell {
                         }
                     }
                 };
+                let composer = div()
+                    .flex_none()
+                    .child(composer)
+                    .child(self.toast_room.keeps_off(Part::Shell))
+                    .into_any_element();
                 let chat_is = self.chat_is();
                 let under_picture = match chat_is.filter(|_| enlarged.is_some()) {
                     Some(chat) => self.render_under_picture(chat, cx),
@@ -4101,6 +4110,7 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .child(self.toast_room.is_page())
                             .child(self.render_bars(bars, cx))
                             .map(|d| {
                                 if self.activity_open() {

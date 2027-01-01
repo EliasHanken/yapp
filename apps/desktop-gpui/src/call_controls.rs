@@ -23,6 +23,7 @@ use crate::call_menu::{CallMenu, MenuFrom};
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
 use crate::only_sound;
+use crate::sections::Part;
 use crate::share::{ShareAction, on_the_button, share_action};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
@@ -372,6 +373,7 @@ impl Shell {
                 .relative()
                 .h(px(BAR_HEIGHT))
                 .child(container_query(bar).absolute().inset_0())
+                .child(self.toast_room.keeps_off(Part::Shell))
                 .into_any_element();
         }
         let mine = self.client.my_voice_channel();

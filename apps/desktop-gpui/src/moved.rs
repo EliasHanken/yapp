@@ -184,7 +184,7 @@ impl Shell {
                 .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
         ];
         let text = self.moved_line(moved).into();
-        Some(notice::render(t, "moved", text, not_back, actions))
+        Some(notice::render(self, "moved", text, not_back, actions))
     }
 }
 

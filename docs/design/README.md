@@ -59,9 +59,9 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `removed_pill` | `#f7e6e6` | `#392525` | Behind words that went, in `danger` and struck through |
 | `success` | `#1a7a50` | `#3fb27f` | Online, connected |
 | `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
-| `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Toasts and tooltips (inverted) |
-| `toast_muted`, `toast_line` | `#a4a7ae`, `#3a3c42` | `#55585f`, `#c9cbd0` | A shortcut hint on them |
-| `toast_action` | `#9aa8f8` | `#4357c9` | Undo |
+| `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Tooltips and the notes about your call (inverted). "Done  Undo" isn't: it has a menu's surface, `text` and `accent_text` |
+| `toast_muted`, `toast_line` | `#a4a7ae`, `#3a3c42` | `#55585f`, `#c9cbd0` | A shortcut hint on a tooltip |
+| `toast_action` | `#9aa8f8` | `#4357c9` | What a note offers to press |
 | `scrim` | `#10131740` | `#00000080` | Behind a dialog |
 
 ### Scales
@@ -273,7 +273,7 @@ mockup's colour keeps its other jobs:
 | White on accent `#6d83f2` | 3.40 | `accent_strong` `#5266dc` under white: 4.89 |
 | Accent words on white | 3.40 | `accent_text` `#4a5ed4`: 5.46 |
 | Accent focus ring on the chosen row (light) | 2.8 | `focus_ring` `#5266dc`: 4.0 |
-| Accent "Undo" on the light toast (dark theme) | 2.77 | `toast_action` `#4357c9`: 4.97 |
+| Accent words on a light note (dark theme) | 2.77 | `toast_action` `#4357c9`: 4.97 |
 
 ## Shell anatomy (M0 workload)
 
@@ -332,6 +332,9 @@ mockup's colour keeps its other jobs:
   separators.
 - Delivery states are visible: _pending_ (muted, clock), _sent_ (normal), _failed_
   (danger color, with a retry action).
+- What was just done is said at the bottom right of the page ("Done  Undo  ⌘Z", `toasting.rs`):
+  16 from its edges, or above what you write in and a call's buttons. It goes above the newest
+  message's words where they reach that far, but never into the upper half for them.
 - Themes: light, dark and system. Honor reduced-motion (`motion.reduced_ms`).
 - No constant idle animation. Render on demand.
 - Four movements say what just changed (`small_moves.rs`): a new message settles into

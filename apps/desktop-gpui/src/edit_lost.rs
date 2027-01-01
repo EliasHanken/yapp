@@ -309,7 +309,7 @@ impl Shell {
         ];
         let wrote = format!("You had written: “{}”", excerpt(&lost.text()));
         let note = lost.note(Some(wrote)).into();
-        let notice = notice::render(t, "lost-edit", note, None, actions);
+        let notice = notice::render(self, "lost-edit", note, None, actions);
         Some(self.reached_from_dialogs(vec![notice]))
     }
 

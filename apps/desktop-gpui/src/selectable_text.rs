@@ -156,6 +156,8 @@ pub struct SelectableText {
     shows: Option<Range<usize>>,
     /// Only as wide as its words, instead of all the width there is.
     hugs: bool,
+    /// Told where each row of its words is, as it's placed.
+    tells: Option<Box<dyn Fn(Bounds<Pixels>)>>,
 }
 
 impl SelectableText {
@@ -184,6 +186,7 @@ impl SelectableText {
             emoji_id: SharedString::default(),
             emoji_move: false,
             hugs: false,
+            tells: None,
         }
     }
 
@@ -191,6 +194,12 @@ impl SelectableText {
     /// there is.
     pub fn hugging(mut self) -> Self {
         self.hugs = true;
+        self
+    }
+
+    /// `tell` hears where each row of the words is, whenever they're placed.
+    pub(crate) fn telling_where(mut self, tell: impl Fn(Bounds<Pixels>) + 'static) -> Self {
+        self.tells = Some(Box::new(tell));
         self
     }
 
@@ -528,6 +537,11 @@ impl Element for SelectableText {
             && let Some((_, first)) = rows_of_words(&layout, &[(part.clone(), ())]).first()
         {
             window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
+        }
+        if let Some(tell) = &self.tells {
+            for (_, row) in rows_of_letters(&layout, &[(0..self.text.len(), ())]) {
+                tell(row + bounds.origin);
+            }
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let named = self.pills.iter().map(|(range, ..)| (range.clone(), ()));
