@@ -96,6 +96,7 @@ impl Element for Beside {
             what: submenu,
             scroll: Some(self.scroll.clone()),
             opening: None,
+            likeness: None,
         };
         let submenu = submenu.grows(Begins::There(row), highest(window), window, cx);
         let mut submenu = submenu.into_any_element();

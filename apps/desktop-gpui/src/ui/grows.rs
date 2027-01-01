@@ -4,9 +4,10 @@
 //! Only the box is on its way, and what's in it shows as far as the box has come. Where
 //! everything is, for the pointer, the keys and a screen reader, it is from the first frame.
 //!
-//! It leaves as an empty box, as whoever kept what was in it has let go of it by then. That's
-//! drawn by [`leaving`], once in each window. An [`Opening`] says when: a
-//! [`PopoverToggle`](crate::popover::PopoverToggle) has one for each time it opens.
+//! By the time it leaves, whoever kept what was in it has let go of it. Its box goes back with
+//! a likeness of the rest ([`Shown`]), where there is one. That's drawn by [`leaving`], once in
+//! each window. An [`Opening`] says when: a [`PopoverToggle`](crate::popover::PopoverToggle) has
+//! one for each time it opens. Without one it only grows, and is gone at once.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,8 +16,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Anchor, AnyElement, App, Bounds, BoxShadow, ContentMask, Div, Element, ElementId,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Stateful,
-    Styled as _, Window, WindowId, bounds, canvas, point, px, quad, size,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    ParentElement as _, Pixels, Point, SharedString, Stateful, Styled as _, Window, WindowId,
+    bounds, canvas, div, point, px, quad, size,
 };
 
 use crate::motion::{LEAVING, Moving, SMALL, between};
@@ -78,6 +80,14 @@ impl Begins {
             point(across(of.right()), down(of.bottom())),
         )
     }
+}
+
+/// What was in a box, to be drawn again as it leaves.
+pub(crate) trait Shown {
+    /// Where each part of it is in the window, as it was laid out last.
+    fn places(&self) -> Vec<Bounds<Pixels>>;
+    /// Part `i`: only to be seen, so with nothing to press or to read out.
+    fn draw(&self, i: usize) -> AnyElement;
 }
 
 /// How the box looks: taken from what's in it, which then has none.
@@ -167,8 +177,23 @@ impl Way {
     }
 }
 
+/// What's within the line of a box that is `at`: words that are cut don't reach over it.
+fn inside(at: Bounds<Pixels>) -> ContentMask<Pixels> {
+    let line = px(1.0);
+    let room = |all: Pixels| (all - line * 2.0).max(px(0.0));
+    ContentMask {
+        bounds: Bounds::new(
+            at.origin + point(line, line),
+            size(room(at.size.width), room(at.size.height)),
+        ),
+    }
+}
+
 /// Longer than any takes to leave.
 const A_WHILE: Duration = Duration::from_secs(1);
+
+/// A likeness, and where its parts are.
+type Kept = (Rc<dyn Shown>, Vec<Bounds<Pixels>>);
 
 /// One that's open, or on its way out.
 struct Drawn {
@@ -176,6 +201,7 @@ struct Drawn {
     opening: Opening,
     skin: Skin,
     way: Way,
+    likeness: Option<Kept>,
     leaves: bool,
     /// When it was drawn last.
     seen: Instant,
@@ -191,6 +217,7 @@ pub(crate) fn grows<E: IntoElement>(
     mut what: Stateful<Div>,
     from: Begins,
     opening: Option<Opening>,
+    likeness: Option<Rc<dyn Shown>>,
     window: &Window,
     scrolled: impl FnOnce(Stateful<Div>) -> E,
 ) -> Grows {
@@ -199,6 +226,7 @@ pub(crate) fn grows<E: IntoElement>(
         skin,
         from,
         opening,
+        likeness,
         what: scrolled(what).into_any_element(),
     }
 }
@@ -207,6 +235,7 @@ pub(crate) struct Grows {
     skin: Skin,
     from: Begins,
     opening: Option<Opening>,
+    likeness: Option<Rc<dyn Shown>>,
     what: AnyElement,
 }
 
@@ -278,11 +307,11 @@ impl Element for Grows {
         }
         let at = way.at(now);
         #[cfg(test)]
-        tests::SEEN.set(Some(at));
+        tests::painted(tests::Painted::Open, at);
         let what = &mut self.what;
         self.skin.paint(at, 1.0, window, |window| {
             // At rest nothing is cut: a submenu or a ring may reach out.
-            let mask = moves.then_some(ContentMask { bounds: at });
+            let mask = moves.then(|| inside(at));
             window.with_content_mask(mask, |window| what.paint(window, cx));
         });
         if let Some(opening) = &self.opening {
@@ -291,6 +320,10 @@ impl Element for Grows {
                 opening: opening.clone(),
                 skin: self.skin.clone(),
                 way,
+                likeness: self.likeness.clone().map(|shown| {
+                    let places = shown.places();
+                    (shown, places)
+                }),
                 leaves: false,
                 seen: now,
             };
@@ -308,10 +341,8 @@ impl Element for Grows {
 /// On its way in: on from where the last one from the same place is, if that's still leaving.
 fn comes(window: WindowId, begins: Bounds<Pixels>, now: Instant) -> Moving {
     let mut there = DRAWN.with_borrow_mut(|all| {
-        let same = |one: &Drawn| {
-            let closed = !one.opening.open.get();
-            closed && one.window == window && one.way.begins == begins
-        };
+        // One that's closed but doesn't leave is in a window without [`leaving`]: it's gone.
+        let same = |one: &Drawn| one.leaves && one.window == window && one.way.begins == begins;
         let last = all.iter().position(same).map(|i| all.remove(i));
         last.map_or_else(|| Moving::share(0.0, now), |last| last.way.there)
     });
@@ -319,38 +350,87 @@ fn comes(window: WindowId, begins: Bounds<Pixels>, now: Instant) -> Moving {
     there
 }
 
-/// What is on its way out, over the rest of the window. Once in each, in what is drawn with
-/// every frame.
+/// One on its way out, in this frame.
+struct Going {
+    skin: Skin,
+    at: Bounds<Pixels>,
+    shows: f32,
+    parts: Vec<AnyElement>,
+}
+
+impl Drawn {
+    /// How it is at `now`, or none once it's back. It's told to leave the first time.
+    fn going(&mut self, now: Instant, window: &mut Window, cx: &mut App) -> Option<Going> {
+        if !self.leaves {
+            self.leaves = true;
+            self.way.there.go(0.0, LEAVING, now);
+        }
+        if cx.reduce_motion() || !self.way.there.moves(now) {
+            return None;
+        }
+        let shows = self.way.there.at(now).clamp(0.0, 1.0);
+        let mut parts = Vec::new();
+        if let Some((likeness, places)) = &self.likeness {
+            for (i, place) in places.iter().enumerate() {
+                let part = div()
+                    .id(SharedString::from(format!(
+                        "leaves-{}-{i}",
+                        self.opening.nth
+                    )))
+                    .size_full()
+                    .opacity(shows)
+                    .child(likeness.draw(i));
+                let mut part = part.into_any_element();
+                part.prepaint_as_root(place.origin, place.size.into(), window, cx);
+                parts.push(part);
+            }
+        }
+        Some(Going {
+            skin: self.skin.clone(),
+            at: self.way.at(now),
+            shows,
+            parts,
+        })
+    }
+}
+
+/// What is on its way out. Once in each window, in what is drawn with every frame, and as its
+/// first child: it's over the page, and under whatever else floats there.
 pub(crate) fn leaving() -> impl IntoElement {
     let layer = canvas(
-        |_, _, _| {},
-        |_, _, window, cx| {
-            let (now, still) = (cx.background_executor().now(), cx.reduce_motion());
+        |_, window, cx| {
+            let now = cx.background_executor().now();
             let here = window.window_handle().window_id();
-            let mut moves = false;
-            DRAWN.with_borrow_mut(|all| {
-                all.retain_mut(|one| {
-                    if one.window != here {
-                        return true;
-                    }
-                    if one.opening.open.get() {
-                        return one.opening.is_kept();
-                    }
-                    if !one.leaves {
-                        one.leaves = true;
-                        one.way.there.go(0.0, LEAVING, now);
-                    }
-                    let goes_on = !still && one.way.there.moves(now);
-                    if goes_on {
-                        moves = true;
-                        let shows = one.way.there.at(now).clamp(0.0, 1.0);
-                        one.skin.paint(one.way.at(now), shows, window, |_| {});
-                    }
-                    goes_on
-                });
+            let mut all = DRAWN.take();
+            let mut going = Vec::new();
+            all.retain_mut(|one| {
+                if one.window != here {
+                    return true;
+                }
+                if one.opening.open.get() {
+                    return one.opening.is_kept();
+                }
+                let one = one.going(now, window, cx);
+                let goes_on = one.is_some();
+                going.extend(one);
+                goes_on
             });
-            if moves {
+            DRAWN.set(all);
+            going
+        },
+        |_, going: Vec<Going>, window, cx| {
+            if !going.is_empty() {
                 window.request_animation_frame();
+            }
+            for mut one in going {
+                #[cfg(test)]
+                tests::painted(tests::Painted::Leaving, one.at);
+                let mask = Some(inside(one.at));
+                one.skin.paint(one.at, one.shows, window, |window| {
+                    window.with_content_mask(mask, |window| {
+                        (one.parts.iter_mut()).for_each(|part| part.paint(window, cx));
+                    });
+                });
             }
         },
     );
