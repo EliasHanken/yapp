@@ -1107,6 +1107,7 @@ mod tests {
             channel: ChannelId::new(),
             partner: None,
             pages_in: None,
+            shows_charts: true,
         };
         let gate = Gate {
             client: &client,

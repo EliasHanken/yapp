@@ -1,4 +1,4 @@
-//! A chart on a panel (`WidgetNode::Chart`): lines or bars in our colours, with the axis, the
+//! A chart on a panel or in a message's card (`WidgetNode::Chart`): lines or bars in our colours, with the axis, the
 //! moments under it and the bot's limit. What's written comes from
 //! [`yapp_client_core::chart`], so it's the same in every app.
 //!
@@ -25,6 +25,7 @@ use yapp_protocol::chart::Chart;
 use yapp_protocol::widgets::WidgetNode;
 
 use self::words::{by_the_limit, ends_apart, fitting};
+use crate::message_card::CardAt;
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
 use crate::ui::focus::keeps_focus;
@@ -64,7 +65,7 @@ const SWATCH: f32 = 12.0;
 const DASHES: [Option<[f32; 2]>; 3] = [None, Some([7.0, 4.0]), Some([2.0, 3.0])];
 
 /// What a chart keeps between draws.
-pub(super) struct ChartStop {
+pub(crate) struct ChartStop {
     focus: FocusHandle,
     /// The step the keys are on, by its moment: it stays on that when newer ones come. `None`
     /// for the last, whichever that is.
@@ -75,7 +76,39 @@ pub(super) struct ChartStop {
     plot: Rc<Cell<Bounds<Pixels>>>,
 }
 
+/// Which chart it is: the open panel's `n`th, or that of a card in a message.
+#[derive(Clone, Copy)]
+pub(crate) enum ChartAt {
+    Page(usize),
+    Card(CardAt, usize),
+}
+
+impl ChartAt {
+    /// The start of its elements' ids.
+    fn key(self) -> String {
+        match self {
+            ChartAt::Page(n) => format!("panel-chart-{n}"),
+            ChartAt::Card(card, n) => format!("{}-chart-{n}", card.key()),
+        }
+    }
+}
+
+/// Where a chart is drawn.
+pub(crate) struct ChartOn {
+    pub at: ChartAt,
+    /// How wide it can be.
+    pub room: f32,
+    pub ground: Hsla,
+    /// Whether the keys can come to it: not while it's folded away.
+    pub reachable: bool,
+}
+
 impl ChartStop {
+    /// Whether its plot was drawn above `y`, all of it.
+    pub(crate) fn is_above(&self, y: Pixels) -> bool {
+        self.plot.get().bottom() <= y
+    }
+
     fn new(cx: &mut App) -> Self {
         ChartStop {
             focus: cx.focus_handle(),
@@ -123,10 +156,10 @@ struct Inks {
 }
 
 impl Inks {
-    fn of(c: &ThemeColors) -> Self {
+    fn of(c: &ThemeColors, ground: Hsla) -> Self {
         Inks {
             series: [c.series_1, c.series_2, c.series_3],
-            ground: c.bg,
+            ground,
             grid: c.line,
             limit: c.soft.opacity(0.75),
         }
@@ -144,22 +177,23 @@ impl Shell {
         let Some(open) = &mut self.panels.open else {
             return;
         };
-        let count = charts(content).count();
-        let gone = open.charts.iter().skip(count);
-        if gone.into_iter().any(|stop| stop.focus.is_focused(window)) {
+        if settle_stops(&mut open.charts, content, window, cx) {
             window.focus(&self.panels.page, cx);
-        }
-        open.charts.truncate(count);
-        while open.charts.len() < count {
-            open.charts.push(ChartStop::new(cx));
         }
     }
 
-    /// The `n`th chart of the open panel's page in `channel`.
-    pub(super) fn render_chart(
+    fn chart_stop(&mut self, at: ChartAt) -> Option<&mut ChartStop> {
+        match at {
+            ChartAt::Page(n) => self.panels.open.as_mut()?.charts.get_mut(n),
+            ChartAt::Card(card, n) => self.nodes.cards.get_mut(&card)?.charts.get_mut(n),
+        }
+    }
+
+    /// A chart in `channel`. Its stop is settled before.
+    pub(crate) fn render_chart(
         &mut self,
         channel: ChannelId,
-        n: usize,
+        on: ChartOn,
         chart: &Chart,
         window: &Window,
         cx: &mut Context<Self>,
@@ -168,33 +202,41 @@ impl Shell {
         self.keep_times_fresh(cx);
         let t = self.theme;
         let c = t.colors;
-        let reader = self.node_reader(channel);
-        let view = reader.chart(chart);
-        let Some(stop) = self.panels.open.as_ref().and_then(|o| o.charts.get(n)) else {
+        let ChartOn { at, room, .. } = on;
+        let Some(stop) = self.chart_stop(at) else {
             return div().into_any_element();
         };
         let steps = steps(chart);
-        let has_keys = stop.focus.is_focused(window);
-        let on = stop.step(chart);
-        let read = stop.pointed.or(has_keys.then_some(on));
+        let focus = stop.focus.clone();
+        let has_keys = focus.is_focused(window);
+        let held = stop.step(chart);
+        let read = stop.pointed.or(has_keys.then_some(held));
+        let drawn_at = stop.plot.clone();
+        let reader = self.node_reader(channel);
+        let view = reader.chart(chart);
         let read = read.filter(|step| *step < steps);
         let says = |step| SharedString::from(reader.chart_at(chart, step));
-        let (heard, reads) = (says(on), read.map(|step| (view.place_of(step), says(step))));
-        let drawn_at = stop.plot.clone();
-        let frame = self.chart_frame(&view, window);
+        let (heard, reads) = (
+            says(held),
+            read.map(|step| (view.place_of(step), says(step))),
+        );
+        let inks = Inks::of(&c, on.ground);
+        let frame = self.chart_frame(&view, room, window);
         let by_its_line = frame.limit.is_some();
-        let plot = self.plot(n, &view, frame, reads, drawn_at, cx);
+        let plot = self.plot(&on, &view, frame, reads, drawn_at, cx);
         let named = |part: &str| {
-            let name = format!("panel-chart-{n}{part}");
+            let name = format!("{}{part}", at.key());
             move || name
         };
+        let whole = Rc::new(chart.clone());
         let listens = |go: Go| {
-            let shell = cx.entity().downgrade();
-            move |cx: &mut App| drop(shell.update(cx, |this, cx| this.go_in_chart(n, go, cx)))
+            let (shell, chart) = (cx.entity().downgrade(), whole.clone());
+            move |cx: &mut App| {
+                let _ = shell.update(cx, |this, cx| this.go_in_chart(at, &chart, go, cx));
+            }
         };
         let (before, after) = (listens(Go::Before), listens(Go::After));
         let (first, last) = (listens(Go::First), listens(Go::Last));
-        let inks = Inks::of(&c);
         let key = |swatch: gpui::Div, name: &str| {
             div()
                 .flex()
@@ -214,12 +256,12 @@ impl Shell {
             let dashes = pieces(&[5.0, 5.0], LIMIT, inks.limit);
             key(dashes, &limit.label).debug_selector(named("-limit"))
         });
-        keeps_focus(div().id(("panel-chart", n)))
+        keeps_focus(div().id(SharedString::from(at.key())))
             .debug_selector(named(""))
             .role(Role::Slider)
             .aria_label(SharedString::from(view.said.clone()))
             .aria_value(heard)
-            .track_focus(&stop.focus.clone().tab_stop(true))
+            .track_focus(&focus.tab_stop(on.reachable))
             .key_context(KEY_CONTEXT)
             .on_action(move |_: &StepBefore, _, cx| before(cx))
             .on_action(move |_: &StepAfter, _, cx| after(cx))
@@ -250,7 +292,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn chart_frame(&self, view: &ChartView, window: &Window) -> Frame {
+    fn chart_frame(&self, view: &ChartView, all: f32, window: &Window) -> Frame {
         let text = window.text_system();
         let sizes = self.theme.size;
         let small = |words: &str| f32::from(width_of(text, words, sizes.caption, number_font()));
@@ -267,11 +309,10 @@ impl Shell {
             let right = right.map(|end| bold(written(end, short)) + TO_ENDS + 2.0);
             (left.fold(LEFT, f32::max), right.fold(RIGHT, f32::max))
         };
-        let page = self.page_room();
         let (left, right) = beside(false);
-        let short = left + right > page / 2.0;
+        let short = left + right > all / 2.0;
         let (left, right) = if short { beside(true) } else { (left, right) };
-        let room = (page - left - right).max(1.0);
+        let room = (all - left - right).max(1.0);
         let limit = view.limit.as_ref();
         Frame {
             left,
@@ -286,7 +327,7 @@ impl Shell {
     /// and its words.
     fn plot(
         &self,
-        n: usize,
+        on: &ChartOn,
         view: &ChartView,
         frame: Frame,
         reads: Option<(f32, SharedString)>,
@@ -295,6 +336,8 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
+        let at = on.at;
+        let inks = Inks::of(&c, on.ground);
         let ends = ends_apart(&view.series);
         let short = frame.short;
 
@@ -332,22 +375,22 @@ impl Shell {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(written(&end, short).to_owned())
         });
-        let limit = view.limit.as_ref().zip(frame.limit).map(|(limit, at)| {
+        let limit = view.limit.as_ref().zip(frame.limit).map(|(limit, place)| {
             small(div())
-                .debug_selector(move || format!("panel-chart-{n}-limit"))
+                .debug_selector(move || format!("{}-limit", at.key()))
                 .absolute()
-                .left(at.x)
-                .top(at.y)
+                .left(place.x)
+                .top(place.y)
                 .h(px(WORDS))
                 .line_height(px(WORDS))
                 .text_color(c.soft)
                 .child(limit.label.clone())
         });
-        let reads = reads.map(|(at, words)| {
-            let line = div().absolute().top_0().bottom_0().left(relative(at));
+        let reads = reads.map(|(share, words)| {
+            let line = div().absolute().top_0().bottom_0().left(relative(share));
             let line = line.w(px(1.0)).bg(c.soft);
             let bubble = div()
-                .debug_selector(move || format!("panel-chart-{n}-reads"))
+                .debug_selector(move || format!("{}-reads", at.key()))
                 .absolute()
                 .top(px(-4.0))
                 .px(px(7.0))
@@ -358,26 +401,25 @@ impl Shell {
                 .text_size(px(t.size.caption))
                 .child(words);
             // On the side where there's more room.
-            let bubble = match at > 0.6 {
+            let bubble = match share > 0.6 {
                 true => bubble
-                    .right(relative(1.0 - at))
+                    .right(relative(1.0 - share))
                     .mr(px(7.0))
-                    .max_w(relative(at)),
+                    .max_w(relative(share)),
                 false => bubble
-                    .left(relative(at))
+                    .left(relative(share))
                     .ml(px(7.0))
-                    .max_w(relative(1.0 - at)),
+                    .max_w(relative(1.0 - share)),
             };
             [line, bubble]
         });
-        let inks = Inks::of(&c);
         let painted = view.clone();
         let pointed = drawn_at.clone();
         let bars = view.bars;
         let steps = view.steps();
         div()
-            .id(("panel-chart-plot", n))
-            .debug_selector(move || format!("panel-chart-{n}-plot"))
+            .id(SharedString::from(format!("{}-over", at.key())))
+            .debug_selector(move || format!("{}-plot", at.key()))
             .relative()
             .h(px(HIGH))
             .ml(px(frame.left))
@@ -385,17 +427,17 @@ impl Shell {
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let plot = pointed.get();
                 let over = f32::from(event.position.x - plot.left()) / f32::from(plot.size.width);
-                this.point_at_chart(n, step_under(over, steps, bars), cx);
+                this.point_at_chart(at, step_under(over, steps, bars), cx);
             }))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 if !over {
-                    this.point_at_chart(n, None, cx);
+                    this.point_at_chart(at, None, cx);
                 }
             }))
             .child(
                 canvas(
-                    move |at, _, _| drawn_at.set(at),
-                    move |at, (), window, _| paint(&painted, at, &inks, window),
+                    move |plot, _, _| drawn_at.set(plot),
+                    move |plot, (), window, _| paint(&painted, plot, &inks, window),
                 )
                 .absolute()
                 .inset_0(),
@@ -408,22 +450,16 @@ impl Shell {
             .into_any_element()
     }
 
-    fn point_at_chart(&mut self, n: usize, step: Option<usize>, cx: &mut Context<Self>) {
-        let stop = (self.panels.open.as_mut()).and_then(|open| open.charts.get_mut(n));
-        if let Some(stop) = stop.filter(|stop| stop.pointed != step) {
+    fn point_at_chart(&mut self, at: ChartAt, step: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(stop) = self.chart_stop(at).filter(|stop| stop.pointed != step) {
             stop.pointed = step;
             cx.notify();
         }
     }
 
-    /// A key on chart `n`.
-    fn go_in_chart(&mut self, n: usize, go: Go, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.panels.open else {
-            return;
-        };
-        let page = self.panels.held.get(&open.key).and_then(|s| s.page());
-        let chart = page.and_then(|page| charts(&page.content).nth(n));
-        let (Some(chart), Some(stop)) = (chart, open.charts.get_mut(n)) else {
+    /// A key on `chart`, which is there.
+    fn go_in_chart(&mut self, at: ChartAt, chart: &Chart, go: Go, cx: &mut Context<Self>) {
+        let Some(stop) = self.chart_stop(at) else {
             return;
         };
         let last = steps(chart).saturating_sub(1);
@@ -449,11 +485,24 @@ fn written(level: &Level, short: bool) -> &str {
     }
 }
 
-fn charts(content: &[WidgetNode]) -> impl Iterator<Item = &Chart> {
-    content.iter().filter_map(|node| match node {
-        WidgetNode::Chart(chart) => Some(chart),
-        _ => None,
-    })
+/// A stop for each chart of `content`. Whether the keys were on one that went.
+pub(crate) fn settle_stops(
+    stops: &mut Vec<ChartStop>,
+    content: &[WidgetNode],
+    window: &Window,
+    cx: &mut App,
+) -> bool {
+    let charts = content.iter();
+    let count = charts
+        .filter(|node| matches!(node, WidgetNode::Chart(_)))
+        .count();
+    let mut gone = stops.iter().skip(count);
+    let lost = gone.any(|stop| stop.focus.is_focused(window));
+    stops.truncate(count);
+    while stops.len() < count {
+        stops.push(ChartStop::new(cx));
+    }
+    lost
 }
 
 /// The step a pointer is over that's `at` of the plot's width in it.

@@ -21,6 +21,8 @@ pub enum Ended {
 pub enum Why {
     /// Only in place of a result, whole as people read it: a result that was given says more.
     Instead(String),
+    /// The same, and what the AI itself said at its end: what it put under its answer stands under this.
+    Itself(String),
     /// Something about safety. It's told with a result too, and then the job isn't [`Ended::Done`]. A
     /// sentence of ours.
     Unsafe(&'static str),

@@ -285,6 +285,131 @@ async fn a_short_answer_is_only_that_and_the_session_goes_on(pool: PgPool) {
     assert_eq!(work.answers(&pool, &first).await.len(), 1);
 }
 
+fn adds(with: &Value) -> Value {
+    json!({ "use": { "tool": "add_to_answer", "with": with } })
+}
+
+/// Each message that answers `order`, and the kinds of what stands under it.
+async fn with_their_cards(pool: &PgPool, order: &str) -> Vec<(String, Vec<String>)> {
+    let messages: Vec<(String, Option<Value>)> = sqlx::query_as(
+        "SELECT body, components FROM messages WHERE reply_to::text = $1 ORDER BY id",
+    )
+    .bind(order)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let kinds = |shown: Option<Value>| {
+        let nodes = shown.and_then(|shown| shown[0]["content"].as_array().cloned());
+        let nodes = nodes.unwrap_or_default().into_iter();
+        nodes
+            .map(|node| node["type"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    (messages.into_iter())
+        .map(|(body, shown)| (body, kinds(shown)))
+        .collect()
+}
+
+/// Its numbers and its tests, drawn by YAPP, in the same message as the answer.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_chart_and_tests_stand_under_the_answer(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let chart = json!({ "label": "The shop opens in", "unit": "ms",
+        "from": "2027-01-01T00:00:00Z", "every_seconds": 86400,
+        "series": [{ "name": "Shop", "values": [910, 640] }] });
+    work.ai.plays(&[json!([
+        adds(&json!({ "chart": chart })),
+        adds(&json!({ "tests": { "passed": 41, "seconds": 9.5 } })),
+        { "say": "It's faster, and all tests pass." },
+    ])]);
+    let order = work.write("@forge how fast is it?").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    let said = work.until(&pool, &order, one).await;
+    assert_eq!(said, ["It's faster, and all tests pass."]);
+    let told = work.ai.notes("told");
+    let kept = |told: &Value| *told == yapp_agent::in_answer::KEPT;
+    assert!(told.iter().all(kept), "{told:?}");
+    let [(_, kinds)] = &with_their_cards(&pool, &order).await[..] else {
+        panic!("one answer");
+    };
+    assert_eq!(kinds, &["text", "chart", "text", "rows"]);
+}
+
+/// Under its result or its last words, in the one message that has them. Where we say in its place why
+/// it can't go on, its numbers would look like ours.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_it_added_goes_where_its_own_words_go(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    let tests = || adds(&json!({ "tests": { "passed": 41 } }));
+    let works = || json!({ "work": "" });
+    // What it does, how the last message begins, and whether the tests stand under that.
+    let cases = [
+        (
+            vec![begin(), tests(), finish("It's dark.")],
+            "It's dark.",
+            true,
+        ),
+        (
+            vec![begin(), tests(), json!({ "say": "All dark." })],
+            "It's over, but I didn't write down",
+            true,
+        ),
+        // Its program is closed: with a result, and without one.
+        (
+            vec![begin(), tests(), finish("It's shut."), works()],
+            "It's shut.",
+            true,
+        ),
+        (vec![begin(), tests(), works()], "Closed: my program", false),
+        (
+            vec![tests(), json!({ "die": "" })],
+            "I can't go on: the AI",
+            false,
+        ),
+    ];
+    for (turn, begins, stands) in cases {
+        let is_closed = turn.last() == Some(&works());
+        let before = work.ai.notes("told").len();
+        let calls = turn.iter().filter(|does| does["use"].is_object()).count();
+        work.ai.plays(&[json!(turn)]);
+        let order = work.write("@forge make it dark").await;
+        if is_closed {
+            let begun = Instant::now();
+            while work.ai.notes("told").len() < before + calls {
+                assert!(begun.elapsed() < Duration::from_secs(20), "{begins}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            work.closes().await;
+            work.start().await;
+        }
+        let over = |answers: &[String]| answers.iter().any(|one| one.starts_with(begins));
+        work.until(&pool, &order, over).await;
+        let told = work.ai.notes("told");
+        let kept = |told: &Value| *told == yapp_agent::in_answer::KEPT;
+        assert!(told[before..].iter().any(kept), "{told:?}");
+        for (said, kinds) in with_their_cards(&pool, &order).await {
+            let is_its_own = stands && said.starts_with(begins);
+            let like_this: &[&str] = if is_its_own { &["text", "rows"] } else { &[] };
+            assert_eq!(kinds, like_this, "{said}");
+        }
+    }
+    // A Stop throws it away.
+    work.ai.plays(&[json!([begin(), tests(), works()])]);
+    let before = work.ai.notes("told").len();
+    let order = work.write("@forge make it dark").await;
+    let begun = Instant::now();
+    while work.ai.notes("told").len() < before + 2 {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    work.write("@forge stop").await;
+    let stopped = |answers: &[String]| answers.iter().any(|one| one.starts_with("Stopped after"));
+    work.until(&pool, &order, stopped).await;
+    for (said, kinds) in with_their_cards(&pool, &order).await {
+        assert!(kinds.is_empty(), "{said}");
+    }
+}
+
 /// Only the owner's word begins anything, and nobody else's ends it.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn stop_is_the_owners_and_ends_all_of_it(pool: PgPool) {

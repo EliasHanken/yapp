@@ -22,8 +22,8 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
 use uuid::Uuid;
-use yapp_bot::Client;
 use yapp_bot::types::BotMessageDto;
+use yapp_bot::{Card, Client};
 use yapp_domain::MessageId;
 
 use crate::acp::{self, Ai, Asked, End, Kind, Question, TaskHow, Tells};
@@ -37,6 +37,7 @@ use crate::empty::Empty;
 use crate::ends::Ends;
 use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
+use crate::in_answer::{InAnswer, KEPT, TOO_OLD};
 use crate::job::shown::{self, Beside, Marked};
 use crate::job::{Ended, How, Job, Theirs, Why};
 use crate::job_page::Made;
@@ -45,7 +46,8 @@ use crate::orders::{Came, Door, No, Order, Said};
 use crate::own::{self, Own};
 use crate::pages::{Ask, What};
 use crate::settings::{
-    BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, PAGES, Places, READY, SHOW, TOOLS,
+    ADD_TO_ANSWER, BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, PAGES, Places, READY,
+    SHOW, TOOLS,
 };
 use crate::steps::Steps;
 use crate::tab::{Tabs, Yes};
@@ -122,6 +124,8 @@ struct Now {
     /// One of them could have moved the shell, and where it is by now isn't known. It is again after
     /// all steps of that moment, if the check proved that our hook is told ([`Setup::follows`]).
     has_moved: bool,
+    /// What stands under its answer.
+    shows: InAnswer,
     /// The words since its last step.
     last_words: String,
     changes: u8,
@@ -633,7 +637,7 @@ impl Worker {
         self.tabs.was_left(job.order);
         let ago = OffsetDateTime::now_utc() - job.began;
         let text = shown::cut_off(Duration::try_from(ago).unwrap_or_default());
-        self.post(Some(job.order), job.message, text, None);
+        self.post(Some(job.order), job.message, text, Card::new(), None);
     }
 
     /// Something was said in the channel.
@@ -806,6 +810,7 @@ impl Worker {
             question: None,
             commands: VecDeque::new(),
             has_moved: false,
+            shows: InAnswer::default(),
             last_words: String::new(),
             changes: 0,
             said_shut: false,
@@ -1094,11 +1099,16 @@ impl Worker {
             (End::Refused, None) => shown::cant_go_on(shown::REFUSED),
             (End::Cancelled | End::Failed, None) => shown::cant_go_on(shown::DIED),
         };
-        self.ends(Some(Why::Instead(said))).await;
+        self.ends(Some(match end {
+            End::Done => Why::Itself(said),
+            _ => Why::Instead(said),
+        }))
+        .await;
     }
 
     /// The job is over: its message says how it ended, and a new one has its result, or `why` there's
-    /// none. The AI ends too, with what it left running.
+    /// none. What the AI put under its answer stands under its own words only. The AI ends too, with
+    /// what it left running.
     async fn ends(&mut self, why: Option<Why>) {
         self.ends_the_ai().await;
         self.docs.calls_off();
@@ -1117,12 +1127,16 @@ impl Worker {
             _ if ended == Ended::Stopped => None,
             Some(outcome) => {
                 let result = shown::result(&now.job, outcome, &self.setup.name, now.no);
-                Some(match outcome.is_cut && self.docs.has_the_result() {
+                let result = match outcome.is_cut && self.docs.has_the_result() {
                     true => format!("{result}\n{}", shown::ON_THE_PAGE),
                     false => result,
-                })
+                };
+                Some((result, now.shows.into_card()))
             }
-            None => why.map(shown::why),
+            None => why.map(|why| match why {
+                Why::Itself(said) => (said, now.shows.into_card()),
+                why => (shown::why(why), Card::new()),
+            }),
         };
         self.tabs.ends(&now.job, ended, now.no, took);
         now.steps.all_over();
@@ -1141,8 +1155,8 @@ impl Worker {
         }
         match result {
             // One that nobody saw begin needs no word that it's over.
-            Some(result) => {
-                self.says(now.order.id(), result);
+            Some((result, card)) => {
+                self.post(Some(now.order.id()), None, result, card, None);
                 if now.board.was_shown() {
                     self.boards.push(now.board);
                 }
@@ -1180,6 +1194,13 @@ impl Worker {
                 tells.then(|| shown::changed(&now.job))
             }),
             NOW => now.job.is_at(&call.with).map(|()| None),
+            ADD_TO_ANSWER => {
+                let added = match &self.me {
+                    Some(me) if me.shows_charts => now.shows.add(&call.with, secrets),
+                    _ => Err(TOO_OLD.to_owned()),
+                };
+                return call.say(added.map(|()| KEPT.to_owned()));
+            }
             READY => now.job.is_ready(&call.with, secrets).map(|()| {
                 let lately = |at: Instant| at.elapsed() < READY_EVERY;
                 let ready = now.job.ready.as_ref();
@@ -1353,13 +1374,19 @@ impl Worker {
         }
         self.boards.retain(|board| !board.is_over());
         for show in shows {
-            self.post(Some(show.answers), show.at, show.text, Some(show.answers));
+            self.post(
+                Some(show.answers),
+                show.at,
+                show.text,
+                Card::new(),
+                Some(show.answers),
+            );
         }
     }
 
     /// A new message, in answer to `answers`: a change of an old one tells nobody.
     fn says(&mut self, answers: MessageId, text: String) {
-        self.post(Some(answers), None, text, None);
+        self.post(Some(answers), None, text, Card::new(), None);
     }
 
     fn post(
@@ -1367,6 +1394,7 @@ impl Worker {
         answers: Option<MessageId>,
         changes: Option<MessageId>,
         text: String,
+        card: Card,
         board: Option<MessageId>,
     ) {
         self.number += 1;
@@ -1376,6 +1404,7 @@ impl Worker {
             answers,
             changes,
             text,
+            card,
         };
         self.posts.insert(id, board);
         if self.wishes.try_send(Wish::Post(post)).is_err() {

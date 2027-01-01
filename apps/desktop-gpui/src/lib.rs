@@ -152,6 +152,7 @@ mod mentions;
 mod menu_button_tests;
 mod message_actions;
 mod message_body;
+mod message_card;
 mod message_list;
 mod message_panel;
 mod message_row;

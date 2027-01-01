@@ -33,7 +33,6 @@ use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
 use yapp_protocol::live_lines::SendLinesRequest;
 use yapp_protocol::panels::{BotPanelDto, BotPanelsResponse, ClearPanelResponse, SetPanelResponse};
-use yapp_protocol::version::MESSAGE_CARDS;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
 use crate::error::{Error, Result};
@@ -81,8 +80,6 @@ struct Inner {
     base: Url,
     token: BotToken,
     tls: Arc<rustls::ClientConfig>,
-    /// The server has said it takes cards. Never the opposite: it may be upgraded.
-    takes_cards: AtomicBool,
     /// What the server can do, as it said last. It may do more by now.
     features: Mutex<Vec<String>>,
     /// The log says already that it's too old for some of a page.
@@ -131,7 +128,6 @@ impl Client {
                 base,
                 token,
                 tls,
-                takes_cards: AtomicBool::new(false),
                 features: Mutex::default(),
                 said_old: AtomicBool::new(false),
                 changing: Mutex::default(),
@@ -149,8 +145,7 @@ impl Client {
                 token,
                 tls: Arc::clone(&self.inner.tls),
                 // The same server, so it takes what it took.
-                takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
-                features: Mutex::default(),
+                features: Mutex::new(self.features().clone()),
                 said_old: AtomicBool::new(false),
                 // Another bot, with storage of its own.
                 changing: Mutex::default(),
@@ -570,46 +565,45 @@ impl Client {
         (answer.expires_at).ok_or_else(|| Error::Decode("no time to answer by".into()))
     }
 
-    /// `message` as this server takes it: a server from before cards refuses a message
-    /// with one, so it gets the text and the buttons. If it can't be asked right now, the
-    /// message goes as it is.
+    /// `message` as this server takes it: one from before cards, or charts in them, refuses it
+    /// with one, so it gets the rest. If it can't be asked right now, the message goes as it is.
     pub(crate) async fn fitted(&self, message: Message) -> Message {
-        if !message.has_card() || self.inner.takes_cards.load(Ordering::Relaxed) {
-            return message;
-        }
-        match self.me().await {
-            Ok(me) if me.features.iter().any(|f| f == MESSAGE_CARDS) => {
-                self.inner.takes_cards.store(true, Ordering::Relaxed);
-                message
-            }
-            Ok(_) => message.without_card(),
-            Err(e) => {
-                tracing::warn!(error = %e, "can't ask the server whether it takes cards");
-                message
-            }
+        match self.lacks(message.needs()).await {
+            Some(features) => message.for_a_server_with(&features),
+            None => message,
         }
     }
 
     /// `page` as this server takes it: one from before a block refuses the whole page, so it
     /// gets the rest. If it can't be asked right now, the page goes as it is.
     async fn fitted_page(&self, page: PanelPage) -> PanelPage {
-        let known = |features: &[String]| page.needs().all(|n| features.iter().any(|f| f == n));
-        if known(&self.features()) {
+        let Some(features) = self.lacks(page.needs()).await else {
             return page;
+        };
+        if !self.inner.said_old.swap(true, Ordering::Relaxed) {
+            tracing::warn!("{OLD_SERVER}");
+        }
+        page.for_a_server_with(&features)
+    }
+
+    /// What the server can do, if that isn't all of `needs`. It's asked only while it hasn't said
+    /// that it can: it may be updated.
+    async fn lacks(&self, needs: impl Iterator<Item = &'static str>) -> Option<Vec<String>> {
+        let needs: Vec<&str> = needs.collect();
+        let known =
+            |features: &[String]| (needs.iter()).all(|need| features.iter().any(|f| f == need));
+        if known(&self.features()) {
+            return None;
         }
         let features = match self.me().await {
             Ok(me) => me.features,
             Err(e) => {
                 tracing::warn!(error = %e, "can't ask the server what it can show");
-                return page;
+                return None;
             }
         };
-        if !known(&features) && !self.inner.said_old.swap(true, Ordering::Relaxed) {
-            tracing::warn!("{OLD_SERVER}");
-        }
-        let page = page.for_a_server_with(&features);
-        *self.features() = features;
-        page
+        self.features().clone_from(&features);
+        (!known(&features)).then_some(features)
     }
 
     fn features(&self) -> MutexGuard<'_, Vec<String>> {

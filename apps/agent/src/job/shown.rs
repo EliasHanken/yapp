@@ -257,7 +257,7 @@ pub fn cant_go_on(why: &str) -> String {
 /// What's said of `why` in place of a result.
 pub fn why(why: Why) -> String {
     match why {
-        Why::Instead(said) => said,
+        Why::Instead(said) | Why::Itself(said) => said,
         Why::Unsafe(why) => format!("I can't go on. {why} What I made so far is still there."),
     }
 }

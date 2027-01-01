@@ -286,6 +286,21 @@ An agent that works in a channel can have a tab there for its job: how it stands
 - **How a job ended is decided in one place** (`apps/agent/src/job/ended.rs`), for the chat, its page in Docs, its tab and a console's list. "Done" needs a result with nothing refused, nothing left open and nothing that waits for the owner. Else the tab's label is "Not finished", and its sentence says what is open, in the chat's words. A result that was given counts, whatever ends the job after it. Only a reason about safety is told with it, and then the job isn't done anywhere: the AI left the mode it was started in, or our guard refused every step. Each reason in the code is of one of the two kinds (`Why`).
 - **Over is over:** done, stopped, cut off or not finished, nothing on it changes any more. Switching the agent off stops its jobs' tabs. One whose program says nothing for two minutes is shown as not heard from.
 
+### 15. What stands under an answer (2027-01-01)
+
+- **An answer can have a chart, a list, numbers side by side and test results under it,** drawn by YAPP
+  with the blocks of panels ([ADR-0016](0016-extensions.md), `message_cards.v2`). The AI gives them with
+  the tool `add_to_answer`, in a console and in an agent that `yapp-agent` starts.
+- **It sends numbers and words, never how it looks,** nor a button or an address: those aren't fields
+  that the tool has, and another field is refused.
+- **It goes out with the answer:** under the result of a job, or under the AI's last words if it gave
+  none. Never where yapp-agent itself says why it can't go on. Until then it lies at the computer, for
+  that order alone. A Stop throws it away, and nothing of it stands under a word in between or a question to the other agent.
+- **Each text in it goes through the search for secrets,** as an answer does: as the
+  AI sent it, before a long name is cut, and as it's shown. One that's found holds back all of that call.
+- **It's the agent's word.** "All 41 tests passed" with a tick says what the agent says, as its answer
+  does. YAPP didn't see the tests run.
+
 ## Alternatives considered
 
 - **Blocks from the agent, as a bot sends them for its panel:** no new requests, and then the AI's program decides what a tab looks like, with buttons and addresses. Lost to one shape that the server draws.

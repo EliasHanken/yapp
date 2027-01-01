@@ -44,7 +44,9 @@ pub const SHOW: &str = "show";
 pub const ASK: &str = "ask";
 pub const READ_REQUEST: &str = "read_request";
 pub const READ_CHANNEL: &str = "read_channel";
-pub const OURS: [&str; 12] = [
+/// Puts a chart, a list or test results under its next answer.
+pub const ADD_TO_ANSWER: &str = "add_to_answer";
+pub const OURS: [&str; 13] = [
     HELLO,
     REPLY,
     SAY,
@@ -57,6 +59,7 @@ pub const OURS: [&str; 12] = [
     ASK,
     READ_REQUEST,
     READ_CHANNEL,
+    ADD_TO_ANSWER,
 ];
 /// Of ours, what the console asks its person about as it does about a command: a page that they
 /// didn't choose a place for. The page of a job is made where they did. In Auto our hook asks once

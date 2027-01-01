@@ -9,8 +9,8 @@ use anyhow::{Result, bail};
 use panel_helper::shown;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
-use yapp_bot::types::{BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId};
-use yapp_bot::{Client, Error, Message, Page};
+use yapp_bot::types::{BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId, MESSAGE_CARDS_2};
+use yapp_bot::{Card, Client, Error, Message, Page};
 use yapp_domain::{DocId, MessageId, Seq};
 
 use crate::config::Config;
@@ -83,6 +83,8 @@ pub struct Post {
     /// The message of ours that gets this text, in place of a new one.
     pub changes: Option<MessageId>,
     pub text: String,
+    /// What stands under it, if there's anything.
+    pub card: Card,
 }
 
 /// For whoever starts the console: why their words won't get through now, if that's so.
@@ -115,14 +117,17 @@ fn fits(me: BotSelfDto, config: &Config) -> Result<Me> {
     let Some(owner) = me.owner.filter(|owner| owner.id == config.owner) else {
         bail!("The server names another owner for this agent than the one it was set up for.");
     };
+    let has = |feature: &str| me.features.iter().any(|f| f == feature);
     // Without it a message that the owner only passed on looks like their own.
-    if !me.features.iter().any(|f| f == BOT_FORWARDED) {
+    if !has(BOT_FORWARDED) {
         bail!(
             "This YAPP server is too old for an agent: it doesn't say which messages were passed \
              on. It has to be updated first."
         );
     }
+    let shows_charts = has(MESSAGE_CARDS_2);
     Ok(Me {
+        shows_charts,
         agent: me.user.id,
         username: me.user.username,
         owner: owner.id,
@@ -227,7 +232,7 @@ fn newest(page: &[BotMessageDto]) -> Option<Seq> {
 /// Say it once, however often it takes.
 async fn say(client: &Client, config: &Config, post: &Post) -> Result<MessageId, String> {
     let once = ClientMessageId::new();
-    let mut message = Message::text(&*post.text);
+    let mut message = Message::text(&*post.text).card(post.card.clone());
     message.reply_to = post.answers;
     let mut tries = 1;
     loop {

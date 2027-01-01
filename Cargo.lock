@@ -12999,6 +12999,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "yapp-app-content",
  "yapp-bot",
  "yapp-domain",
  "yapp-mcp-lines",

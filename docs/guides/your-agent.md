@@ -114,6 +114,9 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   `id_ed25519`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials` and a few more. A test that needs
   one of them fails in the console. Of the examples only `.env.example` is open: `.env-example` and
   `.env_example` are closed too.
+- An answer can have a chart, a list or test results under it. YAPP draws them, and everybody in the
+  channel sees them. Ask for one: "how fast is the shop since Monday? Show me." What they say is the
+  agent's word: YAPP didn't see the tests run.
 - What looks like a token or a password is held back. **That can't catch everything**: a password
   that's an ordinary word, also behind `PASSWORD=`, a key of only small letters and figures (it
   looks like a commit's hash), one in two halves, or one written backwards goes through. **And it

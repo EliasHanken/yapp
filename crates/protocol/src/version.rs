@@ -211,6 +211,11 @@ pub const TERMINAL_WATCHING: &str = "terminal.watching.v1";
 /// ([`crate::apps::BotSelfDto::features`]).
 pub const MESSAGE_CARDS: &str = "message_cards.v1";
 
+/// Charts and rows in those cards, as panels have them ([`crate::widgets::WidgetNode`]), and
+/// before each the words that stand in for it in an older app. An older server refuses a card with
+/// them, so a bot looks for this in `features` of `GET /v1/bot/me` first.
+pub const MESSAGE_CARDS_2: &str = "message_cards.v2";
+
 /// Events in channels ([`crate::channel_events`]): the routes under
 /// `/v1/channels/{id}/events`, `GET /v1/events`, `/v1/workspaces/{id}/event-settings`,
 /// `event` on messages, `may_make_events` and `everyone_makes_events` on workspaces, the
@@ -543,6 +548,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_HOST,
     ROOMS,
     MESSAGE_CARDS,
+    MESSAGE_CARDS_2,
     LINK_CARDS,
     CHANNEL_REPOSITORY,
     OFFICIAL_APPS,

@@ -11,6 +11,8 @@ use yapp_protocol::interactions::{
 };
 
 use yapp_domain::MessageId;
+use yapp_protocol::version::{MESSAGE_CARDS, MESSAGE_CARDS_2};
+use yapp_protocol::widgets::WidgetNode;
 
 use crate::card::Card;
 
@@ -73,17 +75,36 @@ impl Message {
         message
     }
 
-    /// The message for a server that knows no cards: its text and buttons.
-    pub(crate) fn without_card(mut self) -> Message {
+    fn without_card(mut self) -> Message {
         self.components
             .retain(|c| !matches!(c, ComponentDto::Card(_)));
         self
     }
 
-    pub(crate) fn has_card(&self) -> bool {
-        self.components
-            .iter()
-            .any(|c| matches!(c, ComponentDto::Card(_)))
+    /// What the server has to be able to do for its card.
+    pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
+        self.components.iter().flat_map(|component| {
+            let card = match component {
+                ComponentDto::Card(card) => Some(card),
+                _ => None,
+            };
+            let second = card.filter(|card| card.content.iter().any(is_second));
+            (card.map(|_| MESSAGE_CARDS).into_iter()).chain(second.map(|_| MESSAGE_CARDS_2))
+        })
+    }
+
+    /// Without what a server that can do no more than `features` would refuse the message for:
+    /// what a card can't hold there, or the whole card. Its text and buttons stay.
+    pub(crate) fn for_a_server_with(mut self, features: &[String]) -> Message {
+        let can = |need: &str| features.iter().any(|f| f == need);
+        self.components.retain_mut(|component| match component {
+            ComponentDto::Card(CardDto { content }) => {
+                content.retain(|node| can(MESSAGE_CARDS_2) || !is_second(node));
+                can(MESSAGE_CARDS) && !content.is_empty()
+            }
+            _ => true,
+        });
+        self
     }
 
     /// Add a select.
@@ -117,6 +138,11 @@ impl From<String> for Message {
     fn from(body: String) -> Message {
         Message::text(body)
     }
+}
+
+/// Whether a card holds it only with `message_cards.v2`.
+fn is_second(node: &WidgetNode) -> bool {
+    matches!(node, WidgetNode::Chart(_) | WidgetNode::Rows { .. })
 }
 
 /// `route` and `data` from a `custom_id` of the form `route` or `route:data`.
@@ -155,7 +181,7 @@ mod tests {
             .collect();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].content, Card::new().heading("New").into_nodes());
-        assert!(!Message::text("x").card(Card::new()).has_card(), "empty");
+        assert_eq!(Message::text("x").card(Card::new()).needs().count(), 0);
         let plain = m.without_card();
         assert_eq!(plain, Message::text("Who's in?").primary("in", "In"));
     }

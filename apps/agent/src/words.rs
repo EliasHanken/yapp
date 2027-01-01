@@ -24,6 +24,8 @@ pub struct Me {
     pub partner: Option<Partner>,
     /// The page that its owner chose for those of its jobs.
     pub pages_in: Option<PagesIn>,
+    /// Its server takes charts and rows in a message.
+    pub shows_charts: bool,
 }
 
 impl Me {
@@ -183,6 +185,7 @@ pub(crate) mod tests {
             channel: ChannelId::new(),
             partner: None,
             pages_in: None,
+            shows_charts: true,
         }
     }
 

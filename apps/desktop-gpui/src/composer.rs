@@ -33,7 +33,7 @@ use crate::ui::shortcut;
 
 /// Where you write and read: the open channel, or the thread open beside it. Names a
 /// composer, and the list of messages above it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ComposeTarget {
     /// The open channel's, under its messages.
     Channel,

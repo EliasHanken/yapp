@@ -229,6 +229,45 @@ fn it_speaks_only_for_an_open_order_and_not_without_end() {
     );
 }
 
+/// It's held until the answer to this order, and stands under no other word of its.
+#[test]
+fn what_is_added_stands_under_the_answer_to_that_order() {
+    let mut me = me();
+    let list = json!({ "list": [{ "title": "Basket", "how": "good" }] });
+    let no = |called: Called, why: &str| match called {
+        Called::No(said) => assert!(said.contains(why), "{said}"),
+        other => panic!("{other:?}"),
+    };
+    let now = Instant::now();
+    let mut channel = greeted(&me);
+    no(channel.add_to_answer(&list), "no message of your person");
+    let order = said(&me, me.owner, "@atlas look");
+    takes(&mut channel, &order, now);
+    assert!(matches!(channel.add_to_answer(&list), Called::Told(_)));
+    let token = json!({ "list": [{ "title": "th3-secret" }] });
+    no(channel.add_to_answer(&token), "held back");
+    assert!(channel.under(None).is_empty());
+    assert!(!channel.under(Some(order.id)).is_empty());
+    // It's still there when the answer didn't get through and is given again.
+    channel.reply(&order.id.to_string(), "Ready.");
+    no(channel.add_to_answer(&list), "no message of your person");
+    channel.not_posted(order.id);
+    assert!(!channel.under(Some(order.id)).is_empty());
+    channel.reply(&order.id.to_string(), "Ready.");
+    tells(&mut channel, Tells::TurnBegan, now);
+    channel.posted(MessageId::new(), Some(order.id), now);
+    ends(&mut channel, End::Done, now);
+    let next = said(&me, me.owner, "@atlas and this");
+    takes(&mut channel, &next, now);
+    assert!(channel.under(Some(next.id)).is_empty());
+    stops(&mut channel, &me, next.id, now);
+    no(channel.add_to_answer(&list), "stopped");
+
+    me.shows_charts = false;
+    let (mut channel, _) = at_work(&me, now);
+    no(channel.add_to_answer(&list), "too old");
+}
+
 /// What was weighed when it came is weighed again when its turn comes: behind another order,
 /// and behind a hello that's still open.
 #[test]

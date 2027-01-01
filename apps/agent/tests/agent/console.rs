@@ -55,6 +55,7 @@ fn start_opens_claude_code_in_its_folder_with_our_settings() {
             "mcp__yapp__ask",
             "mcp__yapp__read_request",
             "mcp__yapp__read_channel",
+            "mcp__yapp__add_to_answer",
             "Bash(cargo test *)"
         ])
     );

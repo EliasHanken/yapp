@@ -9,6 +9,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+yapp-app-content = { path = "../../crates/app-content" }
 yapp-bot = { path = "../../crates/yapp-bot" }
 yapp-domain = { path = "../../crates/domain" }
 yapp-mcp-lines = { path = "../../crates/mcp-lines" }

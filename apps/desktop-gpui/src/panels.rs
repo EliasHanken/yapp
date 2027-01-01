@@ -31,8 +31,8 @@ use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
-use self::chart::ChartStop;
 pub(crate) use self::chart::KEY_CONTEXT as CHART_CONTEXT;
+pub(crate) use self::chart::{ChartAt, ChartOn, ChartStop, settle_stops};
 pub(crate) use self::chart::{FirstStep, LastStep, StepAfter, StepBefore};
 use self::lines::LinesOn;
 use self::looks::Look;
