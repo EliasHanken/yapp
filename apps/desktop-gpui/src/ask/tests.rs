@@ -25,6 +25,7 @@ use crate::message_row;
 use crate::person_menu::shell_tests::seat;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 use crate::sounds::{Sound, Sounds};
+use crate::ui::shortcut::testing::with_both_names;
 
 struct Call<'a> {
     o: Opened<'a>,
@@ -291,17 +292,19 @@ fn held_your_words_show_and_let_go_of_they_wait_and_can_be_taken_back(cx: &mut T
 /// In a narrow window the card reaches as far to the right as a toast does.
 #[gpui::test]
 fn its_card_covers_no_toast(cx: &mut TestAppContext) {
-    let mut c = in_a_call(cx);
-    c.sets_key("f9");
-    c.o.cx.simulate_resize(size(px(560.0), px(600.0)));
-    c.o.shell(|s, _, cx| s.show_toast("Message deleted", Some(Rc::new(|_, _, _| {})), cx));
-    c.o.cx.simulate_keystrokes("f9");
-    c.says_it();
-    c.o.cx.run_until_parked();
-    let card = c.o.cx.debug_bounds("ask-card").expect("the card");
-    let toast = c.o.cx.debug_bounds("toast").expect("the toast");
-    assert!(!toast.intersects(&card), "{toast:?} {card:?}");
-    assert!(toast.top() > px(0.0), "and it's in sight: {toast:?}");
+    with_both_names(cx, |cx| {
+        let mut c = in_a_call(cx);
+        c.sets_key("f9");
+        c.o.cx.simulate_resize(size(px(560.0), px(600.0)));
+        c.o.shell(|s, _, cx| s.show_toast("Message deleted", Some(Rc::new(|_, _, _| {})), cx));
+        c.o.cx.simulate_keystrokes("f9");
+        c.says_it();
+        c.o.cx.run_until_parked();
+        let card = c.o.cx.debug_bounds("ask-card").expect("the card");
+        let toast = c.o.cx.debug_bounds("toast").expect("the toast");
+        assert!(!toast.intersects(&card), "{toast:?} {card:?}");
+        assert!(toast.top() > px(0.0), "and it's in sight: {toast:?}");
+    });
 }
 
 #[gpui::test]

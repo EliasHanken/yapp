@@ -139,13 +139,14 @@ impl<V> Toasts<V> {
 
 /// The toast `id` ([`Toasts::id`]): `text`, then Undo when `on_undo` is given, `with_keys` and
 /// its shortcut. A raised surface like a menu's, announced politely to screen readers, the same words again too.
-/// While something is `carried` it can be let go on what's under the toast.
+/// With `rows`, no more of them are shown. While something is `carried` it can be let go on what's under the toast.
 pub fn toast(
     id: u64,
     text: SharedString,
     carried: bool,
     on_undo: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
     with_keys: bool,
+    rows: Option<usize>,
     t: &Theme,
 ) -> impl IntoElement {
     let c = t.colors;
@@ -168,7 +169,13 @@ pub fn toast(
         .text_size(px(t.size.body))
         .shadow_lg()
         .when(!carried, |d| d.occlude())
-        .child(div().min_w_0().child(text))
+        .child(
+            div()
+                .debug_selector(|| "toast-words".into())
+                .min_w_0()
+                .when_some(rows, |d, rows| d.line_clamp(rows).text_ellipsis())
+                .child(text),
+        )
         .when_some(on_undo, |d, on_undo| {
             d.child(
                 div()
@@ -226,6 +233,7 @@ mod tests {
                 false,
                 Some(undo),
                 true,
+                None,
                 &t,
             ))
         }

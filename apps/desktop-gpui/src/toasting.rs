@@ -6,8 +6,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AvailableSpace, Bounds, Canvas, Context, IntoElement as _, ParentElement as _,
-    Pixels, Point, SharedString, Size, Styled as _, Window, canvas, div, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, Canvas, ClickEvent, Context, IntoElement as _,
+    ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window, canvas, div, point,
+    px, size,
 };
 
 use crate::composer::ComposeTarget;
@@ -26,6 +27,8 @@ const GAP: Pixels = px(8.0);
 const WIDEST: Pixels = px(440.0);
 /// With less room than this its words need what the name of Undo's keys would take.
 const KEYS_FROM: Pixels = px(320.0);
+/// More than are ever read in the time it shows.
+const MOST_ROWS: usize = 40;
 
 /// What the last draw put where a toast goes. A section that wasn't drawn again keeps what it
 /// said (`sections.rs`).
@@ -107,7 +110,8 @@ impl Placed {
     }
 }
 
-/// The lowest place at the right of `page` with a gap to all of `things`.
+/// The lowest place at the right of `page` with a gap to all of `things`. Above the page's top
+/// where there's no room for it.
 fn above(page: Bounds<Pixels>, its: Size<Pixels>, things: &[Bounds<Pixels>]) -> Point<Pixels> {
     let corner = page.bottom_right() - point(FROM_EDGES, FROM_EDGES);
     let mut at = corner - point(its.width, its.height);
@@ -122,8 +126,7 @@ fn above(page: Bounds<Pixels>, its: Size<Pixels>, things: &[Bounds<Pixels>]) -> 
     {
         at.y = top;
     }
-    // Where there's no room for it at all it stays in sight.
-    point(at.x, at.y.max(page.top() + FROM_EDGES))
+    at
 }
 
 impl Shell {
@@ -201,8 +204,7 @@ impl Shell {
     pub(crate) fn render_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (text, undoable) = self.toasts.showing()?;
         let id = self.toasts.id()?;
-        let on_undo = undoable
-            .then(|| cx.listener(|this: &mut Self, _, window, cx| this.undo_toast(window, cx)));
+        let shell = cx.entity();
         let (carried, theme) = (cx.has_active_drag(), self.theme);
         let room = self.toast_room.clone();
         let chat = self.chat_in_page();
@@ -220,15 +222,37 @@ impl Shell {
                 page.origin.x += under_sidebar;
                 page.size.width -= under_sidebar;
                 let widest = (page.size.width - FROM_EDGES * 2.0).min(WIDEST);
-                let toast = toast::toast(id, text, carried, on_undo, widest >= KEYS_FROM, &theme);
-                let mut toast = div().flex().max_w(widest).child(toast).into_any_element();
-                let room = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-                let its = toast.layout_as_root(room, window, cx);
-                let at = match over_settings {
-                    // What's under those is out of reach, and they're in the middle.
-                    true => above(page, its, &[]),
-                    false => placed.corner(page, its, chat),
+                // With so many rows of its words, or all of them: where it goes, and if it fits.
+                let mut lay = |rows, cx: &mut App| {
+                    let shell = shell.clone();
+                    let undo = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        shell.update(cx, |this, cx| this.undo_toast(window, cx))
+                    };
+                    let on_undo = undoable.then_some(undo);
+                    let (text, with_keys) = (text.clone(), widest >= KEYS_FROM);
+                    let toast = toast::toast(id, text, carried, on_undo, with_keys, rows, &theme);
+                    let mut toast = div().flex().max_w(widest).child(toast).into_any_element();
+                    let room = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                    let its = toast.layout_as_root(room, window, cx);
+                    let at = match over_settings {
+                        // What's under those is out of reach, and they're in the middle.
+                        true => above(page, its, &[]),
+                        false => placed.corner(page, its, chat),
+                    };
+                    (toast, at, at.y >= page.top() + FROM_EDGES)
                 };
+                let (mut toast, mut at, fits) = lay(None, cx);
+                if !fits {
+                    (toast, at, _) = lay(Some(1), cx);
+                    for rows in 2..MOST_ROWS {
+                        let (taller, higher, true) = lay(Some(rows), cx) else {
+                            break;
+                        };
+                        (toast, at) = (taller, higher);
+                    }
+                }
+                // Where there's no room for one row it stays in sight.
+                at.y = at.y.max(page.top() + FROM_EDGES);
                 drop(placed);
                 toast.prepaint_at(at, window, cx);
                 toast

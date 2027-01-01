@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Bounds, Pixels, TestAppContext, px, size};
+use gpui::{Bounds, Pixels, SharedString, TestAppContext, px, size};
 use yapp_domain::Role;
 
 use crate::a11y_tree;
@@ -23,7 +23,7 @@ fn general<'a>(
     cx: &'a mut TestAppContext,
     said: &[&str],
     (width, height): (f32, f32),
-    says: &'static str,
+    says: impl Into<SharedString>,
 ) -> Opened<'a> {
     let home = workspace("Home", Role::Member, &["general"]);
     let general = home.channels[0].id;
@@ -108,22 +108,44 @@ fn in_a_narrow_window_its_words_wrap_and_undo_stays(cx: &mut TestAppContext) {
 /// The newest message may be the one you edit: its box stands where its words did.
 #[gpui::test]
 fn a_toast_keeps_clear_of_the_box_you_edit_in(cx: &mut TestAppContext) {
-    for width in [1200.0, 560.0] {
-        let mut o = general(cx, &["hello", "good morning"], (width, 800.0), "Copied");
-        o.shell(|s, window, cx| {
-            let list = s.list.as_mut().expect("messages");
-            let newest = list.row(list.len() - 1).expect("the newest");
-            s.start_edit(ComposeTarget::Channel, &newest, window, cx);
-        });
-        o.cx.run_until_parked();
-        let (toast, edit) = (at(&mut o, "toast"), at(&mut o, "edit-box"));
-        assert!(!toast.intersects(&edit), "{width}: {toast:?} {edit:?}");
-        assert!(toast.top() > px(400.0), "and still near the corner");
-        // Without it, back to its place.
-        o.shell(|s, window, cx| s.cancel_edit(window, cx));
-        o.cx.run_until_parked();
-        assert!(at(&mut o, "toast").top() > toast.top(), "{width}");
-    }
+    with_both_names(cx, |cx| {
+        for width in [1200.0, 560.0] {
+            let mut o = general(cx, &["hello", "good morning"], (width, 800.0), "Copied");
+            o.shell(|s, window, cx| {
+                let list = s.list.as_mut().expect("messages");
+                let newest = list.row(list.len() - 1).expect("the newest");
+                s.start_edit(ComposeTarget::Channel, &newest, window, cx);
+            });
+            o.cx.run_until_parked();
+            let (toast, edit) = (at(&mut o, "toast"), at(&mut o, "edit-box"));
+            assert!(!toast.intersects(&edit), "{width}: {toast:?} {edit:?}");
+            assert!(toast.top() > px(400.0), "and still near the corner");
+            // Without it, back to its place.
+            o.shell(|s, window, cx| s.cancel_edit(window, cx));
+            o.cx.run_until_parked();
+            assert!(at(&mut o, "toast").top() > toast.top(), "{width}");
+        }
+    });
+}
+
+/// It has as many of its words as there's room for, and a screen reader has all of them.
+#[gpui::test]
+fn a_very_long_one_never_reaches_over_the_composer(cx: &mut TestAppContext) {
+    let long = [WORDY; 3].join(", ");
+    with_both_names(cx, |cx| {
+        let mut o = general(cx, &["hello"], (560.0, 400.0), long.clone());
+        o.lay_sidebar_over();
+        let (toast, composer) = (at(&mut o, "toast"), at(&mut o, "composer-box"));
+        assert!(toast.bottom() < composer.top(), "{toast:?} {composer:?}");
+        assert!(toast.top() > px(0.0), "{toast:?}");
+        assert!(toast.size.height > px(80.0), "as much as fits: {toast:?}");
+        for what in ["toast-words", "toast-undo"] {
+            let inside = at(&mut o, what);
+            assert!(toast.intersect(&inside) == inside, "{what}: {inside:?}");
+        }
+        let tree = a11y_tree::tree(o.cx);
+        assert!(tree.said().contains(&("Polite", &*long)));
+    });
 }
 
 /// No room for both: the thread is where the chat was, with a composer of its own.
