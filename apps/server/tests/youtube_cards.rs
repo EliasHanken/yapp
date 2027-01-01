@@ -159,10 +159,12 @@ impl Linked {
         self.get(token, &path).await
     }
 
-    /// Every answer was this many days ago.
+    /// Every answer was this many days ago, and a second, as the database's clock may be a
+    /// little ahead of the server's.
     async fn days_pass(&self, days: i32) {
         sqlx::query(
-            "UPDATE site_items SET looked_at = looked_at - make_interval(days => $1), \
+            "UPDATE site_items SET \
+             looked_at = looked_at - make_interval(days => $1, secs => 1), \
              card = jsonb_set(card, '{as_of}', to_jsonb(to_char( \
                  (card->>'as_of')::timestamptz - make_interval(days => $1), \
                  'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')))",
