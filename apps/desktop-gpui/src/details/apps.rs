@@ -1,4 +1,4 @@
-//! "Apps · N" in the details panel, below the people: the bots of the apps that can read
+//! "Apps, N" in the details panel, below the people: the bots of the apps that can read
 //! the open channel. A bot has no status (bots aren't online or away), so there's no
 //! dot and no dimming. Pressing one opens its app card, or its profile card while the
 //! workspace's apps aren't here (or it's in no workspace).
@@ -22,9 +22,10 @@ use crate::profile_card::Opener;
 use crate::running::RunPage;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::avatar::AvatarSize;
 use crate::ui::focus::reachable;
 use crate::ui::in_view::{follow, in_view};
-use crate::ui::list::{Asked, FACE, PeopleKey, Person};
+use crate::ui::list::{Asked, PeopleKey, Person};
 use crate::ui::section_label::section_label;
 use crate::voice_rooms::{self, speaks};
 
@@ -38,7 +39,7 @@ impl Shell {
             .map(|w| w.id)
     }
 
-    /// "Apps · N" and a row for each of `bots`; nothing when there are none.
+    /// "Apps, N" and a row for each of `bots`; nothing when there are none.
     pub(super) fn render_apps(
         &mut self,
         mut bots: Vec<UserDto>,
@@ -69,8 +70,12 @@ impl Shell {
                 let app = Person::new(bot).official(self.workspace_apps.official(bot.id));
                 let id = SharedString::from(format!("details-app-{}", bot.id));
                 let row = apps.row(at, id, app, window, &t, |app| {
-                    app.picture(self.render_avatar(bot, FACE.px(), cx).into_any_element())
-                        .chosen(self.profile_card.is_of(bot.id))
+                    app.picture(
+                        self.render_avatar(bot, AvatarSize::Beside.px(), cx)
+                            .into_any_element(),
+                    )
+                    .face(AvatarSize::Beside)
+                    .chosen(self.profile_card.is_of(bot.id))
                 });
                 let pressed = bot.clone();
                 row.aria_description("What it can do")
@@ -93,7 +98,7 @@ impl Shell {
         let rows = apps
             .frame("details-apps", "Apps", window, cx, hears)
             .children(rows);
-        let title = section_label(format!("Apps · {}", bots.len()), &t);
+        let title = section_label(format!("Apps, {}", bots.len()), &t);
         let playing = self.render_voice_rooms(&bots, cx);
         Some(
             div()
@@ -196,7 +201,7 @@ impl Shell {
         }
     }
 
-    fn listed_app_pressed(
+    pub(super) fn listed_app_pressed(
         &mut self,
         bot: UserDto,
         click: &ClickEvent,

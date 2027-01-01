@@ -10,6 +10,10 @@
 //! slow line, or to a busy computer, it takes seconds. Asking for another throws away what
 //! came of it and starts again, so the picture might never come. So it's a stall only while
 //! a packet is missing, and after asking, only once another one is.
+//!
+//! What was asked for can get lost too, so after [`LONG_WAIT`] of packets without a frame it
+//! asks all the same. Each time it waits twice as long, or a picture that takes longer than
+//! that would be cut off for good.
 
 use std::time::{Duration, Instant};
 
@@ -21,6 +25,10 @@ pub(crate) const STALLED_AFTER: Duration = Duration::from_secs(1);
 /// lossy network it takes a while to arrive whole.
 pub(crate) const ASK_GAP: Duration = Duration::from_secs(2);
 
+/// How long packets may arrive with nothing decoded, and none of them missing, before a
+/// keyframe is asked for all the same: far longer than one took on the slowest line tried.
+pub(crate) const LONG_WAIT: Duration = Duration::from_secs(15);
+
 /// A watched share's totals at a check, as libwebrtc counts them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Totals {
@@ -29,6 +37,15 @@ pub(crate) struct Totals {
     pub(crate) packets_received: u64,
     /// Expected less received: a retransmission or late packet makes it go down.
     pub(crate) packets_lost: i64,
+}
+
+/// Why a keyframe is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ask {
+    /// A packet is missing.
+    Missing,
+    /// None is, and still no frame came for long.
+    LongWait,
 }
 
 /// Whether a watched share is stalled, from its totals at each check.
@@ -41,15 +58,19 @@ pub(crate) struct Stall {
     /// The fewest packets that were lost at a check since a frame last decoded, or since a
     /// keyframe was asked for: more than this, and one is missing since.
     fewest_lost: i64,
+    /// Since when packets have arrived without a frame, or since the last ask.
+    waiting_since: Option<Instant>,
+    /// How often in a row it asked with no packet missing.
+    long_waits: u32,
 }
 
 impl Stall {
-    /// The share's totals at `now`. Returns whether to ask for a keyframe now.
-    pub(crate) fn check(&mut self, now: Instant, totals: Totals) -> bool {
+    /// The share's totals at `now`. Returns why to ask for a keyframe now, if it should.
+    pub(crate) fn check(&mut self, now: Instant, totals: Totals) -> Option<Ask> {
         let Some(was) = self.last.replace(totals) else {
             self.moving_since = Some(now);
             self.fewest_lost = totals.packets_lost;
-            return false;
+            return None;
         };
         let started_over = totals.frames_decoded < was.frames_decoded
             || totals.bytes_received < was.bytes_received;
@@ -58,23 +79,33 @@ impl Stall {
             // A packet lost since the check before may be one the next frame needs.
             let before = if started_over { 0 } else { was.packets_lost };
             self.fewest_lost = totals.packets_lost.min(before);
-            return false;
+            (self.waiting_since, self.long_waits) = (None, 0);
+            return None;
         }
         self.fewest_lost = self.fewest_lost.min(totals.packets_lost);
         let missing = totals.packets_lost > self.fewest_lost;
-        let arriving = totals.bytes_received > was.bytes_received;
+        if totals.bytes_received <= was.bytes_received {
+            return None;
+        }
+        let waiting = now.duration_since(*self.waiting_since.get_or_insert(now));
         let stalled = self
             .moving_since
             .is_some_and(|since| now.duration_since(since) >= STALLED_AFTER);
         let may_ask = self
             .asked_at
             .is_none_or(|at| now.duration_since(at) >= ASK_GAP);
-        let ask = arriving && missing && stalled && may_ask;
-        if ask {
-            self.asked_at = Some(now);
-            self.fewest_lost = totals.packets_lost;
-        }
-        ask
+        let ask = if missing && stalled && may_ask {
+            Ask::Missing
+        } else if waiting >= LONG_WAIT * (1 << self.long_waits.min(4)) {
+            self.long_waits += 1;
+            Ask::LongWait
+        } else {
+            return None;
+        };
+        self.asked_at = Some(now);
+        self.waiting_since = Some(now);
+        self.fewest_lost = totals.packets_lost;
+        Some(ask)
     }
 }
 
@@ -95,7 +126,7 @@ mod tests {
     /// check; returns the checks (counted from 0) that asked for a keyframe.
     fn asks(stall: &mut Stall, start: Instant, each: &[Totals]) -> Vec<usize> {
         (each.iter().enumerate())
-            .filter(|(i, t)| stall.check(start + CHECK_EVERY * *i as u32, **t))
+            .filter(|(i, t)| (stall.check(start + CHECK_EVERY * *i as u32, **t)).is_some())
             .map(|(i, _)| i)
             .collect()
     }
@@ -177,6 +208,48 @@ mod tests {
             .map(|i| totals(10, 1_000 * (i + 1), i.min(1) as i64))
             .collect();
         assert_eq!(asks(&mut stall, Instant::now(), &each), [4]);
+    }
+
+    #[test]
+    fn with_nothing_lost_and_no_picture_for_long_it_asks_all_the_same() {
+        let mut stall = Stall::default();
+        // One packet lost at check 1, asked for at check 4, and the ask itself is lost:
+        // 90 s of packets, all there, and nothing decodes.
+        let each: Vec<Totals> = (0..360)
+            .map(|i| totals(10, 1_000 * (i + 1), i.min(1) as i64))
+            .collect();
+        // 15 s after that ask, then 30 s after that one.
+        let (first, second) = (4 + 15 * 4, 4 + (15 + 30) * 4);
+        assert_eq!(asks(&mut stall, Instant::now(), &each), [4, first, second]);
+    }
+
+    #[test]
+    fn a_picture_that_takes_20_s_is_cut_off_once_at_most() {
+        let mut stall = Stall::default();
+        let (mut whole_after, mut asked, start) = (80, 0, Instant::now());
+        for i in 0..400_u32 {
+            let decoded = u64::from(i >= whole_after);
+            let now = start + CHECK_EVERY * i;
+            let ask = stall.check(now, totals(decoded, 1_000 * (u64::from(i) + 1), 0));
+            if ask == Some(Ask::LongWait) {
+                asked += 1;
+                // It starts anew.
+                whole_after = i + 80;
+            }
+            if decoded == 1 {
+                break;
+            }
+        }
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_still_picture_that_changes_after_a_minute_isnt_taken_for_a_long_wait() {
+        let mut stall = Stall::default();
+        // Nothing sent for a minute, then packets of the next picture, decoded a check later.
+        let mut each = vec![totals(10, 5_000, 0); 240];
+        each.extend([totals(10, 6_000, 0), totals(11, 7_000, 0)]);
+        assert_eq!(asks(&mut stall, Instant::now(), &each), Vec::<usize>::new());
     }
 
     #[test]

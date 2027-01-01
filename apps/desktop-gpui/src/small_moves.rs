@@ -1,7 +1,8 @@
 //! Six small movements that say what just changed (idea 18): a new message settles into
 //! its place, a reaction's number rolls to the next, someone joining a call steps in, faces
 //! in a row make room for one that comes, a panel at the side slides from its edge, and a row
-//! that changed places glides to its new one ([`glide`]). They move as the rest of the app does
+//! that changed places glides to its new one ([`glide`]). Words that change
+//! have a way too ([`turning`]). They move as the rest of the app does
 //! ([`crate::motion`]), and not at all where the system asks for less motion.
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
@@ -30,6 +31,7 @@ pub(crate) use self::found::Found;
 pub(crate) mod glide;
 #[cfg(test)]
 mod tests;
+pub(crate) mod turning;
 
 /// How long something counts as having just happened: until the longest of them is at rest.
 const JUST_NOW: Duration = Duration::from_millis(420);
@@ -74,7 +76,7 @@ impl<K: Eq + Hash> JustNow<K> {
     }
 
     /// All of it, in no order.
-    fn all(&self, now: Instant) -> impl Iterator<Item = &K> {
+    pub(crate) fn all(&self, now: Instant) -> impl Iterator<Item = &K> {
         let just = move |at: &Instant| now.saturating_duration_since(*at) < JUST_NOW;
         (self.0.iter()).filter_map(move |(what, at)| just(at).then_some(what))
     }

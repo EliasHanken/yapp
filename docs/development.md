@@ -5,21 +5,22 @@ Then how a normal day of changes goes. Every option is in [running.md](running.m
 work together is in [CONTRIBUTING.md](../CONTRIBUTING.md), and what's where in the code is in
 [architecture.md](architecture.md#where-to-look).
 
-**How well tried is this?** The commands are the ones our scripts and CI use. But nobody
-has walked this page from a clean computer yet, on any system. If you do, please open an issue
-with whatever didn't match.
+**How well tried is this?** The commands are the ones our scripts and CI use. On Linux the page
+was followed once from an empty computer, in a container. Nobody has done that on macOS or
+Windows yet. If you do, please open an issue with whatever didn't match.
 
 | | What we know |
 |---|---|
 | **macOS**, Apple silicon | Built and used every day |
 | **Windows 11**, x86-64 | Set up once from new on one PC ([notes](benchmarks/raw/win-markus/results.md)), and used there; CI builds and tests it too |
-| **Linux**, Ubuntu 24.04 | CI builds and tests it and opens the app's window; nobody has used it on a real desktop yet |
+| **Linux**, Ubuntu 24.04 | Followed from an empty 24.04 in a container, up to the open app on a drawn screen (2027-01-01); CI builds and tests it and opens the app's window; nobody has used it on a real desktop yet |
 
 Windows on ARM can't build the app: there's no libwebrtc for it.
 
 **Room and time.** Keep at least 25 GB free, which is what one CI run needs; build folders
 grow from there. The first build is the slow one: about 14 minutes for the tests and a release
-build on a fast Windows PC (Ryzen 7 9800X3D). After that, only what you changed is built.
+build on a fast Windows PC (Ryzen 7 9800X3D). On Linux with 4 cores, the build in step 2 took 7
+minutes and 8 GB. After that, only what you changed is built.
 
 ## 1. Install the tools
 
@@ -72,6 +73,14 @@ sudo apt install git curl jq unzip build-essential pkg-config libssl-dev \
   libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev libdrm-dev libgbm-dev
 ```
 
+Docker answers only to `root` at first. Let yourself in, then sign out of Ubuntu and in again.
+Whoever is in this group can do everything that `root` can
+([Docker's page on it](https://docs.docker.com/engine/install/linux-postinstall/)):
+
+```sh
+sudo usermod -aG docker $USER
+```
+
 You also need **clang 21 or newer**, and Ubuntu 24.04 has 18. Install `clang-21` from
 [apt.llvm.org](https://apt.llvm.org), then tell the build to use it, in every terminal or in
 your shell's profile:
@@ -97,7 +106,8 @@ cargo build -p yapp-server -p yapp-cli -p yapp-gpui         # the slow one
 scripts/sandbox.sh up                                       # server, demo people, app
 ```
 
-YAPP opens, signed in as `alice`, in a workspace called Dev Collective. This is your
+YAPP opens, signed in as `alice`. It asks for her password to make recovery codes: press
+**Later**, or type `password-alice-dev`. Then you're in a workspace called Dev Collective. This is your
 **sandbox**: its own server, database and demo people, on your computer only. Break what you
 like, and `scripts/sandbox.sh reset` deletes it.
 
@@ -110,6 +120,7 @@ Want somebody to talk to? `scripts/sandbox.sh app bob` opens a second window as 
 | `There's no libwebrtc in …` | Run `scripts/libwebrtc.sh`. |
 | `Cannot connect to the Docker daemon`, or `No such container: yapp-dev-postgres-1` | Start Docker, then run the `docker compose` line again. |
 | Windows: an error about `link.exe` | The C++ tools are missing or too old. Install Build Tools 2022 and tick **Desktop development with C++**. |
+| Linux: `permission denied while trying to connect to the docker API` | You aren't in the `docker` group yet, or didn't sign out and in again: see [Linux](#linux-ubuntu-2404). |
 | Linux: `clang++ is required …`, or `… is clang 18, but …` | Install clang 21 and set `CXX=clang++-21`. |
 | macOS: it asks for your keychain password after each build | Only outside the sandbox. Start the app with `YAPP_TOKEN_STORE=file`. |
 
@@ -126,6 +137,9 @@ scripts/sandbox.sh app        # rebuild the app and open it again
 scripts/sandbox.sh up         # the same, and the server too
 scripts/sandbox.sh down       # stop everything
 ```
+
+The first `scripts/sandbox.sh app` takes minutes too (4 on Linux with 4 cores): for the app alone,
+cargo builds most libraries once more. The same goes for the first test and the first `cargo check`.
 
 ### Run one test
 

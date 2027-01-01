@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::backgrounds;
 use super::own_pictures::{self, PictureId};
+use super::went_on_with;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 
@@ -257,7 +258,8 @@ const PREF: &str = "video.camera_effect";
 const SETTINGS_PREF: &str = "video.effect_settings";
 
 impl CameraEffect {
-    fn name(self) -> String {
+    /// As it's kept.
+    pub(super) fn name(self) -> String {
         match self {
             Self::None => "none".into(),
             Self::Blur(BlurStrength::LIGHT) => "light_blur".into(),
@@ -318,6 +320,7 @@ impl ClientHandle {
         if let Err(e) = sh.cache.queue_pref(PREF, &effect.name()) {
             tracing::warn!(error = %e, "couldn't keep the camera effect");
         }
+        went_on_with::chose(sh, effect);
         let _ = sh.events.send(ClientEvent::CameraEffectChanged);
     }
 
@@ -368,6 +371,12 @@ pub(crate) fn chosen(sh: &Shared) -> CameraEffect {
     };
     sh.calls.lock().effect_choice.get_or_insert(effect);
     effect
+}
+
+/// The name of the effect in the account's own data, whatever the whole app's is.
+pub(super) fn account_name(sh: &Shared) -> String {
+    let own = sh.cache.account_pref(PREF).ok().flatten();
+    own.unwrap_or_else(|| CameraEffect::default().name())
 }
 
 /// The settings, as set this run or kept from an earlier one.

@@ -21,7 +21,7 @@ use crate::icons::{Icon, icon};
 use crate::room_row::ONLY_SOME_JOIN;
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::focus::{reachable, ring_around};
+use crate::ui::focus::{reachable, ring_around, says_disabled};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::ui::note::note;
 use crate::ui::pill;
@@ -371,7 +371,7 @@ fn answer(
                 false => s.border_color(c.text),
             })
         })
-        .when(busy, |d| d.opacity(0.7))
+        .when(busy, |d| says_disabled(d).opacity(0.7))
         .when(on, |d| d.child(icon(Icon::Check, 14.0, ink)))
         .child(label)
 }

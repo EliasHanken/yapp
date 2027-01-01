@@ -114,6 +114,9 @@ impl Shell {
             settings.update(cx, |s, cx| s.connected(cx));
         }
         self.tell_run_panel(cx, |r, cx| r.connected(cx));
+        if let Some(search) = self.search_overlay() {
+            search.update(cx, |s, cx| s.connected(cx));
+        }
         self.look_again(cx);
         if let Some(channel) = self.channel {
             self.load_channel_widgets(channel, cx);

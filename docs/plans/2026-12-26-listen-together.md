@@ -1,6 +1,6 @@
 # Listen together
 
-**Status: approved by the founder** (2026-12-26), with all the picks below. Slices 1 to 5 are built, and of 6 who listens. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
+**Status: approved by the founder** (2026-12-26), with all the picks below. All six slices are built. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
 Code read on `feat/share-sound-on` at 7aee767c, which this builds on. **To verify** marks what nobody has tried;
 sizes are guesses.
 
@@ -340,7 +340,7 @@ this, someone who knows the law should look.
 | 3 | Server and protocol: who shares only sound and who listens, rules, threat model. Nobody sees it yet. Built | 1 day |
 | 4 | Sharing only sound on the Mac, Listen everywhere (Linux too), the sign, keys, menus. Built | 2 days |
 | 5 | Sharing only sound on Windows: the list of programs, the picker's tab. Built | 1–2 days |
-| 6 | "Bo and Mira listen": built. The ♪ on a screen share before you watch it (`ShareDto.sound`): not yet | half a day |
+| 6 | "Bo and Mira listen", and the ♪ on a screen share before you watch it (`ShareDto.sound`). Built | half a day |
 
 Order: 0.0.8's share sound first. Slice 4 is best after the call stage's slice 3 (one sign, menus on tiles), and can go
 into today's bar if that waits. If 0.0.9 gets full, 6 goes first, then 5.

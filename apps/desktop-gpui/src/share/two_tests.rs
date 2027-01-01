@@ -343,6 +343,7 @@ fn watching_one_doesnt_watch_the_other(cx: &mut TestAppContext) {
         Some(ShareDto {
             kind: Some(kind),
             since,
+            sound: false,
         })
     };
     o.shell(|s, _, cx| {

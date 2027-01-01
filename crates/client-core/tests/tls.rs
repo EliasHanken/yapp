@@ -65,6 +65,7 @@ async fn tls_server(
 
 fn config(origin: Url, dir: &tempfile::TempDir, extra_root: Option<Vec<u8>>) -> ClientConfig {
     ClientConfig {
+        app_settings: None,
         server_origin: origin,
         data_dir: dir.path().join("client"),
         request_timeout: Duration::from_secs(10),

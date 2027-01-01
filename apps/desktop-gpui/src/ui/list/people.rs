@@ -20,9 +20,10 @@ use gpui::{
 use yapp_domain::{Status, UserId};
 use yapp_protocol::http::UserDto;
 
-use super::{AROUND, Column, Held, ListRow, ROW, Room, Wide};
+use super::{AIRY, AROUND, Column, Held, ListRow, ROW, Room, Wide};
 use crate::blocking::shown_name;
 use crate::role_look::{self, RoleLook};
+use crate::small_moves::turning::turning;
 use crate::status;
 use crate::theme::Theme;
 use crate::theme::contrast::over;
@@ -82,6 +83,7 @@ pub(crate) struct People {
     /// Where that row is in the window.
     lit_at: Rc<Cell<Bounds<Pixels>>>,
     room: Rc<Cell<Room>>,
+    airy: bool,
 }
 
 impl People {
@@ -97,7 +99,14 @@ impl People {
             has_button: Cell::new(false),
             lit_at: Rc::default(),
             room: Rc::new(Cell::new(room)),
+            airy: false,
         }
+    }
+
+    /// Its rows are [airy](ListRow::airy), for a list beside a channel.
+    pub(crate) fn airy(mut self) -> People {
+        self.airy = true;
+        self
     }
 
     /// The @name always shows: what's done with someone here is done at once.
@@ -317,7 +326,8 @@ impl People {
         // Out of view it keeps its place and its words, which is all anyone gets from it there.
         if !has_keys && !grid.near(at) {
             let row = div().id(id).role(Role::ListItem).aria_label(person.says());
-            let row = row.relative().flex_none().h(px(ROW));
+            let row = row.relative().flex_none();
+            let row = row.h(px(if self.airy { AIRY } else { ROW }));
             let wakes = grid.wakes(|cx| cx.refresh_windows());
             return grid.placed(at, row.child(wakes), window);
         }
@@ -340,6 +350,7 @@ impl People {
                 false => button.tab_stop(false),
             },
         );
+        let row = if self.airy { row.airy() } else { row };
         let row = row.held(held).build(id, t);
         let lit_at = self.lit_at.clone();
         let tells = canvas(move |at, _, _| lit_at.set(at), |_, _, _, _| {});
@@ -347,11 +358,25 @@ impl People {
     }
 }
 
+/// What somebody is at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Doing {
+    /// As it stands at the end of their line: a word, or a few.
+    pub(crate) word: SharedString,
+    /// As it's read out. Empty if their status says the same.
+    pub(crate) said: SharedString,
+}
+
 /// Someone to show in a list.
 pub(crate) struct Person<'a> {
     user: &'a UserDto,
-    /// Their picture, [`FACE`] across.
+    /// Their picture, `face` across.
     picture: Option<AnyElement>,
+    face: AvatarSize,
+    /// An agent, whose list says so in its name.
+    agent: bool,
+    /// What they're at now, in a list that says so at the end of each line.
+    doing: Option<Option<Doing>>,
     /// `None` for a bot, or where it isn't known.
     status: Option<Status>,
     /// What the list lies on, as its mark is cut out of it.
@@ -361,6 +386,8 @@ pub(crate) struct Person<'a> {
     /// `None` in a list that doesn't tell them.
     roles: Option<&'a [RoleLook]>,
     button: Option<Stateful<Div>>,
+    /// The button is in sight only with the pointer or the keys on the line.
+    tucked: bool,
     over: Option<AnyElement>,
     chosen: bool,
 }
@@ -370,11 +397,15 @@ impl<'a> Person<'a> {
         Person {
             user,
             picture: None,
+            face: FACE,
+            agent: false,
+            doing: None,
             status: None,
             ground: None,
             official: false,
             roles: None,
             button: None,
+            tucked: false,
             over: None,
             chosen: false,
         }
@@ -382,6 +413,24 @@ impl<'a> Person<'a> {
 
     pub(crate) fn picture(mut self, picture: AnyElement) -> Self {
         self.picture = Some(picture);
+        self
+    }
+
+    /// [`picture`](Self::picture) is this large.
+    pub(crate) fn face(mut self, face: AvatarSize) -> Self {
+        self.face = face;
+        self
+    }
+
+    /// It's known to be an agent.
+    pub(crate) fn agent(mut self) -> Self {
+        self.agent = true;
+        self
+    }
+
+    /// What they're at now stands at the end of their line, if anything is known of it.
+    pub(crate) fn doing(mut self, doing: Option<Doing>) -> Self {
+        self.doing = Some(doing);
         self
     }
 
@@ -408,6 +457,12 @@ impl<'a> Person<'a> {
         self
     }
 
+    /// The [`button`](Self::button) waits for the pointer or the keys, over the words at the end.
+    pub(crate) fn tucked(mut self) -> Self {
+        self.tucked = true;
+        self
+    }
+
     /// What's open from the button, such as its menu.
     pub(crate) fn over(mut self, over: Option<AnyElement>) -> Self {
         self.over = over;
@@ -422,15 +477,24 @@ impl<'a> Person<'a> {
 
     /// All of it, for a screen reader.
     fn says(&self) -> SharedString {
+        let name = shown_name(self.user);
         let name = match self.user.bot {
-            true => format!("{} {}", shown_name(self.user), spoken(self.official)),
-            false => shown_name(self.user).to_owned(),
+            true if self.agent => format!("{name} (agent)"),
+            true => format!("{name} {}", spoken(self.official)),
+            false => name.to_owned(),
         };
         let status = self.status.map(|status| status::label(status).to_owned());
+        let doing = self
+            .doing
+            .iter()
+            .flatten()
+            .map(|doing| doing.said.to_string());
+        let doing = doing.filter(|said| !said.is_empty());
         let roles = self.roles.filter(|roles| !roles.is_empty());
         let roles = roles.map(|roles| role_look::said(roles).to_string());
         let all = std::iter::once(format!("{name} (@{})", self.user.username));
-        let all: Vec<_> = all.chain(status).chain(roles).collect();
+        let all = all.chain(status);
+        let all: Vec<_> = all.chain(doing).chain(roles).collect();
         all.join(", ").into()
     }
 
@@ -454,7 +518,7 @@ impl<'a> Person<'a> {
             Some(status) => {
                 // Not its mark, which has to be seen on what's under it.
                 let picture = div().when(away, |d| d.opacity(faded(t))).child(picture);
-                with_status(picture.into_any_element(), FACE, status, ground, t)
+                with_status(picture.into_any_element(), self.face, status, ground, t)
             }
             None => picture,
         });
@@ -476,7 +540,7 @@ impl<'a> Person<'a> {
         });
         let row =
             ListRow::new(room, Role::ListItem, name, says.into()).lead(div().children(picture));
-        let row = match self.user.bot {
+        let row = match self.user.bot && !self.agent {
             true => row.beside(bot_tag(self.official, t)),
             false => row,
         };
@@ -496,6 +560,15 @@ impl<'a> Person<'a> {
             Some(roles) => row.cell(&ROLES, roles),
             None => row,
         };
+        let row = match self.doing {
+            Some(doing) => {
+                let id = SharedString::from(format!("doing-{}", self.user.id));
+                let word = doing.map_or_else(SharedString::default, |doing| doing.word);
+                let says = !word.is_empty();
+                row.end(turning(id, word), says)
+            }
+            None => row,
+        };
         match self.button {
             Some(button) => {
                 let button = div()
@@ -504,7 +577,10 @@ impl<'a> Person<'a> {
                     .relative()
                     .child(held(button))
                     .children(self.over);
-                row.always(button)
+                match self.tucked {
+                    true => row.actions(button),
+                    false => row.always(button),
+                }
             }
             None => row,
         }

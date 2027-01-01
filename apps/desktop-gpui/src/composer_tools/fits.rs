@@ -102,6 +102,7 @@ fn sharing(room: ChannelId, user: UserId) -> VoiceStateDto {
         sharing: Some(ShareDto {
             kind: Some(ShareKind::Screen),
             since: OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         }),
         camera: false,
         muted_by_staff: false,

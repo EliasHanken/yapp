@@ -882,6 +882,7 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
     let sharing = ShareDto {
         kind: Some(ShareKind::Window),
         since: began,
+        sound: true,
     };
     let night = night.restarts(LONG, &[]).await;
     let mut ws = night.c.gateway_with(&night.bob, APP).await;
@@ -892,7 +893,12 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
     );
     let back: JoinVoiceResponse = back.await.json().await.unwrap();
     assert_eq!(back.states[0].sharing, Some(sharing));
-    assert_eq!(back.states[0].second_share, Some(sharing));
+    let second = ShareDto {
+        sound: false,
+        ..sharing
+    };
+    let why = "the second never has sound";
+    assert_eq!(back.states[0].second_share, Some(second), "{why}");
     // Never told without it: his app would say it again, as a new one.
     let first = state_where(&mut ws, night.c.s.bob, "his seat", |_| true).await;
     assert_eq!(first.sharing, Some(sharing));

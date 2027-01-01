@@ -467,9 +467,13 @@ pub struct Shell {
     pub(crate) ahead: crate::ahead::Ahead,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
-    /// Who the details panel lists, the apps, and what they scroll in.
+    /// Who the details panel lists, the agents and apps, and what they scroll in.
     pub(crate) details_people: Rc<People>,
+    pub(crate) details_agents: Rc<People>,
     pub(crate) details_apps: Rc<People>,
+    pub(crate) agents_beside: crate::details::AgentsBeside,
+    /// The next of the sentences there that ends.
+    pub(crate) details_sentence_ends: crate::status_sentence::EndTimer,
     pub(crate) details_scroll: ScrollHandle,
     /// How long each Join has shown there.
     pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
@@ -956,8 +960,11 @@ impl Shell {
             channel_members: Default::default(),
             ahead: Default::default(),
             going_on: Default::default(),
-            details_people: Rc::new(People::new(details_scroll.clone(), Room::Narrow, cx)),
-            details_apps: Rc::new(People::new(details_scroll.clone(), Room::Narrow, cx)),
+            details_people: beside_a_channel(&details_scroll, cx),
+            details_agents: beside_a_channel(&details_scroll, cx),
+            details_apps: beside_a_channel(&details_scroll, cx),
+            agents_beside: Default::default(),
+            details_sentence_ends: Default::default(),
             details_scroll,
             details_joins: HashMap::new(),
             member_roles: Default::default(),
@@ -1290,6 +1297,7 @@ impl Shell {
                 self.ahead.changed(None);
                 self.who_is_there_changed(cx);
                 self.workspace_apps.forget();
+                self.agents_beside.may_be_old();
                 self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
@@ -1574,6 +1582,7 @@ impl Shell {
                 self.member_roles.forget();
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
+                self.agents_beside.may_be_old();
                 self.channels_changed(cx);
                 // The rooms your friends are in too: which you see, their names, and Join.
                 self.friends_moved(cx);
@@ -4391,6 +4400,11 @@ pub fn mark_at(name: &str, at: Instant) {
     println!("{}", yapp_marks::format_mark(name, since_start));
     use std::io::Write as _;
     let _ = std::io::stdout().flush();
+}
+
+/// A list in the details panel, which scrolls with all of it.
+fn beside_a_channel(scroll: &ScrollHandle, cx: &mut App) -> Rc<People> {
+    Rc::new(People::new(scroll.clone(), Room::Narrow, cx).airy())
 }
 
 /// Call `f` with the paint time of the first frame painted after `after`, as seen at

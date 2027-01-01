@@ -109,6 +109,10 @@ pub struct LocalVideoTrack {
     publish_timing_tx: Arc<Mutex<Option<broadcast::Sender<PublishTimingEvent>>>>,
     /// Last qualities requested by dynacast, re-applied after renegotiation.
     subscribed_qualities: Arc<Mutex<Option<Vec<proto::SubscribedQuality>>>>,
+    /// YAPP: held while the sender's parameters are read, and from reading to setting them.
+    /// libwebrtc takes only what came of the latest read: one in between, also by who only
+    /// looks, had the change refused, and nobody made it again.
+    parameters: Arc<Mutex<()>>,
     /// The runtime whose factory created the native track. Its threads must outlive the track,
     /// which can be created before any room exists, e.g. for `RoomOptions::publish_tracks`.
     _runtime: Arc<LkRuntime>,
@@ -167,6 +171,7 @@ impl LocalVideoTrack {
             packet_trailer_handler: Arc::new(Mutex::new(None)),
             publish_timing_tx: Arc::new(Mutex::new(None)),
             subscribed_qualities: Arc::new(Mutex::new(None)),
+            parameters: Arc::default(), // YAPP
             _runtime: runtime,
         }
     }
@@ -359,7 +364,11 @@ impl LocalVideoTrack {
             log::debug!("dynacast: no transceiver, returning empty layers");
             return Vec::new();
         };
-        let params = transceiver.sender().parameters();
+        // YAPP: not while they're being changed.
+        let params = {
+            let _reading = self.parameters.lock();
+            transceiver.sender().parameters()
+        };
         params
             .encodings
             .iter()
@@ -395,6 +404,8 @@ impl LocalVideoTrack {
         })?;
 
         let sender = transceiver.sender();
+        // YAPP: nobody reads them until they're set.
+        let _changing = self.parameters.lock();
         let mut params = sender.parameters();
 
         if params.encodings.is_empty() {

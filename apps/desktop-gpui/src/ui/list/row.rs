@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{ACTIONS, AROUND, Column, ROW, Room, TWO_LINES};
+use super::{ACTIONS, AIRY, AROUND, Column, ROW, Room, TWO_LINES};
 use crate::theme::Theme;
 
 /// Around a row, so what can be done with it shows with the pointer anywhere on it.
@@ -16,8 +16,11 @@ const ARROW: f32 = 16.0;
 const AFTER_ARROW: f32 = 6.0;
 /// From the icon to the name.
 pub(crate) const AFTER_LEAD: f32 = 9.0;
+pub(crate) const AFTER_LEAD_AIRY: f32 = 12.0;
 /// The line that shows what's in what goes down through the middle of the arrow over it.
 const LINE_AT: f32 = 7.0;
+/// The words at the end of a row are cut before its name is, but never to less than this.
+const END: f32 = 64.0;
 /// How much faster what stands after a name gets shorter than the name.
 const PATH_FIRST: f32 = 50.0;
 
@@ -61,6 +64,8 @@ pub(crate) struct ListRow {
     cells: Vec<Div>,
     actions: Option<AnyElement>,
     always: Option<AnyElement>,
+    airy: bool,
+    end: Option<(AnyElement, bool)>,
 }
 
 impl ListRow {
@@ -81,6 +86,8 @@ impl ListRow {
             cells: Vec::new(),
             actions: None,
             always: None,
+            airy: false,
+            end: None,
         }
     }
 
@@ -132,6 +139,19 @@ impl ListRow {
         self
     }
 
+    /// Higher, with more room and a lighter name: for a short list beside something else.
+    pub(crate) fn airy(mut self) -> Self {
+        self.airy = true;
+        self
+    }
+
+    /// Quiet words at the right end. In a narrow list the [`actions`](Self::actions) take their
+    /// place, with the keys on it too. `says` is whether there are any words now.
+    pub(crate) fn end(mut self, words: impl IntoElement, says: bool) -> Self {
+        self.end = Some((words.into_any_element(), says));
+        self
+    }
+
     /// What can be done with it: seen with the pointer or the keys on it. At most two, and
     /// they're in its menu too.
     pub(crate) fn actions(mut self, actions: impl IntoElement) -> Self {
@@ -154,7 +174,12 @@ impl ListRow {
             Held::Chosen => (true, false, false),
             Held::Keys { frame } => (true, true, frame),
         };
+        let (row, after_lead, weight) = match self.airy {
+            true => (AIRY, AFTER_LEAD_AIRY, FontWeight::NORMAL),
+            false => (ROW, AFTER_LEAD, FontWeight::MEDIUM),
+        };
         let fill = if chosen { c.selected } else { c.hover };
+        let has_end = self.end.is_some();
         let lines = (1..self.level).map(|_| step_in(room, c.line));
         let arrow = self.arrow.map(|arrow| {
             let place = div().flex_none().w(px(ARROW)).mr(px(AFTER_ARROW));
@@ -162,11 +187,12 @@ impl ListRow {
         });
         let lead = self
             .lead
-            .map(|lead| div().flex_none().mr(px(AFTER_LEAD)).child(lead));
+            .map(|lead| div().flex_none().mr(px(after_lead)).child(lead));
         let name = div()
             .min_w_0()
             .truncate()
-            .font_weight(FontWeight::MEDIUM)
+            .debug_selector(|| "row-name".into())
+            .font_weight(weight)
             .text_color(c.text)
             .child(self.name);
         let path = self.path.map(|path| {
@@ -179,7 +205,7 @@ impl ListRow {
             path.style().flex_shrink = Some(PATH_FIRST);
             path
         });
-        let high = if self.under.is_some() { TWO_LINES } else { ROW };
+        let high = if self.under.is_some() { TWO_LINES } else { row };
         let under = self.under.map(|words| {
             div()
                 .min_w_0()
@@ -189,7 +215,11 @@ impl ListRow {
                 .child(words)
         });
         let named = div()
-            .flex_1()
+            .map(|d| match has_end {
+                // As wide as it is, and then the words at the end get the rest.
+                true => d.flex_auto(),
+                false => d.flex_1(),
+            })
             .min_w_0()
             .h_full()
             .flex()
@@ -217,6 +247,29 @@ impl ListRow {
             );
         // In a narrow list there's no place for it: it lies over the end of the row.
         let over = room == Room::Narrow;
+        let over_words = over && has_end;
+        let has_actions = self.actions.is_some();
+        let end = self.end.map(|(words, says)| {
+            let least = match (says, over && has_actions) {
+                (true, _) => END,
+                (false, true) => ACTIONS,
+                (false, false) => 0.0,
+            };
+            let mut end = div()
+                .debug_selector(|| "row-end".into())
+                .min_w(px(least))
+                .flex()
+                .justify_end()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .when(over && has_actions, |d| {
+                    d.when(chosen, |d| d.opacity(0.0))
+                        .group_hover(HOVERED, |s| s.opacity(0.0))
+                })
+                .child(words);
+            end.style().flex_shrink = Some(PATH_FIRST);
+            end
+        });
         let actions = self.actions.map(|actions| {
             div()
                 .when(over, |d| {
@@ -227,15 +280,19 @@ impl ListRow {
                 .items_center()
                 .justify_end()
                 .rounded(px(t.radius.sm))
-                .opacity(if chosen && !over { 1.0 } else { 0.0 })
+                .opacity(if chosen && (!over || over_words) {
+                    1.0
+                } else {
+                    0.0
+                })
                 .group_hover(HOVERED, move |s| {
                     let s = s.opacity(1.0);
-                    if over { s.bg(fill) } else { s }
+                    if over && !over_words { s.bg(fill) } else { s }
                 })
                 .child(actions)
         });
         let always = (self.always).map(|actions| div().flex_none().child(actions));
-        let no_actions = actions.is_none() && always.is_none() && !over;
+        let no_actions = actions.is_none() && always.is_none() && end.is_none() && !over;
         div()
             .id(id)
             .role(self.role)
@@ -265,6 +322,7 @@ impl ListRow {
             .child(named)
             .children(self.cells)
             .when(no_actions, |d| d.child(div().flex_none().w(px(ACTIONS))))
+            .children(end)
             .children(actions)
             .children(always)
     }
