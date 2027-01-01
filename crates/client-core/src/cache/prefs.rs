@@ -29,7 +29,8 @@ impl Cache {
         Ok(app.get(key).unwrap_or(account))
     }
 
-    fn account_pref(&self, key: &str) -> Result<Option<String>> {
+    /// What the account's own data has for `key`, also for a setting of the whole app.
+    pub(crate) fn account_pref(&self, key: &str) -> Result<Option<String>> {
         self.inner.reads.with(|conn| {
             Ok(conn
                 .query_row("SELECT value FROM prefs WHERE key = ?1", [key], |r| {

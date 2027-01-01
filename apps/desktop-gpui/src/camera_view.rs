@@ -16,8 +16,7 @@ use yapp_protocol::http::UserDto;
 
 use crate::call_button::{self, Tip};
 use crate::camera::{
-    CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
-    previews_first, start_error,
+    CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::camera_pane::{PANE_HEIGHT, PANE_WIDTH};
@@ -251,7 +250,7 @@ impl Shell {
 
     /// Whether turning it on opens the preview first.
     pub(crate) fn camera_previews_first(&self) -> bool {
-        previews_first(&self.client.camera_settings())
+        self.client.camera_previews_first()
     }
 
     /// Whether this app offers a camera of yours, in a call or not.
@@ -280,7 +279,6 @@ impl Shell {
                 dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
                 this.close_modal(window, cx);
                 if let Some(seen) = seen {
-                    (this.client).change_camera_settings(|settings| settings.previewed = true);
                     this.camera_asked(this.client.start_camera_as_shown(&seen), cx);
                 }
             },

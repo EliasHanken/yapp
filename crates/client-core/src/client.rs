@@ -973,6 +973,7 @@ impl ClientHandle {
             false,
         );
         shared.hold_open(open_here);
+        crate::call::went_on_with::with(&shared);
         if beside_another {
             shared.voice.beside_another();
         }

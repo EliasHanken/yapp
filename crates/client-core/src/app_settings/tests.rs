@@ -82,6 +82,19 @@ impl Computer {
         self.opens(server, app).await
     }
 
+    /// In an older YAPP you turned your camera on at `server`, from the preview and with this
+    /// `effect`.
+    async fn went_on_camera(&self, server: &str, effect: CameraEffect) {
+        let client = self.uses(server, None).await;
+        client.set_camera_effect(effect);
+        client.change_camera_settings(|settings| settings.previewed = true);
+        let cache = &client.shared.cache;
+        cache.queue_no_pref("video.went_on_with").unwrap();
+        // Written in order, so the queued ones are in as well.
+        cache.set_pref("after", "it").await.unwrap();
+        client.shutdown().await;
+    }
+
     /// An older YAPP was used at `server`, with this look.
     async fn was_used(&self, server: &str, look: Appearance) {
         let client = self.uses(server, None).await;
@@ -193,6 +206,7 @@ async fn change_some_of_the_accounts(client: &ClientHandle, room: ChannelId, mo:
     client.keep_chat_place(ChatPlace::ALL[1]);
     client.set_voice_speed(VoiceSpeed::Double).unwrap();
     client.set_skin_tone(SkinTone::Dark).await.unwrap();
+    client.pretend_previewed();
     // Written in order, so the queued ones are in as well.
     client.shared.cache.set_pref("after", "it").await.unwrap();
 }
@@ -408,6 +422,72 @@ async fn what_a_newer_yapp_added_stays_and_whats_missing_is_copied() {
     let file: serde_json::Value = serde_json::from_str(&computer.text()).unwrap();
     assert_eq!(file["settings"]["scent"], "roses");
     assert_eq!(file["more"], serde_json::json!([1]));
+}
+
+/// Somebody has blur in one account and nothing in the one used last. Nothing is behind them in
+/// both then, which the first hasn't seen.
+#[tokio::test]
+async fn nobodys_room_shows_by_surprise() {
+    let computer = Computer::new();
+    let blur = CameraEffect::Blur(BlurStrength::LIGHT);
+    computer.went_on_camera(B, blur).await;
+    computer.went_on_camera(A, CameraEffect::None).await;
+
+    let app = computer.starts();
+    let a = computer.uses(A, Some(&app)).await;
+    assert!(!a.camera_previews_first(), "as it was");
+    let b = computer.opens(B, Some(&app)).await;
+    assert_eq!(b.camera_effect(), CameraEffect::None);
+    assert!(b.camera_previews_first());
+    // Once seen, it's as it was there too, also after a start.
+    b.pretend_previewed();
+    a.shutdown().await;
+    b.shutdown().await;
+    let b = computer.uses(B, Some(&computer.starts())).await;
+    assert!(!b.camera_previews_first());
+
+    // And later: changed in one, and then on camera in the other.
+    b.set_camera_effect(blur);
+    b.shutdown().await;
+    let app = computer.starts();
+    let a = computer.uses(A, Some(&app)).await;
+    assert_eq!(a.camera_effect(), blur);
+    assert!(a.camera_previews_first());
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn with_the_same_behind_you_in_both_accounts_nobody_is_asked_again() {
+    let computer = Computer::new();
+    for server in [B, A] {
+        computer.went_on_camera(server, CameraEffect::None).await;
+    }
+    let app = computer.starts();
+    let a = computer.uses(A, Some(&app)).await;
+    let b = computer.opens(B, Some(&app)).await;
+    assert!(!a.camera_previews_first());
+    assert!(!b.camera_previews_first());
+    a.change_camera_settings(|settings| settings.preview_first = true);
+    assert!(a.camera_previews_first(), "as you chose");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// The app's settings say that there was a preview. That was the other account's.
+#[tokio::test]
+async fn an_account_that_never_had_its_preview_has_it_first() {
+    let computer = Computer::new();
+    computer.went_on_camera(A, CameraEffect::default()).await;
+    let app = computer.starts();
+    let a = computer.uses(A, Some(&app)).await;
+    for _start in 0..2 {
+        let b = computer.opens(B, Some(&app)).await;
+        assert!(b.camera_previews_first());
+        // Writes all of them, also where an older YAPP finds them.
+        b.change_camera_settings(|settings| settings.mirror = !settings.mirror);
+        b.shutdown().await;
+    }
+    a.shutdown().await;
 }
 
 /// The picture is the account's. For the others it's strong blur, and never the bare room
