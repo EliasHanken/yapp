@@ -8,11 +8,12 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _, Task, Window, div, px,
+    RenderImage, Styled as _, Task, Window, div, px,
 };
 use time::OffsetDateTime;
 use yapp_client_core::agent_doing::AgentDoing;
@@ -20,8 +21,9 @@ use yapp_client_core::cache::MessageView;
 use yapp_client_core::cards;
 use yapp_client_core::panels::{PanelKey, PanelPage, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState, format};
-use yapp_domain::{MessageId, UserId, mentions_bot};
+use yapp_domain::{DocId, DocPictureId, MessageId, UserId, mentions_bot};
 use yapp_protocol::agent_doing::AgentDoingKind;
+use yapp_protocol::agent_tabs::{JobMadeDto, MadePageDto};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::panels::{PanelAnswer, PanelDto};
 
@@ -30,7 +32,9 @@ use super::work::{self, StepIs};
 use super::{ASK_EVERY, closed};
 use crate::agent_word::{self, Whose, needs_a_yes};
 use crate::ai_field::{JobEnd, Trip};
-use crate::at_work::{AtWork, Ball, Is, OnPress, Press, Question, Says, Stands, Step, Work};
+use crate::at_work::{
+    AtWork, Ball, Is, Made, OnPress, Picture, Press, Question, Says, Stands, Step, Work,
+};
 use crate::ball::{Pattern, State, ball};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -62,6 +66,7 @@ pub(super) struct InChat {
     asked: HashMap<PanelKey, Asked>,
     /// Those who are known to be agents, as only agents have jobs.
     agents: HashSet<UserId>,
+    pictures: HashMap<(DocId, DocPictureId), Fetched>,
     /// Who was at work under each message when that was drawn last, before a first answer.
     under: HashMap<MessageId, Vec<UserDto>>,
     /// The messages whose words the work stands for, by their rows, and what of those stays.
@@ -85,6 +90,13 @@ struct Asked {
     changed: bool,
     /// It waits a moment before asking, as everyone who sees the page is told at once.
     told: Option<Task<()>>,
+}
+
+enum Fetched {
+    Coming(#[expect(dead_code, reason = "dropped, it stops")] Task<()>),
+    Here(Arc<RenderImage>),
+    /// There is none, or it can't be read.
+    Not,
 }
 
 impl InChat {
@@ -140,7 +152,7 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
     let name = cards::name(agent).to_owned();
     let page = known.tab.and_then(|(tab, page)| {
         let page = page?;
-        Some((page, work::Work::read(&page.content, is_over(tab))?))
+        Some((page, work::Work::of(page, is_over(tab))?))
     });
     let word = live.as_ref().map(|live| agent_word::word(live, whose));
     let asked = match whose {
@@ -229,6 +241,7 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
             says.head.1.clone_from(&says.foot);
         }
     }
+    says.made = page.job.as_ref().and_then(|job| made(&job.made));
     Some(says)
 }
 
@@ -335,6 +348,30 @@ fn foot(word: &str, more: Option<&str>, steps: u32) -> String {
         1 => format!("{how}, 1 step"),
         _ => format!("{how}, {steps} steps"),
     }
+}
+
+fn made(made: &JobMadeDto) -> Option<Made> {
+    let first = first_made(made)?;
+    let others = made.pages.len() - 1;
+    let others = (others > 0).then(|| format!("{others} more"));
+    let hidden = (made.hidden > 0).then(|| format!("{} you can't see", made.hidden));
+    let more: Vec<String> = others.into_iter().chain(hidden).collect();
+    let name = match first.title.is_empty() {
+        true => "A page without a title".to_owned(),
+        false => first.title.clone(),
+    };
+    Some(Made {
+        name,
+        says: first.says.clone(),
+        picture: None,
+        more: (!more.is_empty()).then(|| more.join(", ")),
+    })
+}
+
+/// What's shown of what came of it: the first with a picture, or else the first.
+fn first_made(made: &JobMadeDto) -> Option<&MadePageDto> {
+    let pictured = made.pages.iter().find(|page| page.picture.is_some());
+    pictured.or_else(|| made.pages.first())
 }
 
 impl Shell {
@@ -589,7 +626,7 @@ impl Shell {
         let live = self.doing_for(channel, agent.id, order);
         let live = live.or_else(|| self.only_types(agent.id, order));
         let live = live.filter(|_| online);
-        let says = said(&Known {
+        let mut says = said(&Known {
             sent,
             place,
             agent,
@@ -618,7 +655,15 @@ impl Shell {
         };
         let read = tab.as_ref().zip(page);
         let says_it_all =
-            read.is_some_and(|(tab, page)| work::Work::read(&page.content, is_over(tab)).is_some());
+            read.is_some_and(|(tab, page)| work::Work::of(page, is_over(tab)).is_some());
+        let made = page
+            .and_then(|page| first_made(&page.job.as_ref()?.made))
+            .cloned();
+        if let (Some(here), Some(made)) = (&mut says.made, &made)
+            && let Some(id) = made.picture
+        {
+            here.picture = self.picture_made(made.doc, id, cx);
+        }
         let now = cx.background_executor().now();
         let begins =
             place == UNDER && (self.panels.in_chat.drawn).is_some_and(|drawn| now >= drawn + OPENS);
@@ -641,7 +686,7 @@ impl Shell {
         let work = kept.get_or_insert_with(|| Rc::new(RefCell::new(new())));
         let work = work.clone();
         work.borrow_mut().stays(true, now);
-        let mut here = self.draw_work(job, work, does, key, cx);
+        let mut here = self.draw_work(job, work, does, (key, made.map(|made| made.doc)), cx);
         here.says_it_all = says_it_all;
         Some(here)
     }
@@ -656,7 +701,7 @@ impl Shell {
         let work = self.panels.in_chat.works.get(&job)?.clone()?;
         work.borrow_mut()
             .stays(false, cx.background_executor().now());
-        let here = self.draw_work((job.0, agent.id), work, None, None, cx);
+        let here = self.draw_work((job.0, agent.id), work, None, (None, None), cx);
         if here.came[0] <= 0.0 {
             self.panels.in_chat.works.remove(&job);
             return None;
@@ -669,12 +714,12 @@ impl Shell {
         job @ (order, agent): Job,
         work: Rc<RefCell<Work>>,
         does: Option<State>,
-        key: Option<PanelKey>,
+        (key, made): (Option<PanelKey>, Option<DocId>),
         cx: &mut Context<Self>,
     ) -> WorkHere {
         let now = cx.background_executor().now();
         let came = work.borrow_mut().came(now, cx.reduce_motion());
-        let on_press = self.on_work_pressed(work.clone(), key, cx);
+        let on_press = self.on_work_pressed(work.clone(), key, made, cx);
         let t = self.theme;
         let side = t.layout.avatar_size;
         let element = AtWork {
@@ -730,18 +775,22 @@ impl Shell {
         &self,
         work: Rc<RefCell<Work>>,
         tab: Option<PanelKey>,
+        made: Option<DocId>,
         cx: &mut Context<Self>,
     ) -> OnPress {
         let shell = cx.entity().downgrade();
+        let workspace = self.channel.and_then(|channel| self.workspace_of(channel));
         Rc::new(move |press: Press, window: &mut Window, cx| {
             let _ = shell.update(cx, |shell, cx| {
-                match (press, &tab) {
-                    (Press::Job, Some(tab)) => shell.go_to_panel(tab.clone(), window, cx),
-                    (Press::Steps, _) => {
+                match (press, &tab, workspace.zip(made)) {
+                    (Press::Job, Some(tab), _) => shell.go_to_panel(tab.clone(), window, cx),
+                    (Press::Steps, ..) => {
                         work.borrow_mut().turn_steps(cx.background_executor().now());
                     }
-                    // Nobody says yet what was made (#1231).
-                    (Press::Job, None) | (Press::Made, _) => {}
+                    (Press::Made, _, Some((workspace, doc))) => {
+                        shell.open_doc_at(workspace, doc, None, window, cx);
+                    }
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -875,8 +924,60 @@ impl Shell {
         }
     }
 
-    /// The channel is left.
-    pub(crate) fn leave_work_in_chat(&mut self) {
-        self.panels.in_chat = InChat::default();
+    /// Picture `id` of `doc`, once it's here.
+    fn picture_made(
+        &mut self,
+        doc: DocId,
+        id: DocPictureId,
+        cx: &mut Context<Self>,
+    ) -> Option<Picture> {
+        match self.panels.in_chat.pictures.get(&(doc, id)) {
+            Some(Fetched::Here(image)) => {
+                return Some(Picture {
+                    image: image.clone(),
+                    id: id.as_uuid().as_u128(),
+                });
+            }
+            Some(Fetched::Coming(_) | Fetched::Not) => return None,
+            None => {}
+        }
+        let job = self
+            .rt
+            .spawn(crate::docs::still(self.client.clone(), doc, id));
+        let task = cx.spawn(async move |this, cx| {
+            let got = match job.await {
+                Ok(Ok(Some(image))) => Fetched::Here(Arc::new(image)),
+                _ => Fetched::Not,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.panels.in_chat.pictures.insert((doc, id), got);
+                cx.notify();
+            });
+        });
+        self.panels
+            .in_chat
+            .pictures
+            .insert((doc, id), Fetched::Coming(task));
+        None
+    }
+
+    /// The channel is left, and the memory of its pictures is given back.
+    pub(crate) fn leave_work_in_chat(&mut self, cx: &mut Context<Self>) {
+        for (_, picture) in std::mem::take(&mut self.panels.in_chat).pictures {
+            if let Fetched::Here(image) = picture {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    /// Picture `id` of `doc` is `image`, for pictures of the app.
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn picture_made_for_bench(
+        &mut self,
+        (doc, id): (DocId, DocPictureId),
+        image: Arc<RenderImage>,
+    ) {
+        let pictures = &mut self.panels.in_chat.pictures;
+        pictures.insert((doc, id), Fetched::Here(image));
     }
 }

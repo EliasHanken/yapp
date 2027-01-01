@@ -300,7 +300,7 @@ impl Shell {
         };
         let over = panel.job.as_ref().map(|job| job.over);
         let work = over.zip(page);
-        let work = work.and_then(|(over, page)| Work::read(&page.content, over));
+        let work = work.and_then(|(over, page)| Work::of(page, over));
         let files_open = open.work.files_open;
         let of_work = work.as_ref().map(|work| work.blocks(files_open));
         let blocks = match (&of_work, page) {

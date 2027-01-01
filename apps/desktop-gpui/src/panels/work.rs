@@ -7,6 +7,8 @@ mod drawing;
 #[cfg(test)]
 mod tests;
 
+use yapp_client_core::panels::PanelPage;
+use yapp_protocol::agent_tabs::StepStands;
 use yapp_protocol::panels::{PanelRow, RowTone};
 use yapp_protocol::widgets::WidgetNode;
 
@@ -122,6 +124,31 @@ impl Work {
             rest: Vec::new(),
         };
         work.take(content);
+        Some(work)
+    }
+
+    /// What a job's `page` says. The steps are those the server names beside it, if it does: it
+    /// keeps them once all are done, and says who does them.
+    pub(super) fn of(page: &PanelPage, over: bool) -> Option<Work> {
+        let mut work = Work::read(&page.content, over)?;
+        let named = page.job.as_ref().map(|job| job.steps.as_slice());
+        if let Some(named) = named.filter(|steps| !steps.is_empty()) {
+            work.steps.clear();
+            for step in named {
+                let is = match step.how {
+                    StepStands::Past => StepIs::Past,
+                    StepStands::Now => StepIs::Now,
+                    StepStands::Unfinished => StepIs::Unfinished,
+                    StepStands::Open | StepStands::Unknown => StepIs::Open,
+                };
+                work.steps.push(Step {
+                    failed: step.failed,
+                    instead: step.instead.map(|n| n as usize),
+                    count: step.count.map(|count| (count.done, count.of)),
+                    ..work.step(step.title.clone(), is, step.by)
+                });
+            }
+        }
         Some(work)
     }
 

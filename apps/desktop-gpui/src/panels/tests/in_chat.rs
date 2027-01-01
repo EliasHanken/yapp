@@ -6,7 +6,9 @@ use yapp_client_core::agent_doing::AgentDoing;
 use yapp_client_core::panels::{PanelPage, PanelShows};
 use yapp_domain::MessageId;
 use yapp_protocol::agent_doing::{self, AgentDoingDto, AgentDoingKind};
-use yapp_protocol::agent_tabs::PanelJobDto;
+use yapp_protocol::agent_tabs::{
+    JobDto, JobMadeDto, JobStepDto, PanelJobDto, StepCountDto, StepStands,
+};
 use yapp_protocol::http::{MessageDto, ReplyRef};
 
 use super::super::in_chat::{Known, Place, said as said_of, what_stays};
@@ -35,49 +37,54 @@ fn tab_of(agent: &UserDto, order: MessageId, over: bool) -> PanelDto {
     }
 }
 
-const PAST: Option<RowTone> = Some(RowTone::Good);
-const NOW: Option<RowTone> = Some(RowTone::Busy);
+fn one(title: &str, how: StepStands) -> JobStepDto {
+    JobStepDto {
+        title: title.into(),
+        how,
+        by: None,
+        failed: false,
+        instead: None,
+        count: None,
+    }
+}
 
-type Plan = Vec<(String, Option<RowTone>)>;
-
-/// A page of a job with this plan that says that it's `says`.
-fn held((says, tone): (&str, RowTone), plan: Plan) -> PanelPage {
-    let past = plan.iter().filter(|(_, tone)| *tone == PAST).count();
+/// A page whose job has these `steps`, and says that it's `says`.
+fn held((says, tone): (&str, RowTone), steps: Vec<JobStepDto>) -> PanelPage {
+    let past = steps
+        .iter()
+        .filter(|s| s.how == StepStands::Past && !s.failed);
     let top = PanelRow {
         note: Some("Ida asked for it. It took 12 minutes".into()),
         value: Some(says.into()),
-        value_note: Some(format!("{past} of {} done", plan.len())),
+        value_note: Some(format!("{} of {} done", past.count(), steps.len())),
         tone: Some(tone),
         ..PanelRow::new("job")
     };
-    let step = |(n, (title, tone)): (usize, (String, Option<RowTone>))| PanelRow {
-        title: Some(title),
-        tone,
-        ..PanelRow::new(format!("step-{n}"))
-    };
-    let steps = plan.into_iter().enumerate().map(step).collect();
     let now = OffsetDateTime::now_utc();
     PanelPage {
         rev: 1,
-        content: vec![
-            WidgetNode::Rows { rows: vec![top] },
-            WidgetNode::Rows { rows: steps },
-        ],
+        content: vec![WidgetNode::Rows { rows: vec![top] }],
         changed_at: now,
         sent_at: now,
         quiet_since: None,
         ahead: time::Duration::ZERO,
-        job: None,
+        job: Some(JobDto {
+            steps,
+            made: JobMadeDto {
+                pages: Vec::new(),
+                hidden: 0,
+            },
+        }),
     }
 }
 
 const WORKING: (&str, RowTone) = ("Working", RowTone::Busy);
 
-fn plan() -> Plan {
+fn plan() -> Vec<JobStepDto> {
     vec![
-        ("Read it".into(), PAST),
-        ("Write it".into(), NOW),
-        ("Test it".into(), None),
+        one("Read it", StepStands::Past),
+        one("Write it", StepStands::Now),
+        one("Test it", StepStands::Open),
     ]
 }
 
@@ -114,9 +121,18 @@ fn the_large_line_is_the_step_under_way() {
         "Making room in its memory"
     );
     assert_eq!(head(Some(AgentDoingKind::WaitingForYes)), "Needs your yes");
-    let between = held(WORKING, vec![("Read it".into(), PAST)]);
+    let between = held(WORKING, vec![one("Read it", StepStands::Past)]);
     let says = of(Some(&between), Some(AgentDoingKind::Running), false).unwrap();
     assert_eq!(says.head.1, "Running a command");
+}
+
+#[test]
+fn a_step_that_counts_says_how_far_it_is() {
+    let mut steps = plan();
+    steps[1].count = Some(StepCountDto { done: 18, of: 40 });
+    let says = of(Some(&held(WORKING, steps)), None, false).unwrap();
+    assert_eq!(says.head, (Some(18), "of 40 · Write it".to_owned()));
+    assert_eq!(says.steps[1].count, Some((18, Some(40))));
 }
 
 #[test]
@@ -129,8 +145,23 @@ fn only_steps_that_were_begun_are_shown() {
 }
 
 #[test]
+fn a_step_that_failed_is_told_with_the_one_done_for_it() {
+    let mut steps = plan();
+    (steps[0].failed, steps[0].instead) = (true, Some(2));
+    let says = of(Some(&held(WORKING, steps.clone())), None, false).unwrap();
+    assert_eq!(says.steps[0].is, Is::Failed);
+    assert_eq!(says.steps[1].round.as_ref(), Some(&says.steps[0].key));
+    steps[1].how = StepStands::Open;
+    let says = of(Some(&held(WORKING, steps)), None, false).unwrap();
+    assert_eq!(says.head.1, "That didn't work");
+}
+
+#[test]
 fn it_says_how_it_ended() {
-    let done = held(("Done", RowTone::Good), vec![("Read it".into(), PAST)]);
+    let done = held(
+        ("Done", RowTone::Good),
+        vec![one("Read it", StepStands::Past)],
+    );
     let says = of(Some(&done), None, true).unwrap();
     assert_eq!(says.stands, Stands::Done);
     assert_eq!(says.head.1, "Done in 12 minutes, 1 step");
@@ -260,11 +291,11 @@ fn it_fits_a_narrow_window_and_works_by_the_keys(cx: &mut TestAppContext) {
     arrives(&mut o, order.clone());
     arrives(&mut o, answer(&order, 2, &agent, PROMISE));
     let long = "A step with very many words that no narrow window has the room for at all, ever";
-    let past = (0..5).map(|n| (format!("{n} {long}"), PAST));
+    let past = (0..5).map(|n| one(&format!("{n} {long}"), StepStands::Past));
     has_page(
         &mut o,
         &tab,
-        held(WORKING, past.chain([(long.to_owned(), NOW)]).collect()),
+        held(WORKING, past.chain([one(long, StepStands::Now)]).collect()),
     );
     for part in ["work-head", "work-job", "work-steps"] {
         let at = o.cx.debug_bounds(part).expect(part);
@@ -509,7 +540,7 @@ fn served<'a>(cx: &'a mut TestAppContext, first: PanelPage) -> (Opened<'a>, Chan
                     sent_at: page.sent_at,
                     quiet_since: page.quiet_since,
                     now: None,
-                    job: None,
+                    job: page.job,
                 };
                 (200, serde_json::to_vec(&answer).expect("an answer"))
             }
@@ -567,7 +598,10 @@ fn a_job_that_ended_while_scrolled_away_is_over(cx: &mut TestAppContext) {
     o.cx.executor()
         .advance_clock(std::time::Duration::from_secs(180));
     o.run_jobs();
-    let mut done = held(("Done", RowTone::Good), vec![("Read it".into(), PAST)]);
+    let mut done = held(
+        ("Done", RowTone::Good),
+        vec![one("Read it", StepStands::Past)],
+    );
     done.rev = 2;
     *serves.page.lock().unwrap() = done;
     lists(&mut o, channel, &tab_over(&tab));
