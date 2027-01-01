@@ -87,6 +87,8 @@ const CHANGES: u8 = 3;
 const ENDS: Duration = Duration::from_millis(700);
 const TELLS_STRANGERS: Duration = Duration::from_mins(10);
 const MOST_WAITING: usize = 20;
+/// How often the AI is started for an order, if its tool renews itself meanwhile.
+const STARTS: usize = 2;
 /// How much of what the AI says is kept, for the end.
 const LAST_WORDS: usize = 16_000;
 const LAST_WORDS_SHOWN: usize = 2000;
@@ -110,6 +112,8 @@ struct Begun {
     follows: bool,
     /// What it's kept from as it began.
     apart: Apart,
+    /// What its hook says to be known.
+    secret: String,
 }
 
 /// Where its AI is.
@@ -133,6 +137,9 @@ struct Now {
     question: Option<Open>,
     /// A Builder's questions that come after that one.
     in_line: VecDeque<Question>,
+    /// The order that was given to the AI in the middle of this one, until the tool says whether it
+    /// got in.
+    given: Option<MessageId>,
     /// The last commands that our hook told of.
     commands: VecDeque<ToldOf>,
     /// One of them could have moved the shell, and where it is by now isn't known. It is again after
@@ -274,7 +281,6 @@ struct Setup {
     empty: Empty,
     /// By its person's word. What comes of it today is in `today`.
     level: Level,
-    walls: Value,
     /// Where it can write, as far as a command outside could go by what's there.
     writes: Writes,
     /// Folders with programs that a Builder may read.
@@ -284,16 +290,21 @@ struct Setup {
     /// [`May::follows_its_shell`].
     follows: bool,
     guard: Guard,
-    /// Never part of a message.
+    /// For the hook of each start, so that one that was ended can't speak for the next.
+    hooks: [String; STARTS],
+    /// Never part of a message: those, and the token.
     secrets: Vec<String>,
 }
 
-/// What a Builder's walls are made from, at each start of its AI: git's settings and the notes can be others
-/// by then.
-struct Builds {
+/// What the walls are made from, at each start of its AI: what's in the folder can be another by then.
+struct Walls {
     folder: PathBuf,
     around: Around,
-    secret: String,
+    /// If it's to be one.
+    builder: Option<Builds>,
+}
+
+struct Builds {
     programs: Vec<PathBuf>,
     cache: PathBuf,
     has_git: bool,
@@ -301,23 +312,31 @@ struct Builds {
     notes: Vec<PathBuf>,
 }
 
-impl Builds {
-    fn walls(&self) -> Result<(Apart, Value)> {
-        let apart = Apart::of(&self.folder, self.notes.clone());
+impl Walls {
+    /// For one that `may` do that, with a hook that says `secret`.
+    fn today(&self, may: May, secret: &str) -> Result<(Apart, Value)> {
         let sign_ins = self.around.sign_ins();
         let places = Places {
             project: &self.folder,
             agents: &self.around.agents,
             sign_ins: &sign_ins,
         };
+        if may != May::Build {
+            let below = Below::here(&self.folder)?;
+            let walls = settings::claude(&places, &[], secret, &below)?;
+            return Ok((Apart::default(), walls));
+        }
+        let builds = self.builder.as_ref();
+        let builds = builds.context("It isn't to be a Builder")?;
+        let apart = Apart::of(&self.folder, builds.notes.clone());
         let opens = Opens {
-            tools: &self.programs,
-            cache: &self.cache,
-            git: self.has_git,
+            tools: &builds.programs,
+            cache: &builds.cache,
+            git: builds.has_git,
             steers: &apart.steers,
             notes: &apart.notes,
         };
-        let walls = settings::builder(&places, &self.secret, &opens)?;
+        let walls = settings::builder(&places, secret, &opens)?;
         Ok((apart, walls))
     }
 }
@@ -467,15 +486,8 @@ impl Setup {
         let pays = tool::pays(tool, &ai.program, ai.settings.as_deref(), &empty).await?;
         tool::may_start(tool, pays.unwrap_or(ai.pays), tool::own_plan_is_on())?;
 
-        let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let below = Below::here(&folder)?;
-        let sign_ins = around.sign_ins();
-        let places = Places {
-            project: &folder,
-            agents: &around.agents,
-            sign_ins: &sign_ins,
-        };
-        let walls = settings::claude(&places, &[], &secret, &below)?;
+        let hooks = [(); STARTS]
+            .map(|()| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
         let level = ai.level();
         let top_git = match level {
             Level::Builder => folder::top_git_of_a_builder(&folder)?,
@@ -517,7 +529,7 @@ impl Setup {
                 ..Apart::default()
             },
             rests: Rests::with(&gits),
-            secret: secret.clone(),
+            secret: hooks[0].clone(),
             folder: folder.clone(),
             home: around.home.clone(),
             wrong: None,
@@ -537,35 +549,38 @@ impl Setup {
             bridge,
             empty,
             level,
-            walls,
             writes,
             programs,
             follows: today.0.follows_its_shell(&around, version),
             today,
             around,
             guard,
-            secrets: vec![secret, token],
+            secrets: hooks.iter().cloned().chain([token]).collect(),
+            hooks,
         };
         // Before anybody waits for it.
-        if let Some(builds) = setup.builds() {
-            setup.guard.apart = builds.walls()?.0;
+        let walls = setup.walls();
+        walls.today(May::WorkInItsFolder, &setup.hooks[0])?;
+        if walls.builder.is_some() {
+            setup.guard.apart = walls.today(May::Build, &setup.hooks[0])?.0;
         }
         Ok(setup)
     }
 
-    /// What the walls of a Builder are made from, if it's to be one.
-    fn builds(&self) -> Option<Builds> {
+    fn walls(&self) -> Walls {
         // Its cache is the first place besides its folder where it can write.
-        let cache = self.writes.others.first()?;
-        (self.level == Level::Builder).then(|| Builds {
+        let cache = self.writes.others.first();
+        let cache = cache.filter(|_| self.level == Level::Builder);
+        Walls {
             folder: self.folder.clone(),
             around: self.around.clone(),
-            secret: self.guard.secret.clone(),
-            programs: self.programs.clone(),
-            cache: cache.clone(),
-            has_git: matches!(self.guard.top_git, TopGit::Folder(_)),
-            notes: self.guard.apart.below.clone(),
-        })
+            builder: cache.map(|cache| Builds {
+                programs: self.programs.clone(),
+                cache: cache.clone(),
+                has_git: matches!(self.guard.top_git, TopGit::Folder(_)),
+                notes: self.guard.apart.below.clone(),
+            }),
+        }
     }
 
     /// What `command` does with the shell `at` a place in the folder, or somewhere.
@@ -617,38 +632,50 @@ impl Setup {
     }
 
     /// Start the AI, and go on with the session before if there's one. Claude Code renews itself
-    /// while we run, so which one it is, and what it may do, is looked at each time.
+    /// while we run, so which one it is, and what it may do, is looked at each time. It can do so
+    /// right then too, so it's looked at again once it runs: if it's another by then, this one is
+    /// ended before it gets an order, and started once more.
     fn start(&self) -> Result<Starting> {
         let (program, settings) = (self.config.program.clone(), self.config.settings.as_deref());
         let (bridge, empty) = (&self.bridge, &self.empty);
-        let command = bridge.command(&self.ours, &program, settings, empty);
+        let commands = [(); STARTS].map(|()| bridge.command(&self.ours, &program, settings, empty));
         let tool = tool::by_id(&self.config.tool)?;
         let (folder, ours) = (self.folder.clone(), self.ours.clone());
         let (own, level) = (self.own.clone(), self.level);
-        let (walls, builds) = (self.walls.clone(), self.builds());
+        let (walls, secrets) = (self.walls(), self.hooks.clone());
         let around = self.around.clone();
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
-            let version = tool::version(tool, &program, &empty).await?;
-            let today = May::today(level, &around, version);
-            let follows = today.0.follows_its_shell(&around, version);
-            let (apart, walls) = match today.0 {
-                May::Build => builds.context("It isn't to be a Builder")?.walls()?,
-                May::LookOnly | May::WorkInItsFolder => (Apart::default(), walls),
-            };
-            let kept = std::fs::read_to_string(session_file(&own, today.0)).ok();
-            let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
-            let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
-            let mut ai = Ai::start(command).await?;
-            let (session, _) = ai.open(&session).await?;
-            Ok(Begun {
-                ai: Box::new(ai),
-                session,
-                version,
-                today,
-                follows,
-                apart,
-            })
+            let mut version = tool::version(tool, &program, &empty).await?;
+            // All of it is made anew for each start, and nothing that the one before was told counts.
+            for (command, secret) in commands.into_iter().zip(secrets) {
+                let today = May::today(level, &around, version);
+                let follows = today.0.follows_its_shell(&around, version);
+                let (apart, walls) = walls.today(today.0, &secret)?;
+                let kept = std::fs::read_to_string(session_file(&own, today.0)).ok();
+                let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
+                let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
+                let mut ai = Ai::start(command).await?;
+                let (session, _) = ai.open(&session).await?;
+                let is = tool::version(tool, &program, &empty).await?;
+                if is == version {
+                    return Ok(Begun {
+                        ai: Box::new(ai),
+                        session,
+                        version,
+                        today,
+                        follows,
+                        apart,
+                        secret,
+                    });
+                }
+                ai.end().await;
+                version = is;
+            }
+            bail!(
+                "{} became another version each time it was started.",
+                tool.name()
+            )
         }))
     }
 }
@@ -839,7 +866,7 @@ impl Worker {
         // What goes into a Builder's job is an order to a Builder, so somebody else's has to wait for
         // its own, which begins as a careful one.
         let fits = self.setup.level == Level::Careful || order.by() == self.setup.owner;
-        if let (At::Works(ai), Some(now)) = (&mut self.at, &self.now)
+        if let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now)
             && ai.can.steer
             && fits
             && now.stops.is_none()
@@ -848,6 +875,7 @@ impl Worker {
             && ai.steer(&bridge::frame(&owner, order.text())).is_ok()
         {
             // It counts as waiting until the tool says that it's in.
+            now.given = Some(order.id());
             self.waiting.push_back(order);
             return;
         }
@@ -990,6 +1018,7 @@ impl Worker {
             helpers: HashSet::new(),
             question: None,
             in_line: VecDeque::new(),
+            given: None,
             commands: VecDeque::new(),
             has_moved: false,
             shows: InAnswer::default(),
@@ -1014,6 +1043,7 @@ impl Worker {
             self.setup.guard.version = Some(begun.version);
             self.setup.guard.builds = self.setup.today.0 == May::Build;
             self.setup.guard.apart = begun.apart;
+            self.setup.guard.secret = begun.secret;
             if was != self.setup.today {
                 tell(&self.setup.at_the_start());
             }
@@ -1119,11 +1149,12 @@ impl Worker {
                     tell(shown::GIVEN_UP);
                 }
             }
-            // The first that waits is the one. If it didn't get in, it has its own turn later.
-            Ok(Tells::Steered(true)) => {
-                self.waiting.pop_front();
+            // If it didn't get in, it has its own turn later.
+            Ok(Tells::Steered(is_in)) => {
+                let given = now.given.take().filter(|_| is_in);
+                self.waiting.retain(|order| Some(order.id()) != given);
             }
-            Ok(Tells::Steered(false) | Tells::Own { .. }) => {}
+            Ok(Tells::Own { .. }) => {}
         }
     }
 
@@ -1441,6 +1472,12 @@ impl Worker {
                 }
             }
             None => self.boards.push(now.board),
+        }
+        // The tool never said whether that got in. It could be done by now, so it isn't begun again.
+        let waited = self.waiting.len();
+        self.waiting.retain(|order| Some(order.id()) != now.given);
+        if let Some(given) = now.given.filter(|_| self.waiting.len() < waited) {
+            self.says(given, shown::MAYBE_DONE.to_owned());
         }
         Job::forget(&self.setup.own);
     }

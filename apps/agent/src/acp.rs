@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use yapp_mcp_lines::{Line, next_line};
 
 use crate::alone::Alone;
@@ -36,6 +36,8 @@ const LINE_BYTES: usize = 8 * 1024 * 1024;
 const NONSENSE: u32 = 20;
 /// How long it may take to answer what isn't a turn.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long a turn that's over waits for the answers about words that were given into it.
+const LATE: Duration = Duration::from_secs(2);
 /// What may wait to be read by it. One that doesn't read is taken for dead.
 const UNREAD: usize = 64;
 /// How many questions and commands are kept in mind.
@@ -82,7 +84,8 @@ pub enum Tells {
     Asks(Question),
     /// It doesn't want the answer to this one any more.
     Withdrawn(Asked),
-    /// Whether the word given with [`Ai::steer`] got into the turn.
+    /// Whether the word given with [`Ai::steer`] got into the turn. It comes before the turn's end,
+    /// or never.
     Steered(bool),
     Ended(End),
     /// Something of this tool's alone, which the protocol leaves room for. It only comes if
@@ -136,6 +139,8 @@ pub struct Ai {
     session: String,
     prompt: Option<u64>,
     steers: HashSet<u64>,
+    /// How the turn ended, and until when that waits for the answers to `steers`.
+    ended: Option<(End, Instant)>,
     helpers: HashSet<String>,
     open: HashMap<Asked, Open>,
     /// The command of a step, which its question needn't say again.
@@ -161,6 +166,7 @@ impl Ai {
             session: String::new(),
             prompt: None,
             steers: HashSet::new(),
+            ended: None,
             helpers: HashSet::new(),
             open: HashMap::new(),
             commands: VecDeque::new(),
@@ -280,7 +286,15 @@ impl Ai {
     /// dropped while it waits, and nothing gets lost.
     pub async fn next(&mut self) -> Result<Tells> {
         loop {
-            let message = self.message().await?;
+            let message = match self.ended {
+                None => self.message().await?,
+                Some((end, _)) if self.steers.is_empty() => return Ok(self.is_over(end)),
+                Some((end, until)) => match timeout_at(until, self.message()).await {
+                    Ok(Ok(message)) => message,
+                    // It took too long, or died. The turn was over before.
+                    Ok(Err(_)) | Err(_) => return Ok(self.is_over(end)),
+                },
+            };
             if let Some(told) = self.told(&message)? {
                 return Ok(told);
             }
@@ -291,6 +305,12 @@ impl Ai {
     /// running on its own.
     pub fn looks_after(&mut self) {
         self.held.looks();
+    }
+
+    fn is_over(&mut self, end: End) -> Tells {
+        self.ended = None;
+        self.steers.clear();
+        Tells::Ended(end)
     }
 
     /// End it and all it started.
@@ -386,7 +406,8 @@ impl Ai {
                 };
                 if self.prompt == Some(id) {
                     self.prompt = None;
-                    return Ok(Some(Tells::Ended(End::of(message))));
+                    self.ended = Some((End::of(message), Instant::now() + LATE));
+                    return Ok(None);
                 }
                 let steered = self.steers.remove(&id);
                 let injected = message["result"]["outcome"] == "injected";

@@ -77,7 +77,12 @@ impl Home {
     }
 
     pub fn claude_is(&self, version: &str) {
-        fs::write(self.path.join("bin/version"), format!("{version}\n")).unwrap();
+        fs::write(self.claude_version(), format!("{version}\n")).unwrap();
+    }
+
+    /// Where it reads what it says of its version.
+    pub fn claude_version(&self) -> PathBuf {
+        self.path.join("bin/version")
     }
 
     /// What it says of how it's signed in.

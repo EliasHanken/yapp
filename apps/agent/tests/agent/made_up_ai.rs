@@ -74,6 +74,13 @@ impl MadeUp {
         fs::write(self.here.join("mode"), mode).unwrap();
     }
 
+    /// Its Claude Code renews itself right when a session is opened: what it says of its version, in
+    /// `file`, is the next of `versions` from then on.
+    pub fn renews(&self, file: &Path, versions: &[&str]) {
+        let renews = json!({ "file": file, "versions": versions });
+        fs::write(self.here.join("renews"), renews.to_string()).unwrap();
+    }
+
     /// What it does in its next turns, also after it was started again. After the last one it says
     /// "Done." each time.
     pub fn plays(&self, turns: &[Value]) {
@@ -177,6 +184,7 @@ impl Playing {
                     serde_json::from_str(&hello).unwrap()
                 }
                 "session/new" => {
+                    self.renews();
                     self.begun = message["params"].clone();
                     self.session = format!("s-{}", std::process::id());
                     let kept = self.here.join("sessions");
@@ -193,6 +201,7 @@ impl Playing {
                         self.put(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                         continue;
                     }
+                    self.renews();
                     self.begun = message["params"].clone();
                     session.clone_into(&mut self.session);
                     // Told again, as a load does.
@@ -210,6 +219,21 @@ impl Playing {
                 _ => json!({}),
             };
             self.put(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        }
+    }
+
+    fn renews(&self) {
+        let kept = self.here.join("renews");
+        let Ok(renews) = fs::read_to_string(&kept) else {
+            return;
+        };
+        let mut renews: Value = serde_json::from_str(&renews).unwrap();
+        let versions = renews["versions"].as_array_mut().unwrap();
+        if !versions.is_empty() {
+            let version = versions.remove(0);
+            let file = renews["file"].as_str().unwrap();
+            fs::write(file, format!("{}\n", version.as_str().unwrap())).unwrap();
+            fs::write(kept, renews.to_string()).unwrap();
         }
     }
 
@@ -500,6 +524,30 @@ impl Playing {
                     _ => {}
                 }
             },
+            // A word comes, and its turn ends before it says whether that got in: it says so a
+            // moment later, or never, or it dies.
+            "word" => {
+                let id = loop {
+                    let message = self.input.recv().unwrap();
+                    if message["method"] == "_session/steering" {
+                        break message["id"].clone();
+                    }
+                };
+                match with.as_str().unwrap() {
+                    "late" => {
+                        let mut out = self.out.try_clone().unwrap();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(500));
+                            let result = json!({ "outcome": "injected" });
+                            let said = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                            out.write_all(format!("{said}\n").as_bytes()).unwrap();
+                        });
+                    }
+                    "never" => {}
+                    "dies" => std::process::exit(3),
+                    other => panic!("{other}"),
+                }
+            }
             // It hears nothing any more.
             "hang" => std::thread::sleep(Duration::from_secs(300)),
             "die" => std::process::exit(3),

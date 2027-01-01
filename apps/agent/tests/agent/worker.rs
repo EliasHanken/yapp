@@ -793,6 +793,62 @@ async fn one_that_dies_or_leaves_its_mode_says_so(pool: PgPool) {
     }
 }
 
+/// An order that's given to the AI in the middle of a job is never done twice, whenever that ends.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_word_at_the_end_of_a_job_isnt_done_twice(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    work.ai.can(&json!({}), true);
+    for (n, how) in ["late", "never", "dies"].into_iter().enumerate() {
+        work.ai.plays(&[json!([begin(), { "word": how }])]);
+        let first = work.write("@forge look at the shop").await;
+        let begun = |answers: &[String]| !answers.is_empty();
+        work.until(&pool, &first, begun).await;
+        let word = work.write("@forge and send the list").await;
+        if how != "late" {
+            let told = |answers: &[String]| answers.iter().any(|one| one.contains("can't tell"));
+            work.until(&pool, &word, told).await;
+        }
+        // What comes after has its turn, so the word had none.
+        let next = work.write("@forge how many?").await;
+        let done = |answers: &[String]| answers.iter().any(|one| one == "Done.");
+        work.until(&pool, &next, done).await;
+        let words = work.answers(&pool, &word).await;
+        assert_eq!(words.len(), usize::from(how != "late"), "{how}: {words:?}");
+        let prompts = work.ai.asked("session/prompt");
+        assert_eq!(prompts.len(), 2 * (n + 1), "{how}: {prompts:#?}");
+    }
+}
+
+/// Else an order would run on one whose walls nobody tried.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_claude_code_that_renews_itself_at_the_start_is_looked_at_again(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let version = work.env.home.claude_version();
+    work.ai.renews(&version, &["2.1.359"]);
+    let order = work.write("@forge how many?").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    assert_eq!(work.until(&pool, &order, one).await, ["Done."]);
+    let tools = |session: &Value| session["_meta"]["claudeCode"]["options"]["tools"].clone();
+    let opened = work.ai.asked("session/new");
+    assert_eq!(opened.len(), 2);
+    assert!(
+        tools(&opened[0])
+            .as_array()
+            .unwrap()
+            .contains(&"Bash".into())
+    );
+    assert_eq!(tools(&opened[1]), json!(["Read"]));
+    // The first one never got it.
+    assert_eq!(work.ai.asked("session/prompt").len(), 1);
+
+    // One that never stops doing so gets no order at all.
+    work.ai.renews(&version, &["2.1.358", "2.1.359"]);
+    let order = work.write("@forge and now?").await;
+    let wont = |answers: &[String]| answers.iter().any(|one| one.contains("doesn't start"));
+    work.until(&pool, &order, wont).await;
+    assert_eq!(work.ai.asked("session/prompt").len(), 1);
+}
+
 /// What its owner wrote and took back, and what a program before it was on.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn cut_off_in_the_middle_it_says_so_when_its_back(pool: PgPool) {

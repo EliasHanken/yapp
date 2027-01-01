@@ -393,3 +393,35 @@ async fn files_it_cant_follow_are_said_and_each_run_is_asked_about(pool: PgPool)
     assert_eq!((yes, picked.len()), (11, 13), "{picked:?}");
     assert!(told.contains("too many files"), "{told}");
 }
+
+/// The one that was ended knew another secret and stood behind other walls.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_second_start_has_all_of_its_own(pool: PgPool) {
+    let work = Work::of_a_builder(&pool).await;
+    work.ai
+        .renews(&work.env.home.claude_version(), &["2.1.359"]);
+    work.ai.plays(&[json!([
+        begin(),
+        { "step": { "tool": "Read" } },
+        { "step": { "tool": "Bash" } },
+        { "say": "Done." },
+    ])]);
+    let order = work.write("@forge look").await;
+    is_over(&work, &pool, &order).await;
+    let opened = work.ai.asked("session/new");
+    let [first, second] = &opened[..] else {
+        panic!("{opened:?}")
+    };
+    let options = |session: &Value| session["_meta"]["claudeCode"]["options"].clone();
+    let secret = |session: &Value| {
+        let hooks = options(session)["settings"]["hooks"]["PreToolUse"][0]["hooks"][0].clone();
+        hooks["input"]["secret"].as_str().unwrap().to_owned()
+    };
+    assert_ne!(secret(first), secret(second));
+    assert_eq!(options(first)["settingSources"], json!(["project"]));
+    assert_eq!(options(second)["settingSources"], json!([]));
+    // Nobody tried that Claude Code, so it only reads, and its hook is known.
+    let may = work.ai.notes("may");
+    assert!(may[0].is_null() && !may[1].is_null(), "{may:?}");
+    work.says_here("yapp-agent check --builder").await;
+}
