@@ -129,19 +129,21 @@ scripts/sandbox.sh down       # stop everything
 
 ### Run one test
 
-Tests of the server and the client make their own databases, so Postgres has to run and this
-has to be set:
+Tests of the server and the client make their own databases. `scripts/test-postgres.sh` starts
+a Postgres for this folder alone, in Docker, and runs your command with it. It's gone by
+itself 15 minutes after the last command, or at once with `scripts/test-postgres.sh --stop`.
+It takes up to 650 MB of memory, and each folder has its own.
 
 ```sh
-export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
+scripts/test-postgres.sh cargo test -p yapp-server --test server gateway::          # the server: tests/gateway.rs
+scripts/test-postgres.sh cargo test -p yapp-client-core --test client_core inbox::  # the client: tests/inbox.rs
+scripts/test-postgres.sh cargo test -p yapp-server --lib                            # only what's inside src/
+cargo test -p yapp-gpui unread                                                      # the app: tests with "unread" in their name
 ```
 
-```sh
-cargo test -p yapp-gpui unread                               # the app: tests with "unread" in their name
-cargo test -p yapp-server --test server gateway::            # the server: tests/gateway.rs
-cargo test -p yapp-client-core --test client_core inbox::    # the client: tests/inbox.rs
-cargo test -p yapp-server --lib                              # only what's inside src/
-```
+Two folders, or two people's agents, can then run the same tests at once. On one Postgres they
+take each other's databases away. To use one of your own, set `DATABASE_URL`, such as
+`postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp` for the one from `compose.dev.yaml`.
 
 The app's own tests need no database.
 
