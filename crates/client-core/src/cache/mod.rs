@@ -55,6 +55,7 @@ use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
 pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
+pub(crate) use link_cards::LOOKED_FOR_EVERY;
 pub use polls::PollChanged;
 pub use remembered::RememberedPeople;
 pub use sections::SectionView;

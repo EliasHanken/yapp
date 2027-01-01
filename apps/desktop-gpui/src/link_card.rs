@@ -27,12 +27,14 @@ use crate::ui::focus::reachable;
 
 /// The widest a card gets, as a poll's.
 const CARD_WIDTH: f32 = 420.0;
-/// Where every page of `kind`'s cards is; one that says otherwise isn't opened.
-fn pages(kind: LinkCardKind) -> &'static str {
-    match kind {
-        LinkCardKind::YouTube => "https://www.youtube.com/",
+
+/// Whether `url` is where a card of `kind` may lead. Another isn't opened, whatever the server
+/// says: on YouTube only a video's page, as others there sign you out or lead elsewhere.
+fn may_open(kind: LinkCardKind, url: &str) -> bool {
+    url.starts_with(match kind {
+        LinkCardKind::YouTube => "https://www.youtube.com/watch?v=",
         _ => "https://github.com/",
-    }
+    })
 }
 
 /// What on GitHub `card` is, in words; `None` for a kind this app doesn't know.
@@ -261,10 +263,10 @@ impl Shell {
         let cards: Vec<_> = (self.shown_link_cards(row).into_iter().enumerate())
             .filter_map(|(ix, card)| {
                 let id = SharedString::from(format!("link-card-{}-{ix}", row.local_id));
-                let (url, pages) = (card.url.clone(), pages(card.kind));
+                let (url, kind) = (card.url.clone(), card.kind);
                 let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    if url.starts_with(pages) {
+                    if may_open(kind, &url) {
                         this.open_link(&url, &url, window, cx);
                     }
                 });
@@ -389,8 +391,20 @@ mod tests {
 
     #[test]
     fn a_card_opens_pages_of_its_own_site_alone() {
-        assert_eq!(pages(LinkCardKind::YouTube), "https://www.youtube.com/");
-        assert_eq!(pages(LinkCardKind::File), "https://github.com/");
+        use LinkCardKind::{File, YouTube};
+        let video = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s";
+        let file = "https://github.com/acme/app/blob/main/a.rs";
+        assert!(may_open(YouTube, video) && may_open(File, file));
+        assert!(!may_open(YouTube, file) && !may_open(File, video));
+        for elsewhere in [
+            "https://www.youtube.com/logout",
+            "https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.com",
+            "https://www.youtube.com/",
+            "https://www.youtube.com.example.com/watch?v=dQw4w9WgXcQ",
+            "http://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            assert!(!may_open(YouTube, elsewhere), "{elsewhere}");
+        }
     }
 
     #[test]

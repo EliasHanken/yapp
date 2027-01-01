@@ -226,9 +226,12 @@ pub const EVENTS: &str = "events.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
-/// Cards for links to videos on YouTube ([`crate::link_cards`]), with a switch of their own in
-/// each workspace: `youtube_cards_off` on `WorkspaceDto` and
-/// `PUT /v1/workspaces/{id}/link-cards/youtube`. Listed only along with [`LINK_CARDS`].
+/// Cards for links to videos on YouTube ([`crate::link_cards`]). An app that names it shows
+/// them and keeps what YouTube said no longer than it may
+/// ([`YOUTUBE_KEPT_DAYS`](crate::link_cards::YOUTUBE_KEPT_DAYS)); any other gets the message
+/// without them, so nothing of YouTube's stays in an app that doesn't know it has to go.
+/// They have a switch of their own in each workspace: `youtube_cards_off` on `WorkspaceDto`
+/// and `PUT /v1/workspaces/{id}/link-cards/youtube`. Listed only along with [`LINK_CARDS`].
 pub const YOUTUBE_CARDS: &str = "link_cards.youtube.v1";
 
 /// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,
@@ -549,7 +552,6 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
-    YOUTUBE_CARDS,
     CHANNEL_REPOSITORY,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
@@ -602,6 +604,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_ASK,
     APPS_ANSWER,
     AGENTS_TAB,
+    YOUTUBE_CARDS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

@@ -523,6 +523,7 @@ fn a_batch_that_went_out_lets_the_next_report_start_another() {
         wants_later: false,
         wants_games_together: false,
         wants_live_lines: false,
+        wants_youtube_cards: false,
     });
     let arrival = Arrival::new(hub.seat_turn(), false, false);
     hub.join_voice(user, session, room, arrival).unwrap();

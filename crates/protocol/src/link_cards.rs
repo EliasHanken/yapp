@@ -7,6 +7,8 @@
 //! - The cards are [`MessageDto::link_cards`](crate::http::MessageDto::link_cards) in
 //!   history, a thread's pages and what's replayed on reconnecting. Each change goes live
 //!   as `link_card.changed` ([`LinkCardsChange`]) to the channel's readers.
+//! - Cards for videos reach only apps that name `link_cards.youtube.v1`, as YouTube lets
+//!   nobody keep what it said for good ([`YOUTUBE_KEPT_DAYS`]). Others get the rest.
 //! - `PUT /v1/channels/{id}/messages/{message_id}/link-cards/hidden`: show only the links
 //!   on a message, for its sender and whoever may delete it. Answers [`LinkCardsChange`].
 //! - `POST /v1/channels/{id}/link-cards/refresh`: you opened the channel, so cards last

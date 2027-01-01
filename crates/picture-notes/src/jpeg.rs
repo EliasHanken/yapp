@@ -19,7 +19,9 @@ pub(crate) fn clean(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     reader.take(2)?;
     let mut out = Vec::with_capacity(bytes.len());
     out.extend([0xFF, START]);
-    let (mut turned, mut drawn) = (false, false);
+    let (mut turned, mut framed, mut drawn) = (false, false, false);
+    // How much was written when another picture began before this one's end.
+    let mut another = None;
     while let Some(marker) = next_marker(&mut reader) {
         match marker {
             END => {
@@ -27,13 +29,26 @@ pub(crate) fn clean(bytes: &[u8]) -> Result<Vec<u8>, Error> {
                 break;
             }
             // Alone, without a length. Between segments they mean nothing.
+            START if drawn => another = another.or(Some(out.len())),
             START | 0x01 | 0xD0..=0xD7 => {}
             SCAN => {
                 write(&mut out, SCAN, segment(&mut reader)?);
                 out.extend(pixels(&mut reader)?);
-                drawn = true;
+                (drawn, another) = (true, None);
             }
-            // Its size, tables and restart interval.
+            // Its size, said once and before the pixels: whoever looks there believes it, and
+            // another after them could claim any.
+            _ if is_frame_header(marker) => {
+                if !framed && !drawn {
+                    write(&mut out, marker, segment(&mut reader)?);
+                    framed = true;
+                    continue;
+                }
+                // It's the size of the next picture, if this one only has no end.
+                out.truncate(another.ok_or(Error::Damaged)?);
+                break;
+            }
+            // Its tables and restart interval.
             0xC0..=0xCF | 0xDB..=0xDF => write(&mut out, marker, segment(&mut reader)?),
             APP0 => {
                 // Its version and density, without the small preview that can follow.
@@ -81,6 +96,12 @@ fn next_marker(reader: &mut Reader) -> Option<u8> {
             marker => return Some(marker),
         }
     }
+}
+
+/// Whether `marker` begins what says a picture's size: one for every way of coding. The three
+/// left out are tables.
+fn is_frame_header(marker: u8) -> bool {
+    matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
 }
 
 /// What the segment whose marker was just read holds.

@@ -524,7 +524,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_TAB),
+        Some(&yapp_protocol::version::YOUTUBE_CARDS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -539,6 +539,10 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
     assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
     assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
+    assert_eq!(
+        yapp_protocol::version::YOUTUBE_CARDS,
+        "link_cards.youtube.v1"
+    );
     assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
     assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
     assert_eq!(yapp_protocol::version::VIDEOS, "videos.v1");
@@ -4166,7 +4170,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
         AGENTS, AGENTS_TAB, AGENTS_WRITE, APPS_ANSWER, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH,
         FEATURES, GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE,
-        app_features,
+        YOUTUBE_CARDS, app_features,
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
@@ -4188,6 +4192,8 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(named.contains(&GAMES_CARD), "Play is on the message");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
+    let in_time = "the app draws them, and lets them go in time";
+    assert!(named.contains(&YOUTUBE_CARDS), "{in_time}");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()

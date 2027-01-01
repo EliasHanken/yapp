@@ -214,6 +214,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
     let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
     let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
+    let wants_youtube_cards = features.iter().any(|f| f == version::YOUTUBE_CARDS);
     let wants_doing = features.iter().any(|f| f == version::DOING);
     let speaks_docs = features.iter().any(|f| f == version::DOCS_LIVE);
     let user = session.user.id;
@@ -270,6 +271,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_later,
         wants_games_together,
         wants_live_lines,
+        wants_youtube_cards,
     });
     if speaks_docs {
         hub.speaks_docs(conn);
@@ -303,7 +305,12 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
             send_frame(socket, &ready, state.config.send_timeout)
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
-            resume(socket, state, &session, &hello, &readable, wants_threads).await?;
+            let knows = Knows {
+                threads: wants_threads,
+                summaries: wants_threads,
+                videos: wants_youtube_cards,
+            };
+            resume(socket, state, &session, &hello, &readable, knows).await?;
             if wants_account {
                 let made = recovery::by_operator::made_lately(&state.pool, user).await;
                 let made = made.map_err(|e| {
@@ -464,7 +471,7 @@ async fn resume(
     session: &AuthedSession,
     hello: &Hello,
     readable: &HashMap<ChannelId, Seq>,
-    wants_threads: bool,
+    knows: Knows,
 ) -> Result<(), u16> {
     // Channels sent `channel.reset`: their newest page brings the summaries in it, and
     // the rest come when their thread is opened, so none are replayed one by one.
@@ -490,7 +497,7 @@ async fn resume(
         if behind < 0
             || behind > threshold
             || fresh_and_long
-            || (wants_threads && summaries_behind(state, *channel, hello).await? > threshold)
+            || (knows.threads && summaries_behind(state, *channel, hello).await? > threshold)
         {
             reset.insert(*channel);
             send_frame(
@@ -516,7 +523,7 @@ async fn resume(
             )
             .await
             .map_err(|_| close::SERVER_RESTART)?;
-            crate::link_cards::attach(state, &mut page)
+            crate::link_cards::attach(state, &mut page, knows.videos)
                 .await
                 .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
@@ -548,9 +555,9 @@ async fn resume(
                 *channel,
                 cursor.get() == 0,
                 since,
-                Threads {
-                    replies: wants_threads,
-                    summaries: wants_threads && !reset.contains(channel),
+                Knows {
+                    summaries: knows.summaries && !reset.contains(channel),
+                    ..knows
                 },
             )
             .await?;
@@ -572,13 +579,15 @@ async fn summaries_behind(state: &AppState, channel: ChannelId, hello: &Hello) -
         .map_err(|_| close::SERVER_RESTART)
 }
 
-/// What of threads a resumed connection is sent (ADR-0015).
+/// What of a channel's messages a resumed connection's app knows, and so is sent.
 #[derive(Clone, Copy)]
-struct Threads {
-    /// Changes to replies only in a thread, as `thread.reply_updated`.
-    replies: bool,
-    /// The summaries that changed, as `thread.updated`.
+struct Knows {
+    /// Threads (ADR-0015): changes to replies only in one come as `thread.reply_updated`.
+    threads: bool,
+    /// The threads' summaries that changed, as `thread.updated`.
     summaries: bool,
+    /// Cards for videos (`link_cards.youtube.v1`).
+    videos: bool,
 }
 
 /// Send the edits and deletes a client missed in `channel`, then `channel.revised`
@@ -597,7 +606,7 @@ async fn send_revisions(
     channel: ChannelId,
     fresh: bool,
     since: Option<u64>,
-    threads: Threads,
+    knows: Knows,
 ) -> Result<bool, u16> {
     let mut up_to = messaging::last_rev(&state.pool, channel)
         .await
@@ -622,13 +631,13 @@ async fn send_revisions(
                 messaging::changes(&state.pool, viewer, channel, after, up_to, MAX_PAGE)
                     .await
                     .map_err(|_| close::SERVER_RESTART)?;
-            crate::link_cards::attach(state, &mut page)
+            crate::link_cards::attach(state, &mut page, knows.videos)
                 .await
                 .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
                 after = message.rev;
                 let (frame, audience) = crate::threads::updated(message);
-                if audience == Audience::Threads && !threads.replies {
+                if audience == Audience::Threads && !knows.threads {
                     continue;
                 }
                 send_frame(socket, &frame, state.config.send_timeout)
@@ -639,7 +648,7 @@ async fn send_revisions(
                 break;
             }
         }
-        if threads.summaries {
+        if knows.summaries {
             send_thread_changes(socket, state, viewer, channel, since, up_to).await?;
         }
     }

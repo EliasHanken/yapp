@@ -30,3 +30,6 @@ CREATE UNIQUE INDEX message_links_once ON message_links (message_id, item_id);
 CREATE UNIQUE INDEX message_links_once_to_site ON message_links (message_id, site_item_id);
 CREATE INDEX message_links_by_site_item ON message_links (site_item_id, message_id DESC)
     WHERE site_item_id IS NOT NULL;
+
+-- Who wanted an item of GitHub's looked at was kept after the look was given up. Not any more.
+UPDATE github_items SET wanted_by = NULL, wanted_for = NULL WHERE wanted_at IS NULL;

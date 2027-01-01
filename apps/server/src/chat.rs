@@ -152,7 +152,7 @@ pub(crate) async fn publish_edit(
     state.events_queued();
     let shown = crate::link_cards::with_cards(state, message).await;
     let (frame, audience) = crate::threads::updated(shown);
-    state.hub.publish_to(channel, &frame, audience);
+    crate::link_cards::publish(state, channel, &frame, audience);
     crate::inbox::announce(state, inboxes);
     crate::link_cards::noticed(state, message);
 }

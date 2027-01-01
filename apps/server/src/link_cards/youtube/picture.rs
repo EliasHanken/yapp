@@ -9,7 +9,8 @@ pub(super) const MAX_PICTURE: usize = 256 * 1024;
 /// The longest a side may be. YouTube's are 320 by 180.
 const MAX_SIDE: u32 = 640;
 
-/// The picture in `bytes` as it's kept; none if it's something else, whatever it was called.
+/// The picture in `bytes` as it's kept; none if it's something else, whatever it was called, or
+/// says two sizes. One cut off in its pixels is kept: it shows what came.
 pub(super) fn checked(bytes: Vec<u8>) -> Option<Vec<u8>> {
     let clean = without_notes(&bytes).ok()?.unwrap_or(bytes);
     let picture = measure(&clean[..]).ok()?;
@@ -20,7 +21,9 @@ pub(super) fn checked(bytes: Vec<u8>) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use yapp_picture_notes::Kind as Of;
-    use yapp_picture_notes::samples::{KINDS, PLACE, plain, with_notes};
+    use yapp_picture_notes::samples::{
+        KINDS, PLACE, cut_off, plain, progressive, two_sizes, with_notes,
+    };
 
     use super::*;
 
@@ -42,5 +45,12 @@ mod tests {
         wide[frame + 7..frame + 9].copy_from_slice(&641u16.to_be_bytes());
         assert_eq!(measure(&wide[..]).unwrap().width, 641);
         assert_eq!(checked(wide), None);
+        // One that says so only after the pixels.
+        for jpeg in [plain(Of::Jpeg), progressive()] {
+            assert_eq!(checked(jpeg.into()).unwrap(), jpeg);
+            assert_eq!(checked(two_sizes(jpeg)), None);
+        }
+        let cut = cut_off(Of::Jpeg);
+        assert_eq!(checked(cut.clone()), Some(cut), "it shows what came");
     }
 }

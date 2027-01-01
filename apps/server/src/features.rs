@@ -13,7 +13,7 @@ use yapp_protocol::version::{
     GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES,
     ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
     VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM,
-    WELCOME, WELCOME_TO_DO, header_names,
+    WELCOME, WELCOME_TO_DO, YOUTUBE_CARDS, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -107,6 +107,8 @@ pub struct ClientFeatures {
     pub voice_reclaim: bool,
     /// `docs.tree.v1`: it shows docs in a tree, so it is sent folders.
     pub docs_tree: bool,
+    /// `link_cards.youtube.v1`: it is sent cards for videos, as it lets them go in time.
+    pub youtube_cards: bool,
 }
 
 impl ClientFeatures {
@@ -145,6 +147,7 @@ impl ClientFeatures {
             games_program: named(GAMES_PROGRAM),
             games_card: named(GAMES_CARD),
             docs_tree: named(DOCS_TREE),
+            youtube_cards: named(YOUTUBE_CARDS),
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),

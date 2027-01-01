@@ -6,8 +6,8 @@ use std::io::Cursor;
 use image::metadata::Orientation;
 use image::{AnimationDecoder as _, DynamicImage, ImageDecoder as _, ImageReader};
 use yapp_picture_notes::samples::{
-    KINDS, PLACE, PROFILE, moving_webp_with_notes, plain, png_chunk, segment, webp, webp_chunk,
-    with_notes,
+    KINDS, PLACE, PROFILE, moving_webp_with_notes, plain, png_chunk, progressive, segment,
+    two_sizes, webp, webp_chunk, with_notes,
 };
 use yapp_picture_notes::{Error, Kind, without_notes};
 
@@ -112,6 +112,46 @@ fn the_small_preview_in_the_first_segment_goes() {
     assert_eq!(cleaned(&photo), whole);
 }
 
+/// A second one after the pixels would be believed by some readers, and looked at by none that
+/// asks how large the picture is.
+#[test]
+fn a_jpeg_says_its_size_once() {
+    for jpeg in [plain(Kind::Jpeg), progressive()] {
+        assert_eq!(without_notes(&two_sizes(jpeg)), Err(Error::Damaged));
+        // Every way of coding has a header of its own.
+        for marker in (0xC0..=0xCF).filter(|m| ![0xC4, 0xC8, 0xCC].contains(m)) {
+            let (drawn, end) = jpeg.split_at(jpeg.len() - 2);
+            let other = segment(marker, &[&[8, 0xFF, 0xFF, 0xFF, 0xFF, 1, 1, 0x11, 0]]);
+            let photo = [drawn, &other, end].concat();
+            assert_eq!(without_notes(&photo), Err(Error::Damaged), "{marker:X}");
+        }
+    }
+}
+
+/// What phones and cameras write has more than one header in it too, but one picture's only.
+#[test]
+fn a_jpeg_with_others_in_it_or_after_it_is_still_one() {
+    let (small, large) = (plain(Kind::Jpeg), progressive());
+    assert_eq!(without_notes(large), Ok(None), "its pixels come in parts");
+    assert_eq!(shown(large).0.width(), 24);
+    // Previews in the notes, one beside the density and one in an editor's segment.
+    let preview = segment(0xE0, &[b"JFXX\0\x10", small]);
+    let editors = segment(0xED, &[b"Photoshop 3.0\08BIM\x04\x0C", small]);
+    let (head, rest) = large.split_at(20);
+    let with_previews = [head, &preview, &editors, rest].concat();
+    assert_eq!(cleaned(&with_previews), large);
+    // Several pictures in one file, each whole: for depth, a second camera or a larger one.
+    let list = segment(0xE2, &[b"MPF\0MM\0*\0\0\0\x08\0\0"]);
+    let several = [head, &list, rest, small, large, b"a short film"].concat();
+    assert_eq!(cleaned(&several), large);
+    // The first without an end: what it drew is what shows.
+    for (first, next) in [(large, small), (small, large)] {
+        let drawn = &first[..first.len() - 2];
+        assert_eq!(cleaned(&[drawn, next].concat()), drawn);
+        assert_eq!(without_notes(drawn), Ok(None));
+    }
+}
+
 #[test]
 fn an_animation_still_moves() {
     let clean = without_notes(plain(Kind::Gif)).unwrap();
@@ -195,6 +235,7 @@ fn check_answer(bytes: &[u8], what: &str) {
 fn a_cut_off_picture_is_no_trouble() {
     let mut photos: Vec<_> = KINDS.iter().map(|k| (*k, with_notes(*k))).collect();
     photos.push((Kind::WebP, moving_webp_with_notes()));
+    photos.push((Kind::Jpeg, progressive().to_vec()));
     for (kind, photo) in photos {
         for end in 0..photo.len() {
             let what = format!("{kind:?} cut at {end}");
@@ -212,6 +253,8 @@ fn odd_files_are_no_trouble() {
     let mut random = fastrand::Rng::with_seed(20261223);
     let mut photos: Vec<_> = KINDS.iter().map(|k| with_notes(*k)).collect();
     photos.push(moving_webp_with_notes());
+    photos.push(progressive().to_vec());
+    photos.push(two_sizes(progressive()));
     for round in 0..40_000 {
         let mut photo = random.choice(&photos).unwrap().clone();
         for _ in 0..random.usize(1..6) {

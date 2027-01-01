@@ -1,8 +1,8 @@
 //! Link cards in the cache: each message's cards as the server last said (JSON, a list of
 //! the protocol's `LinkCardDto`), and the revision they're from. Versioned apart from the
 //! text, as polls are. A copy that doesn't say (a frame made before any were looked up)
-//! keeps the ones held. What YouTube said isn't shown or kept past its 30 days, connected or
-//! not.
+//! keeps the ones held. What YouTube said isn't shown past its 30 days, and goes a day before
+//! they end, connected or not.
 
 use std::collections::HashSet;
 
@@ -14,6 +14,9 @@ use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardsChange, YOUT
 use super::codec::{blob, opt_uuid_at};
 use super::{AppliedDelta, Cache};
 use crate::error::{ClientError, Result};
+
+/// How often cards too old to keep are looked for, besides at the start.
+pub(crate) const LOOKED_FOR_EVERY: Duration = Duration::DAY;
 
 /// A message's cards from its `link_cards` column, without those too old to show; what this
 /// app can't read shows as none.
@@ -28,16 +31,21 @@ pub(super) fn cards_from(json: Option<String>) -> Vec<LinkCardDto> {
     cards
 }
 
-/// Whether `card` may not be kept any more. One of a kind this app doesn't know may be from
+/// Whether `card` may not be shown any more. One of a kind this app doesn't know may be from
 /// a site that asks the same, so it goes too: it isn't shown anyway.
 fn too_old(card: &LinkCardDto, now: OffsetDateTime) -> bool {
     matches!(card.kind, LinkCardKind::YouTube | LinkCardKind::Unknown)
         && now - card.as_of >= Duration::days(YOUTUBE_KEPT_DAYS)
 }
 
+/// Whether `card` is to go: it would be too old before the next look for such cards.
+fn is_to_go(card: &LinkCardDto, now: OffsetDateTime) -> bool {
+    too_old(card, now + LOOKED_FOR_EVERY)
+}
+
 /// Take a server copy of message `id`'s cards as of `rev`, unless it doesn't say or what's
-/// held is newer. The same revision may come again with newer times. Returns whether
-/// anything changed.
+/// held is newer. The same revision may come again with newer times. One that would be too
+/// old before it's looked for isn't taken. Returns whether anything changed.
 pub(super) fn take(
     conn: &Connection,
     id: &[u8],
@@ -47,7 +55,9 @@ pub(super) fn take(
     let Some(cards) = cards else {
         return Ok(false);
     };
-    let json = match cards {
+    let now = OffsetDateTime::now_utc();
+    let cards: Vec<&LinkCardDto> = cards.iter().filter(|card| !is_to_go(card, now)).collect();
+    let json = match cards.as_slice() {
         [] => None,
         cards => serde_json::to_string(cards).ok(),
     };
@@ -66,7 +76,7 @@ pub(super) fn take(
     Ok(changed == 1)
 }
 
-/// Forget the cards of `messages` that are too old as of `now`.
+/// Forget the cards of `messages` that are to go as of `now`.
 fn forget_old(conn: &mut Connection, messages: &[Vec<u8>], now: OffsetDateTime) -> Result<()> {
     let tx = conn.transaction()?;
     for id in messages {
@@ -78,7 +88,7 @@ fn forget_old(conn: &mut Connection, messages: &[Vec<u8>], now: OffsetDateTime) 
         let mut cards: Vec<LinkCardDto> = (held.flatten())
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
-        cards.retain(|card| !too_old(card, now));
+        cards.retain(|card| !is_to_go(card, now));
         let json = match cards.as_slice() {
             [] => None,
             cards => serde_json::to_string(cards).ok(),
@@ -93,8 +103,8 @@ fn forget_old(conn: &mut Connection, messages: &[Vec<u8>], now: OffsetDateTime) 
 }
 
 impl Cache {
-    /// Forget the cards that are too old to keep as of `now`. The pictures of those that
-    /// stay.
+    /// Forget the cards that would be too old before the next look, a day after `now`. The
+    /// pictures of those that stay.
     pub async fn forget_old_link_cards(
         &self,
         now: OffsetDateTime,
@@ -112,8 +122,8 @@ impl Cache {
         Ok(pictures)
     }
 
-    /// The pictures of the cards that may be kept as of `now`, and the messages with a card
-    /// that may not.
+    /// The pictures of the cards that stay as of `now`, and the messages with a card that
+    /// doesn't.
     fn look_through_cards(
         &self,
         now: OffsetDateTime,
@@ -127,7 +137,7 @@ impl Cache {
                 let json: String = row.get(1)?;
                 let cards: Vec<LinkCardDto> = serde_json::from_str(&json).unwrap_or_default();
                 let (gone, kept): (Vec<_>, Vec<_>) =
-                    cards.into_iter().partition(|card| too_old(card, now));
+                    cards.into_iter().partition(|card| is_to_go(card, now));
                 pictures.extend(kept.iter().filter_map(|card| card.picture));
                 if !gone.is_empty() {
                     old.push(row.get(0)?);

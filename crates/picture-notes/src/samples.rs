@@ -117,6 +117,28 @@ pub fn cut_off(kind: Kind) -> Vec<u8> {
     plain[..plain.len() - 10].to_vec()
 }
 
+/// A JPEG of 24 by 16 that comes sharper bit by bit: its pixels are in ten parts with tables
+/// between them, and restarts.
+pub fn progressive() -> &'static [u8] {
+    include_bytes!("../samples/progressive.jpg")
+}
+
+/// `jpeg` that says another size after its pixels, 65,535 by 65,535, with more pixels for it.
+///
+/// # Panics
+/// If `jpeg` isn't one of these samples.
+pub fn two_sizes(jpeg: &[u8]) -> Vec<u8> {
+    let frame = (jpeg.windows(2)).position(|two| matches!(two, [0xFF, 0xC0 | 0xC2]));
+    let frame = frame.expect("a size");
+    let pixels = jpeg.windows(2).rposition(|two| two == [0xFF, 0xDA]);
+    let pixels = pixels.expect("pixels");
+    // Marker, length and precision, then the size.
+    let length = 2 + usize::from(u16::from_be_bytes([jpeg[frame + 2], jpeg[frame + 3]]));
+    let mut other = jpeg[frame..frame + length].to_vec();
+    other[5..9].fill(0xFF);
+    [&jpeg[..jpeg.len() - 2], &other, &jpeg[pixels..]].concat()
+}
+
 fn heic() -> Vec<u8> {
     let head = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
     [&head[..], PLACE.as_bytes()].concat()
