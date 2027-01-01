@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOPMOST, WindowFromPoint,
 };
 
+use super::tests::{BY_WINDOWS, DISPLAYS, monitor, windows_looks};
 use super::*;
 use crate::pop_out::shell_tests::{frame, made_up_call};
 use crate::pop_out::{Target, ports};
@@ -193,6 +194,42 @@ async fn check(main: &WindowHandle<Shell>, shell: &Entity<Shell>, tile: Target, 
     assert_eq!(area_of(window).unwrap(), corner, "back in its corner");
     rescaled(real, corner);
     settles(cx).await;
+
+    // Carried over a border that isn't there, in the middle of this display, to one of a half
+    // larger scale. Windows' word on which has most of the tile comes from this test.
+    let all = monitors()[0].all;
+    let border = (all.left + all.right) / 2;
+    let half = |left: i32, right: i32| RECT { left, right, ..all };
+    let halves = vec![
+        monitor("left", half(all.left, border), scale),
+        monitor("right", half(border, all.right), scale * 1.5),
+    ];
+    let wide = (corner.right - corner.left) as f32;
+    for part in [0.94, 0.5, 0.06] {
+        DISPLAYS.set(halves.clone());
+        BY_WINDOWS.set(scale);
+        let by = point(px(wide / scale * part), px(90.0));
+        let mut swings = 0;
+        for x in (border - 300..border + 500).chain((border - 300..border + 500).rev()) {
+            let pointer = POINT { x, y: 500 };
+            carry(window, by, pointer, &halves).unwrap();
+            windows_looks(window);
+            carry(window, by, pointer, &halves).unwrap();
+            let rests = area_of(window).unwrap();
+            windows_looks(window);
+            carry(window, by, pointer, &halves).unwrap();
+            swings += (area_of(window).unwrap() != rests) as u32;
+            let larger = if x < border { 1.0 } else { 1.5 };
+            let sized = (rests.right - rests.left) as f32 == (wide * larger).round();
+            assert!(sized || swings > 0, "at {x}: {rests:?}");
+        }
+        println!("held at {part} of its width, it swings on {swings} of 1600 steps");
+        assert_eq!(swings, 0);
+        DISPLAYS.take();
+        put(window, corner, SET_WINDOW_POS_FLAGS(0)).unwrap();
+        settles(cx).await;
+        assert_eq!(area_of(window).unwrap(), corner, "put back at its size");
+    }
 
     // "Go to its window", while YAPP is in front.
     let _ = main.update(cx, |_, window, _| window.activate_window());

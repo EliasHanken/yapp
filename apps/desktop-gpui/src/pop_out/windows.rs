@@ -6,12 +6,17 @@
 //! Windows counts the desktop in pixels, and each display has its own scale. The rest of the
 //! app counts in points (`ports.rs`). A display begins at the same number in both, and is
 //! counted in points of its own from there: as none has a scale under 100 %, no two overlap.
+//!
+//! Windows gives a window the scale of the display with most of it. A dragged tile that
+//! followed would change its size there, be mostly on the other display with that, and change
+//! back, for as long as the pointer rests. So while one is dragged, GPUI hears of scales from
+//! here alone: that of the display the pointer is on.
 #![allow(unsafe_code)] // Win32 calls; each block says why it is sound.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{Bounds, Pixels, Point, Window, point, px, size};
+use gpui::{Bounds, Pixels, Point, Size, Window, point, px, size};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
@@ -23,10 +28,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, EDD_GET_DEVICE_INTERFACE_NAME, GWL_EXSTYLE, GWL_STYLE,
     GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE,
     MONITORINFOF_PRIMARY, PostMessageW, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    USER_DEFAULT_SCREEN_DPI, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POINTERACTIVATE,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_NOACTIVATE, WS_POPUP,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, USER_DEFAULT_SCREEN_DPI, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+    WM_NCDESTROY, WM_POINTERACTIVATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WS_EX_NOACTIVATE, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
@@ -38,10 +44,22 @@ use crate::staying::handle;
 /// Asks a tile's window to take the keyboard. Posted, as Windows tells GPUI at once and GPUI
 /// may be in the middle of something. (GPUI's own messages begin at `WM_USER`.)
 const TAKE_KEYBOARD: u32 = WM_APP + 851;
+/// Tells GPUI the scale of a tile's window, as `WM_DPICHANGED` does.
+const RESCALE: u32 = WM_APP + 852;
 /// Which of a window's additions this one is.
 const OURS: usize = 851;
 
+/// The tile that is dragged.
+#[derive(Clone, Copy)]
+struct Carried {
+    window: HWND,
+    /// The dots per inch that GPUI was told last.
+    dpi: u32,
+    size: Size<Pixels>,
+}
+
 thread_local! {
+    static CARRIED: Cell<Option<Carried>> = const { Cell::new(None) };
     /// The main button went down on a tile and isn't up yet.
     static HELD: Cell<bool> = const { Cell::new(false) };
 }
@@ -116,7 +134,10 @@ fn afloat(window: HWND, keep_out: fn(HWND) -> Result<()>) -> Option<Floating> {
         }),
         carry: Rc::new(move |by| {
             if let Some(pointer) = cursor() {
-                warn("a tile wasn't moved", carry(window, by, pointer));
+                warn(
+                    "a tile wasn't moved",
+                    carry(window, by, pointer, &monitors()),
+                );
             }
         }),
         at: Rc::new(move || points(&monitors(), area_of(window).ok()?)),
@@ -178,7 +199,12 @@ unsafe extern "system" fn procedure(
     _: usize,
     _: usize,
 ) -> LRESULT {
+    let is_carried = || CARRIED.get().is_some_and(|tile| tile.window == window);
     match message {
+        // Where most of it is. It's told the scale there once it's put somewhere.
+        WM_DPICHANGED if is_carried() => return LRESULT(0),
+        // SAFETY: as it comes from Windows, with a place that outlives the call.
+        RESCALE => return unsafe { DefSubclassProc(window, WM_DPICHANGED, w, l) },
         WM_LBUTTONDOWN => {
             // SAFETY: handed on as it came. GPUI takes the mouse with that.
             let heard = unsafe { DefSubclassProc(window, message, w, l) };
@@ -203,6 +229,9 @@ unsafe extern "system" fn procedure(
             return LRESULT(0);
         }
         WM_NCDESTROY => {
+            if is_carried() {
+                CARRIED.set(None);
+            }
             HELD.set(false);
             // SAFETY: takes off what `refuse_the_keyboard` put on, on the same thread.
             let _ = unsafe { RemoveWindowSubclass(window, Some(procedure), OURS) };
@@ -226,6 +255,10 @@ fn area_of(window: HWND) -> Result<RECT> {
 /// It stays above them because GPUI made it so. A window made otherwise may not become so
 /// later: some time after YAPP started, Windows says "done" and does nothing.
 fn put(window: HWND, area: RECT, more: SET_WINDOW_POS_FLAGS) -> Result<()> {
+    let was_carried = CARRIED.get().is_some_and(|tile| tile.window == window);
+    if was_carried {
+        CARRIED.set(None);
+    }
     // On a display of another scale, GPUI takes the size that Windows suggests as it comes
     // there, which is this one scaled once more. The second time it's there already.
     for _ in 0..2 {
@@ -245,25 +278,69 @@ fn put(window: HWND, area: RECT, more: SET_WINDOW_POS_FLAGS) -> Result<()> {
             break;
         }
     }
+    if was_carried {
+        // SAFETY: a plain question; a handle whose window is gone is refused.
+        rescale(window, unsafe { GetDpiForWindow(window) }, area);
+    }
     Ok(())
 }
 
+/// Tell GPUI that `window` has this many dots per inch now, and to cover `area`.
+fn rescale(window: HWND, dpi: u32, area: RECT) {
+    let (dpi, area) = (dpi as usize, LPARAM(&raw const area as isize));
+    // SAFETY: to a tile's window, on its own thread; the place outlives the call.
+    unsafe { SendMessageW(window, RESCALE, Some(WPARAM((dpi << 16) | dpi)), Some(area)) };
+}
+
 /// Have the point `by` of `window` come under the `pointer`, in pixels all the way: near the
-/// edge of two displays with different scales, points would leave the pointer.
-fn carry(window: HWND, by: Point<Pixels>, pointer: POINT) -> Result<()> {
-    // SAFETY: plain calls with values only; a handle whose window is gone is refused.
-    unsafe {
-        let scale = GetDpiForWindow(window) as f32 / USER_DEFAULT_SCREEN_DPI as f32;
-        SetWindowPos(
-            window,
-            None,
-            pointer.x - scaled(by.x, scale),
-            pointer.y - scaled(by.y, scale),
-            0,
-            0,
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-        )
+/// edge of two displays with different scales, points would leave the pointer. Its scale is
+/// that of the display the pointer is on, until it's [`put`] somewhere.
+fn carry(window: HWND, by: Point<Pixels>, pointer: POINT, monitors: &[Monitor]) -> Result<()> {
+    let tile = match CARRIED.get().filter(|tile| tile.window == window) {
+        Some(tile) => tile,
+        None => {
+            // SAFETY: a plain question; a handle whose window is gone is refused.
+            let dpi = unsafe { GetDpiForWindow(window) };
+            let (now, scale) = (area_of(window)?, scale_of(dpi));
+            let points = |pixels: i32| px(pixels as f32 / scale);
+            let size = size(points(now.right - now.left), points(now.bottom - now.top));
+            Carried { window, dpi, size }
+        }
+    };
+    let at = RECT {
+        left: pointer.x,
+        top: pointer.y,
+        right: pointer.x + 1,
+        bottom: pointer.y + 1,
+    };
+    let dpi = monitor_of(monitors, at).map_or(tile.dpi, |on| dpi_of(on.scale));
+    CARRIED.set(Some(Carried { dpi, ..tile }));
+    let scale = scale_of(dpi);
+    let (left, top) = (
+        pointer.x - scaled(by.x, scale),
+        pointer.y - scaled(by.y, scale),
+    );
+    if dpi != tile.dpi {
+        let area = RECT {
+            left,
+            top,
+            right: left + scaled(tile.size.width, scale),
+            bottom: top + scaled(tile.size.height, scale),
+        };
+        rescale(window, dpi, area);
+        return Ok(());
     }
+    let how = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE;
+    // SAFETY: a plain call with values only; a handle whose window is gone is refused.
+    unsafe { SetWindowPos(window, None, left, top, 0, 0, how) }
+}
+
+fn scale_of(dpi: u32) -> f32 {
+    dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32
+}
+
+fn dpi_of(scale: f32) -> u32 {
+    (scale * USER_DEFAULT_SCREEN_DPI as f32).round() as u32
 }
 
 fn scaled(points: Pixels, scale: f32) -> i32 {
@@ -316,6 +393,11 @@ impl Monitor {
 
 /// `area` in points of the display its middle is on, or the nearest one.
 fn points(monitors: &[Monitor], area: RECT) -> Option<Bounds<Pixels>> {
+    Some(monitor_of(monitors, area)?.to_points(area))
+}
+
+/// The display that the middle of `area` is on, or the nearest one.
+fn monitor_of(monitors: &[Monitor], area: RECT) -> Option<&Monitor> {
     // Pixels, for once, in the type that points have: only to find the display.
     let plain = |area: RECT| {
         let (width, height) = (area.right - area.left, area.bottom - area.top);
@@ -325,7 +407,7 @@ fn points(monitors: &[Monitor], area: RECT) -> Option<Bounds<Pixels>> {
         )
     };
     let all: Vec<_> = monitors.iter().map(|m| (m, plain(m.all))).collect();
-    Some(display_of(&all, plain(area))?.to_points(area))
+    display_of(&all, plain(area))
 }
 
 /// The pixels a tile `at` this place covers.
@@ -377,7 +459,7 @@ fn monitor(handle: HMONITOR) -> Option<(bool, Monitor)> {
         name: String::from_utf16_lossy(name),
         all: info.rcMonitor,
         room: info.rcWork,
-        scale: across as f32 / USER_DEFAULT_SCREEN_DPI as f32,
+        scale: scale_of(across),
     };
     Some((info.dwFlags & MONITORINFOF_PRIMARY != 0, monitor))
 }

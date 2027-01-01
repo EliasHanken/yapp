@@ -1,16 +1,16 @@
 //! The sums for displays of different scales, and what is done to a window, on windows of
 //! these tests' own that are never shown.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetForegroundWindow, GetWindowDisplayAffinity, HTCLIENT, IsWindowVisible,
-    MA_ACTIVATE, RegisterClassW, SendMessageW, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE, WM_MOVE,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowDisplayAffinity,
+    HTCLIENT, IsWindowVisible, MA_ACTIVATE, RegisterClassW, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE,
+    WM_MOVE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::w;
 
@@ -27,7 +27,7 @@ fn area(left: i32, top: i32, width: i32, height: i32) -> RECT {
     }
 }
 
-fn monitor(name: &str, all: RECT, scale: f32) -> Monitor {
+pub(super) fn monitor(name: &str, all: RECT, scale: f32) -> Monitor {
     let taskbar = (48.0 * scale) as i32;
     Monitor {
         name: name.into(),
@@ -133,6 +133,51 @@ fn the_main_display_comes_first_and_each_has_a_name_of_its_own() {
 thread_local! {
     /// The window comes to a display of another scale the next time it moves.
     static RESCALES: Cell<bool> = const { Cell::new(false) };
+    /// Made-up displays, where a test has any, and the scale that Windows gives the window
+    /// there: that of the display with most of it.
+    pub(super) static DISPLAYS: RefCell<Vec<Monitor>> = const { RefCell::new(Vec::new()) };
+    pub(super) static BY_WINDOWS: Cell<f32> = const { Cell::new(1.0) };
+    /// The scale that GPUI was told last.
+    static TOLD: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// The scale of the made-up display with most of `tile` on it.
+fn scale_by_windows(tile: RECT) -> Option<f32> {
+    let shared = |all: RECT| {
+        let wide = (tile.right.min(all.right) - tile.left.max(all.left)).max(0);
+        wide * (tile.bottom.min(all.bottom) - tile.top.max(all.top)).max(0)
+    };
+    DISPLAYS.with_borrow(|all| Some(all.iter().max_by_key(|one| shared(one.all))?.scale))
+}
+
+/// Windows has the window moved: on a display of another scale it says so at once, and
+/// suggests the size for it.
+pub(super) fn windows_looks(window: HWND) {
+    let now = area_of(window).unwrap();
+    let Some(scale) = scale_by_windows(now) else {
+        return;
+    };
+    let before = BY_WINDOWS.replace(scale);
+    if before == scale {
+        return;
+    }
+    let sized = |length: i32| (length as f32 * scale / before).round() as i32;
+    let (wide, high) = (sized(now.right - now.left), sized(now.bottom - now.top));
+    says_the_scale(window, scale, area(now.left, now.top, wide, high));
+}
+
+fn says_the_scale(window: HWND, scale: f32, suggested: RECT) {
+    let dpi = (scale * USER_DEFAULT_SCREEN_DPI as f32) as usize;
+    let suggested = LPARAM(&raw const suggested as isize);
+    // SAFETY: to this test's own window; what it points to outlives the call.
+    unsafe {
+        SendMessageW(
+            window,
+            WM_DPICHANGED,
+            Some(WPARAM((dpi << 16) | dpi)),
+            Some(suggested),
+        )
+    };
 }
 
 /// Does what GPUI does: comes to the front at each click, and takes the size suggested on a
@@ -158,6 +203,18 @@ unsafe extern "system" fn as_gpui(window: HWND, message: u32, w: WPARAM, l: LPAR
         .unwrap();
     }
     match message {
+        WM_MOVE => windows_looks(window),
+        WM_DPICHANGED => {
+            TOLD.set((w.0 & 0xffff) as f32 / USER_DEFAULT_SCREEN_DPI as f32);
+            // SAFETY: the sender's, which waits for the answer; and this test's own window.
+            unsafe {
+                let to = *(l.0 as *const RECT);
+                let (wide, high) = (to.right - to.left, to.bottom - to.top);
+                let how = SWP_NOACTIVATE | SWP_NOZORDER;
+                SetWindowPos(window, None, to.left, to.top, wide, high, how).unwrap();
+            }
+            return LRESULT(0);
+        }
         // SAFETY: plain calls about this test's own window. No button is down, so nobody
         // else misses anything.
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => unsafe {
@@ -288,7 +345,7 @@ fn a_carried_tile_keeps_its_size_and_its_point_under_the_pointer() {
     // SAFETY: a plain question about this test's own window.
     let scale = unsafe { GetDpiForWindow(window.0) } as f32 / 96.0;
     let by = point(px(100.0), px(60.0));
-    carry(window.0, by, POINT { x: 700, y: 400 }).unwrap();
+    carry(window.0, by, POINT { x: 700, y: 400 }, &monitors()).unwrap();
     let (left, top) = (700 - scaled(by.x, scale), 400 - scaled(by.y, scale));
     assert_eq!(area_of(window.0).unwrap(), area(left, top, 480, 270));
 }
@@ -302,6 +359,72 @@ fn a_tile_is_left_out_of_captures() {
     // SAFETY: reads this test's own window into a number of ours.
     unsafe { GetWindowDisplayAffinity(window.0, &mut now) }.unwrap();
     assert_eq!(now, WDA_EXCLUDEFROMCAPTURE.0);
+}
+
+/// Windows picks a window's scale by where most of it is. Held near its right edge, a tile
+/// over the border would be on the left display once it's large, and on the right one once
+/// it's small, and never rest.
+#[test]
+fn a_tile_carried_over_the_border_of_two_scales_comes_to_rest() {
+    let displays = vec![
+        monitor("main", area(0, 0, 1920, 1080), 1.0),
+        monitor("right", area(1920, 0, 1920, 1080), 1.5),
+    ];
+    for hold in [300.0, 160.0, 20.0] {
+        let window = Unseen::new();
+        refuse_the_keyboard(window.0).unwrap();
+        // SAFETY: a plain question about this test's own window.
+        let own = unsafe { GetDpiForWindow(window.0) } as f32 / USER_DEFAULT_SCREEN_DPI as f32;
+        let (wide, high) = (scaled(px(320.0), own), scaled(px(180.0), own));
+        put(
+            window.0,
+            area(900, 300, wide, high),
+            SET_WINDOW_POS_FLAGS(0),
+        )
+        .unwrap();
+        DISPLAYS.set(displays.clone());
+        BY_WINDOWS.set(1.0);
+        TOLD.set(own);
+        let by = point(px(hold), px(90.0));
+        for x in (1700..2400).chain((1700..2400).rev()) {
+            let pointer = POINT { x, y: 500 };
+            carry(window.0, by, pointer, &displays).unwrap();
+            let there = area_of(window.0).unwrap();
+            let scale = if x < 1920 { 1.0 } else { 1.5 };
+            let under = area(
+                x - scaled(px(hold), scale),
+                500 - scaled(px(90.0), scale),
+                scaled(px(320.0), scale),
+                scaled(px(180.0), scale),
+            );
+            assert_eq!(there, under, "held at {hold}, the pointer at {x}");
+            assert_eq!(TOLD.get(), scale, "held at {hold}, the pointer at {x}");
+            carry(window.0, by, pointer, &displays).unwrap();
+            assert_eq!(area_of(window.0).unwrap(), there, "it rests");
+        }
+        DISPLAYS.take();
+    }
+}
+
+/// It may have been held on one display and stand on the other now.
+#[test]
+fn a_tile_that_was_carried_goes_by_windows_scale_again_once_its_put() {
+    let window = Unseen::new();
+    refuse_the_keyboard(window.0).unwrap();
+    let displays = [monitor("all", area(0, 0, 1920, 1080), 3.0)];
+    let by = point(px(10.0), px(10.0));
+    carry(window.0, by, POINT { x: 700, y: 400 }, &displays).unwrap();
+    assert_eq!(TOLD.get(), 3.0);
+    let place = area(120, 90, 480, 270);
+    put(window.0, place, SET_WINDOW_POS_FLAGS(0)).unwrap();
+    // SAFETY: a plain question about this test's own window.
+    let own = unsafe { GetDpiForWindow(window.0) } as f32 / USER_DEFAULT_SCREEN_DPI as f32;
+    assert_eq!(TOLD.get(), own);
+    assert_eq!(area_of(window.0).unwrap(), place);
+    let larger = area(120, 90, 720, 405);
+    says_the_scale(window.0, 1.5, larger);
+    assert_eq!(TOLD.get(), 1.5, "and it hears of a new one");
+    assert_eq!(area_of(window.0).unwrap(), larger);
 }
 
 /// Windows itself swaps the two, where somebody asked for that: what comes as the left one
