@@ -3,13 +3,15 @@
 //!
 //! **What came of the job** is named by the agent and stored as that: which page, which picture, and
 //! its word on it. Nothing says there that somebody may see it. Who reads the tab is told of a page
-//! what Docs tells them, asked anew at each request ([`More::shown`]). An agent may name more, or another
-//! picture, for as long as the job goes on. That's another `rev`, as any word of it.
+//! what Docs tells them, asked anew at each request ([`More::shown`]). An agent may name more, or
+//! another picture, for as long as the job goes on. That's another `rev`, as any word of it.
+
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use yapp_app_manifest::Scope;
-use yapp_domain::{UserId, WorkspaceId};
+use yapp_domain::{DocId, DocPictureId, UserId, WorkspaceId};
 use yapp_protocol::agent_tabs::{
     JobDto, JobMade, JobMadeDto, JobPage, JobStep, JobStepDto, MadePageDto, StepStands,
 };
@@ -71,6 +73,26 @@ impl More {
     }
 }
 
+/// The pictures of `made` that their pages show now, each page looked into once. Only for pages that
+/// whoever asks may see.
+async fn on_their_pages(
+    db: &mut PgConnection,
+    made: impl Iterator<Item = &JobMade>,
+) -> Result<HashSet<(DocId, DocPictureId)>, AppError> {
+    let mut of: HashMap<DocId, Vec<DocPictureId>> = HashMap::new();
+    for one in made {
+        if let Some(picture) = one.picture {
+            of.entry(one.doc).or_default().push(picture);
+        }
+    }
+    let mut there = HashSet::new();
+    for (doc, asked) in of {
+        let on = pictures::shown_on(db, doc, &asked).await?;
+        there.extend(on.into_iter().map(|picture| (doc, picture)));
+    }
+    Ok(there)
+}
+
 /// What `reader` sees of `made` now.
 async fn made_for(
     state: &AppState,
@@ -86,6 +108,8 @@ async fn made_for(
         true => named::titles(db, reader, workspace, made.iter().map(|one| one.doc)).await?,
         false => Default::default(),
     };
+    let seen = made.iter().filter(|one| titles.contains_key(&one.doc));
+    let there = on_their_pages(db, seen).await?;
     let mut shown = JobMadeDto::default();
     // Of those whose picture is gone the page is left, once, if nothing else shows it.
     let mut without = Vec::new();
@@ -94,10 +118,7 @@ async fn made_for(
             shown.hidden += 1;
             continue;
         };
-        let is_gone = match picture {
-            Some(picture) => !pictures::is_on(db, doc, picture).await?,
-            None => false,
-        };
+        let is_gone = picture.is_some_and(|picture| !there.contains(&(doc, picture)));
         if is_gone {
             without.push(shown.pages.len());
         }
@@ -150,15 +171,17 @@ pub(super) async fn ensure_may_name(
     }
     let pages = new.iter().map(|one| one.doc);
     let seen = named::titles(db, bot.user.id, bot.workspace, pages).await?;
-    for one in new {
-        let is_there = seen.contains_key(&one.doc)
-            && match one.picture {
-                Some(picture) => pictures::is_on(db, one.doc, picture).await?,
-                None => true,
-            };
-        if !is_there {
-            return Err(no());
-        }
+    // All of them before any picture: a page that the agent can't read isn't looked into.
+    if !new.iter().all(|one| seen.contains_key(&one.doc)) {
+        return Err(no());
     }
-    Ok(())
+    let there = on_their_pages(db, new.iter().copied()).await?;
+    let is_there = |one: &&JobMade| match one.picture {
+        Some(picture) => there.contains(&(one.doc, picture)),
+        None => true,
+    };
+    match new.iter().all(is_there) {
+        true => Ok(()),
+        false => Err(no()),
+    }
 }

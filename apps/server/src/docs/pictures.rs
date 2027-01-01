@@ -7,6 +7,8 @@
 //! One that none names, taken out long ago or never saved, goes when it's a day old
 //! ([`sweep`]).
 
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -166,27 +168,33 @@ async fn names(db: &mut PgConnection, doc: DocId, picture: DocPictureId) -> Resu
     Ok(now.text.contains(&picture_address(picture)))
 }
 
-/// Whether `doc` shows `picture` now, and it's one of its own. For somebody who sees that doc.
-pub(crate) async fn is_on(
+/// Which of `pictures` `doc` shows now, and are its own. For somebody who sees that doc. Its text is
+/// read once for all of them, and not at all if none is its own.
+pub(crate) async fn shown_on(
     db: &mut PgConnection,
     doc: DocId,
-    picture: DocPictureId,
-) -> Result<bool, AppError> {
-    let is_its_own: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM workspace_doc_pictures WHERE id = $1 AND doc_id = $2)",
+    pictures: &[DocPictureId],
+) -> Result<HashSet<DocPictureId>, AppError> {
+    let asked: Vec<Uuid> = pictures.iter().map(|one| one.as_uuid()).collect();
+    let own: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM workspace_doc_pictures WHERE id = ANY($1) AND doc_id = $2",
     )
-    .bind(picture.as_uuid())
+    .bind(&asked)
     .bind(doc.as_uuid())
-    .fetch_one(&mut *db)
+    .fetch_all(&mut *db)
     .await?;
-    match is_its_own {
-        false => Ok(false),
-        true => match names(db, doc, picture).await {
-            // Deleted this moment.
-            Err(AppError::NotFound) => Ok(false),
-            named => named,
-        },
+    if own.is_empty() {
+        return Ok(HashSet::new());
     }
+    let now = match live::text_now(db, doc).await {
+        // Deleted this moment.
+        Err(AppError::NotFound) => return Ok(HashSet::new()),
+        now => now?,
+    };
+    let own = own.into_iter().map(DocPictureId::from_uuid);
+    Ok(own
+        .filter(|one| now.text.contains(&picture_address(*one)))
+        .collect())
 }
 
 /// Say that the files of the pictures in `docs`, which are being deleted, are to go too.
