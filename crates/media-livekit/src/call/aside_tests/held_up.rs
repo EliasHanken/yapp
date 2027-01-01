@@ -10,22 +10,39 @@ use super::*;
 /// Longer than the room waits to hear you again, and than it takes to let someone in.
 const HELD_UP: Duration = Duration::from_millis(500);
 
+/// A hold ends by itself after this (rtp_sender.cpp): a test that forgets it mustn't hang.
+const BY_ITSELF: Duration = Duration::from_secs(20);
+
+/// What's held up, and since when at the latest.
+struct Held {
+    hold: EncoderHold,
+    since: Instant,
+}
+
+impl Held {
+    fn release(&self) {
+        let held = self.since.elapsed();
+        self.hold.release();
+        assert!(held < BY_ITSELF, "the hold was over before: {held:?}");
+    }
+}
+
 /// From here on nothing handed to `track` is encoded, until it's released.
 ///
 /// Whoever asks libwebrtc for something meanwhile waits, and a thread with them. With four
 /// threads all of them may wait, the one that would release it too: then it goes on only when
 /// the hold ends by itself, after 20 seconds. So tests where much is asked meanwhile have 16.
-async fn hold_up(track: &LocalAudioTrack) -> EncoderHold {
+async fn hold_up(track: &LocalAudioTrack) -> Held {
     let (_, sender) = track.rtc_sender().expect("it's published");
     hold_up_sender(&sender).await
 }
 
-async fn hold_up_sender(sender: &RtpSender) -> EncoderHold {
-    let hold = sender.hold_encoder();
+async fn hold_up_sender(sender: &RtpSender) -> Held {
+    let (since, hold) = (Instant::now(), sender.hold_encoder());
     while !hold.has_caught() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    hold
+    Held { hold, since }
 }
 
 /// Every call in a program has the same libwebrtc, and it waits with the encoder that's held
@@ -106,14 +123,19 @@ async fn whoever_is_let_in_gets_nothing_that_still_waited_for_those_before() {
         if lets_go {
             scene.let_go().await;
         }
-        scene.choose(&["Bo", "Cem"]).await;
-        tokio::time::sleep(HELD_UP * 2).await;
-        theirs.release();
-        tokio::time::sleep(ON_ITS_WAY).await;
-        scene.no_leaks();
-        if !scene.wish.held {
+        // They're told only once your encoder goes on, as their threads wait for it too.
+        let told = scene.chosen(&["Bo", "Cem"]).await;
+        if lets_go {
+            // While it still waits, or it's encoded as silence and this half tells nothing.
             scene.hold().await;
         }
+        tokio::time::sleep(HELD_UP * 2).await;
+        theirs.release();
+        for one in told {
+            one.await.unwrap();
+        }
+        tokio::time::sleep(ON_ITS_WAY).await;
+        scene.no_leaks();
         let since = Instant::now();
         assert!(scene.heard("Cem").comes(since, true).await.is_some());
         scene.let_go().await;
@@ -512,7 +534,7 @@ async fn nor_while_the_room_is_connecting_again() {
 /// What you say while the room isn't to hear you, and the encoder is behind as it is again.
 struct Unheard {
     scene: Scene,
-    usual: EncoderHold,
+    usual: Held,
 }
 
 impl Unheard {
