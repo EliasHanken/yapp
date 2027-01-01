@@ -377,6 +377,8 @@ impl Gated {
         if was_shut {
             samples.fill(0.0);
         }
+        // What's silent for the call may be for the tap.
+        self.noise.heard_here(self.gate.feed() == Feed::Silent);
         // As its first channel, which it keeps for the others.
         self.noise.process(0, samples);
         // Looked at again: it may have been changed meanwhile.
