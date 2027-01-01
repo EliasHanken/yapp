@@ -1215,8 +1215,8 @@ impl Paged for RunPanel {
         if left != tab {
             self.frame.turn_to(tab);
             self.error = None;
-            if self.invite_form.new_people().is_none() {
-                self.ask_who_may(cx);
+            if tab == RunPage::Invites {
+                self.ask_again_who_may(cx);
             }
         }
         self.setup_turned(left, tab, cx);

@@ -52,6 +52,16 @@ impl RunPanel {
         }));
     }
 
+    /// The page is opened again: ask what the server didn't say before. Without the list of
+    /// links that's for the list to say first.
+    pub(super) fn ask_again_who_may(&mut self, cx: &mut Context<Self>) {
+        match (self.invite_form.new_people(), self.invite_form.owner_may()) {
+            (Some(NewPeople::NotSaid), Some(None)) => self.load(cx),
+            (None | Some(NewPeople::NotSaid), _) => self.ask_who_may(cx),
+            _ => {}
+        }
+    }
+
     pub(super) fn render_making_a_link(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
