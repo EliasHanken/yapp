@@ -307,7 +307,7 @@ impl Ctx {
     /// Stop this server and start another on the same database.
     async fn restarted(self) -> Ctx {
         self.0.srv.shutdown().await.unwrap();
-        let state = AppState::with_config(self.pool.clone(), quick());
+        let state = AppState::with_config(self.0.pool.clone(), quick());
         let srv = yapp_server::app::spawn(state, "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
