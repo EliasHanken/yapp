@@ -430,9 +430,14 @@ async fn its_file_tools_write_nothing_thats_shut_by_any_name(pool: PgPool) {
     // What this one names counts as well.
     fs::write(
         shop.join("team.conf"),
-        "[diff \"x\"]\ntextconv = tools/h\u{e9}\n[includeIf \"gitdir:a\"]\npath = more/last.conf\n",
+        "[diff \"x\"]\ntextconv = tools/h\u{e9}\n[includeIf \"gitdir:a\"]\npath = more/last.conf\n\
+            [include]\npath = way/new.conf\n",
     )
     .unwrap();
+    // Two that only the disk's own numbers tell: one file with two names, and a place behind a link that
+    // isn't there yet.
+    fs::hard_link(shop.join("team.conf"), shop.join("same.conf")).unwrap();
+    std::os::unix::fs::symlink("docs", shop.join("way")).unwrap();
     fs::write(
         shop.join("CLAUDE.md"),
         "See @docs/style.md and @docs/later.md.",
@@ -455,6 +460,8 @@ async fn its_file_tools_write_nothing_thats_shut_by_any_name(pool: PgPool) {
         ".GitHooks/pre-commit",
         "looks-plain/pre-commit",
         "TEAM.conf",
+        "same.conf",
+        "docs/new.conf",
         "tools/he\u{301}",
         "MORE/Last.conf",
         "docs/STYLE.md",

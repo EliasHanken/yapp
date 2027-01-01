@@ -376,6 +376,11 @@ async fn what_began_while_it_ended_is_gone_too() {
     turn(&mut ai, "go").await;
     ai.end().await;
     let late = env.ai.late();
-    let there = nix::sys::signal::kill(nix::unistd::Pid::from_raw(late), None);
-    assert!(there.is_err(), "{late} still runs");
+    // One that was ended has its number until the system took it away.
+    let is_there = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(late), None).is_ok();
+    let since = Instant::now();
+    while is_there() && since.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!is_there(), "{late} still runs");
 }
