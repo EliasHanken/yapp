@@ -395,6 +395,7 @@ impl Focusable for ChannelEditor {
 
 impl Render for ChannelEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         if let Some((page, _)) = &self.access_page {
             return page.clone().into_any_element();
         }

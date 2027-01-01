@@ -488,6 +488,7 @@ fn star(
 
 impl Render for GifShelf {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let shown = self.shown(cx);

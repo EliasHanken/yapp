@@ -261,6 +261,7 @@ impl CameraDialog {
 
 impl Render for CameraDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let high = over_buttons::room(window);

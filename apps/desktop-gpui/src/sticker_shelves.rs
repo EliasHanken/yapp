@@ -524,6 +524,7 @@ impl StickerShelves {
 
 impl Render for StickerShelves {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let counts: Vec<usize> = (0..self.shelves.len())

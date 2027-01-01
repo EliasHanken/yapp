@@ -257,6 +257,7 @@ impl Focusable for KnowDialog {
 
 impl Render for KnowDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         self.menu.settle(window, cx);
         let t = self.theme;
         let c = t.colors;

@@ -264,6 +264,7 @@ impl Focusable for NewDirectDialog {
 
 impl Render for NewDirectDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let body = match &self.people {

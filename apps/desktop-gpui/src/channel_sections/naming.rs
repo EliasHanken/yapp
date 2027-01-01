@@ -157,6 +157,7 @@ impl Focusable for NamingDialog {
 
 impl Render for NamingDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let (title, subtitle, action): (SharedString, &'static str, &'static str) =
