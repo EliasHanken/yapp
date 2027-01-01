@@ -2301,10 +2301,12 @@ async fn what_youtube_said_is_neither_shown_nor_kept_past_its_30_days() {
     use LinkCardKind::{Issue, Unknown, YouTube};
     let cards = vec![
         card(YouTube, days(31)),
-        card(YouTube, days(29)),
+        card(YouTube, days(28)),
         card(Issue, days(400)),
         // Whatever it's from may ask the same.
         card(Unknown, days(31)),
+        // It would be too old before such cards are looked for again, a day from now.
+        card(YouTube, days(29)),
     ];
     let mut m = msg(f.x, 1, &user("bob"), "a video");
     m.link_cards = Some(cards.clone());
@@ -2321,12 +2323,19 @@ async fn what_youtube_said_is_neither_shown_nor_kept_past_its_30_days() {
         db.query_row("SELECT link_cards FROM messages", [], |r| r.get(0))
             .unwrap()
     };
-    let held_now: Vec<LinkCardDto> = serde_json::from_str(&held().unwrap()).unwrap();
-    assert_eq!(held_now, kept);
+    let held_now = || -> Vec<LinkCardDto> { serde_json::from_str(&held().unwrap()).unwrap() };
+    assert_eq!(held_now(), kept);
     let later = now + time::Duration::days(1);
     let pictures = f.cache.forget_old_link_cards(later).await.unwrap();
-    assert_eq!(
-        pictures,
-        cards[2..3].iter().filter_map(|c| c.picture).collect()
-    );
+    let stays = &cards[2..3];
+    assert_eq!(pictures, stays.iter().filter_map(|c| c.picture).collect());
+    assert_eq!(held_now(), stays, "gone a day before its 30 are over");
+
+    // One that's here on its last day, as the app wasn't running, still shows; one past it not.
+    let older = [card(YouTube, days(29)), card(YouTube, days(30))];
+    let json = serde_json::to_string(&older).unwrap();
+    db.execute("UPDATE messages SET link_cards = ?1", [json])
+        .unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.rows(0..1).unwrap()[0].link_cards, older[..1]);
 }

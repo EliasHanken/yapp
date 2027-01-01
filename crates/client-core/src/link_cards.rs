@@ -14,7 +14,7 @@ use yapp_protocol::http::ListWorkspacesResponse;
 use yapp_protocol::link_cards::{LinkCardsChange, SetLinkCardsRequest};
 
 use crate::api::transport;
-use crate::cache::Cache;
+use crate::cache::{Cache, LOOKED_FOR_EVERY};
 use crate::client::ClientHandle;
 use crate::engine::Shared;
 use crate::error::Result;
@@ -23,8 +23,6 @@ use crate::paths::attachments_dir;
 /// How long a channel opened again isn't asked about again.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(15 * 60);
 
-/// How often cards too old to keep are looked for, besides at the start.
-const TIDY_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// What the files of cards' pictures are called, before their id.
 const PICTURE: &str = "link-picture-";
 
@@ -161,10 +159,10 @@ impl ClientHandle {
     }
 }
 
-/// At the start and once a day, forget the cards too old to keep, and the pictures of cards
-/// that are gone.
+/// At the start and once a day, forget the cards that would be too old by the next time, and
+/// the pictures of cards that are gone.
 pub(crate) async fn tidy_loop(sh: Arc<Shared>) {
-    let mut tick = tokio::time::interval(TIDY_EVERY);
+    let mut tick = tokio::time::interval(LOOKED_FOR_EVERY.unsigned_abs());
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
