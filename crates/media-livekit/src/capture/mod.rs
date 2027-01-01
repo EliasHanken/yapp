@@ -263,6 +263,7 @@ pub struct FrameOut {
     preview: Preview,
     /// When this capture's frames go out, where another may take its place.
     turn: Option<Turn>,
+    rests: Arc<AtomicBool>,
 }
 
 /// Whether a share shows this app's own windows, and who hears when that changes.
@@ -288,6 +289,7 @@ impl FrameOut {
             own_windows: None,
             preview: Preview::default(),
             turn: None,
+            rests: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -358,20 +360,38 @@ impl FrameOut {
             frame_metadata: None,
             buffer,
         };
-        let send = || -> (bool, Again) {
+        let send = || -> (bool, Option<Again>) {
             let went = self.source.capture_frame(&frame);
             // After it is on its way to the encoder, so drawing it here never delays that.
             self.preview.offer(frame.buffer.as_ref());
             let source = self.source.clone();
-            let again = move || {
-                source.capture_frame(&frame);
-            };
-            (went, Box::new(again))
+            let again = self.rests().then(|| -> Again {
+                Box::new(move || {
+                    source.capture_frame(&frame);
+                })
+            });
+            (went, again)
         };
         match &self.turn {
             Some(turn) => turn.picture(send),
             None => drop(send()),
         }
+    }
+
+    /// Whether the last frame `may` be sent again while nothing new comes: only for a capture
+    /// that knows that what it shows is still in sight, or who starts to watch would see what
+    /// was put away. Not until this is said; once it isn't so any more, the last one is let go.
+    pub fn may_rest(&self, may: bool) {
+        // Asked while sending, which `let_go` waits for: no frame slips in between.
+        self.rests.store(may, Ordering::SeqCst);
+        if let (false, Some(turn)) = (may, &self.turn) {
+            turn.let_go();
+        }
+    }
+
+    /// Whether it may, as last said.
+    pub fn rests(&self) -> bool {
+        self.rests.load(Ordering::SeqCst)
     }
 
     /// Capture stopped by itself. Said once, however often called.
@@ -491,6 +511,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
 
+    use livekit::webrtc::prelude::I420Buffer;
     use livekit::webrtc::video_source::VideoResolution;
 
     use super::*;
@@ -526,6 +547,37 @@ mod tests {
     fn sound_can_go_with_what_the_app_shares_on_macos_and_windows_and_not_on_linux_yet() {
         let possible = cfg!(any(target_os = "macos", target_os = "windows"));
         assert_eq!(platform().support().system_audio, possible);
+    }
+
+    #[tokio::test]
+    async fn a_frame_is_kept_to_be_sent_again_only_while_what_it_shows_is_in_sight() {
+        let size = FrameSize {
+            width: 64,
+            height: 36,
+        };
+        let resolution = VideoResolution {
+            width: size.width,
+            height: size.height,
+        };
+        let turns = Turns::default();
+        let turn = turns.first(|| true);
+        let source = NativeVideoSource::new(resolution, true);
+        let out = FrameOut::new(source, size, |_| {}).in_turn(turn);
+        let frame = || out.frame(I420Buffer::new(size.width, size.height));
+        frame();
+        assert!(!turns.keeps_one(), "nobody said that it's in sight");
+        out.may_rest(true);
+        assert!(!turns.keeps_one(), "nor is one from before kept then");
+        frame();
+        assert!(turns.keeps_one());
+        // As its window is minimised, and while that still moves.
+        out.may_rest(false);
+        assert!(!turns.keeps_one());
+        frame();
+        assert!(!turns.keeps_one());
+        out.may_rest(true);
+        frame();
+        assert!(turns.keeps_one(), "back again");
     }
 
     /// A video source needs a runtime.

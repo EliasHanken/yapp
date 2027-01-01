@@ -108,6 +108,9 @@ impl Turns {
     /// to wait before asking again.
     pub(crate) fn again(&self, every: Duration) -> Duration {
         let mut now = self.lock();
+        if now.over {
+            return STANDS_AFTER;
+        }
         let Some(last) = &mut now.last else {
             return STANDS_AFTER;
         };
@@ -133,6 +136,12 @@ impl Turns {
     /// The one to come may not be wanted any more: whoever waits for it looks again.
     pub(crate) fn look_again(&self) {
         self.0.news.notify_waiters();
+    }
+
+    /// Whether a picture is kept to be sent again.
+    #[cfg(test)]
+    pub(crate) fn keeps_one(&self) -> bool {
+        self.lock().last.is_some()
     }
 
     fn lock(&self) -> MutexGuard<'_, Now> {
@@ -182,8 +191,8 @@ impl Turn {
     /// sending, so that no picture of the one before comes after the first of this one: if it
     /// then stood still, the old one would stay on everyone's screen.
     /// It returns whether it went out, and what's kept until the next one to send it
-    /// [again](Turns::again).
-    pub(crate) fn picture(&self, send: impl FnOnce() -> (bool, Again)) {
+    /// [again](Turns::again), if it may be.
+    pub(crate) fn picture(&self, send: impl FnOnce() -> (bool, Option<Again>)) {
         let mut now = self.turns.lock();
         let takes_over = now.to_come == Some(self.number) && (self.wanted)();
         let goes_on = self.number == now.shown && now.failed.is_none();
@@ -195,7 +204,7 @@ impl Turn {
             (now.shown, now.to_come) = (self.number, None);
         }
         let (went, again) = send();
-        now.last = Some(Last {
+        now.last = again.map(|again| Last {
             again,
             at: Instant::now(),
             stands: !went,
@@ -203,6 +212,14 @@ impl Turn {
         drop(now);
         if takes_over {
             self.turns.0.news.notify_waiters();
+        }
+    }
+
+    /// The last picture isn't kept any more, if it's this one's.
+    pub(crate) fn let_go(&self) {
+        let mut now = self.turns.lock();
+        if self.number == now.shown {
+            now.last = None;
         }
     }
 
@@ -282,7 +299,8 @@ impl Turn {
         let ended = now.ended.take_if(|(number, _)| *number == self.number);
         match ended {
             Some((_, why)) => {
-                now.over = true;
+                // With a picture that came after the end, and before this.
+                (now.over, now.last) = (true, None);
                 Told::Ended(why)
             }
             None => Told::Shown,
@@ -308,7 +326,7 @@ mod tests {
         let mut sent = false;
         turn.picture(|| {
             sent = true;
-            (true, Box::new(|| {}))
+            (true, Some(Box::new(|| {})))
         });
         sent
     }
@@ -539,5 +557,21 @@ mod tests {
                 assert_eq!(turns.ended_meanwhile(), None, "said once");
             }
         }
+    }
+
+    /// Its window closed just before the call heard of the switch.
+    #[test]
+    fn a_picture_after_the_end_is_not_kept_once_the_share_is_over() {
+        let turns = Turns::default();
+        let _old = up(&turns);
+        let new = turns.next(|| true);
+        assert!(passes(&new));
+        new.ended(CaptureEnd::SourceClosed, |_| {
+            panic!("the call doesn't know it")
+        });
+        assert!(!turns.keeps_one());
+        passes(&new);
+        assert_eq!(new.tell(|| {}), Told::Ended(CaptureEnd::SourceClosed));
+        assert!(!turns.keeps_one());
     }
 }

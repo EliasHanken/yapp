@@ -25,7 +25,7 @@ use livekit::webrtc::video_frame::native::NativeBuffer;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AllocAnyThread, DefinedClass, Message as _, define_class, msg_send};
-use objc2_core_foundation::CFRetained;
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
     CGPreflightScreenCaptureAccess, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
@@ -36,9 +36,9 @@ use objc2_foundation::{
 };
 use objc2_screen_capture_kit::{
     SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
-    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCDisplay, SCShareableContent,
-    SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
-    SCStreamOutput, SCStreamOutputType,
+    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCDisplay, SCFrameStatus,
+    SCShareableContent, SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate,
+    SCStreamErrorCode, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 use yapp_client_core::call::{
     CaptureEnd, OnlySoundSupport, PICK_WAIT, ProgramSound, SharePicking, ShareSupport, ShareTarget,
@@ -136,7 +136,10 @@ impl ScreenSource for ScreenCaptureKit {
             ShareTarget::Screen(_) => None,
         };
         // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
-        let display = may_be_a_display(unsafe { filter.style() });
+        let style = unsafe { filter.style() };
+        let display = may_be_a_display(style);
+        let whole =
+            style == SCShareableContentStyle::Display || matches!(target, ShareTarget::Screen(_));
         let ours = window.is_some_and(is_ours);
         let shows_this_app = shows_us(display, left_out, ours);
         let sound = sound_of(display, window, ours, || app_of(&filter));
@@ -144,6 +147,7 @@ impl ScreenSource for ScreenCaptureKit {
             filter,
             size,
             window,
+            whole,
             shows_this_app,
             leaves_app_out: display && left_out,
             sound,
@@ -676,6 +680,8 @@ struct Opened {
     size: FrameSize,
     /// The window's number, when sharing a window.
     window: Option<u32>,
+    /// A whole display, and sure to be one.
+    whole: bool,
     shows_this_app: bool,
     leaves_app_out: bool,
     /// What its sound is of, if that can go with it.
@@ -709,8 +715,10 @@ impl OpenSource for Opened {
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
         let size = fit_within(self.size, out.size());
         let (filter, ended, watched) = (Picked(self.filter), out.clone(), out.clone());
+        // A window macOS doesn't name may close without our knowing it.
+        let rests = self.whole || self.window.is_some();
         let capture = mac_running::run(
-            move |known| picture_of(&filter, size, &out, known),
+            move |known| picture_of(&filter, size, &out, rests, known),
             move |why| ended.ended(why),
         )?;
         let gone = self.window.map(|id| watch_window(id, watched));
@@ -718,11 +726,13 @@ impl OpenSource for Opened {
     }
 }
 
-/// A stream of what `filter` holds, at that `size`, into `out`.
+/// A stream of what `filter` holds, at that `size`, into `out`. Its last picture `rests` there
+/// while it's in sight.
 fn picture_of(
     Picked(filter): &Picked,
     size: FrameSize,
     out: &FrameOut,
+    rests: bool,
     known: Known,
 ) -> Result<Capture, CaptureError> {
     // SAFETY: standard ScreenCaptureKit set-up with valid objects, as in the spike.
@@ -748,7 +758,7 @@ fn picture_of(
         );
         let let_go = known(Retained::as_ptr(&stream) as usize);
         delegate.goes_by(&let_go);
-        let output = StreamOutput::new(out.clone(), let_go);
+        let output = StreamOutput::new(out.clone(), rests, let_go);
         let queue = DispatchQueue::new("dev.yapp.share.capture", None);
         stream
             .addStreamOutput_type_sampleHandlerQueue_error(
@@ -811,6 +821,7 @@ impl Drop for Running {
 
 pub struct OutputIvars {
     out: FrameOut,
+    rests: bool,
     let_go: LetGo,
 }
 
@@ -833,24 +844,48 @@ define_class!(
             if kind != SCStreamOutputType::Screen || self.ivars().let_go.is() {
                 return;
             }
-            // Frames with nothing new ("idle") carry no image.
+            let OutputIvars { out, rests, .. } = self.ivars();
             // SAFETY: a sample buffer ScreenCaptureKit handed us, valid for this call.
             let Some(image) = (unsafe { sample.image_buffer() }) else {
+                // Nothing new, or nothing to see any more: then who starts to watch mustn't see
+                // what was put away.
+                if !says_idle(sample) {
+                    out.may_rest(false);
+                }
                 return;
             };
+            out.may_rest(*rests);
             // libwebrtc takes over one reference (it releases it when done), so it gets
             // ours.
             let raw = CFRetained::into_raw(image);
             // SAFETY: a valid CVPixelBuffer whose +1 reference we hand over.
             let buffer = unsafe { NativeBuffer::from_cv_pixel_buffer(raw.as_ptr().cast()) };
-            self.ivars().out.frame(buffer);
+            out.frame(buffer);
         }
     }
 );
 
+/// Whether ScreenCaptureKit says of a `sample` without a picture only that nothing is new
+/// ("idle"). Of a window that is minimised, hidden or put away in another way it says, once,
+/// that it's "suspended". The window server calls such a window on screen for as long as it's
+/// captured, so asking that is of no use (both seen in tests/capture_mac.rs).
+fn says_idle(sample: &CMSampleBuffer) -> bool {
+    // SAFETY: a sample buffer ScreenCaptureKit handed us, valid for this call.
+    let Some(about) = (unsafe { sample.sample_attachments_array(false) }) else {
+        return false;
+    };
+    // SAFETY: as documented, an array of dictionaries whose keys are strings.
+    let about = unsafe { about.cast_unchecked::<CFDictionary<CFString, CFType>>() };
+    // SAFETY: a constant of ScreenCaptureKit. An `NSString` is a `CFString` too.
+    let key = unsafe { &*std::ptr::from_ref(SCStreamFrameInfoStatus).cast::<CFString>() };
+    let status = about.get(0).and_then(|about| about.get(key));
+    let status = status.and_then(|status| status.downcast_ref::<CFNumber>()?.as_i64());
+    status == Some(SCFrameStatus::Idle.0 as i64)
+}
+
 impl StreamOutput {
-    fn new(out: FrameOut, let_go: LetGo) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(OutputIvars { out, let_go });
+    fn new(out: FrameOut, rests: bool, let_go: LetGo) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars { out, rests, let_go });
         // SAFETY: NSObject's init on a freshly allocated instance.
         unsafe { msg_send![super(this), init] }
     }

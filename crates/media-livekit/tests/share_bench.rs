@@ -528,6 +528,7 @@ impl OpenSource for Page {
         std::thread::spawn(move || {
             let far = 620.0;
             let (mut from, mut to) = (0.0, far);
+            out.may_rest(true);
             out.frame(self.at(0, false));
             while held.strong_count() > 0 {
                 for half in 0..STANDS.as_millis() / 500 {

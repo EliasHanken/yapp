@@ -12,7 +12,8 @@
 //! something in it changed.
 //!
 //! Nothing is sent again while nobody watches, nor once the share is over: the last picture is
-//! [`Turns`]'s, and goes with it.
+//! [`Turns`]'s, and goes with it. Nor of a window that was put away, which is for the capture to
+//! say ([`FrameOut::may_rest`](crate::capture::FrameOut::may_rest)). Only the Mac's does.
 
 use std::time::Duration;
 
@@ -79,7 +80,7 @@ mod tests {
                 let again = move || {
                     again.fetch_add(1, Ordering::SeqCst);
                 };
-                (went, Box::new(again))
+                (went, Some(Box::new(again)))
             });
             picture
         }
@@ -174,6 +175,27 @@ mod tests {
         assert!(last.is_let_go(), "the window closed");
         a_second().await;
         assert_eq!(last.again(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_that_was_let_go_is_not_sent_again_and_the_next_one_is() {
+        let (turns, turn, _watched, _resting) = up();
+        let away = Picture::of(&turn);
+        a_second().await;
+        assert!(away.again() > 0);
+        turn.let_go();
+        assert!(away.is_let_go());
+        a_second().await;
+        assert_eq!(away.again(), 0);
+        let back = Picture::of(&turn);
+        a_second().await;
+        assert!(OFTEN.contains(&back.again()));
+        // What was put away isn't what's shown by now.
+        let new = turns.next(|| true);
+        let shown = Picture::of(&new);
+        turn.let_go();
+        a_second().await;
+        assert!(OFTEN.contains(&shown.again()));
     }
 
     #[tokio::test(start_paused = true)]

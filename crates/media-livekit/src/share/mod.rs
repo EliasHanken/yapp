@@ -794,7 +794,7 @@ mod tests {
         let mut goes_on = false;
         old.picture(|| {
             goes_on = true;
-            (true, Box::new(|| {}))
+            (true, None)
         });
         assert!(goes_on);
     }
@@ -803,7 +803,7 @@ mod tests {
     async fn seen_by_everyone_at_the_limit_it_counts() {
         let turns = Turns::default();
         let (_old, new) = (turns.first(|| true), turns.next(|| true));
-        new.picture(|| (true, Box::new(|| {})));
+        new.picture(|| (true, None));
         let (started, runs) = capture();
         let took = takes_over(&new, Ok(started), Duration::ZERO).await;
         assert!(matches!(&took, TookOver::Shown(_)));
@@ -820,7 +820,7 @@ mod tests {
         new.picture(|| panic!("the person was told it failed"));
 
         let seen = turns.next(|| true);
-        seen.picture(|| (true, Box::new(|| {})));
+        seen.picture(|| (true, None));
         let took = takes_over(&seen, failed(), T).await;
         assert!(matches!(took, TookOver::Lost(_)), "nothing captures it");
     }
