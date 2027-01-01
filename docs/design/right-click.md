@@ -282,15 +282,15 @@ Not there: React, whose picker belongs to the message (Go to the message gets yo
 
 ## GIFs, links and code in a message
 
-None has a menu of its own yet: a right-click opens the message's.
+A link has rows of its own ✅, over the message's. The others have none yet: a right-click opens the message's.
 
 | Thing | Row | Where you do it today |
 |---|---|---|
 | GIF | Add to my GIFs | The star on it |
 | | Copy link | |
 | | Forward… | The message's menu |
-| Link | Open | A press |
-| | Copy link | |
+| Link | Open link ✅ | A press, which does the same: it asks first too where the text hides where it goes. With the keys, the message's menu (M) has both rows if there's one link in it; with several it doesn't |
+| | Copy address ✅ | As it was written |
 | | Hide its preview (author) | Show only the link, in the message's menu |
 | Code block | Copy code | A button on the block |
 | | Wrap or don't wrap lines (only for you) | |

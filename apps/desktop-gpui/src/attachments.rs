@@ -664,7 +664,7 @@ impl Shell {
             })
             .cursor_pointer()
             .focus_visible(|s| s.border_2().border_color(c.focus_ring));
-        let frame = Self::with_file_menu(frame, menu, cx);
+        let frame = Self::with_file_menu(frame, menu.clone(), cx);
         let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.

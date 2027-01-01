@@ -23,6 +23,7 @@ use crate::errors;
 use crate::files_said::files_said;
 use crate::icons::Icon;
 use crate::message_list::{MessageList, Refreshed, time_label};
+use crate::message_row::RowMenu;
 use crate::person_menu::MenuPlace;
 use crate::profile_card::Opener;
 use crate::search::Reply;
@@ -702,18 +703,19 @@ impl Shell {
         // then its files and GIF.
         let text = (!row.body.trim().is_empty()).then(|| {
             let shown = yapp_client_core::format::rendered(&row.body);
-            let key = row.local_id as u64 as usize;
+            let menu = RowMenu::of_message(row.local_id, ComposeTarget::Thread);
             let numbers = self.numbers_in(row);
             div()
+                .debug_selector(|| "thread-root-text".into())
                 .text_size(px(t.size.body))
                 .line_height(px(MESSAGE_ROW))
-                .child(self.render_message_text(shown, c.text, key, numbers, None, cx))
+                .child(self.render_message_text(shown, c.text, menu, numbers, None, cx))
         });
+        // The rows of a file or a link in it alone: the message's are on its row in the channel.
+        let mut menu = self.render_row_menu(ComposeTarget::Thread, row, &[], cx);
         let files = (!row.attachments.is_empty()).then(|| {
             let files = self.render_attachments(row, ComposeTarget::Thread, cx);
-            // A file's own rows alone: the message's are on its row in the channel.
-            let menu = self.render_row_menu(ComposeTarget::Thread, row, &[], cx);
-            div().relative().child(files).children(menu)
+            div().relative().child(files).children(menu.take())
         });
         let gif = row
             .gif
@@ -798,6 +800,7 @@ impl Shell {
                     )
                     .children(text)
                     .children(files)
+                    .children(menu)
                     .children(gif),
             )
             .scrolls(&t)

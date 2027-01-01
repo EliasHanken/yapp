@@ -388,6 +388,14 @@ fn opened_by(written: &str) -> String {
     }
 }
 
+/// The address of a link as it was written: one that's a link by itself is its own `words`.
+pub fn as_written<'a>(words: &'a str, address: &'a str) -> &'a str {
+    match opened_by(words) == address {
+        true => words,
+        false => address,
+    }
+}
+
 /// Whether `address` may be opened: see [`destination`].
 pub fn opens(address: &str) -> bool {
     destination(address).is_some()
