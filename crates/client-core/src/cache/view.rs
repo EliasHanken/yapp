@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rusqlite::{Connection, params};
-use yapp_domain::{ChannelId, MessageId, ProfileImageId, Seq, UserId};
+use yapp_domain::{ChannelId, MessageId, ProfileImageId, ReactionEmoji, Seq, UserId};
 use yapp_protocol::http::{AttachmentDto, ReactionDto, UserDto};
 
 use super::Inner;
@@ -70,6 +70,8 @@ pub struct MessageView {
     /// Reactions, first added first; `me` marks yours, also one the server hasn't
     /// answered yet.
     pub reactions: Vec<ReactionDto>,
+    /// Which of yours, added or taken back, the server hasn't taken, and since when (Unix ms).
+    pub reactions_wait: Vec<(ReactionEmoji, i64)>,
     /// The message this one answers.
     pub reply_to: Option<Quote>,
     /// A GIF sent as the message.
@@ -321,6 +323,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>, over: &Over) -> rusqlite::Result<Me
             Some(id) => over.reactions_on(id, reactions),
             None => reactions,
         },
+        reactions_wait: id.map_or_else(Vec::new, |id| over.wait_on(id)),
         reply_to: map_quote(r)?,
         gif: super::gif_from(r.get(25)?),
         call: super::call_from(r.get(27)?),
@@ -455,6 +458,7 @@ impl TimelineView {
         let scope = self.timeline.scope();
         let over = self.inner.over.now();
         self.inner.reads().with(|conn| {
+            let over = over.and_waiting(super::waiting::over(conn)?);
             let mut out = Vec::with_capacity(keys.len());
             if let (Some(lo), Some(hi)) = (sent.first(), sent.last()) {
                 let mut stmt = conn.prepare_cached(q.rows_between)?;

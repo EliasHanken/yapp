@@ -27,6 +27,7 @@ mod sections;
 mod threads;
 mod unsent;
 mod view;
+mod waiting;
 mod writer;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -61,10 +62,11 @@ pub use remembered::RememberedPeople;
 pub use sections::SectionView;
 pub use unsent::{Unsent, UnsentMessage};
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
+pub(crate) use waiting::{Waiting, Wanted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 41;
+const SCHEMA_VERSION: i64 = 42;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -79,6 +81,7 @@ const OPENING_PATIENCE: Duration = Duration::from_secs(30);
 /// this list against the schema, so a new table can't be missed.
 const DEVICE_TABLES: &[&str] = &[
     "outbox",
+    "waiting_changes",
     "thread_drafts",
     "thread_follows",
     "reminder_notices",
@@ -492,6 +495,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.execute_batch(remembered::TABLE)?;
+            conn.execute_batch(waiting::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
@@ -541,6 +545,14 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                  PRAGMA user_version = 41;
                  COMMIT;",
             )?;
+            Ok(())
+        }
+        41 => {
+            // v42: small changes that wait for a connection (#1249).
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(waiting::TABLE)?;
+            tx.pragma_update(None, "user_version", 42)?;
+            tx.commit()?;
             Ok(())
         }
         35 => {
@@ -1023,6 +1035,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             drop_all(conn)?;
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.execute_batch(remembered::TABLE)?;
+            conn.execute_batch(waiting::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
@@ -1265,30 +1278,6 @@ impl Cache {
                     .collect();
                 store_reactions(conn, &id, change.rev, &now)?;
                 Ok(true)
-            })
-            .await
-    }
-
-    /// Apply the answer to your own reaction change: the message's reactions as you see
-    /// them at `rev`. Returns whether anything changed.
-    pub async fn apply_own_reactions(
-        &self,
-        message: MessageId,
-        rev: u64,
-        reactions: Vec<ReactionDto>,
-    ) -> Result<bool> {
-        self.inner
-            .writer
-            .run(move |conn| {
-                let id = blob(message.as_uuid());
-                match held_reactions(conn, &id)? {
-                    // As new as what's held, or newer: it's the whole truth for you.
-                    Some((held_rev, _)) if rev >= held_rev => {
-                        store_reactions(conn, &id, rev, &reactions)?;
-                        Ok(true)
-                    }
-                    _ => Ok(false),
-                }
             })
             .await
     }
@@ -2198,6 +2187,7 @@ impl Cache {
     pub fn message(&self, message: MessageId) -> Result<Option<MessageView>> {
         let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
+            let over = over.and_waiting(waiting::over(conn)?);
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.id = ?1", view::SELECT_ROWS))?;
             Ok(stmt
@@ -2227,6 +2217,7 @@ impl Cache {
     pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
         let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
+            let over = over.and_waiting(waiting::over(conn)?);
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.local_id = ?1", view::SELECT_ROWS))?;
             Ok(stmt
@@ -2243,6 +2234,7 @@ impl Cache {
     ) -> Result<Option<MessageView>> {
         let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
+            let over = over.and_waiting(waiting::over(conn)?);
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE m.author_id = ?1 AND m.client_message_id = ?2",
                 view::SELECT_ROWS
@@ -2438,6 +2430,7 @@ impl Cache {
         let page = limit.saturating_mul(4).saturating_add(20);
         let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
+            let over = over.and_waiting(waiting::over(conn)?);
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND {place} AND m.author_id <> ?2 AND NOT m.deleted \
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?3 OFFSET ?4",

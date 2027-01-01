@@ -224,6 +224,14 @@ pub enum ClientEvent {
     MessagesChanged {
         channel_id: ChannelId,
     },
+    /// The server refused a reaction of yours that had waited for a connection: it went back.
+    ReactionRefused {
+        channel_id: ChannelId,
+        emoji: ReactionEmoji,
+        /// You had added it, and not taken it back.
+        on: bool,
+        why: String,
+    },
     /// The replies in the thread under `root` changed: one arrived, was edited or
     /// deleted, or yours changed delivery state.
     ThreadChanged {
@@ -985,6 +993,7 @@ impl ClientHandle {
         let mut tasks = vec![
             crate::spawning::spawn(engine::gateway_loop(shared.clone())),
             crate::spawning::spawn(engine::outbox_loop(shared.clone())),
+            crate::spawning::spawn(crate::waiting::send_loop(shared.clone())),
             crate::spawning::spawn(engine::hole_filler(shared.clone())),
             crate::spawning::spawn(reads::read_sync_loop(shared.clone())),
             crate::spawning::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
@@ -1058,6 +1067,7 @@ impl ClientHandle {
             state,
             renewing: Default::default(),
             outbox_wake: Notify::new(),
+            waits: Default::default(),
             marks: Default::default(),
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),
@@ -1820,35 +1830,6 @@ impl ClientHandle {
     /// would look saved, and not while trying out a role, when nothing you press counts.
     pub(crate) fn shows_at_once(&self) -> bool {
         self.connection() == ConnectionState::Online && !self.shared.api.trying_out().is_on()
-    }
-
-    /// Add (`on`) or remove your reaction on a message. While connected it shows here from
-    /// this call on, before what it returns is awaited; others see it live. If the server
-    /// refuses, it goes back and the error says why. Changed again meanwhile, the newest is
-    /// what counts, and says whether that worked.
-    pub fn react(
-        &self,
-        channel: ChannelId,
-        message: MessageId,
-        emoji: &ReactionEmoji,
-        on: bool,
-    ) -> impl Future<Output = Result<()>> + Send + use<> {
-        let (sh, emoji) = (self.shared.clone(), emoji.clone());
-        let look = self.shared.clone();
-        let change = sh.cache.over().reactions.change(
-            (message, emoji.clone()),
-            self.shows_at_once().then_some(on),
-            move || look.messages_changed(channel),
-        );
-        async move {
-            let ask = async {
-                let answer = sh.api.react(channel, message, &emoji, on).await?;
-                let (rev, reactions) = (answer.rev, answer.reactions);
-                let own = sh.cache.apply_own_reactions(message, rev, reactions);
-                own.await.map(drop)
-            };
-            change.settle(ask).await
-        }
     }
 
     /// A message the server just answered with, sent by us: into the cache now rather

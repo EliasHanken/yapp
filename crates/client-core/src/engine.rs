@@ -73,6 +73,8 @@ pub(crate) struct Shared {
     pub(crate) events: broadcast::Sender<ClientEvent>,
     pub(crate) state: watch::Sender<ConnectionState>,
     pub(crate) outbox_wake: Notify,
+    /// Your small changes that wait for the server.
+    pub(crate) waits: crate::waiting::Waits,
     /// Your saved messages and the channels' pinned ones.
     pub(crate) marks: crate::marks::Marks,
     /// Read marks to send, and the signal that there are some.
@@ -365,7 +367,7 @@ impl Shared {
         let _ = self.events.send(ClientEvent::PresenceChanged);
     }
 
-    fn auth_expired(&self) -> bool {
+    pub(crate) fn auth_expired(&self) -> bool {
         *self.state.borrow() == ConnectionState::AuthExpired
     }
 
@@ -989,6 +991,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 tracing::warn!(error = %e, "rescheduling outbox failed");
             }
             sh.outbox_wake.notify_one();
+            if let Err(e) = sh.cache.make_changes_due(now_ms()).await {
+                tracing::warn!(error = %e, "rescheduling the changes that wait failed");
+            }
+            sh.waits.wake.notify_one();
         }
         // A new message, or a message's state after an edit or delete: the cache keeps
         // whichever is newer. A bot's answer only for you under it may no longer be so.
@@ -1553,7 +1559,7 @@ pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
     }
 }
 
-fn send_backoff_ms(attempts: i64) -> i64 {
+pub(crate) fn send_backoff_ms(attempts: i64) -> i64 {
     let ceiling = SEND_RETRY_BASE_MS
         .saturating_mul(1 << attempts.clamp(0, 6))
         .min(SEND_RETRY_CAP_MS);

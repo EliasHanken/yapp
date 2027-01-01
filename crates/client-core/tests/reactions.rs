@@ -10,7 +10,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
-use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 
 const T: Duration = support::PATIENCE;
@@ -164,6 +164,20 @@ impl Two {
         assert!(eventually(T, held).await, "the server answered");
     }
 
+    /// What's on the message there, first added first.
+    async fn on_the_server(&self) -> Vec<String> {
+        let all = "SELECT emoji FROM message_reactions WHERE message_id = $1 ORDER BY created_at";
+        let all = sqlx::query_scalar(all).bind(self.m.as_uuid());
+        all.fetch_all(&self.env.pool).await.unwrap()
+    }
+
+    /// How often the message changed there.
+    async fn rev(&self) -> i64 {
+        let rev = "SELECT rev FROM messages WHERE id = $1";
+        let rev = sqlx::query_scalar(rev).bind(self.m.as_uuid());
+        rev.fetch_one(&self.env.pool).await.unwrap()
+    }
+
     /// Bob reacts with something else, and Alice has heard: so she has heard all before it.
     async fn alice_has_heard(&self, news: &str) {
         let news = emoji(news);
@@ -278,68 +292,207 @@ async fn quick_clicks_end_as_the_last_one_without_a_flicker(pool: PgPool) {
     }
 }
 
-/// Two emoji on one message, the first answered last: its answer is older, and takes nothing
-/// away.
+/// Two emoji on one message: both show on the click, and the second goes once the first is
+/// answered, so the server has them in the order of the clicks.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn answers_in_another_order_leave_both_reactions(pool: PgPool) {
+async fn two_reactions_go_in_the_order_of_the_clicks(pool: PgPool) {
     let two = Two::new(pool).await;
     let (alice, ch, yes, film) = (&two.alice, two.ch, emoji("🍕"), emoji("🎬"));
-    two.proxy.hold_gateway(true);
-    let pizza: String = yes.as_str().bytes().map(|b| format!("%{b:02X}")).collect();
-    two.proxy.hold_answers(Some(&pizza));
+    two.proxy.hold_answers(Some(REACTIONS));
     let first = alice.react(ch, two.m, &yes, true);
-    let second = async {
+    let second = alice.react(ch, two.m, &film, true);
+    let both = || [&yes, &film].map(|e| on(alice, ch, e));
+    assert_eq!(both(), [Some((1, true)); 2], "on the clicks");
+    let meanwhile = async {
         two.answered().await;
-        alice.react(ch, two.m, &film, true).await.unwrap();
-        let both = [&yes, &film].map(|e| on(alice, ch, e));
-        assert_eq!(both, [Some((1, true)); 2], "the second is answered");
+        assert_eq!(two.on_the_server().await, ["🍕"], "one at a time");
+        assert_eq!(both(), [Some((1, true)); 2]);
         two.proxy.hold_answers(None);
     };
-    let (first, ()) = tokio::join!(first, second);
+    let (first, second, ()) = tokio::join!(first, second, meanwhile);
     first.unwrap();
-    let both = || [&yes, &film].map(|e| on(alice, ch, e));
-    assert_eq!(both(), [Some((1, true)); 2], "and the first");
-    two.proxy.hold_gateway(false);
-    two.alice_has_heard("🍿").await;
-    assert_eq!(both(), [Some((1, true)); 2], "and their news is here");
+    second.unwrap();
+    assert_eq!(both(), [Some((1, true)); 2], "both answered");
+    assert_eq!(two.on_the_server().await, ["🍕", "🎬"]);
 }
 
+/// #1249: your last word on each thing waits, in the order you said them, and after a restart
+/// too.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn offline_a_reaction_isnt_shown_and_says_why(pool: PgPool) {
+async fn without_a_connection_reactions_wait_and_arrive_in_order_after_a_restart(pool: PgPool) {
+    let two = Two::new(pool).await;
+    let (ch, m, none) = (two.ch, two.m, Vec::<String>::new());
+    two.alice.react(ch, m, &emoji("🐀"), true).await.unwrap();
+    support::cut_off(&two.proxy, &two.alice).await;
+    let clicks = [
+        ("🍿", true),
+        ("🎬", true),
+        ("🐀", false),
+        ("🍕", true),
+        ("🦊", true),
+        ("🦊", false),
+        // Off and on again: it's the last of them now.
+        ("🎬", false),
+        ("🎬", true),
+    ];
+    for (which, to) in clicks {
+        two.alice.react(ch, m, &emoji(which), to).await.unwrap();
+        let shown = to.then_some((1, true));
+        assert_eq!(on(&two.alice, ch, &emoji(which)), shown, "{which}");
+    }
+    assert_eq!(two.alice.changes_waiting().unwrap(), 5);
+    let shown = ["🍿", "🍕", "🎬"];
+    let here = |c: &ClientHandle| reactions(c, ch).into_iter().map(|(e, ..)| e);
+    assert_eq!(here(&two.alice).collect::<Vec<_>>(), shown);
+
+    two.alice.clone().shutdown().await;
+    let origin = url::Url::parse(&format!("http://{}", two.proxy.addr())).unwrap();
+    let again = ClientHandle::restore(two.env.config(origin, "alice")).await;
+    let again = again.unwrap().expect("still signed in");
+    assert_eq!(here(&again).collect::<Vec<_>>(), shown, "after a restart");
+    let waits = |c: &ClientHandle| {
+        let row = c.open_channel(ch).unwrap().rows(0..1).unwrap().remove(0);
+        let which = row.reactions_wait.into_iter();
+        which.map(|(e, _)| e.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(waits(&again), ["🍿", "🐀", "🍕", "🦊", "🎬"]);
+    assert_eq!(two.on_the_server().await, ["🐀"], "nothing has arrived");
+
+    two.proxy.set_accepting(true);
+    support::back_online(&[&again]).await;
+    let all = || async { again.changes_waiting().unwrap() == 0 };
+    assert!(eventually(T, all).await);
+    assert_eq!(two.on_the_server().await, shown, "in order");
+    assert_eq!(here(&again).collect::<Vec<_>>(), shown);
+    assert_eq!(waits(&again), none);
+    let seen = || async { here(&two.bob).collect::<Vec<_>>() == shown };
+    assert!(eventually(T, seen).await, "and others have them");
+}
+
+/// The server took it and its answer was lost: it's asked again, and nothing happens twice.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_reaction_whose_answer_was_lost_counts_once(pool: PgPool) {
+    let two = Two::new(pool).await;
+    let (alice, ch, yes) = (&two.alice, two.ch, emoji("🍕"));
+    two.proxy.hold_answers(Some(REACTIONS));
+    let reacts = alice.react(ch, two.m, &yes, true);
+    let lost = async {
+        two.answered().await;
+        support::cut_off(&two.proxy, alice).await;
+    };
+    let (kept, ()) = tokio::join!(reacts, lost);
+    kept.unwrap();
+    assert_eq!(alice.changes_waiting().unwrap(), 1, "as far as she knows");
+    assert_eq!(on(alice, ch, &yes), Some((1, true)));
+    let rev = two.rev().await;
+    let asked = two.proxy.asked_for(REACTIONS);
+
+    two.proxy.hold_answers(None);
+    two.proxy.set_accepting(true);
+    support::back_online(&[alice]).await;
+    let all = || async { alice.changes_waiting().unwrap() == 0 };
+    assert!(eventually(T, all).await);
+    assert!(two.proxy.asked_for(REACTIONS) > asked, "asked again");
+    assert_eq!(two.on_the_server().await, ["🍕"]);
+    assert_eq!(two.rev().await, rev, "nothing changed for anybody");
+    assert_eq!(on(alice, ch, &yes), Some((1, true)));
+}
+
+/// It's refused when it arrives: it goes back, and since nobody waits for an answer any more,
+/// the app is told.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_refused_after_it_waited_goes_back_and_says_why(pool: PgPool) {
     let two = Two::new(pool).await;
     let (alice, ch, yes) = (&two.alice, two.ch, emoji("🍕"));
     support::cut_off(&two.proxy, alice).await;
-    let reacts = alice.react(ch, two.m, &yes, true);
-    assert_eq!(on(alice, ch, &yes), None, "nothing that looks saved");
-    reacts.await.unwrap_err();
-    assert_eq!(on(alice, ch, &yes), None);
+    alice.react(ch, two.m, &yes, true).await.unwrap();
+    let full: Vec<String> = ('🐀'..).take(20).map(String::from).collect();
+    let add = "INSERT INTO message_reactions (message_id, user_id, emoji) \
+               SELECT $1, $2, unnest($3::text[])";
+    let add = sqlx::query(add).bind(two.m.as_uuid());
+    let add = add.bind(env_user(&two.env)).bind(&full);
+    add.execute(&two.env.pool).await.unwrap();
+    let mut events = alice.events();
+    two.proxy.set_accepting(true);
+    let refused = async {
+        loop {
+            if let Ok(ClientEvent::ReactionRefused { emoji, on, why, .. }) = events.recv().await {
+                return (emoji, on, why);
+            }
+        }
+    };
+    let refused = tokio::time::timeout(support::BACK_ONLINE, refused).await;
+    let (which, added, why) = refused.expect("told");
+    assert_eq!((which, added), (yes.clone(), true));
+    assert!(why.contains("at most 20"), "{why}");
+    assert_eq!(on(alice, ch, &yes), None, "it went back");
+    assert_eq!(alice.changes_waiting().unwrap(), 0);
 }
 
-/// Closed before the answer: the next start has what the server last said, and then what it
-/// says.
+/// What you may no longer do when it arrives doesn't happen, and doesn't hold up the rest.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn closing_the_app_meanwhile_leaves_nothing_half_done(pool: PgPool) {
+async fn one_in_a_channel_you_lost_meanwhile_is_gone_with_it(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let (alice, bob) = (
+        env.client("alice").await,
+        env.client_via(&proxy, "bob").await,
+    );
+    online(&alice).await;
+    online(&bob).await;
+    let (private, general) = (env.s.a_private, env.s.a_general);
+    (alice.add_channel_member(private, env.s.bob).await).unwrap();
+    for ch in [private, general] {
+        let knows = || async { bob.open_channel(ch).is_ok() };
+        assert!(eventually(T, knows).await);
+        alice.send_message(ch, "pizza?").await.unwrap();
+        assert!(eventually(T, || async { last_id(&bob, ch).is_some() }).await);
+    }
+    let yes = emoji("🍕");
+    support::cut_off(&proxy, &bob).await;
+    for ch in [private, general] {
+        let m = last_id(&bob, ch).unwrap();
+        bob.react(ch, m, &yes, true).await.unwrap();
+        assert_eq!(on(&bob, ch, &yes), Some((1, true)));
+    }
+    (alice.remove_channel_member(private, env.s.bob).await).unwrap();
+
+    proxy.set_accepting(true);
+    support::back_online(&[&bob]).await;
+    let all = || async { bob.changes_waiting().unwrap() == 0 };
+    assert!(eventually(T, all).await);
+    let arrived = || async { on(&alice, general, &yes) == Some((1, false)) };
+    assert!(eventually(T, arrived).await, "where he still may");
+    let on_server = "SELECT count(*) FROM message_reactions";
+    let on_server: i64 = (sqlx::query_scalar(on_server).fetch_one(&env.pool).await).unwrap();
+    assert_eq!(on_server, 1, "and nowhere else");
+    let gone = || async { last_id(&bob, private).is_none() };
+    assert!(eventually(T, gone).await);
+}
+
+/// Closed before the answer: the next start still shows it, and asks again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn closing_the_app_meanwhile_loses_nothing(pool: PgPool) {
     let two = Two::new(pool).await;
     let (ch, m, yes) = (two.ch, two.m, emoji("🍕"));
-    two.proxy.hold_answers(Some(REACTIONS));
-    two.proxy.hold_gateway(true);
+    two.proxy.hold_requests(Some(REACTIONS));
     let (alice, what) = (two.alice.clone(), yes.clone());
     let reacts = tokio::spawn(async move { alice.react(ch, m, &what, true).await });
-    two.answered().await;
-    assert_eq!(on(&two.alice, ch, &yes), Some((1, true)), "shown");
-    two.proxy.set_accepting(false);
-    two.proxy.cut_all().await;
+    let kept = || async { two.alice.changes_waiting().unwrap() == 1 };
+    assert!(eventually(T, kept).await);
     two.alice.clone().shutdown().await;
-    reacts.await.unwrap().unwrap_err();
+    reacts.await.unwrap().unwrap();
+    two.proxy.cut_all().await;
+    two.proxy.hold_requests(None);
+    assert!(two.on_the_server().await.is_empty());
 
     let origin = url::Url::parse(&format!("http://{}", two.proxy.addr())).unwrap();
     let again = ClientHandle::restore(two.env.config(origin, "alice")).await;
     let again = again.unwrap().expect("still signed in");
-    assert_eq!(on(&again, ch, &yes), None, "only the server's word is kept");
-    two.proxy.hold_answers(None);
-    two.proxy.hold_gateway(false);
-    two.proxy.set_accepting(true);
+    assert_eq!(on(&again, ch, &yes), Some((1, true)));
     support::back_online(&[&again]).await;
-    let there = || async { on(&again, ch, &yes) == Some((1, true)) };
-    assert!(eventually(T, there).await, "the server had taken it");
+    let all = || async { again.changes_waiting().unwrap() == 0 };
+    assert!(eventually(T, all).await);
+    assert_eq!(two.on_the_server().await, ["🍕"]);
+    assert_eq!(on(&again, ch, &yes), Some((1, true)));
 }
