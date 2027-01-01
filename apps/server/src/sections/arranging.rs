@@ -251,17 +251,14 @@ mod tests {
     #[test]
     fn as_few_move_as_can_be() {
         let [a, b, c, d, new] = std::array::from_fn(|n| Uuid::from_u128(n as u128));
-        let moving = |now: &[Uuid], wanted: &[Uuid]| Vec::from_iter(to_move(now, wanted));
-        assert_eq!(moving(&[a, b, c, d], &[a, b, c, d]), []);
-        assert_eq!(moving(&[a, b, c, d], &[d, a, b, c]), [d]);
-        assert_eq!(moving(&[a, b, c, d], &[b, c, d, a]), [a]);
-        assert_eq!(moving(&[a, b, c, d], &[a, new, b, c, d]), [new]);
-        assert_eq!(
-            moving(&[a, b, c, d], &[a, d]),
-            [],
-            "the rest went elsewhere"
-        );
-        assert_eq!(moving(&[a, b, c, d], &[c, d, a, b]).len(), 2);
-        assert_eq!(moving(&[], &[a]), [a]);
+        let all = [a, b, c, d];
+        let moving = |wanted: &[Uuid]| Vec::from_iter(to_move(&all, wanted));
+        assert!(moving(&all).is_empty());
+        assert_eq!(moving(&[d, a, b, c]), [d]);
+        assert_eq!(moving(&[b, c, d, a]), [a]);
+        assert_eq!(moving(&[a, new, b, c, d]), [new]);
+        assert!(moving(&[a, d]).is_empty(), "the rest went elsewhere");
+        assert_eq!(moving(&[c, d, a, b]).len(), 2);
+        assert_eq!(Vec::from_iter(to_move(&[], &[a])), [a]);
     }
 }
