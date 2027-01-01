@@ -4,8 +4,7 @@
 
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
-use std::os::windows::process::CommandExt as _;
-use std::process::{Child, Command};
+use std::process::Child;
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
@@ -14,16 +13,10 @@ use windows::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::core::PCWSTR;
 
 /// 4K in H.264 keeps up to sixteen pictures of 14 MB, beside those on their way.
 const MEMORY: usize = 1 << 30;
-
-/// A program with a console, as a debug build is, would open one.
-pub(super) fn without_a_window(command: &mut Command) {
-    command.creation_flags(CREATE_NO_WINDOW.0);
-}
 
 /// Up until dropped, which ends what's inside.
 pub(super) struct Walls {

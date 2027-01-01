@@ -3,7 +3,6 @@
 //! installer or an update to know of.
 
 use std::ffi::OsStr;
-use std::process::Command;
 
 use yapp_media_livekit::videos;
 use yapp_media_livekit::videos::apart::{self, Program};
@@ -59,7 +58,7 @@ pub(crate) fn decoded() -> bool {
 pub(super) fn program() -> Program {
     Program {
         start: Box::new(|| {
-            let mut command = Command::new(std::env::current_exe()?);
+            let mut command = yapp_quiet_start::command(std::env::current_exe()?);
             command.arg(DECODES);
             Ok(command)
         }),

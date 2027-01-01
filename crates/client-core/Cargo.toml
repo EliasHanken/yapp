@@ -17,6 +17,7 @@ emojis = "0.9"
 base64 = "0.23"
 yapp-protocol = { path = "../protocol" }
 yapp-crash = { path = "../crash" }
+yapp-quiet-start = { path = "../quiet-start" }
 yapp-picture-notes = { path = "../picture-notes" }
 yapp-picture-size = { path = "../picture-size" }
 # Terminals shared in a call: a viewer's copy of the screen, and `yapp-term`'s channel.

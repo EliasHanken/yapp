@@ -78,6 +78,7 @@ fn found(folder: &Path, here: &Here) -> Result<Found> {
             server: link.server.to_string(),
             installation: link.installation_id.to_string(),
         }),
+        computer: here.computer.name.clone(),
     })
 }
 

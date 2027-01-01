@@ -345,7 +345,7 @@ pub(crate) fn relaunch(install: &Install, pid: u32) -> Command {
             // Windows' own PowerShell waits for this process, so two never share the
             // cache and session (*to verify on the beta's Windows versions*).
             let app = install.app().to_string_lossy().replace('\'', "''");
-            let mut cmd = Command::new("powershell.exe");
+            let mut cmd = yapp_quiet_start::command("powershell.exe");
             cmd.args(["-NoProfile", "-NonInteractive", "-Command"])
                 .arg(format!(
                     "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \

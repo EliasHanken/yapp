@@ -13214,6 +13214,7 @@ dependencies = [
  "yapp-picture-notes",
  "yapp-picture-size",
  "yapp-protocol",
+ "yapp-quiet-start",
  "yapp-server",
  "yapp-server-address",
  "yapp-terminal",
@@ -13389,6 +13390,7 @@ dependencies = [
  "yapp-picture-notes",
  "yapp-picture-size",
  "yapp-protocol",
+ "yapp-quiet-start",
  "yapp-rendition",
  "yapp-single-instance",
  "yapp-terminal",
@@ -13419,6 +13421,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",
+ "yapp-quiet-start",
 ]
 
 [[package]]
@@ -13670,12 +13673,14 @@ dependencies = [
  "url",
  "uuid",
  "whoami",
+ "windows-sys 0.61.2",
  "yapp-app-content",
  "yapp-bot",
  "yapp-client-core",
  "yapp-domain",
  "yapp-helper-program",
  "yapp-protocol",
+ "yapp-quiet-start",
  "yapp-server",
  "yapp-server-address",
 ]
@@ -13743,6 +13748,10 @@ dependencies = [
  "uuid",
  "yapp-domain",
 ]
+
+[[package]]
+name = "yapp-quiet-start"
+version = "0.0.1"
 
 [[package]]
 name = "yapp-rendition"
