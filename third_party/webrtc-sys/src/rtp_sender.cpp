@@ -17,6 +17,7 @@
 #include "livekit/rtp_sender.h"
 #include "livekit/jsep.h"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 
@@ -139,6 +140,43 @@ class FixedVideoEncoderSelector final
 
 }  // namespace
 
+void EncoderHold::Transform(
+    std::unique_ptr<webrtc::TransformableFrameInterface> frame) {
+  webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    callback = callback_;
+  }
+  if (callback)
+    callback->OnTransformedFrame(std::move(frame));
+}
+
+void EncoderHold::RegisterTransformedFrameCallback(
+    webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback) {
+  std::unique_lock<std::mutex> lock(mutex_);
+  callback_ = std::move(callback);
+  caught_ = true;
+  // Not for good, should a test forget it.
+  released_.wait_for(lock, std::chrono::seconds(20), [this] { return !held_; });
+}
+
+void EncoderHold::UnregisterTransformedFrameCallback() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  callback_ = nullptr;
+}
+
+bool EncoderHold::has_caught() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return caught_;
+}
+
+void EncoderHold::release() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    held_ = false;
+  }
+  released_.notify_all();
+}
 
 RtpSender::RtpSender(
     std::shared_ptr<RtcRuntime> rtc_runtime,
@@ -210,6 +248,27 @@ void RtpSender::set_parameters(RtpParameters params) const {
   auto error = sender_->SetParameters(to_native_rtp_parameters(params));
   if (!error.ok())
     throw BridgeException(serialize_error(to_error(error)));
+}
+
+void RtpSender::set_active(bool active) const {
+  webrtc::RtpParameters params = sender_->GetParameters();
+  // Without any there's nothing to stop it by.
+  if (params.encodings.empty()) {
+    webrtc::RTCError error(webrtc::RTCErrorType::INVALID_STATE,
+                           "it has no encodings");
+    throw BridgeException(serialize_error(to_error(error)));
+  }
+  for (auto& encoding : params.encodings)
+    encoding.active = active;
+  auto error = sender_->SetParameters(params);
+  if (!error.ok())
+    throw BridgeException(serialize_error(to_error(error)));
+}
+
+std::shared_ptr<EncoderHoldHandle> RtpSender::hold_encoder() const {
+  auto hold = webrtc::make_ref_counted<EncoderHold>();
+  sender_->SetEncoderToPacketizerFrameTransformer(hold);
+  return std::make_shared<EncoderHoldHandle>(std::move(hold));
 }
 
 void RtpSender::set_video_encoder_backend(VideoEncoderBackend backend) const {

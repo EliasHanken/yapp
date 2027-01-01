@@ -57,6 +57,7 @@ use crate::{Audio, LiveKitEngine};
 mod aside;
 mod asking;
 mod fresh_start;
+mod handing;
 mod held_rights;
 mod leaving;
 mod microphone;

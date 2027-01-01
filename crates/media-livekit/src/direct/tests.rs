@@ -473,7 +473,14 @@ async fn a_connection_that_stalls_from_the_start_isnt_given_up() {
     bob.joined("ada");
     let voice = bob.0.call.voices.voice("bob", Arc::new(AtomicU8::new(100)));
     let gate = Gate::new(Arc::default(), Way::Direct, Box::new(voice));
-    let ada = Path::new(RtcAudioSource::Native(microphone()), false, gate, None).unwrap();
+    let ada = Path::new(
+        RtcAudioSource::Native(microphone()),
+        false,
+        true,
+        gate,
+        None,
+    )
+    .unwrap();
     let offer = ada.offer(|| ()).await.unwrap();
     let answer = bob.answer(TRY, "ada", offer).await.unwrap();
     ada.accept(&answer, &Mutex::default()).await.unwrap();
