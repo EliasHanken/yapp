@@ -193,7 +193,7 @@ pub async fn reclaim(
     let states = state.hub.voice_states(&[channel]);
     // Last, as when joining.
     let direct = match call && features.direct_calls {
-        true => direct_calls::offer(state, user, session, channel).await,
+        true => direct_calls::offer(state, user, session, channel, false).await,
         false => None,
     };
     Ok(JoinVoiceResponse {
