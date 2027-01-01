@@ -104,6 +104,9 @@ pub struct Config {
     /// The most accounts of people this server takes, whoever invites them; 0 is no limit.
     /// Nobody who has an account is ever shut out by it.
     pub most_accounts: u32,
+    /// The most megabits a second each shared screen may use. It's told to the apps in calls,
+    /// which keep to it.
+    pub most_share_mbit: u32,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// How long a seat at a game outlives its device's dropped connection.
@@ -343,6 +346,7 @@ impl Default for Config {
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             most_accounts: crate::invites::MOST_ACCOUNTS,
+            most_share_mbit: crate::media::MOST_SHARE_MBIT,
             voice_grace: crate::voice::DEFAULT_GRACE,
             game_seat_grace: crate::games::seats::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,

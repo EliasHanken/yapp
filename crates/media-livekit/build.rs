@@ -4,7 +4,8 @@
 //! (.cargo/config.toml). Upstream's build script downloads a missing one without checking a
 //! hash; ours stops instead (third_party/README.md). scripts/libwebrtc.sh downloads it,
 //! checks it against scripts/libwebrtc.sha256 and leaves a `.sha256` stamp; without a stamp that matches the
-//! table, this fails the build, so nothing unchecked is ever linked into the app.
+//! table, this fails the build, so nothing unchecked is ever linked into the app. Who built
+//! libwebrtc themselves says so by hand, and no release can (build/checked.rs).
 //!
 //! It also looks for the Opus functions that voice messages call in there
 //! (third_party/webrtc-sys/src/opus_codec.cpp). libwebrtc makes no promise about them,

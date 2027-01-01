@@ -23,7 +23,7 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 | Field, call, page | spring | 380 to 500 ms |
 | A card that grows into its page | spring; its picture comes along to where the page has it | 480 ms |
 | A page back into its card | spring, never past it | 400 ms |
-| The light round a field | runs round its edge both ways from what was pressed, then rests | 900 ms, gone in 150 |
+| The light round a field | runs round its edge both ways from the agent that's asked, then rests | 900 ms, gone in 150 |
 | A message that comes | the chat makes room and it shows there, those above slide up. Not for what was only caught up on | 340 ms, a high one up to 600 |
 | Long trips | spring on a low arc, longer the further | up to 600 ms |
 | Leaving | fast start, soft end, no bounce | 150 ms, always quicker than coming |
