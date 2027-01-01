@@ -3,9 +3,8 @@
 //! and run by a process of their own. A bot made for tests stands in for a real one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+#[path = "support/own.rs"]
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -1429,7 +1428,7 @@ impl Ctx {
         self.srv.shutdown().await.unwrap();
         let state = AppState::with_config(self.pool.clone(), config);
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
-        Ctx { srv, ..self }
+        Ctx(support::Ctx { srv, ..self.0 })
     }
 
     /// What the server's `ready` lists to an app that speaks everything.

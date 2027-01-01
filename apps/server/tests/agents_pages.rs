@@ -3,16 +3,8 @@
 //! by whoever sees that one, and never more than their owner could.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/agents.rs"]
-mod agent_support;
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::agent_support;
+use crate::shared::support;
 
 use std::time::Duration;
 

@@ -3,14 +3,8 @@
 //! unseen, and always as themselves.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/agents.rs"]
-mod agent_support;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::agent_support;
+use crate::shared::support;
 
 use std::collections::HashMap;
 use std::time::Duration;

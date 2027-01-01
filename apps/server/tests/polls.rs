@@ -4,7 +4,7 @@
 //! the first vote; deleting the message deletes the poll.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::collections::BTreeMap;

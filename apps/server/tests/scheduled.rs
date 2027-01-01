@@ -6,9 +6,7 @@
 //! flag everywhere it's read.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;
@@ -518,7 +516,7 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
     .execute(&pool)
     .await
     .unwrap();
-    let Ctx { srv, .. } = c;
+    let Ctx(support::Ctx { srv, .. }) = c;
     srv.shutdown().await.unwrap();
     hours_pass(&pool, 2).await;
 

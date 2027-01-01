@@ -3,11 +3,8 @@
 //! ends somebody's place there. Real connections, several players at once.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
 mod programs;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};

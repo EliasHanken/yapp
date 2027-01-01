@@ -2,12 +2,8 @@
 //! whoever sees the doc and by nobody else, kept while a version names them, and clean.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/tree.rs"]
-mod tree;
 
 use reqwest::StatusCode;
 use serde_json::json;

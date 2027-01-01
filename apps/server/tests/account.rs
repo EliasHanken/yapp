@@ -6,7 +6,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use yapp_protocol::http::{ListSessionsResponse, LoginResponse};
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 use support::{Ctx, PW, error_code};
 

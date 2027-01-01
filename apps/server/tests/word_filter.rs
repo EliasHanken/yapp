@@ -4,9 +4,8 @@
 //! until a moderator releases it. Edits are screened too, and moderators are exempt.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+use crate::shared::peace;
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;

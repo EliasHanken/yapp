@@ -4,7 +4,7 @@
 //! with the same page, byte for byte.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;

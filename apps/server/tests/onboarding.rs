@@ -5,7 +5,7 @@
 //! workspace, which reaches only apps that ask (`onboarding.v1`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;

@@ -5,13 +5,9 @@
 //! rest and rotated with an overlap.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_gateway;
-#[path = "support/hooks.rs"]
-mod hooks;
-#[path = "support/mod.rs"]
+use crate::shared::bot_gateway;
+use crate::shared::hooks;
+#[path = "support/own.rs"]
 mod support;
 
 use std::net::SocketAddr;

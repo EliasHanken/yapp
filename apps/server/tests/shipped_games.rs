@@ -2,10 +2,7 @@
 //! at each start, and only people in a community that added the bot are offered it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use std::path::Path;
 use std::time::Duration;

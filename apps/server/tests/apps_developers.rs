@@ -6,9 +6,8 @@
 //! uploads stop while killed; the operator can bar a developer.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+#[path = "support/own.rs"]
 mod support;
 
 use app_support::{SCOPES, manifest_for};

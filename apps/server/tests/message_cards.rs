@@ -4,9 +4,7 @@
 //! learns a name they couldn't already see; and changing a card marks nothing unread.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use reqwest::StatusCode;

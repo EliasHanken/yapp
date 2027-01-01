@@ -4,12 +4,9 @@
 //! with the workspace's people, until it ends on its own or is lifted.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::app_support;
+use crate::shared::peace;
+use crate::shared::support;
 
 use app_support::{SCOPES, manifest, manifest_for};
 use reqwest::StatusCode;

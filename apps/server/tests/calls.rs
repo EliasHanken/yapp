@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod ring_again;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::sync::Arc;
@@ -884,7 +884,7 @@ async fn a_graceful_shutdown_records_the_calls_still_going(pool: PgPool) {
     assert!(hub.call_going(answered) && hub.call_going(missed));
 
     let (alice_id, carol_id) = (c.s.alice, c.s.carol);
-    let Ctx { srv, pool, .. } = c;
+    let Ctx(support::Ctx { srv, pool, .. }) = c;
     srv.shutdown().await.unwrap();
     let after = time::OffsetDateTime::now_utc();
     assert!(!hub.call_going(answered) && !hub.call_going(missed));

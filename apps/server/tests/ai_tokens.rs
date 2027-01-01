@@ -11,12 +11,7 @@
 //! the tests' own (`/test/ai-token`), served beside every real route.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use std::net::SocketAddr;
 use std::time::Duration;

@@ -44,13 +44,13 @@ impl Doors {
             .unwrap();
         let file: AttachmentDto = r.json().await.unwrap();
         let said = json!({ "body": "@bob the zebra file", "attachment_ids": [file.id] });
-        let said = c.says(alice, here, said).await;
-        let mine = c.says(bob, here, json!({ "body": "my zebra" })).await;
+        let said = c.says_this(alice, here, said).await;
+        let mine = c.says_this(bob, here, json!({ "body": "my zebra" })).await;
         let reply = json!({ "body": "in a thread", "thread_root": said.id });
-        c.says(alice, here, reply).await;
+        c.says_this(alice, here, reply).await;
         let poll = json!({ "question": "Which?", "options": ["this", "that"] });
         let poll = c
-            .says(alice, here, json!({ "body": "", "poll": poll }))
+            .says_this(alice, here, json!({ "body": "", "poll": poll }))
             .await;
         let option = poll.poll.as_ref().unwrap().options[0].id;
         let evening = an_evening();
@@ -62,7 +62,9 @@ impl Doors {
         let path = format!("/v1/channels/{here}/play-cards");
         let play = c.ask(alice, Method::POST, &path, &ask).await;
         let play: MessageDto = play.json().await.unwrap();
-        let nearby = c.says(bob, elsewhere, json!({ "body": "nearby" })).await;
+        let nearby = c
+            .says_this(bob, elsewhere, json!({ "body": "nearby" }))
+            .await;
         let later = format!("{}T12:00:00Z", day_ahead());
 
         let (at, m) = (format!("/v1/channels/{here}"), said.id);
@@ -283,7 +285,7 @@ impl Ctx {
         *r.json::<MessageDto>().await.unwrap().event.unwrap()
     }
 
-    pub async fn says(&self, token: &str, ch: ChannelId, body: Value) -> MessageDto {
+    pub async fn says_this(&self, token: &str, ch: ChannelId, body: Value) -> MessageDto {
         let mut body = body;
         body["client_message_id"] = json!(ClientMessageId::new());
         let path = format!("/v1/channels/{ch}/messages");
