@@ -129,6 +129,23 @@ impl Cache {
         })
     }
 
+    /// The channels of `workspace` in no section, in order, temporary rooms among them.
+    pub(crate) fn in_no_section(&self, workspace: WorkspaceId) -> Result<Vec<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            Ok(conn
+                .prepare_cached(
+                    "SELECT c.id FROM channels c
+                     WHERE c.workspace_id = ?1
+                     AND NOT EXISTS (SELECT 1 FROM section_channels s WHERE s.channel_id = c.id)
+                     ORDER BY c.position",
+                )?
+                .query_map([blob(workspace.as_uuid())], |r| {
+                    Ok(ChannelId::from_uuid(uuid_at(r, 0)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Fold `section` here, or open it, without waiting for it to be written.
     pub(crate) fn queue_fold(&self, section: SectionId, folded: bool) -> Result<()> {
         self.inner.writer.queue(move |conn| {

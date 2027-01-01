@@ -11,9 +11,9 @@ use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, DOING,
     EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TABLE,
     GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES,
-    ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
-    VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM,
-    WELCOME, WELCOME_TO_DO, header_names,
+    ROOMS, SECTIONS, SECTIONS_ARRANGE, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR,
+    VOICE_ASIDE, VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT,
+    VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -99,6 +99,8 @@ pub struct ClientFeatures {
     pub events: bool,
     /// `sections.v1`: it shows channels in sections, and may arrange them.
     pub sections: bool,
+    /// `sections.arrange.v1`: it may put them in order in one step.
+    pub arranges: bool,
     /// `channel.access.v1`: it is told what roles have to do with a channel, and may change it.
     pub channel_access: bool,
     /// `welcome.v2`: it shows the welcome page to someone new, once.
@@ -156,6 +158,7 @@ impl ClientFeatures {
             roles: named(ROLES),
             events: named(EVENTS),
             sections: named(SECTIONS),
+            arranges: named(SECTIONS_ARRANGE),
             channel_access: named(CHANNEL_ACCESS),
             welcome_to_do: named(WELCOME_TO_DO),
             voice_reclaim: named(VOICE_RECLAIM),

@@ -21,6 +21,7 @@ mod app_directory;
 mod apps;
 mod apps_dev;
 mod apps_developers;
+mod arranging;
 mod aside;
 mod ask;
 mod attachments;

@@ -319,6 +319,11 @@ pub const ROLES: &str = "roles.v1";
 /// is sent no sections and shows one flat list.
 pub const SECTIONS: &str = "sections.v1";
 
+/// Putting a workspace's channels and sections in order in one step ([`crate::sections`]):
+/// `PUT /v1/workspaces/{id}/arrangement`. A server without it has no such route: an app moves
+/// them one at a time there, as with [`SECTIONS`].
+pub const SECTIONS_ARRANGE: &str = "sections.arrange.v1";
+
 /// Who can see and use a channel, by role ([`crate::channel_access`]): `access` in
 /// `ChannelDto` and `/v1/channels/{id}/access`. A server without it has no such route, and
 /// there a private channel is its people's and whoever sees a channel may do all of it. An
@@ -573,6 +578,7 @@ pub const FEATURES: &[&str] = &[
     ROLES,
     EVENTS,
     SECTIONS,
+    SECTIONS_ARRANGE,
     CHANNEL_ACCESS,
     LOOK,
     WELCOME_TO_DO,

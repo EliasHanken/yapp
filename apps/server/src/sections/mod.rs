@@ -10,6 +10,7 @@
 //! - in the audit log, a channel's move is for those who can read it, and the sections'
 //!   own entries for those who manage channels ([`crate::moderation::audit_log`]).
 
+mod arranging;
 pub mod http;
 
 use std::collections::HashMap;
@@ -108,23 +109,36 @@ async fn managed(
     })
 }
 
-/// Who `section` of `workspace` is listed to, as [`listed`] decides it: those who manage
-/// channels, and those who can read a channel in it.
+/// Who `section` of `workspace` is listed to.
 async fn sees(
     conn: &mut PgConnection,
     workspace: WorkspaceId,
     section: SectionId,
 ) -> Result<Vec<UserId>, AppError> {
+    who_sees(conn, workspace, &[], &[section.as_uuid()]).await
+}
+
+/// Who can read one of `channels` of `workspace`, or is listed one of `sections`, as
+/// [`listed`] decides it: those who manage channels, and those who can read a channel in it.
+async fn who_sees(
+    conn: &mut PgConnection,
+    workspace: WorkspaceId,
+    channels: &[Uuid],
+    sections: &[Uuid],
+) -> Result<Vec<UserId>, AppError> {
     let who: Vec<Uuid> = sqlx::query_scalar(concat!(
-        "SELECT viewer.user_id FROM memberships viewer WHERE viewer.workspace_id = $1 AND (",
+        "SELECT viewer.user_id FROM memberships viewer WHERE viewer.workspace_id = $1 AND (\
+         (cardinality($3::uuid[]) > 0 AND (",
         standing::holds!("viewer", "'manage_channels'"),
-        " OR EXISTS (SELECT 1 FROM channel_places p JOIN channels c ON c.id = p.channel_id \
-             WHERE p.section_id = $2 AND ",
+        ")) OR EXISTS (SELECT 1 FROM channels c \
+             LEFT JOIN channel_places p ON p.channel_id = c.id \
+             WHERE c.workspace_id = $1 AND (c.id = ANY($2) OR p.section_id = ANY($3)) AND ",
         readable_predicate!("viewer.user_id"),
         "))"
     ))
     .bind(workspace.as_uuid())
-    .bind(section.as_uuid())
+    .bind(channels)
+    .bind(sections)
     .fetch_all(conn)
     .await?;
     Ok(who.into_iter().map(UserId::from_uuid).collect())
@@ -281,19 +295,30 @@ pub(crate) async fn place_channel(
     let new = moved(&order, channel.as_uuid(), before).ok_or(AppError::NotFound)?;
     put_channels_in_order(&mut tx, section, &new).await?;
     if from.as_ref().map(|(id, _)| *id) != section {
-        let name = moderation::name_in_log(&mut tx, channel).await?;
-        let detail = match (&from, &to) {
-            (_, Some(to)) => format!("{name} to {to}"),
-            (Some((_, from)), None) => format!("{name} out of {from}"),
-            (None, None) => name,
-        };
-        let moved = AuditAction::ChannelMoved;
-        moderation::record_in_channel(&mut tx, workspace, actor, moved, None, &detail, channel)
-            .await?;
+        let from = from.as_ref().map(|(_, name)| name.as_str());
+        log_move(&mut tx, (workspace, actor), channel, from, to.as_deref()).await?;
     }
     let told = authz::readers_of(&mut tx, channel).await?;
     tx.commit().await?;
     Ok(told)
+}
+
+/// Say in the audit log that `channel` went from one section, or none, to another, by name.
+async fn log_move(
+    tx: &mut PgConnection,
+    (workspace, actor): (WorkspaceId, UserId),
+    channel: ChannelId,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<(), AppError> {
+    let name = moderation::name_in_log(&mut *tx, channel).await?;
+    let detail = match (from, to) {
+        (_, Some(to)) => format!("{name} to {to}"),
+        (Some(from), None) => format!("{name} out of {from}"),
+        (None, None) => name,
+    };
+    let moved = AuditAction::ChannelMoved;
+    moderation::record_in_channel(tx, workspace, actor, moved, None, &detail, channel).await
 }
 
 /// The section `channel` is in, and its name.

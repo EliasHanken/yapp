@@ -17,7 +17,7 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{ChannelDto, WorkspaceDto};
 use yapp_protocol::roles::StandingDto;
-use yapp_protocol::sections::SectionDto;
+use yapp_protocol::sections::{ArrangeRequest, ArrangedChannel, ArrangedSection, SectionDto};
 
 async fn online(c: &ClientHandle) {
     let up = eventually(support::PATIENCE, || async {
@@ -87,6 +87,49 @@ async fn sections_are_arranged_here_and_show_up_elsewhere(pool: PgPool) {
         bob.create_section(ws, "Mine").await,
         Err(ClientError::Forbidden)
     ));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn channels_are_arranged_in_one_step_unless_someone_was_quicker(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    let (ws, general, private) = (env.s.ws_a, env.s.a_general, env.s.a_private);
+    online(&alice).await;
+    online(&bob).await;
+    assert!(alice.server_arranges_at_once());
+    let work = alice.create_section(ws, "Work").await.unwrap();
+    // A temporary room is listed, and has no place to choose.
+    let room = alice.start_room(ws, false).await.unwrap();
+    assert!(alice.room(room).is_some());
+    let from = alice.listed_order(ws).unwrap();
+    assert_eq!(from.channels, [general, private]);
+
+    let wanted = ArrangeRequest {
+        from,
+        channels: vec![ArrangedChannel::Id(private)],
+        sections: vec![ArrangedSection {
+            id: work,
+            channels: vec![ArrangedChannel::Id(general)],
+        }],
+    };
+    let refused = bob.arrange(ws, &wanted).await;
+    assert!(matches!(refused, Err(ClientError::Forbidden)));
+    alice.arrange(ws, &wanted).await.unwrap();
+    let expected = [("Work".to_owned(), vec!["general".to_owned()])];
+    assert_eq!(sections(&alice, ws), expected, "at once here");
+    let there = eventually(support::PATIENCE, || async {
+        sections(&bob, ws) == expected
+    });
+    assert!(there.await, "live elsewhere");
+
+    // What was begun before that isn't saved over it, and the list here says why.
+    let refused = alice.arrange(ws, &wanted).await.unwrap_err();
+    assert!(
+        matches!(&refused, ClientError::Refused(why) if why.contains("changed since you began")),
+        "{refused:?}"
+    );
+    assert_ne!(alice.listed_order(ws).unwrap(), wanted.from);
+    assert_eq!(sections(&alice, ws), expected);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
