@@ -68,7 +68,9 @@ CODE = (".rs", ".c", ".h", ".cc", ".cpp", ".py", ".go", ".js", ".toml", ".patch"
 # Folders of a crate that aren't built into anything.
 ASIDE = {"tests", "test", "examples", "example", "benches", "bench", "docs", "doc", "fuzz", "ci", "book"}
 
-FIELDS = ("name", "version", "by", "licence", "where", "source", "note", "texts")
+FIELDS = ("name", "version", "by", "licence", "where", "source", "note", "steps", "texts")
+# Between two steps in the list.
+NEXT = " ¶ "
 Row = collections.namedtuple("Row", FIELDS)
 
 problems = []
@@ -162,7 +164,7 @@ def covered(expression, found):
             if words:
                 words.pop(0)
             return good
-        good = word in found
+        good = word in found or word.replace("-only", "-or-later") in found
         if words and words[0] == "WITH":
             words.pop(0)
             good = words.pop(0) in found and good
@@ -414,7 +416,7 @@ def crate_rows(by_hand, old, texts):
                 f"{name} {version}: says \"{licence}\", and has the text of {', '.join(unsaid)} in it."
                 " See what of it is built in, and add a note about it to crates/licences/by-hand.toml"
             )
-        rows.append([name, version, makers(source, address), licence.replace("/", " OR ").replace("  ", " "), where, address, entry.get("note", ""), refs])
+        rows.append([name, version, makers(source, address), licence.replace("/", " OR ").replace("  ", " "), where, address, entry.get("note", ""), "", refs])
     for key in sorted(set(extra) - used):
         if not unknown:
             problem(f"by-hand.toml: no crate \"{key}\" is built in; take it out")
@@ -431,7 +433,7 @@ def crate_rows(by_hand, old, texts):
             if key in result:
                 result[key][4] |= kept
                 continue
-            result[key] = [*row[:4], kept, *row[5:7], row.texts.split()]
+            result[key] = [*row[:4], kept, *row[5:8], row.texts.split()]
             for ref in row.texts.split():
                 if (TEXTS / f"{ref}.txt").is_file():
                     texts[ref] = read_text(f"{HOME}/texts/{ref}.txt")
@@ -439,7 +441,7 @@ def crate_rows(by_hand, old, texts):
             "there's no network, and these systems' crates were never fetched here, so their lines"
             f" in the list are taken as they are: {', '.join(sorted(unknown))}. CI looks at them"
         )
-    return [Row(r[0], r[1], r[2], r[3], " ".join(sorted(r[4])), r[5], r[6], " ".join(r[7])) for r in result.values()]
+    return [Row(*r[:4], " ".join(sorted(r[4])), *r[5:8], " ".join(r[8])) for r in result.values()]
 
 
 def thing_rows(by_hand, crates):
@@ -461,11 +463,14 @@ def thing_rows(by_hand, crates):
         # Terms of somebody's own, which have no name others know: read by a person.
         if not expression.startswith("LicenseRef-") and not covered(expression, found):
             problem(f"by-hand.toml, {name}: the texts aren't those of {expression} ({', '.join(sorted(found)) or 'nothing known'})")
-        if "version_in" in entry and entry["version"] not in read_text(entry["version_in"]):
-            problem(f"{entry['version_in']} doesn't name {entry['version']} any more: look at the new one's licences, then change by-hand.toml")
+        if "LGPL" in expression and not entry.get("steps"):
+            problem(f"by-hand.toml, {name}: {expression} asks that people can change it: say how in steps")
+        whole = entry.get("part_of") or entry.get("version", "")
+        if "version_in" in entry and whole not in read_text(entry["version_in"]):
+            problem(f"{entry['version_in']} doesn't name {whole} any more: look at the new one's licences, then change by-hand.toml")
         if "comes_with" in entry and entry["comes_with"] not in crates:
             problem(f"{name}: comes with {entry['comes_with']}, which isn't built in any more. Look at the new one's licence, then change by-hand.toml")
-        rows.append(Row(name, entry.get("version", ""), entry["by"], expression, " ".join(sorted(entry["where"])), entry["source"], entry.get("note", ""), " ".join(entry["texts"])))
+        rows.append(Row(name, entry.get("version", ""), entry["by"], expression, " ".join(sorted(entry["where"])), entry["source"], entry.get("note", ""), NEXT.join(entry.get("steps", [])), " ".join(entry["texts"])))
     return rows
 
 
@@ -486,7 +491,7 @@ def rust_row(old, texts):
     licence = "(MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0"
     if not covered(licence, licences_in(text)):
         problem(f"{name} {channel}: not all of its licences are in its notices")
-    return [Row(name, channel, "The Rust Project Developers", licence, " ".join(sorted(everywhere)), "https://github.com/rust-lang/rust", "", name_of(text))]
+    return [Row(name, channel, "The Rust Project Developers", licence, " ".join(sorted(everywhere)), "https://github.com/rust-lang/rust", "", "", name_of(text))]
 
 
 def look_at_files(by_hand, rows):
