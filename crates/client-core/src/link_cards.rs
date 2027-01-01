@@ -183,7 +183,10 @@ async fn tidy(cache: &Cache, dir: &Path) -> Result<()> {
         .await?;
     for (picture, file) in files {
         if !held.contains(&picture) {
-            tokio::fs::remove_file(file).await?;
+            // The others go all the same, and this one is tried again a day later.
+            if let Err(e) = tokio::fs::remove_file(file).await {
+                tracing::warn!(error = %e, %picture, "a card's picture can't be deleted");
+            }
         }
     }
     Ok(())
@@ -226,6 +229,24 @@ mod tests {
         assert!(!files.join(picture).exists());
         assert!(files.join("link-picture-notes").exists());
         assert!(files.join("sticker-1").exists());
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_cant_be_deleted_doesnt_keep_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        let named = || files.join(format!("{PICTURE}{}", LinkPictureId::new()));
+        // A folder isn't deleted as a file is. They come in any order, so several of each.
+        let (stuck, loose): (Vec<_>, Vec<_>) = (0..6).map(|_| (named(), named())).unzip();
+        for (folder, file) in stuck.iter().zip(&loose) {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        tidy(&cache, &files).await.unwrap();
+        assert!(loose.iter().all(|file| !file.exists()));
+        assert!(stuck.iter().all(|folder| folder.exists()));
     }
 
     #[test]
