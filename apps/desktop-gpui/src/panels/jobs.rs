@@ -11,12 +11,11 @@ use gpui::{
 use yapp_client_core::ClientError;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::cards;
-use yapp_client_core::panels::{PanelKey, PanelPage};
+use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::agent_tabs::TabAgentDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::panels::PanelDto;
-use yapp_protocol::widgets::WidgetNode;
 
 use super::managing::why;
 use crate::beside_chat::{Card, Face, Left, Line};
@@ -57,25 +56,27 @@ fn day(at: time::OffsetDateTime, tz: &jiff::tz::TimeZone) -> String {
     })
 }
 
-/// A job's `page` begins with what the tab is called, which our own line right above it says too. So
-/// it begins with who asked for it.
-pub(super) fn without_its_name(mut page: PanelPage, panel: &PanelDto) -> PanelPage {
-    if panel.job.is_some()
-        && let Some(WidgetNode::Rows { rows }) = page.content.first_mut()
-        && let Some(top) = rows.first_mut()
-        && top.title.as_ref() == Some(&panel.title)
-        && top.note.is_some()
-    {
-        top.title = top.note.take();
-    }
-    page
-}
-
 impl Shell {
     /// Whether `panel` is the job of an agent of yours.
     pub(super) fn is_your_job(&self, panel: &PanelDto) -> bool {
         let owner = panel.job.as_ref().map(|job| job.owner);
         owner == Some(self.client.user_id())
+    }
+
+    /// The tab of the job that `row` is about, if it's the message that changes with that job: an agent
+    /// answers more than once, and the one that says where to look names the tab.
+    fn tab_named_in(&self, row: &MessageView) -> Option<&PanelDto> {
+        let order = row.reply_to.as_ref()?.id;
+        self.panels_here().iter().find(|panel| {
+            let is_its = panel.job.as_ref().is_some_and(|job| job.order == order);
+            is_its
+                && panel.bot.id == row.author.id
+                && row.body.contains(&format!("**{}**", panel.title))
+        })
+    }
+
+    pub(super) fn names_its_tab(&self, row: &MessageView) -> bool {
+        self.tab_named_in(row).is_some()
     }
 
     /// The way from `row`, the message that says how a job stands, to the job's tab.
@@ -84,14 +85,7 @@ impl Shell {
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let order = row.reply_to.as_ref()?.id;
-        // An agent answers more than once. The one that says where to look names the tab.
-        let tab = self.panels_here().iter().find(|panel| {
-            let is_its = panel.job.as_ref().is_some_and(|job| job.order == order);
-            is_its
-                && panel.bot.id == row.author.id
-                && row.body.contains(&format!("**{}**", panel.title))
-        })?;
+        let tab = self.tab_named_in(row)?;
         let (key, title) = (PanelKey::from(tab), tab.title.clone());
         let id = format!("open-job-tab-{}", row.local_id);
         let card = Card::Job(key.clone(), row.local_id);
@@ -140,8 +134,8 @@ impl Shell {
                     false => this.open_panel_beside(key.clone(), from, window, cx),
                 }
             }));
-        let open = div().flex().pt(px(6.0)).pb(Theme::space(1)).child(open);
-        Some(open.into_any_element())
+        let line = div().flex().pt(px(6.0)).pb(Theme::space(1));
+        Some(line.child(open).into_any_element())
     }
 
     /// What `panel` is, if it's a job, and until when it stays.

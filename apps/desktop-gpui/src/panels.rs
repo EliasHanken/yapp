@@ -10,6 +10,7 @@ mod doing;
 mod drawing;
 #[cfg(feature = "drawing-bench")]
 mod for_bench;
+mod in_chat;
 mod jobs;
 pub(crate) mod lines;
 mod looks;
@@ -19,6 +20,7 @@ mod presses;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod work;
 
 pub(crate) use drawing::{gives_way, soft_ends};
 use std::cell::Cell;
@@ -99,6 +101,8 @@ pub(crate) struct Panels {
     agents: jobs::TabAgents,
     /// Whether you watch live lines on this device, once it's been read.
     watches: Cell<Option<bool>>,
+    /// The work of agents that's drawn in the chat.
+    in_chat: in_chat::InChat,
 }
 
 struct OpenPanel {
@@ -136,6 +140,8 @@ struct OpenPanel {
     pressing: Option<Pressing>,
     pressed: Option<Press>,
     going: Option<Going>,
+    /// What's unfolded of an agent's job, and what changed on it.
+    work: work::Kept,
     /// How it's looked at while you try it.
     look: Look,
     /// When it's drawn again for what moves by itself.
@@ -165,6 +171,7 @@ impl Panels {
             menu: ContextMenu::new(cx),
             agents: jobs::TabAgents::default(),
             watches: Cell::default(),
+            in_chat: in_chat::InChat::default(),
         }
     }
 
@@ -441,6 +448,9 @@ impl Shell {
         if self.channel != Some(channel) || held.is_some_and(|page| page.rev == rev) {
             return;
         }
+        if self.panels.open.is_none() {
+            return self.job_changed(panel, cx);
+        }
         // Out of sight it's asked for once it's back.
         let open = self.panels.open.as_mut();
         let Some(open) = open.filter(|open| open.key == *panel && open.in_sight) else {
@@ -540,6 +550,7 @@ impl Shell {
             pressing: None,
             pressed: None,
             going: None,
+            work: work::Kept::default(),
             look: Look::default(),
             tick: None,
         });
@@ -552,6 +563,7 @@ impl Shell {
         let was_open = self.open_panel().is_some();
         self.panels.leaves = self.panels.open.take().filter(|open| open.beside.is_some());
         self.panels.menu.dismiss();
+        self.panels.in_chat.may_be_old();
         if was_open {
             self.show_what_came_meanwhile(cx);
         }
@@ -701,6 +713,7 @@ impl Shell {
     /// The connection is back: what was missed meanwhile isn't told of again.
     pub(crate) fn panels_after_reconnect(&mut self, cx: &mut Context<Self>) {
         self.panels.keep_only(self.channel);
+        self.panels.in_chat.may_be_old();
         if let Some(channel) = self.channel {
             self.load_panels(channel, cx);
         }

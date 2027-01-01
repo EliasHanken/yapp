@@ -583,6 +583,66 @@ fn each_fallback_says_why() {
     assert_eq!(control.running_and_why(), (Running::Dfn3, None));
 }
 
+#[test]
+fn alone_the_light_one_stands_in_and_dfn3_is_back_with_the_first_to_come() {
+    let noisy = fixture("keyboard-noisy.wav")[60_000..].to_vec();
+    let (mut processor, control, clock) = processor(false);
+    control.offer_dfn3(Ok(offloaded_dfn3(clock)));
+    control.want(true);
+    let _ = loudest_out(&mut processor, Some(&noisy), 20);
+    assert_eq!(control.running_and_why(), (Running::Dfn3, None));
+    let with_others = control.frames().frames;
+
+    control.alone(true);
+    let talking = loudest_out(&mut processor, Some(&noisy), 80);
+    assert_eq!(control.running_and_why(), (Running::Resting, None));
+    assert_eq!(control.frames().frames, with_others, "DFN3 got nothing");
+    assert!(talking > 1_000.0, "your own ring still lights: {talking}");
+
+    control.alone(false);
+    let mut frame = [0.0; FRAME];
+    processor.process_frame(&mut frame);
+    assert_eq!(control.running_and_why(), (Running::Dfn3, None));
+    assert_eq!(control.frames().frames, with_others + 1);
+    let left = frame.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(left < NOTHING, "nothing from while you were alone: {left}");
+}
+
+#[test]
+fn alone_dfn3_still_runs_for_what_listens_on_this_computer() {
+    let (mut processor, control, clock) = processor(false);
+    control.offer_dfn3(Ok(offloaded_dfn3(clock)));
+    control.want(true);
+    control.alone(true);
+    processor.heard_here(true);
+    processor.process_frame(&mut [0.0; FRAME]);
+    assert_eq!(control.running(), Running::Dfn3);
+    processor.heard_here(false);
+    processor.process_frame(&mut [0.0; FRAME]);
+    assert_eq!(control.running(), Running::Resting);
+}
+
+#[test]
+fn alone_a_dfn3_that_was_too_slow_isnt_said_to_run_again_untried() {
+    let clock = TestClock::stepping(Duration::from_micros(50));
+    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (stuck, model) = stuck();
+    control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
+    control.want(true);
+    let mut run = |frames| frames_of_silence(&mut processor, &control, &clock, frames);
+    let slow = (Running::Rnnoise, Some(NoiseFallback::TooSlow));
+    assert_eq!(run(12), slow);
+    control.alone(true);
+    clock.advance(COOL_DOWN);
+    assert_eq!(run(1), slow);
+    assert_eq!(control.retries(), 0, "nobody is there to try it for");
+    // Somebody comes: the try that was due.
+    control.alone(false);
+    assert_eq!(run(1).0, Running::Dfn3);
+    assert_eq!(control.retries(), 1);
+    drop(model);
+}
+
 /// The fixture at 16 kHz (every third sample: it has little above 8 kHz), through
 /// `processor` set for Strong with DFN3 offered; at real time if `paced`. Returns the
 /// noise taken out of its first second, after 300 ms: the keyboard alone.

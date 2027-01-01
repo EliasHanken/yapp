@@ -25,7 +25,7 @@ use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::Opener;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::watchers::{
     SHOWS_SHORT, Watchers, YOUR_NAME_SHOWS, render_beside, render_while_it_has_keys,
 };
@@ -408,7 +408,7 @@ impl Shell {
         let hint = tile.described().filter(|_| tile.shown == Shown::Closed);
         let hint = hint.filter(|words| words != YOUR_NAME_SHOWS || !size.has_a_line());
         self.pressed(frame, tile, size, cx)
-            .when_some(hint, |d, words| d.tooltip(Tooltip::builder(words, t)))
+            .when_some(hint, |d, words| d.tip(Tooltip::builder(words, t)))
             .child(inside)
             .children(over)
             .children(self.render_tile_buttons(tile, size, cx))
@@ -500,7 +500,7 @@ impl Shell {
                     .debug_selector(|| "with-sound".into())
                     .flex_none()
                     .child(icon(Icon::Sounds, 12.0, t.colors.muted))
-                    .tooltip(Tooltip::builder(WITH_SOUND, t))
+                    .tip(Tooltip::builder(WITH_SOUND, t))
             }))
             .children(watchers)
             .children(self.connection_sign(place, tile.id.whose()))
@@ -673,7 +673,7 @@ impl Shell {
             .with_keys(self.frame(id, size), id)
             .focus_visible(|s| s.border_color(c.focus_ring))
             .when(has.words != Some(PICKING), |d| {
-                d.tooltip(Tooltip::builder(PICKING, t))
+                d.tip(Tooltip::builder(PICKING, t))
             });
         let frame = match has.cancel {
             true => keeps_focus(frame)

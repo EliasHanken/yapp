@@ -71,23 +71,25 @@ pub(crate) enum State {
     Stuck,
     /// Shown for a moment; then the ball is at rest, ready again.
     Done,
+    /// One large check, and it stays: for a piece of work that's over, not for the agent.
+    Finished,
 }
 
 impl State {
     #[cfg(any(test, feature = "drawing-bench"))]
-    pub(crate) const ALL: [State; 28] = {
+    pub(crate) const ALL: [State; 29] = {
         use State::*;
         [
             Idle, Working, Gyro, Reasoning, Twins, Searching, Lighthouse, Background, Spiral,
             Using, Tap, Scroll, Type, Zoom, Snap, Record, Retrying, Surge, Compacting, Squeeze,
-            Fuse, Reading, Editing, Helpers, Waiting, YourYes, Stuck, Done,
+            Fuse, Reading, Editing, Helpers, Waiting, YourYes, Stuck, Done, Finished,
         ]
     };
 
     /// How long it moves, in seconds, if it comes to rest: only an agent at work goes on.
     fn ends(self) -> Option<f64> {
         match self {
-            State::Idle | State::Done => Some(0.0),
+            State::Idle | State::Done | State::Finished => Some(0.0),
             State::Waiting => Some(WAITS),
             State::YourYes => Some(ours::ASKS),
             State::Stuck => Some(ours::GIVES_UP),
@@ -143,7 +145,7 @@ fn movement<'a>(state: State, form: &'a Form, t: f64) -> Dots<'a> {
     use State::*;
     let t = t.min(state.ends().unwrap_or(f64::MAX));
     match state {
-        Idle | Reading | Editing | Helpers | YourYes | Stuck | Done => {
+        Idle | Reading | Editing | Helpers | YourYes | Stuck | Done | Finished => {
             Box::new(move |i| ours::movement(state, form, i, t))
         }
         // Slower and slower, so it doesn't stop at once.
