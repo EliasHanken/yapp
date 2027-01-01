@@ -28,13 +28,13 @@ pub const THREADS: PanelKind = PanelKind {
     from_a_message: true,
     removable: true,
     remove_label: "Unfollow",
-    still_there: crate::message_panel::never,
+    still_there: |client, row| row.message.is_some_and(|m| client.follows_thread(m)),
 };
 
 /// The followed threads' unread replies, as last read from the cache.
 #[derive(Default)]
 pub(crate) struct ThreadUnread {
-    by_root: HashMap<MessageId, u32>,
+    by_root: HashMap<MessageId, FollowedThread>,
 }
 
 impl ThreadUnread {
@@ -51,29 +51,36 @@ impl ThreadUnread {
     }
 
     /// Take the followed threads as listed now. Returns those whose unread rose (a new
-    /// reply, or a thread just followed with replies waiting), with what they had.
+    /// reply, or a thread just followed with replies waiting), with what they had. One that's
+    /// back, as the server refused Unfollow, is no news.
     pub fn set(&mut self, followed: &[FollowedThread]) -> Vec<(ChannelId, MessageId, u32)> {
+        let had = |t: &FollowedThread| self.by_root.get(&t.root_id).map_or(0, |b| b.unread);
         let rose = (followed.iter())
-            .filter(|t| t.unread > self.of(t.root_id))
-            .map(|t| (t.channel_id, t.root_id, self.of(t.root_id)))
+            .filter(|t| !t.leaving && t.unread > had(t))
+            .map(|t| (t.channel_id, t.root_id, had(t)))
             .collect();
-        self.by_root = followed.iter().map(|t| (t.root_id, t.unread)).collect();
+        self.by_root = (followed.iter()).map(|t| (t.root_id, t.clone())).collect();
         rose
+    }
+
+    fn shown(&self, root: MessageId) -> Option<&FollowedThread> {
+        self.by_root.get(&root).filter(|t| !t.leaving)
     }
 
     /// Whether the thread under `root` is followed.
     pub fn follows(&self, root: MessageId) -> bool {
-        self.by_root.contains_key(&root)
+        self.shown(root).is_some()
     }
 
     /// Unread replies in the thread under `root`: 0 unless followed.
     pub fn of(&self, root: MessageId) -> u32 {
-        self.by_root.get(&root).copied().unwrap_or(0)
+        self.shown(root).map_or(0, |t| t.unread)
     }
 
     /// How many followed threads have unread replies: the Threads list's count.
     pub fn threads_with_unread(&self) -> usize {
-        self.by_root.values().filter(|&&n| n > 0).count()
+        let unread = |t: &&FollowedThread| !t.leaving && t.unread > 0;
+        self.by_root.values().filter(unread).count()
     }
 }
 
@@ -183,17 +190,14 @@ impl Shell {
         self.set_following(channel, root, on, cx);
     }
 
-    fn set_following(
+    pub(crate) fn set_following(
         &mut self,
         channel: ChannelId,
         root: MessageId,
         on: bool,
         cx: &mut Context<Self>,
     ) {
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.set_thread_following(channel, root, on).await });
+        let job = (self.rt).spawn(self.client.set_thread_following(channel, root, on));
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -237,7 +241,7 @@ impl Shell {
         let (client, entries, tz) = (self.client.clone(), self.entries_across(), self.tz.clone());
         let job = self.rt.spawn_blocking(move || {
             client.followed_threads().map(|list| {
-                list.iter()
+                (list.iter().filter(|t| !t.leaving))
                     .map(|t| {
                         let root = client.message(t.root_id).ok().flatten();
                         let place = entries.iter().find(|e| e.id == t.channel_id);
@@ -272,6 +276,7 @@ mod tests {
             channel_id: ChannelId::new(),
             root_id: MessageId::new(),
             unread,
+            leaving: false,
         }
     }
 
@@ -358,6 +363,22 @@ mod tests {
         );
         let read = FollowedThread { unread: 0, ..quiet };
         assert_eq!(held.set(&[read]), []);
+    }
+
+    #[test]
+    fn one_you_couldnt_unfollow_is_back_without_a_sound() {
+        let busy = followed(2);
+        let mut held = ThreadUnread::default();
+        held.set(std::slice::from_ref(&busy));
+        let leaving = FollowedThread {
+            leaving: true,
+            ..busy.clone()
+        };
+        assert_eq!(held.set(&[leaving]), []);
+        assert!(!held.follows(busy.root_id));
+        assert_eq!((held.of(busy.root_id), held.threads_with_unread()), (0, 0));
+        assert_eq!(held.set(std::slice::from_ref(&busy)), [], "no news");
+        assert_eq!(held.of(busy.root_id), 2);
     }
 
     #[test]

@@ -192,21 +192,7 @@ jobs:
         run: scripts/libwebrtc.sh
       - name: LiveKit for the call engine's end-to-end test (loopback only)
         if: matrix.parts == 'media'
-        # LiveKit's documented dev key and secret; the server lives only inside the job.
-        # Before another version, here and in deployment/hetzner/box/setup.sh: side talk goes
-        # by how this one gives a track its place, which media-livekit's test
-        # `sounds_that_were_never_sent_leave_no_place_to_take` tries. It must pass on the new one.
-        run: |
-          docker run -d --name livekit \
-            -p 127.0.0.1:17890:7880 -p 127.0.0.1:17891:17891 -p 127.0.0.1:17892:17892/udp \
-            -v "$PWD/crates/media-livekit/tests/livekit.yaml:/livekit.yaml:ro" \
-            livekit/livekit-server:v1.14.0@sha256:b0d5e14b41154c43a4b0128f58f82be2aa2ed1eaddbc4bb9aec2913b4fc23df2 \
-            --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --config /livekit.yaml
-          {
-            echo "YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890"
-            echo "YAPP_TEST_LIVEKIT_KEY=devkey"
-            echo "YAPP_TEST_LIVEKIT_SECRET=secret"
-          } >> "$GITHUB_ENV"
+        uses: ./.github/actions/livekit
       - name: A worse network for LiveKit, for the impaired-network test
         if: matrix.parts == 'media'
         # `tc netem` from a helper container in LiveKit's network namespace: it changes only
@@ -238,6 +224,7 @@ jobs:
         run: |
           tests="$(scripts/affected-tests.sh $PARTS <<<"$FILES" | tr '\n' ' ')"
           echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
+          echo "LEFT_OUT=$(scripts/affected-tests.sh --left-out <<<"$FILES" | xargs)" | tee -a "$GITHUB_ENV"
       # No tests means this part has none the change can break. Cargo would run them all.
       - name: Build the tests
         if: env.TESTS != ''
@@ -260,7 +247,7 @@ jobs:
         # them. Below the job's own limit with those: a job stopped at that leaves no log.
         timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"media":40,"server":27,"app":20}')[matrix.parts] || 40 }}
         shell: bash
-        run: cargo test --workspace --no-fail-fast $TESTS
+        run: scripts/run-tests-but.sh "$LEFT_OUT" --workspace --no-fail-fast $TESTS
       - name: Run the tests in the documentation
         if: contains(matrix.parts, 'app')
         run: cargo test --workspace --doc
@@ -393,6 +380,7 @@ jobs:
         run: |
           tests="$(scripts/affected-tests.sh $PARTS <<<"$FILES" | tr '\n' ' ')"
           echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
+          echo "LEFT_OUT=$(scripts/affected-tests.sh --left-out <<<"$FILES" | xargs)" | tee -a "$GITHUB_ENV"
       # The app's tests make thousands of small databases there. TEMP is on C:, where they
       # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
       # Not for the server's part: Postgres has its files on this disk too, and whether that
@@ -423,7 +411,7 @@ jobs:
         # limit with those: a job stopped at that leaves no log.
         timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"server":33,"media app":40}')[matrix.parts] || 40 }}
         shell: bash
-        run: cargo test --workspace --no-fail-fast $TESTS
+        run: scripts/run-tests-but.sh "$LEFT_OUT" --workspace --no-fail-fast $TESTS
       - name: Run the tests in the documentation
         if: contains(matrix.parts, 'app')
         run: cargo test --workspace --doc

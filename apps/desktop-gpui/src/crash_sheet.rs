@@ -16,6 +16,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 use crate::ui::scrollbar::Scrolls as _;
 
 /// What the person chose.
@@ -172,11 +173,24 @@ impl Render for CrashSheet {
                     ),
             )
             .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .font_weight(FontWeight::NORMAL)
-                    .child("Reports go only to this server. Change this in Settings › Privacy."),
+                note(
+                    "Reports go only to this server. Change this in Settings › Privacy.",
+                    &t,
+                )
+                .text_size(px(t.size.caption))
+                .font_weight(FontWeight::NORMAL),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn where_reports_go_is_there_for_a_screen_reader(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| CrashSheet::new(Theme::load(true), vec![], cx));
+        let tree = crate::a11y_tree::tree(cx);
+        tree.explains(&["Reports go only to this server. Change this in Settings › Privacy."]);
     }
 }

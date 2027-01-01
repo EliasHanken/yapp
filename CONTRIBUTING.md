@@ -162,6 +162,7 @@ Wrap at 72 columns.
 - **A pull request runs the tests its changes can break** (`scripts/affected-tests.sh`):
   those of the crates it touches and of every crate that uses them. Anything outside a
   crate, such as `Cargo.lock` or a workflow, runs them all, and so does the nightly run.
+  Every crate's unit tests run in any case, but for the call engine's.
   They run in parts beside each other ([which](docs/running.md#quality-gate)); a new crate's
   are in the part `app` by themselves.
 - **Desktop UI:** logic gets unit tests (GPUI's `TestAppContext` for views); visible changes

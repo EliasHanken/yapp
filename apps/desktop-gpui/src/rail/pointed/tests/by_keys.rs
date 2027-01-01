@@ -178,3 +178,49 @@ fn it_goes_with_its_workspace(cx: &mut TestAppContext) {
     assert!(h.card().is_none());
     assert!(h.o.shell(|s, _, _| s.pointed.over.is_none()));
 }
+
+/// Said a moment ago, and then somebody was removed: it isn't found there longer than on the card.
+#[gpui::test]
+fn whats_said_goes_as_it_goes_from_the_card(cx: &mut TestAppContext) {
+    let people = ["Ida", "Lise"].map(person);
+    for hangs in [false, true] {
+        let mut h = two(cx, &people);
+        h.online(&people);
+        // A screen reader is there.
+        a11y_tree::tree(h.o.cx);
+        h.opened_by_key();
+        assert_eq!(h.said(), ["Work. 2 online"], "{hangs}");
+        h.server.hangs(hangs);
+        h.there(1, &people[..1]);
+        h.tell(ClientEvent::ChannelsChanged);
+        match hangs {
+            true => h.after(1_100),
+            false => h.answered(),
+        }
+        assert_eq!(h.said(), [""; 0], "{hangs}");
+        h.server.hangs(false);
+        h.answered();
+        assert_eq!(h.lines(), ["1 online"], "{hangs}");
+    }
+}
+
+/// The row in the sidebar you came from is gone by the time you press Escape.
+#[gpui::test]
+fn the_keys_stay_on_the_icon_if_what_had_them_is_gone(cx: &mut TestAppContext) {
+    let mut h = two(cx, &[]);
+    h.o.tab_to("Channel news");
+    let at = h.icon(1).center();
+    let none = Modifiers::none();
+    h.o.cx.simulate_mouse_down(at, MouseButton::Right, none);
+    h.o.cx.simulate_mouse_up(at, MouseButton::Right, none);
+    h.o.cx.run_until_parked();
+    h.press("cmd-i");
+    assert!(h.card().is_some());
+    h.o.shell(|s, _, cx| {
+        s.workspaces[0].channels.pop();
+        cx.notify();
+    });
+    h.press("escape");
+    assert!(h.card().is_none());
+    assert_eq!(h.has_keys().as_deref(), Some("Workspace Work"));
+}

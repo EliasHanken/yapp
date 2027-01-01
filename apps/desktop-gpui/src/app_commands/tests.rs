@@ -76,6 +76,14 @@ fn an_app_added_while_the_channel_is_open_is_found(cx: &mut TestAppContext) {
     assert_eq!(chip.as_deref(), Some("whosin"));
 }
 
+#[gpui::test]
+fn the_command_before_your_words_is_there_for_a_screen_reader(cx: &mut TestAppContext) {
+    let o = general(cx, vec![command("whosin")]);
+    o.cx.simulate_input("/whosin tonight");
+    let chip = "Command /whosin. Backspace turns it back into text";
+    assert!(a11y_tree::tree(o.cx).has("Label", chip));
+}
+
 /// Pasted, so the name was never typed bit by bit.
 #[gpui::test]
 fn a_command_pasted_whole_is_looked_for_too(cx: &mut TestAppContext) {

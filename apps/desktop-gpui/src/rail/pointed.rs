@@ -177,6 +177,7 @@ impl Shell {
                 let _ = this.update(cx, |this, cx| {
                     this.pointed.unsure = true;
                     this.tell_card(cx);
+                    this.unsay_whats_there(cx);
                 });
             }));
         }
@@ -243,6 +244,7 @@ impl Shell {
             (self.pointed.unsure, self.pointed.doubts) = (false, None);
         }
         self.tell_card(cx);
+        self.unsay_whats_there(cx);
     }
 
     /// The card alone is drawn again, not all of the shell.

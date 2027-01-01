@@ -56,6 +56,16 @@ fn pick_time_out(p: &mut Page<'_>) {
     p.cx.run_until_parked();
 }
 
+#[gpui::test]
+fn the_card_says_what_a_time_out_does(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    on_the_last_of_many(&mut p);
+    pick_time_out(&mut p);
+    a11y_tree::tree(p.cx).explains(&[
+        "They can still read, but can't post, react, vote or start conversations until it ends.",
+    ]);
+}
+
 /// Whether all of what has the keys is seen.
 fn is_in_sight(p: &mut Page<'_>) -> bool {
     let area = (p.view).read_with(p.cx, |p, _| p.frame.scroll.bounds());

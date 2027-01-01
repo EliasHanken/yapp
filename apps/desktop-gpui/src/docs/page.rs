@@ -26,6 +26,7 @@ mod who;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -152,8 +153,23 @@ struct Place {
     /// What's said while they may be old: they couldn't be loaded again.
     old: Option<String>,
     asked: Asked,
+    changed: Changed,
     _load: Option<Task<()>>,
 }
+
+/// What others changed in a workspace's list since it was asked for.
+enum Changed {
+    Nothing,
+    /// It's asked for in a moment: more changes may come until then.
+    JustNow {
+        _wait: Task<()>,
+    },
+    /// It's asked for as soon as the one that's on its way is here.
+    Since,
+}
+
+/// So long others' changes are waited for, to ask for the list once and not for each of them.
+const MORE_MAY_COME: Duration = Duration::from_secs(1);
 
 /// Where the question for a workspace's list is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -496,6 +512,11 @@ impl DocsPage {
         self.for_you != ForYou::No && self.writing.is_none()
     }
 
+    /// Around all of it that can have the keys.
+    pub(crate) fn scope(&self) -> &FocusHandle {
+        &self.scope
+    }
+
     /// Whether `doc` is what's open, also while it's on its way.
     pub(crate) fn is_in(&self, doc: DocId) -> bool {
         let inside = self.inside.as_ref().filter(|_| self.writing.is_none());
@@ -546,6 +567,7 @@ impl DocsPage {
                     open: DocsOpenNow::default(),
                     old: None,
                     asked: Asked::Answered,
+                    changed: Changed::Nothing,
                     _load: None,
                 }
             }
@@ -814,10 +836,16 @@ impl DocsPage {
         if !matches!(place.docs, Remote::Loaded(_)) {
             place.docs = Remote::Loading;
         }
-        place.asked = Asked::Waiting;
+        (place.asked, place.changed) = (Asked::Waiting, Changed::Nothing);
         place._load = Some(cx.spawn(async move |this, cx| {
             let docs = Remote::from_result(job.await);
-            let _ = this.update(cx, |this, cx| this.heard_docs(docs, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.heard_docs(docs, cx);
+                let place = this.place.as_ref();
+                if place.is_some_and(|p| matches!(p.changed, Changed::Since)) {
+                    this.load_place(cx);
+                }
+            });
         }));
         // What left the list may be in the bin, and the other way round.
         self.load_bin(cx);
@@ -875,11 +903,26 @@ impl DocsPage {
         cx.notify();
     }
 
-    /// Which docs there are in `workspace`, or who sees them, changed for someone.
+    /// Which docs there are in `workspace`, or who sees them, changed for someone. Where many
+    /// write that's often, so the list is asked for once for all that changes within a moment.
     pub(crate) fn list_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        self.reload(workspace, cx);
+        let place = self.place.as_mut().filter(|p| p.id == workspace);
+        let Some(place) = place.filter(|p| matches!(p.changed, Changed::Nothing)) else {
+            return;
+        };
+        let _wait = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MORE_MAY_COME).await;
+            let _ = this.update(cx, |this, cx| {
+                match &mut this.place {
+                    Some(place) if place.asked != Asked::Answered => place.changed = Changed::Since,
+                    _ => this.load_place(cx),
+                };
+            });
+        });
+        place.changed = Changed::JustNow { _wait };
     }
 
+    /// Ask for the list at once: you did something in it.
     pub(crate) fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         if self.place(workspace).is_some() {
             self.load_place(cx);
