@@ -107,3 +107,63 @@ fn a_chip_encodes_key_frames_when_asked_and_ends_cleanly() {
         }
     }
 }
+
+/// It took the whole program down with AMD's once, when a lost one was told to finish.
+#[test]
+fn one_that_is_lost_says_so_and_can_be_let_go_of() {
+    /// Shuts its encoder after the third picture.
+    struct Losing(windows::Encoder, usize);
+    impl worker::Chip for Losing {
+        type Error = ::windows::core::Error;
+
+        fn set_rate(&mut self, bps: u32) -> Result<(), Self::Error> {
+            self.0.set_rate(bps)
+        }
+
+        fn encode(
+            &mut self,
+            nv12: &[u8],
+            key_frame: bool,
+            coded: &mut Vec<u8>,
+        ) -> Result<bool, Self::Error> {
+            self.1 += 1;
+            if self.1 == 4 {
+                self.0.lose();
+            }
+            self.0.encode(nv12, key_frame, coded)
+        }
+    }
+
+    let chips = windows::adapters().unwrap_or_default();
+    for n in 0..chips.len() {
+        let name = chips[n].name.clone();
+        let opened = Worker::start(move || {
+            let chips = windows::adapters()?;
+            windows::Encoder::open(&chips[n], wanted(1280, 720, 60)).map(|e| Losing(e, 0))
+        });
+        let Ok(worker) = opened else {
+            eprintln!("{name}: no encoder, not tried");
+            continue;
+        };
+        let picture = || Picture {
+            nv12: vec![100; WIDTH * HEIGHT * 3 / 2],
+            ..Picture::default()
+        };
+        for _ in 0..3 {
+            assert!(worker.encode(picture()).is_ok(), "{name}");
+        }
+        let why = worker.encode(picture()).err();
+        eprintln!("{name}: {why:?}");
+        assert!(why.is_some(), "{name}");
+        drop(worker);
+        // The next share has one again.
+        let again = Worker::start(move || {
+            let chips = windows::adapters()?;
+            windows::Encoder::open(&chips[n], wanted(1280, 720, 60))
+        });
+        assert!(
+            again.and_then(|worker| worker.encode(picture())).is_ok(),
+            "{name}"
+        );
+    }
+}

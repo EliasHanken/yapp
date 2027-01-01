@@ -225,6 +225,12 @@ impl Encoder {
         }
     }
 
+    /// As when the driver takes it away.
+    #[cfg(test)]
+    pub(super) fn lose(&self) {
+        shut_down(&self.transform, &self.activate);
+    }
+
     /// Waits for what it says next. Whoever can't wait for ever doesn't do so on this thread.
     fn listen(&mut self) -> Result<()> {
         // SAFETY: documented calls on valid objects.

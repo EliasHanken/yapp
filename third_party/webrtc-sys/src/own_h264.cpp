@@ -138,7 +138,9 @@ class OwnH264Encoder final : public webrtc::VideoEncoder {
     info.implementation_name = "OwnH264";
     info.is_hardware_accelerated = true;
     info.supports_native_handle = false;
-    info.supports_simulcast = false;
+    // So that a camera's sizes are still asked for all at once: InitEncode()
+    // refuses them, and the software encoder gets them as it does without us.
+    info.supports_simulcast = true;
     // It leaves pictures out by itself when they'd be too much.
     info.has_trusted_rate_controller = true;
     info.scaling_settings = ScalingSettings::kOff;

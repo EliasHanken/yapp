@@ -6,6 +6,9 @@
 //!   3.7 Mbit/s a 1080p share has fewer than 60 a second, and each gets what the others leave.
 //! - **None while too much is on its way**: where the chip makes them larger all the same, the
 //!   next waits until no more than [`MAY_OWE`] of the line's time is owed.
+//! - **Not in the first second** ([`FINDING_OUT`]): libwebrtc begins with a guess and learns from
+//!   what it sends how much the line carries. With pictures left out it learned nothing, and two
+//!   of six shares took 15 s to get sharp on a fast line.
 //!
 //! The size stays, as text has to ([`super::super::encoding`]).
 
@@ -16,6 +19,8 @@ const BITS_A_DOT: f64 = 0.03;
 /// What's owed is paid off at the rate allowed. So a key frame, which is large, may hold up the
 /// pictures after it, and nothing else does on a line that's fast enough.
 const MAY_OWE: Duration = Duration::from_millis(200);
+/// How long every picture goes out at first, unless more than this is owed already.
+const FINDING_OUT: Duration = Duration::from_secs(1);
 /// A picture gets so many times its share at most, however few there are: one alone after a rest
 /// would else be as large as a second of them.
 const MOST_SHARES: f64 = 4.0;
@@ -65,6 +70,9 @@ impl Pace {
 
     /// How many pictures a second are to go out at most.
     fn wanted(&self) -> f64 {
+        if self.at < FINDING_OUT {
+            return self.opened_for;
+        }
         let enough = self.allowed / (self.dots * BITS_A_DOT);
         enough.clamp(self.opened_for / MOST_SHARES, self.opened_for)
     }
@@ -74,7 +82,11 @@ impl Pace {
         let passed = at.saturating_sub(self.at).as_secs_f64();
         self.owed = (self.owed - passed * self.allowed).max(0.0);
         self.at = at;
-        let owes_much = self.owed > self.allowed * MAY_OWE.as_secs_f64();
+        let may_owe = match at < FINDING_OUT {
+            true => FINDING_OUT,
+            false => MAY_OWE,
+        };
+        let owes_much = self.owed > self.allowed * may_owe.as_secs_f64();
         let apart = Duration::from_secs_f64(1.0 / self.wanted());
         // Pictures never come evenly: one a little early is taken too.
         let early = self.due > at + apart / 4;
@@ -103,10 +115,9 @@ mod tests {
     /// none smaller than `least` bits: pictures a second, and Mbit/s.
     fn sent(bps: u32, least: f64) -> (f64, f64) {
         let mut pace = Pace::new(FULL_HD, 60, 10_000_000);
-        let told = f64::from(pace.allow(bps, 60.0));
-        let each = (told / 60.0).max(least);
         let (mut pictures, mut bits) = (0.0, 0.0);
         for n in 0..600 {
+            let each = (f64::from(pace.allow(bps, 60.0)) / 60.0).max(least);
             // As uneven as they come.
             let at = Duration::from_micros(n * 16_667 + (n % 3) * 2_000);
             if pace.takes(at, n == 0) {
@@ -152,13 +163,31 @@ mod tests {
     #[test]
     fn after_a_large_picture_the_next_waits_and_a_key_frame_never_does() {
         let mut pace = Pace::new(FULL_HD, 60, 2_000_000);
-        let ms = Duration::from_millis;
+        let ms = |ms| FINDING_OUT + Duration::from_millis(ms);
         assert!(pace.takes(ms(0), true));
         pace.went(150_000);
         assert!(!pace.takes(ms(100), false));
         assert!(pace.takes(ms(200), true), "somebody began to watch");
         assert!(!pace.takes(ms(300), false));
-        assert!(pace.takes(ms(450), false), "400 kbit are left");
+        assert!(pace.takes(ms(450), false), "300 kbit are left");
+    }
+
+    #[test]
+    fn every_picture_goes_out_while_the_line_isnt_known_yet() {
+        let mut pace = Pace::new(FULL_HD, 60, 1_500_000);
+        for n in 0..60 {
+            assert_eq!(pace.allow(1_500_000, 60.0), 1_500_000, "no larger ones");
+            assert!(pace.takes(Duration::from_millis(n * 16), false), "{n}");
+            pace.went(5_000);
+        }
+        assert!(!pace.takes(FINDING_OUT, false), "much is owed by then");
+        let mut pace = Pace::new(FULL_HD, 60, 500_000);
+        let took = (0..60).filter(|n| {
+            let takes = pace.takes(Duration::from_millis(n * 16), false);
+            pace.went(if takes { 10_000 } else { 0 });
+            takes
+        });
+        assert!((6..=14).contains(&took.count()), "far too much isn't sent");
     }
 
     #[test]

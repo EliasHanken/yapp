@@ -489,6 +489,16 @@ VideoEncoderFactory::InternalFactory::GetImplementations() const {
     }
   }
 
+#if defined(_WIN32)
+  // YAPP: first and untagged, or libwebrtc would ask Create() for the software
+  // backend by name, and never for the application's own encoder.
+  for (const auto& format : Factory().GetImplementations()) {
+    if (IsSameCodecName(format.name, "H264")) {
+      formats.push_back(format);
+    }
+  }
+#endif
+
   for (const auto& format : Factory().GetImplementations()) {
     formats.push_back(WithBackend(format, VideoEncoderBackend::Software));
   }
