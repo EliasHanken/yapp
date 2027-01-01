@@ -210,6 +210,7 @@ mod tests {
             token: "pass".to_owned(),
             expires_at: time::OffsetDateTime::UNIX_EPOCH,
             sources: Vec::new(),
+            share_max_kbps: None,
         };
         let expected = || std::mem::take(&mut *engine.expected.lock().unwrap());
         let at = |url: &str| Some(url.to_owned());

@@ -18,6 +18,8 @@ Each vendor fact is either cited or marked *to verify*.
 - **Build profile:** everything is built with `cargo build --profile dist` (`Cargo.toml`):
   fat LTO, no symbols in the shipped binary. The macOS symbols (`.dSYM`) are kept beside
   the DMG for crash reports (beta slice 8) and never shipped.
+- **libwebrtc is always the checked one:** `YAPP_OWN_WEBRTC=1`, with which people build YAPP with
+  a libwebrtc of their own, stops every build with a `dist` profile.
 - **Size budget:** `packaging/size-budget.env` is the one place it's set: **110 MB now,
   target 60 or less**. MB means 1,000,000 bytes, as Finder and Explorer count. Every build
   prints its installed size and fails over the budget.
@@ -297,7 +299,8 @@ To upgrade either tool, change its URL and SHA-256 in `desktop-release.yml` toge
 ## Licences of what we use
 
 Most licences ask that their text goes along with the program. `crates/licences` has them all,
-packed to about 110 kB for each system.
+packed to about 110 kB for each system. People read them in **Settings › About and updates ›
+Licences**.
 
 - `built-in.txt` is the list: each crate cargo builds into a program we release, for each system,
   and everything that isn't a crate. `texts/` has the crates' texts, each once. A script writes both:
@@ -308,10 +311,17 @@ packed to about 110 kB for each system.
   what's built in, when something has no text for its licence, when a font, sound, picture, model or
   script isn't named, when a crate has a stricter licence in it than it says, and when a program is
   released that the script doesn't know. `--count` says how often each licence occurs.
+- The app shows its own in its settings. **The server and `yapp-agent` get a file beside them**:
+  `scripts/licences.py --file server-linux > LICENCES.txt`, as `server-release.yml` does. `yapp-agent`
+  is in no release yet: the one that adds it writes `agent-linux`, `agent-macos` and `agent-windows`
+  in the same way, and the check is red until it does.
 - **When a crate has no text**: look in its repository, at the commit in its `.cargo_vcs_info.json`.
   Put the text in `by-hand/`, and say in `by-hand.toml` where it's from. If there is none there
   either, take `standard-MIT.txt` or its like, and say so in `note`. Never write a copyright line
   nobody wrote.
+- **What's under the LGPL** (FFmpeg, libfuse, KDE's blur protocol) has `steps` in `by-hand.toml`: how
+  somebody builds YAPP with a changed one. They name commits and tags, so when one of these changes,
+  go through its steps again. The check is red for one without steps.
 - **When WebRTC, Rust, SQLite, the AppImage runtime or the WebView2 loader changes**, the check
   says so: look at the new one's licence first.
 

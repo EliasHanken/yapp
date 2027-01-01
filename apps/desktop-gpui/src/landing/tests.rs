@@ -2,10 +2,12 @@
 
 use gpui::{Bounds, Pixels, TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
+use yapp_client_core::cache::DeliveryState;
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::UserDto;
 
 use crate::composer::ComposeTarget;
+use crate::message_list::{now_ms, shows_pending};
 use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
@@ -57,6 +59,20 @@ fn says(o: &mut Opened<'_>, channel: ChannelId, n: i64, who: &UserDto, body: &st
         s.on_event(Some(came), cx);
     });
     o.run_jobs();
+}
+
+/// Goes on until `row`, which nobody takes here, says "Sending…" under its words. It does so half
+/// a second after it was sent by the computer's clock, not by the test's, and is a line higher
+/// from then on. Before places are compared that has to be over, or it comes in between.
+fn says_its_sending(o: &mut Opened<'_>, pane: ComposeTarget, row: usize) {
+    let says = o.until(|s| {
+        let row = s.list_of(pane).and_then(|list| list.row(row));
+        row.is_some_and(|row| {
+            row.state == DeliveryState::Pending && shows_pending(row.created_at_ms, now_ms())
+        })
+    });
+    assert!(says, "it waits to be sent");
+    o.shell(|_, _, cx| cx.notify());
 }
 
 /// Follows the words of `row` to where they come to rest: without a jump, and hardly past it.
@@ -229,7 +245,7 @@ fn the_first_of_a_channel_lands_too(cx: &mut TestAppContext) {
     let from = field(&mut o);
     o.press("enter");
     assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 1)));
-    o.cx.run_until_parked();
+    says_its_sending(&mut o, ComposeTarget::Channel, 0);
     assert!((words(&mut o, 0).top() - from.top()).abs() < px(3.0));
     assert!(lands(&mut o, 0).bottom() < from.top());
 }

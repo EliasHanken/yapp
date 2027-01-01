@@ -14,6 +14,8 @@
 mod bin;
 mod branches;
 mod copies;
+#[cfg(feature = "drawing-bench")]
+mod for_bench;
 mod history;
 mod moves;
 mod overview;
@@ -102,10 +104,19 @@ enum ForYou {
     BehindList,
 }
 
+/// Where the first step back out of a page leads.
+enum LeadsTo {
+    List,
+    ForYou,
+    Chat,
+}
+
 /// What the page asks of the shell.
 pub(crate) enum DocsAsk {
     /// Back to For you, which waits.
     BackToForYou,
+    /// Back to the chat this page is beside.
+    BackToChat,
     OpenLink(SharedString, SharedString),
     /// Show the card of whoever this names (`@ada`), at that point.
     Person(SharedString, Point<Pixels>),
@@ -307,6 +318,8 @@ pub(crate) struct DocsPage {
     /// The names on the path that there's no room for.
     way_menu: ContextMenu<()>,
     for_you: ForYou,
+    /// It's one page beside the chat, not in the main area.
+    beside_chat: bool,
     /// Where the name in it was pressed whose menu is open, and the pointer then.
     behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
@@ -395,6 +408,7 @@ impl DocsPage {
             text_menu: ContextMenu::new(cx),
             way_menu: ContextMenu::new(cx),
             for_you: ForYou::No,
+            beside_chat: false,
             behind_name: None,
             inside: None,
             bin: None,
@@ -504,6 +518,36 @@ impl DocsPage {
     pub(crate) fn came_from_for_you(&mut self, cx: &mut Context<Self>) {
         self.for_you = ForYou::BehindPage;
         cx.notify();
+    }
+
+    /// It's beside the chat, and back leads there.
+    pub(super) fn stands_beside_chat(&mut self) {
+        self.beside_chat = true;
+    }
+
+    /// It's in the main area from now on.
+    pub(super) fn stands_in_docs(&mut self) {
+        self.beside_chat = false;
+    }
+
+    fn leads_to(&self) -> LeadsTo {
+        match self.for_you {
+            _ if self.beside_chat => LeadsTo::Chat,
+            ForYou::BehindPage => LeadsTo::ForYou,
+            ForYou::No | ForYou::BehindList => LeadsTo::List,
+        }
+    }
+
+    /// The first step back out of what's open.
+    fn leave_page(&mut self, cx: &mut Context<Self>) {
+        match self.leads_to() {
+            LeadsTo::ForYou => cx.emit(DocsAsk::BackToForYou),
+            LeadsTo::Chat => cx.emit(DocsAsk::BackToChat),
+            LeadsTo::List => {
+                self.inside = None;
+                self.turned(cx);
+            }
+        }
     }
 
     /// Whether the way back to For you is in the header here. What you write in has a header of
@@ -815,13 +859,7 @@ impl DocsPage {
             TogetherEvent::Link(text, address) => {
                 cx.emit(DocsAsk::OpenLink(text.clone(), address.clone()))
             }
-            TogetherEvent::Leave if self.for_you == ForYou::BehindPage => {
-                cx.emit(DocsAsk::BackToForYou)
-            }
-            TogetherEvent::Leave => {
-                self.inside = None;
-                self.turned(cx);
-            }
+            TogetherEvent::Leave => self.leave_page(cx),
         }
         cx.notify();
     }
@@ -1216,11 +1254,11 @@ impl DocsPage {
             // The list is under it.
         } else if self.history().is_some() {
             self.close_history(cx);
-        } else if self.for_you == ForYou::BehindPage {
-            cx.emit(DocsAsk::BackToForYou);
-            return true;
         } else {
-            self.inside = None;
+            self.leave_page(cx);
+            if self.inside.is_some() {
+                return true;
+            }
         }
         self.turned(cx);
         window.focus(&self.focus_handle(cx), cx);

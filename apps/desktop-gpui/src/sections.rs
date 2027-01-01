@@ -51,7 +51,7 @@ pub(crate) struct Sections {
     pub rail: Entity<Section>,
     pub sidebar: Entity<Section>,
     pub messages: Entity<Section>,
-    /// The thread, or the details, beside the messages.
+    /// The thread, an opened page, or the details, beside the messages.
     pub side: Entity<Section>,
     /// The page over the channel, or For you beside it.
     pub page: Entity<Section>,
@@ -79,9 +79,22 @@ impl Sections {
             ),
             side: Section::new(
                 Part::Side,
-                |shell, window, cx| match shell.render_thread_panel(window, cx) {
-                    Some(thread) => thread,
-                    None => shell.render_details(window, cx),
+                |shell, window, cx| {
+                    if let Some(thread) = shell.render_thread_panel(window, cx) {
+                        return thread;
+                    }
+                    if shell.panel_beside_the_chat().is_some()
+                        && let Some(panel) = shell.render_panel(window, cx)
+                    {
+                        return panel;
+                    }
+                    if shell.doc_beside_the_chat().is_some()
+                        && let Some(page) = shell.doc_to_draw_beside()
+                    {
+                        return page.into_any_element();
+                    }
+                    let leaves = shell.render_page_that_leaves(window, cx);
+                    leaves.unwrap_or_else(|| shell.render_details(window, cx))
                 },
                 cx,
             ),
@@ -142,6 +155,7 @@ impl Render for Section {
                 .for_each(|pane| {
                     shell.look_for_edit(pane);
                     shell.begin_toast_room(pane);
+                    shell.beside.cards.begin(pane);
                 });
             draw(shell, window, cx)
         });

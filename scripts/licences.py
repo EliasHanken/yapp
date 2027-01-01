@@ -5,6 +5,9 @@
   scripts/licences.py --check  changes nothing, and fails if they aren't what's built in, or
                                if something is built in without the text of its licence
   scripts/licences.py --count  says how often each licence occurs
+  scripts/licences.py --file server-linux
+                               prints the file that goes along with the server, as it's listed
+                               now. So for agent-linux, agent-macos and agent-windows
 
 The crates are what cargo builds into each program of PROGRAMS, for each system it's released
 for; their texts come from the crates themselves. What isn't a crate, and what a crate leaves
@@ -68,7 +71,9 @@ CODE = (".rs", ".c", ".h", ".cc", ".cpp", ".py", ".go", ".js", ".toml", ".patch"
 # Folders of a crate that aren't built into anything.
 ASIDE = {"tests", "test", "examples", "example", "benches", "bench", "docs", "doc", "fuzz", "ci", "book"}
 
-FIELDS = ("name", "version", "by", "licence", "where", "source", "note", "texts")
+FIELDS = ("name", "version", "by", "licence", "where", "source", "note", "steps", "texts")
+# Between two steps in the list.
+NEXT = " ¶ "
 Row = collections.namedtuple("Row", FIELDS)
 
 problems = []
@@ -162,7 +167,7 @@ def covered(expression, found):
             if words:
                 words.pop(0)
             return good
-        good = word in found
+        good = word in found or word.replace("-only", "-or-later") in found
         if words and words[0] == "WITH":
             words.pop(0)
             good = words.pop(0) in found and good
@@ -414,7 +419,7 @@ def crate_rows(by_hand, old, texts):
                 f"{name} {version}: says \"{licence}\", and has the text of {', '.join(unsaid)} in it."
                 " See what of it is built in, and add a note about it to crates/licences/by-hand.toml"
             )
-        rows.append([name, version, makers(source, address), licence.replace("/", " OR ").replace("  ", " "), where, address, entry.get("note", ""), refs])
+        rows.append([name, version, makers(source, address), licence.replace("/", " OR ").replace("  ", " "), where, address, entry.get("note", ""), "", refs])
     for key in sorted(set(extra) - used):
         if not unknown:
             problem(f"by-hand.toml: no crate \"{key}\" is built in; take it out")
@@ -431,7 +436,7 @@ def crate_rows(by_hand, old, texts):
             if key in result:
                 result[key][4] |= kept
                 continue
-            result[key] = [*row[:4], kept, *row[5:7], row.texts.split()]
+            result[key] = [*row[:4], kept, *row[5:8], row.texts.split()]
             for ref in row.texts.split():
                 if (TEXTS / f"{ref}.txt").is_file():
                     texts[ref] = read_text(f"{HOME}/texts/{ref}.txt")
@@ -439,7 +444,7 @@ def crate_rows(by_hand, old, texts):
             "there's no network, and these systems' crates were never fetched here, so their lines"
             f" in the list are taken as they are: {', '.join(sorted(unknown))}. CI looks at them"
         )
-    return [Row(r[0], r[1], r[2], r[3], " ".join(sorted(r[4])), r[5], r[6], " ".join(r[7])) for r in result.values()]
+    return [Row(*r[:4], " ".join(sorted(r[4])), *r[5:8], " ".join(r[8])) for r in result.values()]
 
 
 def thing_rows(by_hand, crates):
@@ -461,11 +466,14 @@ def thing_rows(by_hand, crates):
         # Terms of somebody's own, which have no name others know: read by a person.
         if not expression.startswith("LicenseRef-") and not covered(expression, found):
             problem(f"by-hand.toml, {name}: the texts aren't those of {expression} ({', '.join(sorted(found)) or 'nothing known'})")
-        if "version_in" in entry and entry["version"] not in read_text(entry["version_in"]):
-            problem(f"{entry['version_in']} doesn't name {entry['version']} any more: look at the new one's licences, then change by-hand.toml")
+        if "LGPL" in expression and not entry.get("steps"):
+            problem(f"by-hand.toml, {name}: {expression} asks that people can change it: say how in steps")
+        whole = entry.get("part_of") or entry.get("version", "")
+        if "version_in" in entry and whole not in read_text(entry["version_in"]):
+            problem(f"{entry['version_in']} doesn't name {whole} any more: look at the new one's licences, then change by-hand.toml")
         if "comes_with" in entry and entry["comes_with"] not in crates:
             problem(f"{name}: comes with {entry['comes_with']}, which isn't built in any more. Look at the new one's licence, then change by-hand.toml")
-        rows.append(Row(name, entry.get("version", ""), entry["by"], expression, " ".join(sorted(entry["where"])), entry["source"], entry.get("note", ""), " ".join(entry["texts"])))
+        rows.append(Row(name, entry.get("version", ""), entry["by"], expression, " ".join(sorted(entry["where"])), entry["source"], entry.get("note", ""), NEXT.join(entry.get("steps", [])), " ".join(entry["texts"])))
     return rows
 
 
@@ -486,7 +494,7 @@ def rust_row(old, texts):
     licence = "(MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0"
     if not covered(licence, licences_in(text)):
         problem(f"{name} {channel}: not all of its licences are in its notices")
-    return [Row(name, channel, "The Rust Project Developers", licence, " ".join(sorted(everywhere)), "https://github.com/rust-lang/rust", "", name_of(text))]
+    return [Row(name, channel, "The Rust Project Developers", licence, " ".join(sorted(everywhere)), "https://github.com/rust-lang/rust", "", "", name_of(text))]
 
 
 def look_at_files(by_hand, rows):
@@ -510,14 +518,49 @@ def look_at_files(by_hand, rows):
             problem(f"{path}: a licence nobody gets to read. Name it in crates/licences/by-hand.toml")
         if path.startswith(HOME + "/by-hand/") and path not in texts:
             problem(f"{path}: nothing in by-hand.toml uses it")
-    released = set()
     for path in RELEASES:
-        for line in read_text(path).split("\n"):
-            if "cargo build" in line and not line.strip().startswith("#"):
-                released |= set(re.findall(r"-p (yapp-[a-z-]+)", line))
-    told = {package for builds in PROGRAMS.values() for packages, _ in builds for package in packages}
-    for package in sorted(released - told):
+        look_at_release(path, read_text(path))
+
+
+def look_at_release(path, text):
+    """Every program released there is in PROGRAMS. The app shows its licences in its settings;
+    beside the others goes a file."""
+    lines = [line for line in text.split("\n") if not line.strip().startswith("#")]
+    released = {package for line in lines if "cargo build" in line for package in re.findall(r"-p (yapp-[a-z-]+)", line)}
+    for program, builds in PROGRAMS.items():
+        here = released & {package for packages, _ in builds for package in packages}
+        released -= here
+        if here and program != "app" and not any(f"licences.py --file {program}-" in line for line in lines):
+            problem(f"{path} releases the {program} without its licences: put what scripts/licences.py --file prints beside it")
+    for package in sorted(released):
         problem(f"{package} is released, and isn't in PROGRAMS in scripts/licences.py")
+
+
+def beside(where, rows):
+    """The file for a program that can't show its licences itself, such as `server-linux`."""
+    places = {
+        f"{program}-{system}"
+        for program, builds in PROGRAMS.items() if program != "app"
+        for _, systems in builds for system, _ in systems
+    }
+    if where not in places:
+        sys.exit(f"{where or 'nothing'}: it's one of {', '.join(sorted(places))}")
+    numbers = {}
+    listed = []
+    for row in rows:
+        if where not in row.where.split():
+            continue
+        of_it = [str(numbers.setdefault(text, len(numbers) + 1)) for text in row.texts.split()]
+        listed += ["", f"{row.name} {row.version}".strip()]
+        listed += [f"  by {row.by}"] if row.by else []
+        listed += [f"  {row.licence}: text{'s' if len(of_it) > 1 else ''} {', '.join(of_it)}"]
+        listed += [f"  {more}" for more in (row.source, row.note) if more]
+    out = [f"What YAPP's {where.split('-')[0]} is built with, by whom and under which licence. The texts are below."] + listed
+    for ref, number in numbers.items():
+        kept = TEXTS / f"{ref}.txt"
+        text = tidy((kept if kept.is_file() else ROOT / ref).read_bytes())
+        out += ["", "", f"==== Text {number} ====", "", text.strip("\n")]
+    return "\n".join(out) + "\n"
 
 
 def look_at_webrtc(by_hand):
@@ -602,6 +645,9 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
     ask = sys.argv[1:]
+    if len(ask) == 2 and ask[0] == "--file":
+        sys.stdout.write(beside(ask[1], read_list()))
+        return
     if ask not in ([], ["--check"], ["--count"]):
         sys.exit(__doc__)
     rows, listed, texts = put_together()

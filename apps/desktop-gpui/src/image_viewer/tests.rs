@@ -1,11 +1,12 @@
 //! Stepping past the rows on screen, what the viewer says when something fails, and its
 //! zoom buttons.
 
+mod growing;
 mod menu;
 
 use std::path::Path;
 
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px};
 use yapp_domain::Role;
 use yapp_protocol::http::{AttachmentDto, MessageDto, UserDto, WorkspaceDto};
 

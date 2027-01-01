@@ -174,6 +174,7 @@ async fn the_sender() {
         url: url.into(),
         token: token.into(),
         microphone: true,
+        share_max_kbps: None,
     })
     .await;
     sender.start_camera(CameraSetup::default()).await.unwrap();

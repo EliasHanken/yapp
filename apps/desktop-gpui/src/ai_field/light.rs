@@ -1,5 +1,5 @@
-//! The light round the field that asks an agent. It runs round the edge both ways from where AI
-//! was pressed, and then rests, which costs nothing. While the agent is at work two bright
+//! The light round the field that asks an agent. It runs round the edge both ways from the
+//! agent's pill at its top left, and then rests, which costs nothing. While the agent is at work two bright
 //! places go round in it.
 //!
 //! It's soft shadows of small dots along the edge, under the field: the same on every system,
@@ -29,8 +29,8 @@ const COMES: Duration = Duration::from_micros(16_667);
 const RUNS: Duration = Duration::from_micros(33_333);
 /// A frame that comes later than this goes on from where they were.
 const LATE: f32 = 0.1;
-/// How far from the field's left side it comes from: AI is there, at the bottom.
-const FROM: f32 = 76.0;
+/// How far along its top it comes from: over the ball of the agent that's asked.
+const FROM: f32 = 14.0;
 
 /// Under the field it's the first child beside, and as large as: with corners `round`, on a
 /// `dark` ground. It's `lit` while the field asks an agent, and `runs` while that is at work.
@@ -242,7 +242,7 @@ impl Shines {
     }
 
     fn paint(&self, edge: Edge, window: &mut Window) {
-        let from = edge.bottom(FROM) / edge.long();
+        let from = FROM / edge.long();
         for dots in [GLOW, RIM] {
             let under = edge.under(dots.deep);
             let many = (edge.long() / dots.apart) as usize;
@@ -302,12 +302,6 @@ impl Edge {
     fn long(self) -> f32 {
         let [across, down, corner] = self.parts();
         2.0 * (across + down) + 4.0 * corner
-    }
-
-    /// How far round the place is that's `x` from the left on the bottom.
-    fn bottom(self, x: f32) -> f32 {
-        let [across, down, corner] = self.parts();
-        across + down + 2.0 * corner + (across + self.round - x).clamp(0.0, across)
     }
 
     /// The place `along` the edge.
@@ -389,10 +383,10 @@ mod tests {
     }
 
     #[test]
-    fn it_comes_from_the_bottom_left() {
+    fn it_comes_from_the_top_left() {
         let around = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(90.0)));
         let edge = Edge::new(around, 20.0);
-        let at = edge.at(edge.bottom(FROM));
-        assert_eq!((at.x.round(), at.y.round()), (px(FROM), px(90.0)));
+        let at = edge.at(FROM);
+        assert_eq!((at.x.round(), at.y.round()), (px(20.0 + FROM), px(0.0)));
     }
 }

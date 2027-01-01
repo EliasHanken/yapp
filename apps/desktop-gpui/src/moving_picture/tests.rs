@@ -274,11 +274,20 @@ fn wherever_one_plays_the_app_rests_between_its_frames(cx: &mut TestAppContext) 
         cx.run_until_parked();
         waited
     };
+    let rests = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.executor().advance_clock(SECOND);
+            refresh(cx);
+        }
+    };
+    // The window has just opened, and the message field takes its shape.
+    rests(o.cx);
     let dir = tempfile::tempdir().expect("a folder");
     for (file, full_size) in [(cat, false), (dog, false), (owl, true)] {
         let path = dir.path().join(&file.name);
         std::fs::write(&path, gif_file(&[100, 100, 100])).expect("written");
         let without = refresh(o.cx);
+        assert_eq!(without, 1, "only the mark");
         o.shell(|s, window, cx| {
             s.local_files
                 .insert(file.id, LocalFile::Ready(path.clone()));
@@ -288,10 +297,7 @@ fn wherever_one_plays_the_app_rests_between_its_frames(cx: &mut TestAppContext) 
             cx.notify();
         });
         // What else moves as it's opened comes to rest.
-        for _ in 0..3 {
-            o.cx.executor().advance_clock(SECOND);
-            refresh(o.cx);
-        }
+        rests(o.cx);
         let name = &file.name;
         let file = Resource::Path(path.into());
         let picture =

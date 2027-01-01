@@ -15,7 +15,7 @@ use super::*;
 use crate::motion::frames::a_second;
 
 /// A tab of Forge, an agent of `owner`, for the job that `order` began.
-fn job(order: MessageId, owner: UserId) -> PanelDto {
+pub(super) fn job(order: MessageId, owner: UserId) -> PanelDto {
     PanelDto {
         bot: UserDto {
             bot: true,
@@ -49,7 +49,7 @@ fn with_a_job<'a>(cx: &'a mut TestAppContext, role: Role, yours: bool) -> (Opene
     (o, channel)
 }
 
-fn arrives(o: &mut Opened<'_>, message: MessageDto) {
+pub(super) fn arrives(o: &mut Opened<'_>, message: MessageDto) {
     let channel_id = message.channel_id;
     let kept = o.cache.apply_messages(vec![message]);
     o.rt.block_on(kept).expect("kept");
@@ -92,7 +92,8 @@ fn the_message_about_a_job_leads_to_its_tab(cx: &mut TestAppContext) {
     let open = |o: &mut Opened<'_>| {
         let tree = a11y_tree::tree(o.cx);
         let buttons = tree.with_role("Button").into_iter();
-        let named = buttons.filter(|b| b.label.as_deref() == Some("Open the tab Dark theme"));
+        let named =
+            buttons.filter(|b| b.label.as_deref() == Some("Open Dark theme beside the chat"));
         named.count()
     };
     assert_eq!(open(&mut o), 0, "there's no tab");
@@ -101,7 +102,8 @@ fn the_message_about_a_job_leads_to_its_tab(cx: &mut TestAppContext) {
     assert_eq!(open(&mut o), 1);
     let button = o.cx.debug_bounds("open-job-tab").expect("the button");
     o.cx.simulate_click(button.center(), Modifiers::default());
-    assert!(tabs(&mut o)[1].1, "it's open");
+    assert!(o.shell(|s, _, _| s.panel_beside_the_chat().is_some()));
+    assert!(tabs(&mut o)[0].1, "the chat is still there");
 }
 
 /// What a page of a job says besides how it stands.

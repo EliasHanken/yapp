@@ -336,6 +336,8 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("narrator", Notifications, SAY_MESSAGES),
         ("read aloud", Notifications, SAY_MESSAGES),
         ("version", About, "Version"),
+        ("license", About, "Licences"),
+        ("open source", About, "Licences"),
         ("about", About, "About and updates"),
     ] {
         let first = found(query).first().copied();
