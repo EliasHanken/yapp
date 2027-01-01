@@ -23,6 +23,7 @@ pub(crate) fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto
         sharing: shares.then_some(ShareDto {
             kind: Some(ShareKind::Screen),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         }),
         camera: false,
         muted_by_staff: false,

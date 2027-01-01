@@ -411,7 +411,7 @@ impl ClientHandle {
     pub async fn start_sharing(&self, kind: Option<ShareKind>) -> Result<(), ClientError> {
         self.shared
             .api
-            .start_share(&StartShareRequest { kind })
+            .start_share(&StartShareRequest { kind, sound: false })
             .await?;
         Ok(())
     }

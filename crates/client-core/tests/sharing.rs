@@ -15,6 +15,7 @@ mod support;
 
 mod company;
 mod only_sound;
+mod sound;
 mod switching;
 mod two;
 

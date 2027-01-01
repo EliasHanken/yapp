@@ -46,6 +46,7 @@ fn call(cx: &mut TestAppContext, yours: bool) -> Call<'_> {
         let share = ShareDto {
             kind: Some(ShareKind::Screen),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         };
         let seats = vec![
             seat(me, None),
@@ -94,6 +95,20 @@ impl Call<'_> {
         };
         self.o.shell(|s, _, cx| {
             s.client.pretend_company(now);
+            cx.notify();
+        });
+        self.o.run_jobs();
+    }
+
+    /// The first of the others shares with sound, or without.
+    fn sounds(&mut self, on: bool) {
+        let (lounge, ada) = (self.lounge, self.others[0]);
+        self.o.shell(|s, _, cx| {
+            let mut seats = s.client.voice_in(lounge);
+            let hers = seats.iter_mut().find(|seat| seat.user_id == ada);
+            let share = hers.and_then(|seat| seat.sharing.as_mut());
+            share.expect("a share").sound = on;
+            s.client.pretend_in_voice(lounge, seats);
             cx.notify();
         });
         self.o.run_jobs();
@@ -262,6 +277,51 @@ fn you_read_that_your_name_shows_before_you_watch(cx: &mut TestAppContext) {
     call.watched(&[me], &[]);
     let described = call.described(&enlarge).expect("said");
     assert_eq!(described, "You are watching.");
+}
+
+#[gpui::test]
+fn you_see_and_read_that_a_share_has_sound_before_you_watch(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let (ada, [a, _]) = (call.names[0].clone(), call.others);
+    let watch = format!("{ada}'s screen, watch");
+    let shows = "Everyone in the call sees that you watch.";
+    let signed = |call: &mut Call<'_>| call.o.cx.debug_bounds("with-sound").is_some();
+    assert!(!signed(&mut call), "nobody said that it has any");
+
+    call.sounds(true);
+    assert!(signed(&mut call));
+    let says = format!("With sound. {shows} Nobody's watching yet.");
+    assert_eq!(call.described(&watch).expect("said"), says);
+    assert!(call.hovered("with-sound", "With sound"));
+
+    // Opened, it says so still: you may have turned it down.
+    call.o.shell(|s, _, _| s.client.watch_share(a));
+    call.o.run_jobs();
+    assert!(signed(&mut call));
+    call.sounds(false);
+    assert!(!signed(&mut call));
+}
+
+#[gpui::test]
+fn the_smallest_tile_says_in_its_menu_that_it_has_sound(cx: &mut TestAppContext) {
+    let mut call = too_small(cx);
+    call.sounds(true);
+    let open = format!("{}'s screen, open its menu", call.names[0]);
+    let says = call.described(&open).expect("said");
+    assert!(says.starts_with("With sound. "), "{says}");
+}
+
+#[gpui::test]
+fn nothing_is_said_of_the_sound_of_someone_you_blocked(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    call.sounds(true);
+    let a = call.others[0];
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_blocked(a);
+        cx.notify();
+    });
+    call.o.run_jobs();
+    assert!(call.o.cx.debug_bounds("with-sound").is_none());
 }
 
 #[gpui::test]
