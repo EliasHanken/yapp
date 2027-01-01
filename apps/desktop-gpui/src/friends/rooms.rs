@@ -17,7 +17,7 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::section_label::section_label;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// The most faces on a card; the words say how many more there are.
 const FACES: usize = 4;
@@ -123,7 +123,7 @@ impl FriendsPage {
             .p(px(1.0))
             .rounded(px(t.radius.md))
             .bg(t.colors.panel)
-            .tooltip(Tooltip::builder(shown_name(friend).to_owned(), t))
+            .tip(Tooltip::builder(shown_name(friend).to_owned(), t))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |_, press: &MouseDownEvent, _, cx| {

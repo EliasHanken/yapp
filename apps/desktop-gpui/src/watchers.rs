@@ -9,8 +9,8 @@
 
 use gpui::{
     Anchor, AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    anchored, deferred, div, prelude::FluentBuilder as _, px,
+    Pixels, RenderOnce, SharedString, Styled as _, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::ShareId;
 use yapp_domain::{UserId, only_whats_drawn};
@@ -21,7 +21,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::stage::{Detail, TileSize};
 use crate::theme::Theme;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// Said before you open someone's share.
 pub(crate) const YOUR_NAME_SHOWS: &str = "Everyone in the call sees that you watch.";
@@ -321,7 +321,7 @@ pub(crate) fn render_beside(
                 .when(detail != Detail::Label, |d| d.min_w_0().truncate())
                 .child(watchers.beside(detail)?),
         )
-        .tooltip(Tooltip::builder(watchers.words(None), *t));
+        .tip(Tooltip::builder(watchers.words(None), *t));
     Some(sign.into_any_element())
 }
 
