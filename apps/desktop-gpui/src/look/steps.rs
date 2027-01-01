@@ -121,6 +121,8 @@ pub(super) struct MadeUpCall {
     pub thrown: bool,
     /// You watch what someone else shares.
     pub watching: bool,
+    /// Its picture got smaller because of your connection.
+    pub smaller: bool,
     /// One of them speaks: the third, or the first of fewer.
     pub speaks: bool,
     /// And so do you.
@@ -253,7 +255,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, agent, asking, asked, silent, alone, second, picking, watched, theirs, plays, bot-plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, agent, asking, asked, silent, alone, second, picking, watched, theirs, plays, bot-plays, yours-plays, unheard, seen, stopping, thrown, watching, smaller, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -288,6 +290,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         stopping: false,
         thrown: false,
         watching: false,
+        smaller: false,
         speaks: false,
         you_speak: false,
         last_speaks: false,
@@ -322,6 +325,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "stopping" => call.stopping = true,
             "thrown" => call.thrown = true,
             "watching" => (call.theirs, call.watching) = (true, true),
+            "smaller" => (call.theirs, call.watching, call.smaller) = (true, true, true),
             "speaks" => call.speaks = true,
             "last-speaks" => call.last_speaks = true,
             "you-speak" => call.you_speak = true,

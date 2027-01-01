@@ -388,6 +388,11 @@ pub enum ClientEvent {
     ShareFrame {
         share: crate::call::ShareId,
     },
+    /// The picture of a share you watch is smaller from now on, as your connection didn't carry
+    /// the large one: it kept stopping. Said once, until you open that share again.
+    ShareMadeSmaller {
+        share: crate::call::ShareId,
+    },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
     /// Your camera effect changed, or why it isn't running as chosen (see

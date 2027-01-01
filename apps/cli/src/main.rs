@@ -446,6 +446,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::TerminalChanged
                         | ClientEvent::TerminalScreen { .. }
                         | ClientEvent::ShareFrame { .. }
+                        | ClientEvent::ShareMadeSmaller { .. }
                         | ClientEvent::CameraChanged
                         | ClientEvent::CameraEffectChanged
                         | ClientEvent::CameraSettingsChanged
