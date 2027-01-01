@@ -33,7 +33,7 @@ use crate::ui::focus::{reachable, ring_around};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::toolbar::Toolbar;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::{mute_mark, no_microphone};
 
 actions!(
@@ -631,7 +631,7 @@ fn leave_button(room: Room, t: &Theme) -> Stateful<Div> {
         .focus_visible(|s| s.shadow(ring_around(&c)))
         .map(|d| match narrow {
             true => (d.w(px(BAR_HEIGHT)))
-                .tooltip(Tooltip::builder("Leave", *t))
+                .tip(Tooltip::builder("Leave", *t))
                 .child(icon(Icon::LeaveVoice, t.layout.icon, c.on_danger)),
             false => d.px(px(13.0)).child("Leave"),
         })

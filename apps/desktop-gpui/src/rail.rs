@@ -25,6 +25,7 @@ use crate::ui::pill;
 use crate::ui::row::named;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::shortcut;
+use crate::ui::tooltip::Tips as _;
 use crate::unread::{self, Attention};
 use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
 use crate::workspace_menu::{Hangs, MenuFor};
@@ -301,7 +302,7 @@ impl Shell {
             }))
             .on_mouse_exit(cx.listener(|this, _, _, _| this.left_window_from_icon()))
             .on_mouse_move(cx.listener(move |this, _, _, cx| this.moved_on_icon(id, cx)))
-            .tooltip(pointed::card(
+            .tip_in_place(pointed::card(
                 cx.weak_entity(),
                 id,
                 keys::WORKSPACE.keys.get(i).copied(),

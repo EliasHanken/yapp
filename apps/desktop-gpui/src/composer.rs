@@ -34,6 +34,7 @@ use crate::text_input::{MESSAGE_ROW, TextInput};
 use crate::theme::Theme;
 use crate::ui::press::pointed_fill;
 use crate::ui::shortcut;
+use crate::ui::tooltip::Tips as _;
 
 /// Where you write and read: the open channel, or the thread open beside it. Names a
 /// composer, and the list of messages above it.
@@ -1025,7 +1026,7 @@ pub(crate) fn actions_button(
         .role(Role::Button)
         .aria_label("Actions")
         .map(crate::ui::focus::reachable)
-        .tooltip(crate::ui::tooltip::Tooltip::with_keys(
+        .tip(crate::ui::tooltip::Tooltip::with_keys(
             "Actions",
             Some(crate::keys::ACTIONS.shown()),
             *t,
@@ -1088,7 +1089,7 @@ pub(crate) fn send_button(
                     .child(shortcut::label(crate::keys::SEND.shown())),
             ),
             false => d
-                .tooltip(crate::ui::tooltip::Tooltip::with_keys(
+                .tip(crate::ui::tooltip::Tooltip::with_keys(
                     label,
                     Some(crate::keys::SEND.shown()),
                     *t,

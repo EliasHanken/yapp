@@ -54,7 +54,7 @@ use crate::theme::Theme;
 use crate::theme::contrast::over;
 use crate::ui::focus::reachable;
 use crate::ui::pill;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::unread;
 
 /// The hover group a row's gutter time follows.
@@ -621,7 +621,7 @@ impl Shell {
                     .text_color(c.muted)
                     .when(
                         edited_mark(row.edited, row.author.bot) == Some(Edited::InTime),
-                        |d| d.tooltip(Tooltip::builder("Edited", t)),
+                        |d| d.tip(Tooltip::builder("Edited", t)),
                     )
                     .child(time.to_owned()),
             )
@@ -822,7 +822,7 @@ fn gutter_time(time: &str, local_id: i64, edited: Option<Edited>, t: &Theme) -> 
     div()
         .id(("gutter-time", local_id as u64 as usize))
         .when(edited == Some(Edited::InTime), |d| {
-            d.tooltip(Tooltip::builder("Edited", *t))
+            d.tip(Tooltip::builder("Edited", *t))
         })
         .flex_none()
         .w(px(t.layout.avatar_size))

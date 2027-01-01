@@ -20,8 +20,7 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div,
+    ScrollHandle, SharedString, Styled as _, Subscription, Window, div,
 };
 use yapp_client_core::ask::AskEnd;
 use yapp_domain::{ChannelId, UserId};
@@ -32,7 +31,7 @@ use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::ui::menu::ContextMenu;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::CallBox;
 pub(crate) use words::{Owner, ToAsk};
 
@@ -245,7 +244,7 @@ impl Shell {
             .debug_selector(move || id)
             .flex_none()
             .child(icon(Icon::Actions, size, t.colors.accent_text))
-            .tooltip(Tooltip::builder(words, t));
+            .tip(Tooltip::builder(words, t));
         Some(sign.into_any_element())
     }
 

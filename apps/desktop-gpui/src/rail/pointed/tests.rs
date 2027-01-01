@@ -331,17 +331,19 @@ fn it_opens_as_other_tooltips_do_goes_at_once_and_is_the_only_one(cx: &mut TestA
     let mut h = two(cx, &[]);
     let (first, second) = (h.icon(0).center(), h.icon(1).center());
     h.move_to(first);
-    h.after(490);
+    h.after(440);
     assert!(h.card().is_none(), "too soon");
     h.after(20);
     let on_first = h.card().expect("open");
     h.move_to(second);
-    assert!(h.card().is_none(), "the first went at once");
-    h.after(510);
-    let on_second = h.card().expect("open");
+    let on_second = h.card().expect("the next at once");
     assert!(on_second.top() > on_first.top());
     h.move_to(point(px(400.0), px(300.0)));
-    assert!(h.card().is_none());
+    assert!(h.card().is_none(), "it went at once");
+    h.after(1000);
+    h.move_to(first);
+    h.after(440);
+    assert!(h.card().is_none(), "as the first");
 }
 
 /// The rail is at the window's edge, and GPUI closes no tooltip as the pointer goes out there.

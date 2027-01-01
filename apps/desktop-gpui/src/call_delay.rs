@@ -35,7 +35,7 @@ use crate::theme::Theme;
 use crate::ui::note::note;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::{Signal, signal, signal_bars};
 use steady::Steady;
 
@@ -537,7 +537,7 @@ pub(crate) fn render_sign(
         .flex()
         .items_end()
         .gap(px(1.5))
-        .tooltip(Tooltip::builder(connection.hover(), *t))
+        .tip(Tooltip::builder(connection.hover(), *t))
         .children(signal_bars(signal, high, out, &c));
     Some(sign.into_any_element())
 }
