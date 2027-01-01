@@ -657,6 +657,7 @@ pub(super) fn connection(
         wants_later: false,
         wants_games_together: false,
         wants_live_lines: false,
+        wants_youtube_cards: false,
     }
 }
 

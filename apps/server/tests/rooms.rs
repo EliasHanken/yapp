@@ -1194,6 +1194,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_later: false,
         wants_games_together: false,
         wants_live_lines: false,
+        wants_youtube_cards: false,
     });
     let made = Instant::now();
     assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());

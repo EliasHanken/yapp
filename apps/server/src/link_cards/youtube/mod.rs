@@ -156,8 +156,7 @@ impl YouTube {
     }
 }
 
-/// The card YouTube's answer makes. An app that knows no videos skips it, but has to read it:
-/// what only GitHub's items have is there and says nothing.
+/// The card YouTube's answer makes. What only GitHub's items have is there and says nothing.
 fn card(video: &Video, about: About, now: OffsetDateTime) -> LinkCardDto {
     LinkCardDto {
         url: video.page(),

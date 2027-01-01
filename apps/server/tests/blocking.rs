@@ -588,6 +588,7 @@ mod hub {
             wants_later: false,
             wants_games_together: false,
             wants_live_lines: false,
+            wants_youtube_cards: false,
         });
         // It has its list: from here on it's told of changes as they happen.
         hub.snapshot(conn, user, &Watchers::now(vec![]), true);

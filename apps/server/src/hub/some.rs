@@ -32,6 +32,24 @@ impl Hub {
         self.publish_to_some(frame, |inner| on_devices(inner, channel, devices, audience))
     }
 
+    /// [`Hub::publish_to`], where connections that negotiated `link_cards.youtube.v1` get
+    /// `frame` and the others `older`, the same without cards for videos.
+    pub fn publish_cards(
+        &self,
+        channel: ChannelId,
+        frame: &ServerFrame,
+        older: &ServerFrame,
+        audience: Audience,
+    ) {
+        for (frame, knows_videos) in [(frame, true), (older, false)] {
+            self.publish_to_some(frame, |inner| {
+                let there = inner.by_channel.get(&channel).into_iter().flatten();
+                let gets = |c: &Conn| audience.admits(c) && c.youtube_cards == knows_videos;
+                there.filter(|(_, conn)| gets(conn)).collect()
+            });
+        }
+    }
+
     /// [`Hub::publish_to_devices`], but only to those with room for it: a quarter of each
     /// connection's queue stays free for everything else, as a full one ends the connection.
     /// For a flow of frames that a device can do without, and ask for again.

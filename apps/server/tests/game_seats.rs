@@ -671,6 +671,7 @@ fn shows_games(
         wants_later: false,
         wants_games_together: true,
         wants_live_lines: false,
+        wants_youtube_cards: false,
     }
 }
 

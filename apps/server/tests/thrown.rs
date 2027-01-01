@@ -335,6 +335,7 @@ async fn whoever_is_behind_misses_one_and_stays_connected() {
             wants_later: false,
             wants_games_together: false,
             wants_live_lines: false,
+            wants_youtube_cards: false,
         });
         let arrival = Arrival::new(hub.seat_turn(), false, false);
         hub.join_voice(user, session, room, arrival).unwrap();

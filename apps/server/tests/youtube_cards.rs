@@ -23,8 +23,9 @@ use support::{Ctx, Ws, next_matching};
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::{HistoryResponse, MessageDto, OpenDirectResponse};
+use yapp_protocol::http::{HistoryResponse, MessageDto, OpenDirectResponse, ThreadPageResponse};
 use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange};
+use yapp_protocol::version::{FEATURES_HEADER, THREADS, YOUTUBE_CARDS};
 use yapp_server::app::Config;
 use yapp_server::link_cards::{LinkCards, LinkCardsConfig, YouTubeConfig};
 
@@ -77,8 +78,8 @@ async fn linked_with(pool: PgPool, change: impl FnOnce(&mut YouTubeConfig)) -> L
     };
     change(&mut config);
     let config = LinkCardsConfig {
-        // Nobody answers there: these links are none of GitHub's.
-        api_url: "http://127.0.0.1:1".into(),
+        // The same stand-in, so whatever is asked of GitHub shows too.
+        api_url: youtube.url.clone(),
         every: Duration::from_millis(50),
         youtube: config,
         ..Default::default()
@@ -117,11 +118,29 @@ impl Linked {
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }
 
-    /// The newest message in `ch`, as its history has it.
-    async fn newest(&self, token: &str, ch: ChannelId) -> MessageDto {
+    /// The connection of an app that knows cards for videos.
+    async fn gateway(&self, token: &str) -> Ws {
+        self.gateway_with(token, &["resume.v1", YOUTUBE_CARDS])
+            .await
+    }
+
+    /// The answer to an app that names `features`.
+    async fn get_as(&self, features: &str, token: &str, path: &str) -> reqwest::Response {
+        let r = self.http.get(self.url(path)).bearer_auth(token);
+        r.header(FEATURES_HEADER, features).send().await.unwrap()
+    }
+
+    /// The newest message in `ch`, as its history has it for an app that names `features`.
+    async fn newest_as(&self, features: &str, token: &str, ch: ChannelId) -> MessageDto {
         let path = format!("/v1/channels/{ch}/messages");
-        let h: HistoryResponse = self.get(token, &path).await.json().await.unwrap();
+        let r = self.get_as(features, token, &path).await;
+        let h: HistoryResponse = r.json().await.unwrap();
         h.messages.into_iter().next_back().unwrap()
+    }
+
+    /// The newest message in `ch`, for an app that knows cards for videos.
+    async fn newest(&self, token: &str, ch: ChannelId) -> MessageDto {
+        self.newest_as(YOUTUBE_CARDS, token, ch).await
     }
 
     /// Every answer was this many days ago, and a second, as the database's clock may be a
@@ -209,7 +228,7 @@ async fn a_linked_video_gets_a_card_after_the_message(pool: PgPool) {
     assert_eq!(card.url, format!("{VIDEO}&t=42s"));
     let written = serde_json::to_string(card).unwrap();
     assert!(!written.contains("evil") && !written.contains("169.254") && !written.contains("si="));
-    // What an app that knows no videos needs to read it, and says nothing.
+    // What only GitHub's items have says nothing.
     assert_eq!((card.repo.as_str(), card.number), ("", 0));
     assert_eq!(card.state, LinkCardState::Plain);
 
@@ -401,6 +420,116 @@ async fn only_the_link_and_cards_off_leave_no_card(pool: PgPool) {
     let back = changed(&mut ws).await;
     assert_eq!(back.message_id, kept);
     only(&back.cards);
+}
+
+// ---- an app that doesn't know them -------------------------------------------------------
+
+const PULL: &str = "https://github.com/acme/app/pull/412";
+
+fn kinds(cards: &Option<Vec<LinkCardDto>>) -> Vec<LinkCardKind> {
+    cards.iter().flatten().map(|card| card.kind).collect()
+}
+
+/// The next edited message, as its channel's readers hear of it.
+async fn updated(ws: &mut Ws) -> MessageDto {
+    next_matching(ws, "message.updated", |f| match f {
+        ServerFrame::MessageUpdated { message } => Some(message),
+        _ => None,
+    })
+    .await
+}
+
+/// It would keep what YouTube said for good, so it isn't told; GitHub's cards it gets.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_doesnt_know_them_gets_the_message_without_them(pool: PgPool) {
+    use LinkCardKind::{PullRequest, YouTube};
+    let c = linked(pool).await;
+    c.youtube.pull(412, "Make the login faster", "open");
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let mut new = c.gateway(&alice).await;
+    let mut old = c.gateway_with(&bob, &["resume.v1"]).await;
+    let ch = c.s.a_general;
+    let said = c.say(&alice, ch, &format!("{VIDEO} and {PULL}")).await;
+    // Live: one change for each answer.
+    let all = loop {
+        let change = changed(&mut new).await;
+        if change.cards.len() == 2 {
+            break change;
+        }
+    };
+    assert_eq!(kinds(&Some(all.cards)), [YouTube, PullRequest]);
+    loop {
+        let change = changed(&mut old).await;
+        assert!(change.cards.iter().all(|card| card.kind != YouTube));
+        if change.rev == all.rev {
+            assert_eq!(only(&change.cards).kind, PullRequest);
+            break;
+        }
+    }
+    // An edit.
+    let text = format!("{VIDEO} and {PULL}, too");
+    c.edit(&alice, ch, said.id, &text).await;
+    let edited = updated(&mut new).await;
+    assert_eq!(kinds(&edited.link_cards), [YouTube, PullRequest]);
+    let edited = updated(&mut old).await;
+    assert_eq!(kinds(&edited.link_cards), [PullRequest]);
+    // History.
+    let newest = c.newest(&bob, ch).await;
+    assert_eq!(kinds(&newest.link_cards), [YouTube, PullRequest]);
+    let newest = c.newest_as("presence.v1", &bob, ch).await;
+    assert_eq!(kinds(&newest.link_cards), [PullRequest]);
+    // What it missed: a message it holds that changed, and one it doesn't hold.
+    let seq = said.seq.unwrap();
+    for (features, expected) in [
+        (
+            &["resume.v1", YOUTUBE_CARDS][..],
+            &[YouTube, PullRequest][..],
+        ),
+        (&["resume.v1"], &[PullRequest]),
+    ] {
+        let held = [(ch, seq)].into();
+        let mut back = c
+            .gateway_resuming(&bob, features, held, [(ch, 0)].into())
+            .await;
+        let missed = updated(&mut back).await;
+        assert_eq!(kinds(&missed.link_cards), expected);
+        let before = [(ch, yapp_domain::Seq::try_from(seq.get() - 1).unwrap())];
+        let mut back = c
+            .gateway_resuming(&bob, features, before.into(), [(ch, newest.rev)].into())
+            .await;
+        let missed = next_matching(&mut back, "message.created", |f| match f {
+            ServerFrame::MessageCreated { message } => Some(message),
+            _ => None,
+        })
+        .await;
+        assert_eq!(kinds(&missed.link_cards), expected);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_thread_gives_an_app_that_doesnt_know_them_no_cards_for_videos(pool: PgPool) {
+    let c = linked(pool).await;
+    let alice = c.login("alice").await;
+    let mut new = c.gateway_with(&alice, &[THREADS, YOUTUBE_CARDS]).await;
+    let mut old = c.gateway_with(&alice, &[THREADS]).await;
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, VIDEO).await;
+    only(&changed(&mut new).await.cards);
+    assert_eq!(changed(&mut old).await.cards, []);
+    let body = json!({
+        "client_message_id": uuid::Uuid::now_v7(), "body": VIDEO, "thread_root": root.id,
+    });
+    assert_eq!(c.post(&alice, ch, body).await.status(), StatusCode::CREATED);
+    only(&changed(&mut new).await.cards);
+    assert_eq!(changed(&mut old).await.cards, []);
+    let path = format!("/v1/channels/{ch}/threads/{}/messages", root.id);
+    for (features, expected) in [(YOUTUBE_CARDS, 1), (THREADS, 0)] {
+        let r = c.get_as(features, &alice, &path).await;
+        let page: ThreadPageResponse = r.json().await.unwrap();
+        for message in [&page.root, &page.messages[0]] {
+            assert_eq!(kinds(&message.link_cards).len(), expected);
+        }
+    }
 }
 
 // ---- how long it's kept ----------------------------------------------------------------

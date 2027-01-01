@@ -41,7 +41,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::MessageDto;
-use yapp_protocol::link_cards::LinkCardsChange;
+use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardsChange};
 
 pub use github::API_URL;
 pub use http::{hide, refresh, set_enabled};
@@ -249,8 +249,13 @@ pub(crate) fn noticed(state: &AppState, message: &MessageDto) {
 }
 
 /// Fill in the cards of `messages`, for someone who may read them. An empty list says a
-/// message shows none; nothing is said in a conversation, or without link cards.
-pub(crate) async fn attach(state: &AppState, messages: &mut [MessageDto]) -> Result<(), AppError> {
+/// message shows none; nothing is said in a conversation, or without link cards. Those for
+/// videos only if the reader's app knows `videos` (`link_cards.youtube.v1`).
+pub(crate) async fn attach(
+    state: &AppState,
+    messages: &mut [MessageDto],
+    videos: bool,
+) -> Result<(), AppError> {
     if state.config.link_cards.is_none() || messages.is_empty() {
         return Ok(());
     }
@@ -259,18 +264,54 @@ pub(crate) async fn attach(state: &AppState, messages: &mut [MessageDto]) -> Res
     let mut shown = store::cards(&mut conn, &ids).await?;
     for m in messages {
         m.link_cards = shown.remove(&m.id.as_uuid());
+        if let (Some(cards), false) = (&mut m.link_cards, videos) {
+            leave_out_videos(cards);
+        }
     }
     Ok(())
 }
 
+/// As an app gets `cards` that doesn't know those for videos. It would keep them for good,
+/// which YouTube doesn't allow.
+fn leave_out_videos(cards: &mut Vec<LinkCardDto>) {
+    cards.retain(|card| card.kind != LinkCardKind::YouTube);
+}
+
+/// Send `frame`, with a message's cards in it, to those of `channel`'s readers that
+/// `audience` admits. Apps that don't know cards for videos get it without them.
+pub(crate) fn publish(
+    state: &AppState,
+    channel: ChannelId,
+    frame: &ServerFrame,
+    audience: Audience,
+) {
+    let mut older = frame.clone();
+    let cards = match &mut older {
+        ServerFrame::LinkCardChanged(change) => Some(&mut change.cards),
+        ServerFrame::MessageUpdated { message } | ServerFrame::ThreadReplyUpdated { message } => {
+            message.link_cards.as_mut()
+        }
+        _ => None,
+    };
+    if let Some(cards) = cards {
+        leave_out_videos(cards);
+    }
+    match older == *frame {
+        true => {
+            state.hub.publish_to(channel, frame, audience);
+        }
+        false => state.hub.publish_cards(channel, frame, &older, audience),
+    }
+}
+
 /// `message`, just edited, for its channel's readers: with the cards its text still has,
-/// so one whose link went goes with the edit.
+/// so one whose link went goes with the edit. To be sent with [`publish`].
 pub(crate) async fn with_cards(state: &AppState, message: &MessageDto) -> MessageDto {
     let mut message = message.clone();
     if message.author.bot {
         return message;
     }
-    if let Err(e) = attach(state, std::slice::from_mut(&mut message)).await {
+    if let Err(e) = attach(state, std::slice::from_mut(&mut message), true).await {
         tracing::warn!(error = %e, "an edited message goes out without its cards");
     }
     message
@@ -511,8 +552,12 @@ async fn try_later(state: &AppState, wanted: &store::Wanted) -> Result<(), sqlx:
 async fn tell(state: &AppState, channel: ChannelId, message: MessageId) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     if let Some((change, audience)) = shown_now(&mut conn, channel, message).await? {
-        let frame = ServerFrame::LinkCardChanged(change);
-        state.hub.publish_to(channel, &frame, audience);
+        publish(
+            state,
+            channel,
+            &ServerFrame::LinkCardChanged(change),
+            audience,
+        );
     }
     Ok(())
 }
