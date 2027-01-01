@@ -13,7 +13,7 @@ mod roles;
 #[path = "support/mod.rs"]
 mod support;
 
-use asking::{Asked, MORE, SCOPES, Shop};
+use asking::{Asked, MORE, SCOPES, Shop, asked};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -615,4 +615,28 @@ async fn a_new_token_ends_the_asks_of_the_old(pool: PgPool) {
         s.takes(&given, Uuid::new_v4()).await.status(),
         StatusCode::CONFLICT
     );
+}
+
+/// Nothing gets stuck: only a new ask hangs on the switch.
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_asked_already_goes_on_when_asking_is_turned_off(pool: PgPool) {
+    let mut s = Shop::on(pool, true).await;
+    let words = Shop::words();
+    let open = asked(s.ask_in(s.channel, &words).await).await;
+    let (said_yes, unwanted) = (s.yes().await, s.asks().await);
+    s.c = s.c.restarted_as(Shop::config(false)).await;
+    let r = s.ask_in(s.channel, &Shop::words()).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE, "a new one");
+    // The bot that didn't hear that it has asked hears it now.
+    let again = s.ask_in(s.channel, &words).await;
+    assert_eq!(again.status(), StatusCode::OK, "the same ask");
+    assert_eq!(asked(again).await.made, open.made);
+    let r = s.answers(&s.ada, &open, "yes").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    for ask in [&open, &said_yes] {
+        assert_eq!(s.takes(ask, Uuid::now_v7()).await.status(), StatusCode::OK);
+        assert!(s.says(ask, "done").await.is_success());
+    }
+    assert_eq!(s.takes_back(&unwanted).await, StatusCode::NO_CONTENT);
+    assert_eq!(s.state(&unwanted).await, AskState::TakenBack);
 }

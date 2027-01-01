@@ -131,6 +131,9 @@ pub struct PendingUpgradeDto {
 }
 
 /// Something an app may ask people a yes for: one of its manifest's `[[actions]]`.
+///
+/// An approval names all of it. Another field has to be compared by the server's `check_approval`
+/// too, and an app from before it, which can't show it, mustn't get past that.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppActionDto {
     pub id: String,

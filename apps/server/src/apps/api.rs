@@ -116,7 +116,7 @@ pub(crate) fn count(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(
 /// `GET /v1/bot/me`.
 pub fn me(state: &AppState, bot: &BotPrincipal) -> Result<BotSelfDto, AppError> {
     count(state, bot, Use::Read)?;
-    Ok(bot.to_dto())
+    Ok(bot.to_dto(state.config.asks))
 }
 
 /// A page of `channel`'s history.

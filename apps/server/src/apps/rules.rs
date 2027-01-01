@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 use yapp_app_manifest::{Action, Manifest, Scope};
 use yapp_domain::Username;
-use yapp_protocol::apps::Approval;
+use yapp_protocol::apps::{AppActionDto, Approval};
 
 use crate::error::AppError;
 
@@ -77,7 +77,9 @@ pub fn check_approval(
     if approval.version != version || scopes != asked {
         return Err(AppError::ManifestChanged);
     }
-    let seen = approval.actions.iter().map(|a| (&a.id, &a.title));
+    // Without `..`, so that an action with one more field doesn't compile before it's compared here
+    // too: an app that doesn't know the field would approve it unseen.
+    let seen = (approval.actions.iter()).map(|AppActionDto { id, title }| (id, title));
     let mut seen: Vec<_> = seen.collect();
     let mut asked: Vec<_> = (manifest.actions().iter().map(|a| (&a.id, &a.title))).collect();
     // An app from before the actions sends none, whatever its admin would think of them.
@@ -118,8 +120,6 @@ pub fn version_detail(name: &str, version: &str, scopes: &BTreeSet<Scope>) -> St
 
 #[cfg(test)]
 mod tests {
-    use yapp_protocol::apps::AppActionDto;
-
     use super::*;
 
     fn set(scopes: &[Scope]) -> BTreeSet<Scope> {

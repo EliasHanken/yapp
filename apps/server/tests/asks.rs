@@ -21,9 +21,34 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::error_code;
 use uuid::Uuid;
-use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::asks::{ASK_BODY, AskState};
-use yapp_protocol::http::CreateChannelResponse;
+use yapp_protocol::http::{CreateChannelResponse, HistoryResponse};
+use yapp_server::app::Config;
+
+/// Until an app can show the card. Installing an app that asks works all the same.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_is_off_until_we_turn_it_on(pool: PgPool) {
+    assert!(!Config::default().asks);
+    let s = Shop::on(pool, Config::default().asks).await;
+    assert!(!s.is_told().await);
+    let r = s.ask_in(s.channel, &Shop::words()).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let refusal: Value = r.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "unavailable");
+    let why = refusal["error"]["message"].as_str().unwrap();
+    assert!(why.contains("asks.v1"), "{why}");
+    let path = format!("/v1/channels/{}/messages", s.channel);
+    let page: HistoryResponse = s.c.get(&s.bob, &path).await.json().await.unwrap();
+    assert!(page.messages.iter().all(|m| m.ask.is_none()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn where_its_on_a_bot_is_told_and_asks(pool: PgPool) {
+    let s = Shop::on(pool, true).await;
+    assert!(s.is_told().await);
+    let r = s.ask_in(s.channel, &Shop::words()).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+}
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bot_asks_and_whoever_reads_the_channel_sees_it(pool: PgPool) {
@@ -415,8 +440,6 @@ async fn only_the_bot_that_asked_takes_it_back(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn only_a_bot_that_may_asks(pool: PgPool) {
     let s = Shop::new(pool).await;
-    let me: BotSelfDto = s.c.bot_me(&s.app.token).await.json().await.unwrap();
-    assert!(!me.features.iter().any(|f| f.starts_with("asks")));
     let quiet =
         s.c.bot_app(&s.alice, "com.example.quiet", &["messages:write"], "")
             .await;

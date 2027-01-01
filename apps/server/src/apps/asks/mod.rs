@@ -230,6 +230,12 @@ pub(crate) async fn forget(tx: &mut PgConnection, message: MessageId) -> sqlx::R
     Ok(())
 }
 
+/// [`Config::asks`](crate::app::Config::asks) is off.
+const SWITCHED_OFF: AppError = AppError::Unavailable(
+    "bots can't ask people for a yes on this server yet: `asks.v1` isn't in `features` of \
+     GET /v1/bot/me",
+);
+
 /// `POST /v1/bot/channels/{id}/asks`.
 pub async fn ask(
     State(state): State<AppState>,
@@ -271,6 +277,10 @@ async fn make(
     let running = hold_app(&mut tx, bot.installation, &bot).await?;
     if let Some(before) = asked_before(&mut tx, &bot, &req, &asked).await? {
         return Ok((StatusCode::OK, before));
+    }
+    // Only now, as whoever asked before it was turned off has an ask to hear of.
+    if !state.config.asks {
+        return Err(SWITCHED_OFF);
     }
     let title = (running.actions.iter().find(|(id, _)| *id == req.action))
         .map(|(_, title)| title.clone())

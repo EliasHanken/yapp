@@ -801,9 +801,10 @@ let people follow a log as it's written, on a sheet of a panel's page.
 ## Amendment 2026-12-28: a bot asks, a person says yes
 
 **Decided. Built so far:** the card's types and its fingerprint (`yapp_protocol::asks`), the manifest's scope and actions, and
-the whole of the server's side. No app shows the card yet, so no bot is told that it can ask (`asks.v1`). From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
-2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't write it before the code,
-with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
+the whole of the server's side. No app shows the card yet, so asking is switched off: the server refuses a new ask
+(`503`), and tells no bot that it can ask (`asks.v1`). From the [plan](../plans/2026-12-26-needs-your-yes.md)
+(approved by the founder, 2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't
+write it before the code, with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
 approved plan or changes it. The founder said yes to all of those on 2026-12-30.
 
 A bot shows one exact thing it wants to do. Someone who may says Yes or No. A Yes counts once, for exactly what was
@@ -986,8 +987,13 @@ the app. Pausing, killing, uninstalling and a new version hold the app and then 
 - `does` and `exactly` are types with one kind each, so that a machine's card, or something the server does itself,
   can come later. Each gets a look of its own.
 - An older server refuses a manifest with `asks` or `[[actions]]`. A bot looks in `features` of `GET /v1/bot/me`
-  first, and never does the thing without a yes. The server doesn't list `asks.v1` there before an app can show the
-  card.
+  first, and never does the thing without a yes.
+- **One switch for asking, off for now** (2027-01-01): `asks` in the server's `Config`. Off, `POST …/asks` is refused
+  and `asks.v1` isn't in that list. It's for us and not for who runs a server, so there's no flag: the card in the app
+  turns it on for every server. Only a new ask hangs on it: one sent again gets the ask it made. Installing and approving an app that asks, answering, taking
+  a yes and taking an ask back work either way, so nothing gets stuck if it's turned off again.
+- **Before the switch goes on,** the audit log has to name the actions an admin approved, when an app is installed and
+  when a waiting version is approved. Today it names the version and its scopes.
 - Agents are bots, so none can say yes here either.
 
 ## Amendment 2026-12-30: bots that play in a voice room

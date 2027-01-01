@@ -33,7 +33,7 @@ what's simpler and what's weaker, is in its plan. Designs in a page (step 7) and
 (step 6) get rows of their own before their code.
 
 A bot that asks a person for a yes (2026-12-28, [ADR-0016](../adr/0016-extensions.md#amendment-2026-12-28-a-bot-asks-a-person-says-yes),
-[plan](../plans/2026-12-26-needs-your-yes.md)) added rows **T181–T188**. The server's side is built, and tells no bot yet that it can ask. The card in the app isn't.
+[plan](../plans/2026-12-26-needs-your-yes.md)) added rows **T181–T188**. The server's side is built, and switched off: a new ask is refused, and no bot is told that it can ask. The card in the app isn't built, and turns it on.
 
 ## Scope and assets
 

@@ -506,6 +506,11 @@ pub const BOT_FORWARDED: &str = "bot.forwarded.v1";
 /// `GET /v1/bot/me`. A server without it has none of the routes.
 pub const BOTS_VOICE: &str = "bots.voice.v1";
 
+/// Bots that ask a person for a yes ([`crate::asks`]). For bots alone, so it's in `features` of
+/// `GET /v1/bot/me` and not among [`FEATURES`]. A server without it there takes no new ask, and a
+/// bot never does the thing without a yes.
+pub const ASKS: &str = "asks.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
