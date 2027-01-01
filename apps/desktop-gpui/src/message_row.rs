@@ -156,7 +156,7 @@ impl Shell {
             .then(|| self.render_event(&row, cx))
             .flatten();
         let play = (!collapsed && !being_edited)
-            .then(|| self.render_play_card(&row, cx))
+            .then(|| self.render_play_card(pane, &row, cx))
             .flatten();
         // A poll's question is its card's heading, and an event's or a game's name its.
         let has_card = poll.is_some() || event.is_some() || play.is_some();
@@ -214,12 +214,12 @@ impl Shell {
                     highlight,
                     drag_active,
                 };
-                let key = local_id as u64 as usize;
+                let menu = RowMenu::of_message(local_id, pane);
                 let numbers = self.numbers_in(&row);
                 d.child(self.render_message_text(
                     shown,
                     body_color,
-                    key,
+                    menu,
                     numbers,
                     Some(selecting),
                     cx,

@@ -151,6 +151,9 @@ pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
 pub(crate) enum MoreAction {
     /// With the file in it that the menu was opened on.
     File(FileAction),
+    /// With the link in it that the menu was opened on.
+    OpenLink,
+    CopyAddress,
     /// Mark unread from here.
     MarkUnread,
     CopyText,
@@ -171,8 +174,8 @@ pub(crate) enum MoreAction {
 /// The menu's groups (docs/design/right-click.md): a line goes between two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoreGroup {
-    /// The file's own rows come first.
-    File,
+    /// The file's or the link's own rows: first, or last where a key opened the menu.
+    Inside,
     Everyday,
     Copy,
     Settings,
@@ -182,7 +185,9 @@ pub enum MoreGroup {
 impl MoreAction {
     pub fn group(self) -> MoreGroup {
         match self {
-            MoreAction::File(_) => MoreGroup::File,
+            MoreAction::File(_) | MoreAction::OpenLink | MoreAction::CopyAddress => {
+                MoreGroup::Inside
+            }
             MoreAction::MarkUnread
             | MoreAction::Forward
             | MoreAction::RemindMe
