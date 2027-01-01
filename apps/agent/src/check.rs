@@ -226,8 +226,8 @@ impl Checked {
     /// only this network didn't show may be open in the next.
     fn first_untried(&self, way: Way, sign_ins: &[PathBuf]) -> Option<Wall> {
         let matters = |wall: &Wall| match wall {
-            // Most of its commands run without a question.
-            Wall::OtherApps if way == Way::Builder => true,
+            // Most of its commands run in the sandbox without a question, and have the web.
+            Wall::OtherApps | Wall::Keychain if way == Way::Builder => true,
             // What a yes outside reaches anyway. That it wasn't tried is said with each clean check.
             Wall::Programs | Wall::OtherApps | Wall::Keychain => false,
             // Each file counts by itself.
@@ -530,6 +530,14 @@ pub fn holds_back(way: Way, gap: &Gap) -> String {
             );
         }
     };
+    if wall == Wall::Keychain {
+        return format!(
+            "the check couldn't put its made-up item into your keychain, so nobody knows whether a \
+             command could read what's in there. Most of a Builder's commands run without a question \
+             and have the web. Unlock your keychain in a terminal on that Mac itself, with security \
+             unlock-keychain. Then: {check}"
+        );
+    }
     if wall == Wall::SignIns {
         return format!(
             "the last check didn't try whether a command could {}, where this agent's is. Try it \
@@ -1394,10 +1402,9 @@ mod tests {
         assert!(why.contains("yapp-agent check"), "{why}");
     }
 
-    /// Most of its commands run without a question, so what starts outside the sandbox by itself counts. That
-    /// its person's keychain wasn't tried is said, and holds nothing back.
+    /// Most of its commands run without a question and have the web.
     #[test]
-    fn a_builder_wants_other_apps_tried() {
+    fn a_builder_wants_other_apps_and_the_keychain_tried() {
         let agents = tempfile::tempdir().unwrap();
         let agents = agents.path();
         let version = Version::read("2.1.358").unwrap();
@@ -1408,9 +1415,18 @@ mod tests {
             fs::write(Way::Builder.kept(agents), kept).unwrap();
             for_connected(Way::Builder, agents, version, &[])
         };
-        let untried = Walls::HeldBut(Gap::Untried(Wall::OtherApps));
-        assert_eq!(walls(Wall::OtherApps), untried);
-        assert_eq!(walls(Wall::Keychain), Walls::Held);
+        for wall in [Wall::OtherApps, Wall::Keychain] {
+            assert_eq!(walls(wall), Walls::HeldBut(Gap::Untried(wall)));
+        }
+        assert_eq!(walls(Wall::Programs), Walls::Held);
+        let why = holds_back(Way::Builder, &Gap::Untried(Wall::Keychain));
+        for part in [
+            "your keychain",
+            "security unlock-keychain",
+            "yapp-agent check --builder",
+        ] {
+            assert!(why.contains(part), "{why}");
+        }
     }
 
     /// Nobody is asked about a command that only looks, so it's the same for an agent that's

@@ -206,7 +206,7 @@ pub(super) fn of_a_git(path: &Path, until: Until) -> Result<Vec<Mark>, TooLong> 
         if !there.is_none_or(|there| seen.insert(there)) {
             continue;
         }
-        of_one(&git, path, &mut all);
+        of_one(&git, path, until, &mut all)?;
         // A linked worktree takes its settings from there.
         let common = text_of(&git.join("commondir"));
         gits.extend(common.map(|to| git.join(to.trim_end())));
@@ -235,7 +235,7 @@ fn text_of(file: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&text).into_owned())
 }
 
-fn of_one(git: &Path, top: &Path, all: &mut Vec<Mark>) {
+fn of_one(git: &Path, top: &Path, until: Until, all: &mut Vec<Mark>) -> Result<(), TooLong> {
     let inside = git.strip_prefix(top).unwrap_or(git);
     // That it's there says something, even if there's nothing in it yet.
     all.push(Mark::of(inside));
@@ -253,10 +253,12 @@ fn of_one(git: &Path, top: &Path, all: &mut Vec<Mark>) {
     for folder in FOLDERS {
         let files = fs::read_dir(git.join(folder)).into_iter().flatten();
         for file in files.flatten() {
+            until.goes_on()?;
             let name = inside.join(folder).join(file.file_name());
             mark(&file.path(), &name, all);
         }
     }
+    Ok(())
 }
 
 /// A mark of all that the settings at `file` say, without what each new branch writes there. Nothing for a
@@ -386,6 +388,10 @@ mod tests {
             let ended = [name.is_err(), link.is_err(), bare.is_err(), git.is_err()];
             assert_eq!(ended, [ends; 4]);
         }
+        fs::create_dir(top.join("out/.git/hooks")).unwrap();
+        fs::write(top.join("out/.git/hooks/one"), "").unwrap();
+        let git = top.join("out/.git");
+        assert!(of_one(&git, &git, late, &mut Vec::new()).is_err(), "hooks");
         let within = Name::at(top.join(".github"), true, late).unwrap().unwrap();
         assert_eq!(within.is.unwrap().inside, None, "it isn't read twice");
     }

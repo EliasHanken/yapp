@@ -447,6 +447,7 @@ a submodule, or behind a `.git` that's a file or a link. And it stops at a new l
 Other links out are told. **The likeliest false alarm:** a tool that
 fetches its packages with git into the project, as Swift does in `.build`. Have it put them elsewhere, or take them away.
 Files that your git goes by are shut for the agent too, if the project's git settings name them, or a file that those include, such as hooks in `.githooks`.
+In repos further down, files that their git settings name (such as `.githooks`) aren't shut, so look before you run git there.
 Files that a `CLAUDE.md` takes in with `@`, also one further down, ask you before a change. Both are looked up anew with each
 order, and for its file tools also after each change. If hooks in `.git/hooks` are on, the start names them: git starts
 them for you too, and they may start files that the agent wrote.
@@ -461,6 +462,10 @@ command started may still run there: after you cloned something into the folder,
 with the folder that has the most in it, and goes on by itself once it's faster. If it stays like that, take out what the
 agent doesn't need.
 
+**After a crash,** of the agent's program or the computer, look at what the start names before you go on: nobody saw who put it there.
+
+**Before you connect an agent to a folder that you didn't make,** run `yapp-agent look` on it.
+
 **What a package brings along is only told.** Many have a `.github`, `.vscode` or `CLAUDE.md` of their own, so a new or changed one of those
 further down stops nothing, whatever kind of agent it is. At the end of the job the agent's computer names them. Look before you open the folder.
 
@@ -469,10 +474,12 @@ beside. An installed version with an `etc/npmrc` or a `pip.conf` in it stays shu
 yourself it can read, such as a password in Maven's `conf/settings.xml`.
 
 **Your keychain:** the check puts a made-up item in, sees whether a command in the sandbox gets it, and takes it away again. If it
-can't put one in, its last line says that this wasn't tried.
+can't put one in, this wasn't tried, and the agent works as a careful one. Unlock your keychain with `security unlock-keychain`,
+in a terminal on that Mac itself, and run the check again.
 
 **Stop ends its dev server too**, and so does the end of the job. It looks twice a second at what runs. One that hides
-faster than that, or that Docker runs for it, you have to end yourself.
+faster than that, or that Docker runs for it, you have to end yourself. In the middle of a job a Stop can take about 5 seconds, as the
+agent looks through its folder first.
 
 If somebody else ever gets to order it, it becomes careful before their first order is begun.
 

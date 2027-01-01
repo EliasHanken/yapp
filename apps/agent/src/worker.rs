@@ -290,10 +290,16 @@ struct Setup {
     /// [`May::follows_its_shell`].
     follows: bool,
     guard: Guard,
-    /// For the hook of each start, so that one that was ended can't speak for the next.
-    hooks: [String; STARTS],
-    /// Never part of a message: those, and the token.
+    /// What each secret for a hook begins with, see [`secret_for_a_hook`].
+    hooks: String,
+    /// Never part of a message: that, and the token.
     secrets: Vec<String>,
+}
+
+/// A new one for each start, so that an AI that was ended can't speak for the next. All begin with the same
+/// words that nobody can guess: by those each is kept out of our messages, whichever start it's of.
+fn secret_for_a_hook(hooks: &str) -> String {
+    format!("{hooks}{}", Uuid::new_v4().simple())
 }
 
 /// What the walls are made from, at each start of its AI: what's in the folder can be another by then.
@@ -486,8 +492,7 @@ impl Setup {
         let pays = tool::pays(tool, &ai.program, ai.settings.as_deref(), &empty).await?;
         tool::may_start(tool, pays.unwrap_or(ai.pays), tool::own_plan_is_on())?;
 
-        let hooks = [(); STARTS]
-            .map(|()| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
+        let hooks = Uuid::new_v4().simple().to_string();
         let level = ai.level();
         let top_git = match level {
             Level::Builder => folder::top_git_of_a_builder(&folder)?,
@@ -529,7 +534,7 @@ impl Setup {
                 ..Apart::default()
             },
             rests: Rests::with(&gits),
-            secret: hooks[0].clone(),
+            secret: secret_for_a_hook(&hooks),
             folder: folder.clone(),
             home: around.home.clone(),
             wrong: None,
@@ -555,14 +560,14 @@ impl Setup {
             today,
             around,
             guard,
-            secrets: hooks.iter().cloned().chain([token]).collect(),
+            secrets: vec![hooks.clone(), token],
             hooks,
         };
         // Before anybody waits for it.
         let walls = setup.walls();
-        walls.today(May::WorkInItsFolder, &setup.hooks[0])?;
+        walls.today(May::WorkInItsFolder, &setup.guard.secret)?;
         if walls.builder.is_some() {
-            setup.guard.apart = walls.today(May::Build, &setup.hooks[0])?.0;
+            setup.guard.apart = walls.today(May::Build, &setup.guard.secret)?.0;
         }
         Ok(setup)
     }
@@ -642,13 +647,14 @@ impl Setup {
         let tool = tool::by_id(&self.config.tool)?;
         let (folder, ours) = (self.folder.clone(), self.ours.clone());
         let (own, level) = (self.own.clone(), self.level);
-        let (walls, secrets) = (self.walls(), self.hooks.clone());
+        let (walls, hooks) = (self.walls(), self.hooks.clone());
         let around = self.around.clone();
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
             let mut version = tool::version(tool, &program, &empty).await?;
             // All of it is made anew for each start, and nothing that the one before was told counts.
-            for (command, secret) in commands.into_iter().zip(secrets) {
+            for command in commands {
+                let secret = secret_for_a_hook(&hooks);
                 let today = May::today(level, &around, version);
                 let follows = today.0.follows_its_shell(&around, version);
                 let (apart, walls) = walls.today(today.0, &secret)?;

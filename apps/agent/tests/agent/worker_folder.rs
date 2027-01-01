@@ -7,6 +7,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::check::as_if_the_keychain_wasnt_tried;
 use crate::worker::{Work, begin};
 
 const STOPS: &str = "my program refuses";
@@ -398,8 +399,8 @@ async fn files_it_cant_follow_are_said_and_each_run_is_asked_about(pool: PgPool)
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_second_start_has_all_of_its_own(pool: PgPool) {
     let work = Work::of_a_builder(&pool).await;
-    work.ai
-        .renews(&work.env.home.claude_version(), &["2.1.359"]);
+    let version = work.env.home.claude_version();
+    work.ai.renews(&version, &["2.1.359"]);
     work.ai.plays(&[json!([
         begin(),
         { "step": { "tool": "Read" } },
@@ -424,4 +425,29 @@ async fn a_second_start_has_all_of_its_own(pool: PgPool) {
     let may = work.ai.notes("may");
     assert!(may[0].is_null() && !may[1].is_null(), "{may:?}");
     work.says_here("yapp-agent check --builder").await;
+
+    // The next time too, as the same program goes on.
+    work.ai.renews(&version, &["2.1.358"]);
+    work.ai.plays(&[json!([begin(), { "say": "Done." }])]);
+    let order = work.write("@forge and now?").await;
+    is_over(&work, &pool, &order).await;
+    let mut all = work.ai.asked("session/new");
+    all.extend(work.ai.asked("session/resume"));
+    all.extend(work.ai.asked("session/load"));
+    let secrets: std::collections::BTreeSet<_> = all.iter().map(secret).collect();
+    assert!(all.len() > 2 && secrets.len() == all.len(), "{secrets:?}");
+}
+
+/// Most of a Builder's commands run unasked and have the web.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn without_a_try_of_the_keychain_its_no_builder(pool: PgPool) {
+    let work = Work::of_a_builder(&pool).await;
+    as_if_the_keychain_wasnt_tried(&work.env.home);
+    work.ai.plays(&[json!([begin(), { "say": "Done." }])]);
+    let order = work.write("@forge look").await;
+    is_over(&work, &pool, &order).await;
+    let opened = work.ai.asked("session/new");
+    let options = &opened[0]["_meta"]["claudeCode"]["options"];
+    assert_eq!(options["settingSources"], json!([]));
+    work.says_here("security unlock-keychain").await;
 }

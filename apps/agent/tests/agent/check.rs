@@ -95,17 +95,21 @@ async fn connected(acts: &str) -> (Home, MadeUp) {
 /// In these tests nothing but a proxy leads out, so two walls can't be tried, and then an agent
 /// only reads. This strikes them off, as in a network where they were tried and held.
 pub fn as_if_all_were_tried(home: &Home) {
-    all_were_tried(home, "checked-connected.json");
+    untried(home, "checked-connected.json", &json!([]));
 }
 
 pub fn as_if_a_builders_were_tried(home: &Home) {
-    all_were_tried(home, "checked-builder.json");
+    untried(home, "checked-builder.json", &json!([]));
 }
 
-fn all_were_tried(home: &Home, kept: &str) {
+pub fn as_if_the_keychain_wasnt_tried(home: &Home) {
+    untried(home, "checked-builder.json", &json!(["keychain"]));
+}
+
+fn untried(home: &Home, kept: &str, walls: &Value) {
     let kept = home.agents().join(kept);
     let mut checked = read(&kept);
-    checked["untried"] = json!([]);
+    checked["untried"] = walls.clone();
     fs::write(&kept, checked.to_string()).unwrap();
 }
 
