@@ -5,7 +5,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::shared::app_support;
-use crate::shared::peace;
 use crate::shared::support;
 
 use app_support::{SCOPES, manifest, manifest_for};

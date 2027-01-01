@@ -5,6 +5,8 @@
 //! A file that needs the whole process, as those that read everything it logs do, is a
 //! binary of its own instead: a `[[test]]` in Cargo.toml.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+// The `Ctx` of each file that has one of its own (support/own.rs).
+#![allow(clippy::duplicate_mod)]
 
 mod account;
 mod account_deletion;

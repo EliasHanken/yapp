@@ -516,7 +516,7 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
     .execute(&pool)
     .await
     .unwrap();
-    let Ctx(support::Ctx { srv, .. }) = c;
+    let Ctx(crate::shared::support::Ctx { srv, .. }) = c;
     srv.shutdown().await.unwrap();
     hours_pass(&pool, 2).await;
 

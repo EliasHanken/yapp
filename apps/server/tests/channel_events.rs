@@ -311,7 +311,7 @@ impl Ctx {
         let srv = yapp_server::app::spawn(state, "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        Ctx(support::Ctx { srv, ..self.0 })
+        Ctx(crate::shared::support::Ctx { srv, ..self.0 })
     }
 
     async fn voice(&self, ws: WorkspaceId, name: &str, kind: &str) -> ChannelId {

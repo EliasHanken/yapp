@@ -4,7 +4,6 @@
 //! button lifts it. A spike of joins suggests one to moderators, never more.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::shared::peace;
 #[path = "support/own.rs"]
 mod support;
 

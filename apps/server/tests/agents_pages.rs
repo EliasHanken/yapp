@@ -4,7 +4,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::shared::agent_support;
-use crate::shared::support;
 
 use std::time::Duration;
 

@@ -4,9 +4,9 @@
 
 use yapp_domain::MessageId;
 
-use super::hooks::Hook;
 use super::support::{PW, Ws, comes_true};
 use super::*;
+use crate::shared::hooks::{self, Hook};
 
 const PANELS: [&str; 2] = ["directory.v1", "panels.v1"];
 

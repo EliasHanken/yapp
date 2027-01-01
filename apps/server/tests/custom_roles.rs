@@ -4,7 +4,6 @@
 //! change is audited; and an app from before them is answered as it was.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::shared::roles;
 #[path = "support/own.rs"]
 mod support;
 

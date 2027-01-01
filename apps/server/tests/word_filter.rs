@@ -4,7 +4,6 @@
 //! until a moderator releases it. Edits are screened too, and moderators are exempt.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::shared::peace;
 #[path = "support/own.rs"]
 mod support;
 

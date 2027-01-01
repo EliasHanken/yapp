@@ -884,7 +884,7 @@ async fn a_graceful_shutdown_records_the_calls_still_going(pool: PgPool) {
     assert!(hub.call_going(answered) && hub.call_going(missed));
 
     let (alice_id, carol_id) = (c.s.alice, c.s.carol);
-    let Ctx(support::Ctx { srv, pool, .. }) = c;
+    let Ctx(crate::shared::support::Ctx { srv, pool, .. }) = c;
     srv.shutdown().await.unwrap();
     let after = time::OffsetDateTime::now_utc();
     assert!(!hub.call_going(answered) && !hub.call_going(missed));
