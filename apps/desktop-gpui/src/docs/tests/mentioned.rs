@@ -69,14 +69,12 @@ fn a_mention_opens_its_page_before_docs_were_ever_listed(cx: &mut TestAppContext
     assert!(f.has("Heading", "House rules"), "{:#?}", f.named());
     assert!(f.shell(|s, _, _| s.docs_open() && !s.activity_open()));
 
-    f.click("back-to-activity");
+    f.click("docs-back");
     assert!(f.shell(|s, _, _| s.activity_open() && !s.docs_open()));
     assert!(f.row().contains("Ada mentioned you"));
-    // Its keys lead back a step at a time, as in an event: the page, the list, For you.
+    // The keys lead there too.
     f.keys("enter");
     f.sees("Heading", "Be kind");
-    f.keys("cmd-[");
-    f.sees("TreeItem", "House rules. Ada, just now");
     f.keys("cmd-[");
     assert!(f.shell(|s, _, _| s.activity_open()));
 }
@@ -89,7 +87,7 @@ fn a_page_in_a_folder_opened_from_a_mention_has_its_place_in_the_list(cx: &mut T
     f.keys("enter");
     f.sees("Paragraph", "All of them");
     f.sees("Link", "Raids");
-    f.keys("escape");
+    f.click("open-docs");
     assert!(f.has("Heading", "Docs"), "{:#?}", f.named());
     assert!(!f.has("Paragraph", "All of them"));
 }
@@ -104,7 +102,7 @@ fn the_page_you_look_at_is_seen_and_the_comment_you_opened(cx: &mut TestAppConte
     f.opened(true, 0, RULES);
     assert!(f.written().is_some(), "{:#?}", f.named());
     assert_eq!(f.number(), 0);
-    f.click("back-to-activity");
+    f.click("docs-back");
     assert!(
         f.row()
             .starts_with("Ada mentioned you in House rules, Gamers")
@@ -155,7 +153,7 @@ fn what_youre_writing_isnt_lost_to_a_page_opened_from_a_mention(cx: &mut TestApp
     f.sees("Button", "History");
     assert_eq!(f.texts(), [RULES, "Mine"]);
 
-    f.click("back-to-activity");
+    f.click("docs-back");
     f.keys("enter");
     f.sees("Heading", "Be kind");
     // An editor with nothing to lose gives way.
@@ -197,7 +195,7 @@ fn a_page_you_lost_says_so_and_its_row_goes(cx: &mut TestAppContext) {
     }
     f.keys("enter");
     f.sees("Button", "Try again");
-    f.click("back-to-activity");
+    f.click("docs-back");
     // As if the server hadn't said so: opening For you asks.
     let client = f.shell(|s, _, _| s.client.clone());
     let gone = run_jobs_until(&f.o.rt, f.o.cx, |_| client.inbox().number() == 0);

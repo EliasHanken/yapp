@@ -336,6 +336,15 @@ impl Shell {
         }
     }
 
+    /// How wide such a page is ([`Self::with_way_to_sidebar`]).
+    pub(crate) fn room_beside_the_button(&self) -> f32 {
+        let button = match self.sidebar_is() {
+            Sits::Beside => 0.0,
+            Sits::Away | Sits::Over => BUTTONS_PLACE,
+        };
+        self.room_of_the_page() - button
+    }
+
     /// `page`, which has a header of its own, with the button in a column at its left. The line
     /// under the header goes on over it.
     pub(crate) fn with_way_to_sidebar(

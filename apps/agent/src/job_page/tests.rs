@@ -294,12 +294,23 @@ fn it_goes_by_what_the_server_says() {
     assert_eq!(job.line(), format!("0 of 2 steps done. {GONE}"));
     assert_eq!(job.at_work(), None, "that page is gone");
 
-    let mut job = begins(DocId::new());
-    for n in 0..u32::from(TRIES) {
-        assert!(job.next(now + AGAIN * n, &mut pace).is_some());
-        job.wrote(Err(Not::Lost), now + AGAIN * n);
+    // Nobody answers for long. It may be there all the same.
+    for (is_there, why) in [(false, MAYBE_A_PAGE), (true, MAYBE_NOT_ALL)] {
+        let mut job = begins(DocId::new());
+        if is_there {
+            job.next(now, &mut pace).unwrap();
+            job.wrote(Ok(Some(DocId::new())), now);
+            job.ends("**Ended.**");
+        }
+        for n in 0..u32::from(TRIES) {
+            assert!(job.next(now + AGAIN * n, &mut pace).is_some());
+            job.wrote(Err(Not::Lost), now + AGAIN * n);
+        }
+        assert!(!job.has_page());
+        assert_eq!(job.where_it_is().as_deref(), Some(why));
+        // Whoever comes next says in it that nobody works on it.
+        assert_eq!(job.at_work().is_some(), is_there);
     }
-    assert!(!job.has_page());
 
     // Its page can't be made for long, or not for those who'd see it: the job goes on without.
     for (not, why) in [
@@ -649,6 +660,44 @@ fn the_longest_change_fits() {
     docs.takes(&mut job, now);
     assert!(job.is_over());
     const { assert!(2 * MOST_STEPS + 3 <= MAX_DOC_CHANGES) };
+}
+
+#[test]
+fn a_no_after_the_result_changes_what_the_page_begins_with() {
+    let now = Instant::now();
+    let no = "It left its walls.";
+    for (more, begins) in [
+        (
+            json!({}),
+            "**Not all of it is done.** It left its walls.\n\n",
+        ),
+        (
+            json!({ "not_done": "The rest" }),
+            "**Not all of it is done.** It left its walls.\n\n",
+        ),
+        (
+            json!({ "needs_you": "A name", "not_done": "The rest" }),
+            "**Needs you:** A name\n\n**Not done:** It left its walls.\n\n",
+        ),
+    ] {
+        let mut job = super::tests::begins(DocId::new());
+        let mut docs = Docs::of(&mut job, now);
+        let mut end =
+            json!({ "result": "**Done.**\n\nAll\tof it\nholds.", "not_checked": "Nothing" });
+        for (name, text) in more.as_object().unwrap() {
+            end[name] = text.clone();
+        }
+        job.shows(show(end)).unwrap();
+        docs.takes(&mut job, now);
+        let below = docs.text.split_once("\n\n").unwrap().1.to_owned();
+        job.hears_a_no(no);
+        docs.takes(&mut job, now);
+        assert_eq!(docs.text, format!("{begins}{below}"));
+        assert_ne!(job.ended(), Some(Ended::Done));
+        // It's said once.
+        job.hears_a_no(no);
+        assert!(job.is_over());
+    }
 }
 
 #[test]

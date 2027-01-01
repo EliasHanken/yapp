@@ -625,14 +625,17 @@ fn as_rows_go_the_frame_is_on_what_came_under_the_pointer_and_there_it_goes(
     f.has_officers_and_goer();
     f.at_docs();
     f.has_its_strip();
+    // Someone deletes the row over Raids. The app hears of it, and asks for the list in a moment.
+    let ws = f.ws;
+    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.holds_for(Duration::from_millis(900));
+    f.kept.lock().unwrap().docs.remove(0);
     f.picks("doc-Goer");
     let at = f.middle("doc-Raids");
     f.moves_to(at);
     let rows = ["doc-Raids", "doc-Officers"];
     assert_eq!(f.framed(&rows), Some("doc-Raids"));
-    // Someone deletes the row over it.
-    f.kept.lock().unwrap().docs.remove(0);
-    f.hears_of_it();
+    f.holds_for(Duration::from_millis(100));
     f.gone("TreeItem", "House rules. Ada, just now");
     f.holds_for(SEEN);
     assert_eq!(f.framed(&rows), Some("doc-Officers"));

@@ -5,8 +5,10 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use reqwest::Method;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, Known as _};
+use yapp_protocol::agent_tabs::{AllowTabsRequest, KeepTabRequest, TabAgentDto, TabAgentsResponse};
 use yapp_protocol::panels::{
     AddPanelRequest, AvailablePanelsResponse, ChangePanelRequest, PanelAnswer, PanelDto, PanelState,
 };
@@ -180,6 +182,49 @@ impl ClientHandle {
     /// Take `panel` out of `channel`, with its page.
     pub async fn remove_panel(&self, channel: ChannelId, panel: &PanelKey) -> Result<()> {
         Ok(self.shared.api.remove_panel(channel, panel).await?)
+    }
+
+    /// Whether agents make tabs for their jobs there (`agents.tab.v1`).
+    pub fn server_agents_make_tabs(&self) -> bool {
+        self.shared.server_agents_tab.load(Ordering::Relaxed)
+    }
+
+    /// The agents in `channel`, which you manage, and whether each may make tabs there.
+    pub async fn tab_agents(&self, channel: ChannelId) -> Result<Vec<TabAgentDto>> {
+        let path = format!("/v1/channels/{channel}/agent-tabs");
+        let all: TabAgentsResponse = self.shared.api.get_json(&path).await?;
+        Ok(all.agents)
+    }
+
+    /// Say that `agent` may make tabs in `channel`, or take it back, and its tabs with it.
+    pub async fn allow_tabs(
+        &self,
+        channel: ChannelId,
+        agent: InstallationId,
+        allowed: bool,
+    ) -> Result<TabAgentDto> {
+        let path = format!("/v1/channels/{channel}/agent-tabs/{agent}");
+        let yes = AllowTabsRequest { allowed };
+        Ok(self.shared.api.ask_json(Method::PUT, &path, &yes).await?)
+    }
+
+    /// Keep the agent's tab `panel` of `channel` once its job is over, or let it go again.
+    pub async fn keep_tab(
+        &self,
+        channel: ChannelId,
+        panel: &PanelKey,
+        kept: bool,
+    ) -> Result<PanelDto> {
+        let (installation, panel) = (panel.installation, &panel.panel);
+        let path = format!("/v1/channels/{channel}/panels/{installation}/{panel}/kept");
+        let kept = KeepTabRequest { kept };
+        Ok(self.shared.api.ask_json(Method::PUT, &path, &kept).await?)
+    }
+
+    /// Pretend agents make tabs there, or not.
+    #[cfg(feature = "testing")]
+    pub fn pretend_agents_make_tabs(&self, has: bool) {
+        self.shared.server_agents_tab.store(has, Ordering::Relaxed);
     }
 
     /// Pretend the server has panels, or not.

@@ -18,6 +18,7 @@ pub mod ai_tokens;
 pub mod apps;
 pub mod aside;
 pub mod ask;
+pub mod asks;
 pub mod bot;
 pub mod bot_gateway;
 pub mod bot_storage;

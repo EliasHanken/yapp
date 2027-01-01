@@ -181,7 +181,7 @@ are its second part.
   loud as everyone else hears it; a call you're in doesn't hear you until the last of it has left
   the speakers. Changing one is its name and emoji. Deleting asks first, as with emoji: there's no undo, as the server keeps
   no copy.
-- **Adding is a page inside Sounds** ("‹ Sounds › Add a sound"), not a window of its own.
+- **Adding is a page inside Sounds** ("[‹] Sounds / Add a sound"), not a window of its own.
   "Add a sound…" in the call's panel leads there.
 - **Files:** WAV (8 to 32 bits), Ogg Vorbis (both up to 8 channels, 8 to 192 kHz), MP3, and Ogg
   Opus of one or two channels, up to 64 MB and 5 minutes. Anything else is turned down in words

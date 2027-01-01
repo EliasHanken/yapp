@@ -18,8 +18,8 @@ pub(crate) use keys::{KEY_CONTEXT, Next, Open, Previous, READING};
 pub(crate) use page::{RequestsEvent, RequestsPage};
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Window,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Window,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::dm_requests::DmRequestDto;
@@ -276,6 +276,11 @@ impl Shell {
     /// Whether a request is being read, rather than their list.
     pub(crate) fn reading_request(&self, cx: &App) -> bool {
         (self.requests.as_ref()).is_some_and(|open| open.page.read(cx).is_reading())
+    }
+
+    /// Around all of their page that can have the keys.
+    pub(crate) fn requests_scope<'a>(&'a self, cx: &'a App) -> Option<&'a FocusHandle> {
+        self.requests.as_ref().map(|open| &open.page.read(cx).focus)
     }
 
     /// Whether the one being read was opened from their list.

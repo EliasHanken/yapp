@@ -55,7 +55,7 @@ use crate::text_input::{
 };
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::failed_state;
 use crate::ui::in_view;
 use crate::ui::list::{People, Room};
 use crate::ui::menu::ShowMenu;
@@ -264,6 +264,7 @@ pub struct Shell {
     /// How you're shown, from the badge on your picture (`profile_bar.rs`).
     pub(crate) status_menu: crate::ui::menu::ContextMenu<()>,
     pub(crate) rail: crate::rail::Rail,
+    pub(crate) pointed: crate::rail::Pointed,
     /// The channel's header: its ⋯, and how wide it is.
     pub(crate) header: crate::channel_header::ChannelHeader,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
@@ -358,7 +359,7 @@ pub struct Shell {
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
-    list_error: Option<String>,
+    pub(crate) list_error: Option<String>,
     /// The message you were brought to, marked for a moment, and how many there were.
     pub(crate) found: Option<crate::small_moves::Found>,
     pub(crate) times_found: usize,
@@ -395,12 +396,8 @@ pub struct Shell {
     pub(crate) lockdown_suggested: Option<(WorkspaceId, u32)>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
-    /// Which messages are saved (to show the Save action's state).
-    pub(crate) saved_ids: crate::saved::SavedIds,
     /// The threads you follow and their unread replies.
     pub(crate) followed: crate::thread_follows::ThreadUnread,
-    /// The open channel's pinned messages, if you may pin there.
-    pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where the keys may be as an edit goes with its message.
@@ -694,6 +691,7 @@ impl Shell {
                 }
                 this.see_doc_mentions(cx);
                 this.mark_seen_if_watching(cx);
+                this.tell_card(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
             // Out of sight nothing is drawn, so this is said here: others' cameras and your
@@ -824,6 +822,7 @@ impl Shell {
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             status_menu: crate::ui::menu::ContextMenu::new(cx),
             rail: crate::rail::Rail::new(cx),
+            pointed: Default::default(),
             header: crate::channel_header::ChannelHeader::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
@@ -892,9 +891,7 @@ impl Shell {
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
-            saved_ids: Default::default(),
             followed,
-            pinned: None,
             editing: None,
             keys_of_lost: Default::default(),
             lost_edits: None,
@@ -1107,6 +1104,7 @@ impl Shell {
         // It would quit while what's kept here is being deleted.
         self.no_restart(cx);
         self.going_on.keep_only(|_| false);
+        self.pointed.forget();
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
         // Nor does anyone's face or screen stay over other apps meanwhile.
@@ -1271,13 +1269,18 @@ impl Shell {
                 }
                 self.channel_members.may_be_old();
                 self.ahead.changed(None);
+                self.who_is_there_changed(cx);
                 self.workspace_apps.forget();
                 self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours
             // going Do Not Disturb silences a ring.
-            Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
+            Some(ClientEvent::PresenceChanged) => {
+                self.sounds.status_changed(&self.client);
+                // Who's online couldn't be said before.
+                self.ask_who_is_there(cx);
+            }
             // Whose messages are hidden is read while rendering. An open card shows less, or
             // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
@@ -1530,6 +1533,7 @@ impl Shell {
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 self.ahead.changed(None);
+                self.who_is_there_changed(cx);
                 self.look_for_the_first_to_ask(cx);
                 if ev.is_none() {
                     self.follow_connection(cx);
@@ -1540,6 +1544,7 @@ impl Shell {
                 }
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.readers_may_differ();
+                self.panels.readers_may_differ();
                 self.member_roles.forget();
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
@@ -3654,7 +3659,7 @@ impl Shell {
         }
         let t = self.theme;
         if let Some(e) = &self.list_error {
-            return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
+            return failed_state(e.clone(), &t).into_any_element();
         }
         if let Some(forum) = self.render_forum(cx) {
             self.watch_forum(cx);
@@ -3779,7 +3784,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
-                this.escape(window, cx);
+                this.escape_or_leave_page(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {

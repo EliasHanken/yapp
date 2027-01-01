@@ -166,8 +166,7 @@ impl Shell {
             taken += t.layout.icon_button;
         }
         if back {
-            // Two icons, their gaps, and the words.
-            taken += wide(FOR_YOU, t.size.body, FontWeight::NORMAL) + 48.0;
+            taken += way_back::wide_out_of(FOR_YOU, &t, window) + space(2);
         } else if self.channel.is_some() {
             // Where the channel is may be cut to nothing, but its gap stays.
             taken += space(2);
@@ -218,7 +217,8 @@ impl Shell {
                     .items_center()
                     .gap(Theme::space(1))
                     .child(back)
-                    .child(way_back::inside(&t))
+                    // The gap to the channel's name is room enough after it.
+                    .child(way_back::inside(&t).pr_0())
             }))
             // The first to go in a small window, before the title.
             .children(place.map(|place| {

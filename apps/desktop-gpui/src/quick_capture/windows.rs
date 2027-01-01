@@ -6,24 +6,30 @@
 
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos,
 };
-use windows::core::Result;
-use yapp_media_livekit::capture::still::keep_out_of_captures;
+use windows::core::{Error, Result};
+use yapp_media_livekit::capture::still;
 
 /// Keep `window` out of captures until it closes. Answers with its handle, which is what a
 /// still leaves it out by.
 pub(crate) fn float(window: &Window) -> Option<u64> {
-    let window = handle(window)?.0 as u64;
+    let window = handle(window)?;
     if let Err(e) = keep_out_of_captures(window) {
         log::warn!("a quick capture window may be seen by people watching the screen: {e}");
     }
-    Some(window)
+    Some(window.0 as u64)
+}
+
+/// Keep `window` of ours out of every capture until it closes. It's noted on the window, so
+/// that it stays out when a share of a screen ends, which lets our other windows back in.
+pub(crate) fn keep_out_of_captures(window: HWND) -> Result<()> {
+    still::keep_out_of_captures(window.0 as u64).map_err(|e| Error::new(E_FAIL, e.to_string()))
 }
 
 /// Lay `window` over all of its display, taskbar included. GPUI takes a window's place from

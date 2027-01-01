@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod from_for_you;
 mod history;
 mod in_the_bin;
 mod list;
@@ -10,6 +11,7 @@ mod one_community;
 mod typing_together;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext};
 use serde::Serialize;
@@ -37,7 +39,9 @@ use crate::shell::Shell;
 use crate::shell_fixture::person;
 
 mod pictures;
+mod side_tree;
 mod slow_answers;
+mod way;
 mod who_may;
 
 /// The server's docs, each with its versions, oldest first.
@@ -463,6 +467,9 @@ struct Fx<'a> {
 const RULES: &str =
     "# Be kind\n\n- [x] Read this\n- [ ] Say hi\n\nMore on [our site](https://a.example).";
 
+/// Longer than the app waits for more of others' changes to a list.
+const A_MOMENT: Duration = Duration::from_secs(2);
+
 /// Someone in Work and Gamers, which has the doc House rules; they may write docs or not.
 fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
     let kept = Arc::<Mutex<Kept>>::default();
@@ -514,6 +521,14 @@ impl Fx<'_> {
         let done = (self.o.cx).update(|window, cx| shell.update(cx, |s, cx| f(s, window, cx)));
         self.o.cx.run_until_parked();
         done
+    }
+
+    /// The server says that others changed the list of Gamers, and it's asked for.
+    fn others_changed_the_list(&mut self) {
+        let ws = self.ws;
+        self.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+        self.o.cx.executor().advance_clock(A_MOMENT);
+        self.o.cx.run_until_parked();
     }
 
     fn has(&mut self, role: &str, label: &str) -> bool {
@@ -926,28 +941,6 @@ fn the_tree_opens_and_closes_with_the_keys(cx: &mut TestAppContext) {
     // Enter does it too, for a folder: there's nothing to read.
     f.keys("enter");
     assert_eq!(f.rows().len(), 3);
-}
-
-#[gpui::test]
-fn the_way_to_a_page_is_over_it_and_leads_back(cx: &mut TestAppContext) {
-    let mut f = with_raids(cx, false);
-    f.at_docs();
-    f.click("doc-Raids");
-    f.click("doc-arrow-Bosses");
-    assert_eq!(
-        f.rows().len(),
-        4,
-        "the arrow shows what's inside, and opens nothing"
-    );
-    f.click("doc-The first");
-    f.sees("Paragraph", "It bites");
-    for part in ["Gamers", "Raids", "Bosses"] {
-        assert!(f.has("Link", part), "{:#?}", f.named());
-    }
-    f.click("doc-way-2");
-    f.sees("Paragraph", "All of them");
-    f.click("doc-way-1");
-    assert_eq!(f.rows().len(), 4, "a folder is shown in the list, open");
 }
 
 #[gpui::test]

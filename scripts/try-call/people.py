@@ -13,8 +13,8 @@ RATE = 16000
 
 
 def pure(px, color):
-    """Which pixels are the red, or the blue, that nothing in YAPP has."""
-    at = {"red": 0, "blue": 2}[color]
+    """Which pixels are the red, the green or the blue that nothing in YAPP has."""
+    at = {"red": 0, "green": 1, "blue": 2}[color]
     others = [i for i in range(3) if i != at]
     return (px[..., at] > 180) & (px[..., others[0]] < 45) & (px[..., others[1]] < 45)
 
@@ -34,8 +34,11 @@ def run(*args, env=None, check=True):
 
 
 class Person:
-    def __init__(self, who, number, app, server, work, voice, size=(1150, 880), screen=(1700, 950)):
+    def __init__(self, who, number, app, server, work, voice, size=(1150, 880), screen=(1700, 950),
+                 also=None):
         self.who, self.app, self.server, self.size = who, app, server, size
+        # What else its app is started with.
+        self.also = also or {}
         self.home = work / who
         self.out = work / "out"
         self.procs = []
@@ -91,7 +94,7 @@ class Person:
     def open(self):
         env = dict(self.env, YAPP_SERVER=self.server, YAPP_DATA_DIR=str(self.home / "data"), YAPP_TOKEN_STORE="file",
                    YAPP_SOUNDS="off", RUST_BACKTRACE="1",
-                   RUST_LOG="warn,gpui::window=info,yapp_gpui=info,yapp_media_livekit=info,yapp_client_core=info")
+                   RUST_LOG="warn,gpui::window=info,yapp_gpui=info,yapp_media_livekit=info,yapp_client_core=info", **self.also)
         log = open(self.out / f"{self.who}-app.log", "ab")
         self.running = subprocess.Popen([str(self.app)], env=env, stdout=log, stderr=log, start_new_session=True)
         self.procs.append(self.running)

@@ -2,7 +2,8 @@
 //! and the share itself, which would show itself smaller and smaller. Windows leaves a
 //! window out of every capture once its process asks (`WDA_EXCLUDEFROMCAPTURE`, Windows 10
 //! 2004 and later). That includes your own screenshots, so it lasts only while a screen
-//! is shared. Only quick capture's windows stay out always: no share puts them back.
+//! is shared. Only quick capture's windows and popped-out tiles stay out always: no share
+//! puts them back.
 
 #[cfg(target_os = "windows")]
 pub(super) mod windows;

@@ -1,7 +1,7 @@
 //! `yapp-agent setup` against a real server, with a made-up Claude Code.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -201,6 +201,10 @@ impl Env {
 
     /// `setup` in `folder`, with `typed_in` on the keyboard.
     pub async fn setup(&self, folder: &Path, typed_in: &str) -> Output {
+        typed(self.to_set_up(folder), typed_in.to_owned()).await
+    }
+
+    pub fn to_set_up(&self, folder: &Path) -> Command {
         let mut run = self.home.terminal(OURS);
         run.args(["setup", "--runs", "cargo test *"]);
         run.arg("--server")
@@ -211,7 +215,7 @@ impl Env {
             .arg(&self.token)
             .arg("--channel")
             .arg(format!("yapp://channel/127.0.0.1/{}", self.general));
-        typed(run, typed_in.to_owned()).await
+        run
     }
 
     fn written(&self) -> Vec<PathBuf> {
@@ -232,6 +236,36 @@ pub async fn typed(mut run: Command, answers: String) -> Output {
         // It may have ended before it read any.
         let _ = run.stdin.take().unwrap().write_all(answers.as_bytes());
         run.wait_with_output().unwrap()
+    });
+    let ended = tokio::time::timeout(Duration::from_secs(60), run).await;
+    ended.unwrap().unwrap()
+}
+
+/// What `run` says, if `meanwhile` happens once it asks `question`, and `answer` comes only then.
+pub async fn typed_after(
+    mut run: Command,
+    question: &'static str,
+    meanwhile: impl FnOnce() + Send + 'static,
+    answer: &'static str,
+) -> Output {
+    run.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let run = tokio::task::spawn_blocking(move || {
+        let mut run = run.spawn().unwrap();
+        let (mut said, mut byte) = (Vec::new(), [0]);
+        let out = run.stdout.as_mut().unwrap();
+        while !said.ends_with(question.as_bytes()) {
+            assert_eq!(out.read(&mut byte).unwrap(), 1, "it never asked");
+            said.extend(byte);
+        }
+        meanwhile();
+        let mut input = run.stdin.take().unwrap();
+        input.write_all(answer.as_bytes()).unwrap();
+        drop(input);
+        let mut ended = run.wait_with_output().unwrap();
+        ended.stdout.splice(0..0, said);
+        ended
     });
     let ended = tokio::time::timeout(Duration::from_secs(60), run).await;
     ended.unwrap().unwrap()

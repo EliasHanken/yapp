@@ -22,6 +22,10 @@ New-Item -ItemType Directory -Force $Folder | Out-Null
 $patience = [TimeSpan]::FromSeconds(20)
 $settle = 500
 
+# What went wrong without stopping the look, and the part of the steps it's at.
+$script:wrong = @()
+$script:part = $null
+
 # The window the steps go to: its title, or nothing for YAPP's own.
 $script:title = $null
 
@@ -101,8 +105,9 @@ function Find-Named($windows, [string]$name) {
             -not $_.IsOffscreen -and -not $_.BoundingRectangle.IsEmpty -and $_.BoundingRectangle.Width -gt 0 })
     $found = @($all | Where-Object Name -EQ $name)
     if (-not $found) { $found = @($all | Where-Object { $_.Name.StartsWith($name) }) }
-    # What can be pressed, before a text that only says the same.
-    $found | Sort-Object { $_.ControlType.ProgrammaticName -eq "ControlType.Text" } -Stable | Select-Object -First 1
+    # What can be pressed, before a part of the page or a text that only says the same.
+    $order = @{ "ControlType.Button" = 0; "ControlType.Group" = 2; "ControlType.Text" = 3 }
+    $found | Sort-Object { $order[$_.ControlType.ProgrammaticName] ?? 1 } -Stable | Select-Object -First 1
 }
 
 # Clicks what's called that, once the mouse gets to it: a notification may lie over it for some
@@ -143,16 +148,29 @@ function On-Screen([string]$x, [string]$y) {
     ($inside.X + [int]$x), ($inside.Y + [int]$y)
 }
 
+# Says that something is wrong. The look goes on, and fails at its end.
+function Say-Wrong([string]$what) {
+    $script:wrong += $what
+    "::error::$what" | Out-Host
+}
+
 function Sandbox {
     & $bash scripts/sandbox.sh @args | Out-Host
     if ($LASTEXITCODE) { throw "sandbox.sh $($args[0]) failed" }
 }
 
-# Opens the app as somebody, and leaves the question for recovery codes behind it.
+# Opens the app as somebody, and leaves the question for recovery codes behind it. It isn't
+# asked every time.
 function Open-App([string]$how, [string]$who) {
     Sandbox $how $who
     $script:title = $null
     In-Front | Out-Null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $asks = Wait-For {
+        if (Find-Named (The-Window) "Later") { "yes" }
+        elseif ($clock.Elapsed.TotalSeconds -gt 8 -and (Find-Named (The-Window) "Message #")) { "no" }
+    } "the app doesn't come to its chat"
+    if ($asks -eq "no") { return }
     Click-Named { The-Window } "Later"
     Wait-For { -not (Find-Named (The-Window) "Later") } "the app stays at its recovery codes" | Out-Null
 }
@@ -162,6 +180,12 @@ function Click-Clock([string]$button) {
     $bar = { [Hands]::Windows() | Where-Object { $_.Class -in "Shell_TrayWnd", "TopLevelWindowForOverflowXamlIsland" } }
     if (-not (Find-Named (& $bar) "YAPP")) {
         Click-Named $bar "Show Hidden Icons"
+        Start-Sleep -Milliseconds $settle
+    }
+    # One that was ended by force leaves its icon there until the mouse comes by.
+    foreach ($icon in @(Read-Names (& $bar) | Where-Object { $_.Name.StartsWith("YAPP") -and -not $_.BoundingRectangle.IsEmpty })) {
+        $at = $icon.BoundingRectangle
+        [Hands]::Move([int]($at.X + $at.Width / 2), [int]($at.Y + $at.Height / 2))
         Start-Sleep -Milliseconds $settle
     }
     Click-Named $bar "YAPP" $button "YAPP has no icon by the clock"
@@ -202,6 +226,8 @@ function Set-Dark([bool]$dark) {
     }
     [Hands]::ColorsChanged()
 }
+
+. "$PSScriptRoot/programs.ps1"
 
 function Do-Step([string]$step) {
     $word, $rest = $step -split '\s+', 2
@@ -259,6 +285,18 @@ function Do-Step([string]$step) {
             Sandbox say $who $where.TrimStart("#") $what
         }
         "setup" { Open-Setup }
+        "fresh" { Open-Fresh $rest }
+        "kill" { End-App }
+        "quit" { Quit-App $rest | Out-Null }
+        "like-a-release" { Drop-Console }
+        "bot" { New-Bot (Full-Path $rest) }
+        "folder" { Choose-Folder (Full-Path $rest) }
+        "programs" { Show-Programs }
+        "gone" { Wait-Gone }
+        "watch" { Watch-Consoles }
+        "seen" { Say-Consoles }
+        "in-a-job" { [Hands]::IntoJob() }
+        "python" { Set-Python $rest }
         default { throw "there's no step '$word' here" }
     }
 }
@@ -275,17 +313,34 @@ Let-Notify
 Open-App up alice
 
 $number = 0
+$skips = $false
 foreach ($line in Get-Content $Steps) {
     $number++
     $step = $line.Trim()
     if (-not $step -or $step.StartsWith("#")) { continue }
+    if ($step -cmatch '^part (.+)$') {
+        $script:part, $skips = $Matches[1], $false
+        "::endgroup::"
+        "::group::$script:part"
+        continue
+    }
+    if ($skips) { continue }
     "$number  $step"
     try {
         Do-Step $step
         Start-Sleep -Milliseconds $settle
     } catch {
-        Save-Picture "stopped.png" ([Hands]::Screen())
-        "::error::line ${number}: $step - $($_.Exception.Message) (stopped.png shows how it was then)"
-        exit 1
+        # Without parts it's all one, and stops here.
+        $file = if ($script:part) { "stopped-$number.png" } else { "stopped.png" }
+        Save-Picture $file ([Hands]::Screen())
+        Say-Wrong "line ${number}: $step - $($_.Exception.Message) ($file shows how it was then)"
+        if (-not $script:part) { break }
+        $skips = $true
     }
+}
+"::endgroup::"
+if ($script:wrong) {
+    "wrong:"
+    $script:wrong | ForEach-Object { "    $_" }
+    exit 1
 }

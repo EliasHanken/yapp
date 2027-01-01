@@ -199,6 +199,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// Take `words` away before they fade, if they're what was said last: they aren't so any more.
+    pub(crate) fn unsay(&mut self, words: &str, cx: &mut Context<Self>) {
+        if (self.news.line.as_ref()).is_some_and(|(line, _)| line.as_ref() == words) {
+            self.news.line = None;
+            cx.notify();
+        }
+    }
+
     /// What came to the open channel since the last look, in words.
     fn news_in_words(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let channel = self.channel?;

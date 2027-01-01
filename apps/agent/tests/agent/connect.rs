@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::json;
 use sqlx::PgPool;
@@ -14,7 +15,7 @@ use yapp_agent::tool::Pays;
 use yapp_agent::trust::Trust;
 
 use crate::made_up_console::{OURS, words};
-use crate::setup::{Env, PW, typed};
+use crate::setup::{Env, PW, typed, typed_after};
 
 pub const KEY: &str = r#"{"loggedIn": true, "authMethod": "api_key"}"#;
 
@@ -29,12 +30,16 @@ impl Env {
     }
 
     pub async fn connect(&self, line: &str, folder: &Path, typed_in: &str) -> (bool, String) {
+        let out = typed(self.to_connect(line, folder), typed_in.to_owned()).await;
+        (out.status.success(), words(&out))
+    }
+
+    fn to_connect(&self, line: &str, folder: &Path) -> Command {
         let mut run = self.home.terminal(OURS);
         run.args(["connect", "--keep-in-a-file", "--channel", &self.general])
             .arg(format!("{}/{line}", self.at()))
             .current_dir(folder);
-        let out = typed(run, typed_in.to_owned()).await;
-        (out.status.success(), words(&out))
+        run
     }
 
     pub fn own_of(&self, name: &str) -> Own {
@@ -235,4 +240,75 @@ async fn connected_anew_it_trusts_no_more_than_before(pool: PgPool) {
         "{said}"
     );
     assert_eq!(Trust::read(&own).unwrap(), trust);
+}
+
+/// Its owner turned its tabs off. Set up and connected anew it says so, and they stay off. Settings that
+/// can't be read are no yes either: nothing starts with them, and nothing is written over them.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn set_up_or_connected_anew_its_tabs_stay_off(pool: PgPool) {
+    let env = Env::new(&pool).await;
+    env.home.claude_is_signed_in(KEY);
+    let (shop, own) = (env.home.shop(), env.own_of("atlas-bot"));
+    let first = env.setup(&shop, "yes\n").await;
+    assert!(first.status.success(), "{}", words(&first));
+    assert!(Config::read(&own).unwrap().tabs);
+    let mut off = env.home.terminal(OURS);
+    let off = off.args(["tabs", "atlas-bot", "--off"]).output().unwrap();
+    assert!(off.status.success(), "{}", words(&off));
+
+    let says = "Its jobs have no tabs in the channel, as before";
+    let anew = env.setup(&shop, "yes\n").await;
+    assert!(anew.status.success() && words(&anew).contains(says));
+    assert!(!Config::read(&own).unwrap().tabs);
+    // Nor does it go on longer without its server than its owner wants.
+    for pause in [10, 3] {
+        let (well, said) = env.connect(&env.code().await, &shop, "y\n").await;
+        assert!(well && said.contains(says), "{said}");
+        let mut config = Config::read(&own).unwrap();
+        assert!(!config.tabs);
+        let ai = config.ai.as_mut().unwrap();
+        assert_eq!(ai.pause_without_server, pause);
+        ai.pause_without_server = 3;
+        config.keep(&own).unwrap();
+    }
+
+    let broken = "tabs = maybe\n";
+    std::fs::write(own.config(), broken).unwrap();
+    let anew = env.setup(&shop, "yes\n").await;
+    let (well, said) = env.connect(&env.code().await, &shop, "y\n").await;
+    assert!(!anew.status.success() && !well);
+    let run = env.home.terminal(OURS).arg("run").output().unwrap();
+    assert!(!run.status.success());
+    for said in [words(&anew), said, words(&run)] {
+        assert!(said.contains("doesn't read right"), "{said}");
+    }
+    assert_eq!(std::fs::read_to_string(own.config()).unwrap(), broken);
+}
+
+/// Its owner says no in another window, while this one waits for a yes to everything else.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_no_to_its_tabs_counts_while_it_asks(pool: PgPool) {
+    let env = Env::new(&pool).await;
+    env.home.claude_is_signed_in(KEY);
+    let (shop, own) = (env.home.shop(), env.own_of("atlas-bot"));
+    let first = env.setup(&shop, "yes\n").await;
+    assert!(first.status.success(), "{}", words(&first));
+    let connects = env.to_connect(&env.code().await, &shop);
+    for (run, question, yes) in [
+        (env.to_set_up(&shop), "Type yes to set it up:", "yes\n"),
+        (connects, "Go on? [y/N, m for more]", "y\n"),
+    ] {
+        let mut config = Config::read(&own).unwrap();
+        config.tabs = true;
+        config.keep(&own).unwrap();
+        let mut off = env.home.terminal(OURS);
+        off.args(["tabs", "atlas-bot", "--off"]);
+        let says_no = move || {
+            let off = off.output().unwrap();
+            assert!(off.status.success(), "{}", words(&off));
+        };
+        let said = typed_after(run, question, says_no, yes).await;
+        assert!(said.status.success(), "{}", words(&said));
+        assert!(!Config::read(&own).unwrap().tabs, "{question}");
+    }
 }

@@ -25,6 +25,7 @@ use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_b
 use crate::ui::check_box::check_row;
 use crate::ui::empty_state::empty_state;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 
@@ -224,7 +225,6 @@ impl AiToolsPage {
     fn render_shown(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let shown = self.shown.as_ref()?;
         let t = self.theme;
-        let c = t.colors;
         let token = &shown.new.token;
         let title = format!("“{}” for {}", token.name, shown.workspace);
         let copy = |id: &'static str, label: &'static str, what: Copyable, primary: bool| {
@@ -240,13 +240,16 @@ impl AiToolsPage {
                 .role(Role::Group)
                 .aria_label(SharedString::from(title.clone()))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_color(c.muted).child(format!(
-                    "Copy it now: it's shown only once. Anyone who has it can read {} in {} \
+                .child(note::note(
+                    format!(
+                        "Copy it now: it's shown only once. Anyone who has it can read {} in {} \
                      as you, until {} or until you revoke it.",
-                    what_it_reads(token).to_lowercase(),
-                    shown.workspace,
-                    day(&self.tz, token.expires_at),
-                )))
+                        what_it_reads(token).to_lowercase(),
+                        shown.workspace,
+                        day(&self.tz, token.expires_at),
+                    ),
+                    &t,
+                ))
                 .child(
                     property_list(&t)
                         .text_size(px(t.size.small))

@@ -24,8 +24,8 @@ impl Fx<'_> {
 
     /// The server says that the list of Gamers changed, and it has come.
     fn hears_of_it(&mut self) {
-        let (ws, asked) = (self.ws, self.kept.lock().unwrap().lists_asked);
-        self.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+        let asked = self.kept.lock().unwrap().lists_asked;
+        self.others_changed_the_list();
         self.did(|kept| kept.lists_asked > asked);
         // Asked for isn't here yet: the answer may take a moment.
         let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());

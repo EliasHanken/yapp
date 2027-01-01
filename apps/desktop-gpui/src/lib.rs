@@ -123,7 +123,6 @@ mod going_here;
 #[cfg(test)]
 mod hidden_notes_tests;
 mod icons;
-mod id_set;
 mod idle;
 mod image_viewer;
 mod image_zoom;
@@ -144,6 +143,8 @@ mod local_time;
 mod logs;
 #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
 pub mod look;
+#[cfg(test)]
+mod marks_go_back_tests;
 mod member_roles;
 mod mention_pills;
 mod mentions;
@@ -284,6 +285,8 @@ mod watching;
 mod welcome;
 mod welcome_page;
 #[cfg(test)]
+mod what_is_explained_tests;
+#[cfg(test)]
 mod what_is_open_tests;
 mod whats_new;
 mod workspace_apps;
@@ -386,6 +389,9 @@ pub fn run() {
         install_quick_capture(cx);
         #[cfg(target_os = "macos")]
         pop_out::ports::install(pop_out::mac::ports(), cx);
+        // For now only to try it (#851).
+        #[cfg(all(windows, debug_assertions))]
+        pop_out::ports::install(pop_out::windows::ports(), cx);
         quitting::listen(cx);
         quitting::close_the_client(cx);
         match bridge::data_dir() {
@@ -435,6 +441,8 @@ pub fn run() {
             cx.activate(true);
         }
     });
+    #[cfg(windows)]
+    quitting::close_what_is_left();
     drop(rt);
 }
 

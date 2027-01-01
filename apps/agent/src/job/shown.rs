@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use yapp_domain::DocId;
 
-use super::{By, How, Job, Outcome, Theirs};
+use super::{By, Ended, How, Job, Outcome, Theirs, Why};
 use crate::command::{Does, Program, Use};
 
 /// The most steps that are shown. The others are counted.
@@ -34,6 +34,22 @@ pub fn work(job: &Job, took: Duration, beside: Beside) -> String {
     }
     lines.push(foot(job, took, beside));
     lines.join("\n")
+}
+
+/// The same once the job has a tab, called `title`: the plan stands there.
+pub fn on_a_tab(job: &Job, took: Duration, beside: Beside, title: &str) -> String {
+    let mut lines = vec![promise(job)];
+    if beside.asks {
+        lines.push("**Waits for a yes, at my computer**".to_owned());
+    }
+    let foot = foot(job, took, beside);
+    lines.push(format!("{foot} · watch it on the tab **{title}**"));
+    lines.join("\n")
+}
+
+/// `how` a job with a tab ended.
+pub fn stays_on_the_tab(how: &str, title: &str) -> String {
+    format!("{how} It's on the tab **{title}**.")
 }
 
 fn promise(job: &Job) -> String {
@@ -106,12 +122,43 @@ pub fn time(took: Duration) -> String {
     }
 }
 
-/// What becomes of the message that changed, once the result has its own.
-pub fn done(took: Duration) -> String {
-    format!("Done in {}.", time(took))
+/// The one word for how a job ended.
+pub fn word(ended: Ended) -> &'static str {
+    match ended {
+        Ended::Done => "Done",
+        Ended::NeedsYou => "Needs you",
+        Ended::NotFinished => "Not finished",
+        Ended::Stopped => "Stopped",
+        Ended::CutOff => "Cut off",
+    }
 }
 
-/// What it says instead if a question of the AI's got a no: "Done" would be more than there is.
+/// What becomes of the message that changed, once the job is over. `no` is what wasn't allowed, if
+/// no result says it.
+pub fn over(ended: Ended, took: Duration, no: Option<&str>) -> String {
+    let word = word(ended);
+    let after = match took.as_secs() {
+        0..60 => "less than a minute".to_owned(),
+        _ => time(took),
+    };
+    match (ended, no) {
+        (Ended::Done, _) => format!("{word} in {}.", time(took)),
+        (Ended::Stopped, _) => {
+            format!("{word} after {after}. What it made so far is still there.")
+        }
+        (Ended::NotFinished, Some(no)) => format!("{word}, after {after}. {no}"),
+        (Ended::NeedsYou | Ended::NotFinished | Ended::CutOff, _) => {
+            format!("{word}, after {after}.")
+        }
+    }
+}
+
+/// The top of its page if there's no result.
+pub fn on_a_page_without_a_result(ended: Ended) -> String {
+    format!("**{}.** The channel says why.", word(ended))
+}
+
+/// What a question of the AI's that got a no comes to.
 pub const NO_TO_A_COMMAND: &str = "You said no to a command, so that part isn't done.";
 pub const NO_ANSWER: &str = "Nobody said yes to a command, so that part isn't done.";
 pub const TOO_LONG_TO_ASK: &str = "A command was too long to show you, so it didn't run that way.";
@@ -124,30 +171,31 @@ pub const GIVEN_UP: &str = "The AI didn't wait for this any longer, so nothing c
 /// The same after a Stop in YAPP.
 pub const STOPPED_BEFORE: &str = "You said stop, so nothing comes of this question.";
 
-pub fn stopped(took: Duration) -> String {
-    let took = time(took);
-    format!("Stopped after {took}. What it made so far is still there.")
-}
-
 /// Why each step is refused by now, as a console says it (`told`). Here it's no console.
 pub fn refuses_all(told: &str) -> String {
     told.replace("My console", "My program")
         .replace("my console", "my program")
 }
 
-pub fn ended(took: Duration) -> String {
-    format!("Ended after {}.", time(took))
-}
-
 /// What a result begins with, in the message and on the page. Nothing if what was asked is done.
 /// `needs_you` is what the AI waits for. `no` is what the program knows of what wasn't allowed: it
 /// holds whatever the AI says.
 pub fn begins_with(needs_you: Option<&str>, no: Option<&str>, not_done: bool) -> Option<String> {
-    match (needs_you, no) {
-        (Some(needs), _) => Some(format!("**Needs you:** {needs}")),
-        (None, Some(no)) => Some(format!("{NOT_ALL_DONE} {no}")),
-        (None, None) => not_done.then(|| NOT_ALL_DONE.to_owned()),
+    let ended = Ended::with_a_result(needs_you.is_some(), not_done, no.is_some());
+    match ended {
+        Ended::NeedsYou => needs_you.map(|needs| format!("**{}:** {needs}", word(ended))),
+        Ended::NotFinished => Some(match no {
+            Some(no) => format!("{NOT_ALL_DONE} {no}"),
+            None => NOT_ALL_DONE.to_owned(),
+        }),
+        Ended::Done | Ended::Stopped | Ended::CutOff => None,
     }
+}
+
+/// What `outcome` begins with. `no` as in [`begins_with`].
+pub fn begins(outcome: &Outcome, no: Option<&str>) -> Option<String> {
+    let needs_you = outcome.needs_you.as_ref().map(Theirs::as_str);
+    begins_with(needs_you, no, outcome.not_done.is_some())
 }
 
 const NOT_ALL_DONE: &str = "**Not all of it is done.**";
@@ -155,14 +203,15 @@ const NOT_ALL_DONE: &str = "**Not all of it is done.**";
 /// The result, in a message of its own. `name` is the agent's, and `no` as in [`begins_with`].
 pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> String {
     let needs_you = outcome.needs_you.as_ref().map(Theirs::as_str);
-    let begins = begins_with(needs_you, no, outcome.not_done.is_some());
-    let begins = begins
+    let begins = begins(outcome, no)
         .map(|begins| format!("{begins}\n\n"))
         .unwrap_or_default();
     let mut lines = Vec::new();
     if let Some(not_done) = outcome.not_done.as_ref().map(Theirs::as_str) {
         lines.push(format!("Not done: {not_done}"));
-    } else if let Some(no) = no.filter(|_| needs_you.is_some()) {
+    }
+    // Else it's at the top.
+    if let Some(no) = no.filter(|_| needs_you.is_some()) {
         lines.push(format!("Not done: {no}"));
     }
     if let Some(place) = &outcome.place {
@@ -180,7 +229,8 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> Str
     }
     lines.push(match &outcome.not_checked {
         Some(open) => format!("Not checked: {}", open.as_str()),
-        None => format!("{name} says it left nothing open."),
+        None if begins.is_empty() => format!("{name} says it left nothing open."),
+        None => format!("Not checked: nothing that {name} knows of."),
     });
     format!("{begins}{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
 }
@@ -204,12 +254,24 @@ pub fn cant_go_on(why: &str) -> String {
     format!("I can't go on: {why} What I made so far is still there.")
 }
 
+/// What's said of `why` in place of a result.
+pub fn why(why: Why) -> String {
+    match why {
+        Why::Instead(said) => said,
+        Why::Unsafe(why) => format!("I can't go on. {why} What I made so far is still there."),
+    }
+}
+
 pub const DIED: &str = "the AI on my computer ended in the middle.";
 pub const WONT_START: &str = "the AI on my computer doesn't start. It says there why.";
 pub const REFUSED: &str = "the AI won't do this one.";
 pub const TOO_LONG: &str = "this was too long for one go. Write to me and I take it up from here.";
-pub const LEFT_ITS_WALLS: &str = "the AI on my computer switched to a way of working that I don't \
+/// Of the kind that no result silences, like the next one.
+pub const LEFT_ITS_WALLS: &str = "The AI on my computer switched to a way of working that I don't \
     allow, so I ended it.";
+/// What a job that goes on after [`refuses_all`] comes to.
+pub const REFUSED_ALL: &str = "Something wasn't right on my computer, so my program refused my steps. \
+    The channel says what.";
 
 /// To the message of a job that was going on when the program ended.
 pub fn cut_off(ago: Duration) -> String {

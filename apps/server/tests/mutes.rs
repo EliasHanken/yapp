@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::Ctx;
+use support::{Ctx, database_now};
 use time::OffsetDateTime;
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::ChannelId;
@@ -145,14 +145,14 @@ async fn a_mute_for_a_while_says_when_it_ends_and_then_ends(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let bob = c.login("bob").await;
     let ch = c.s.a_general;
-    let before = OffsetDateTime::now_utc();
+    let before = database_now(&c.pool).await;
     assert_eq!(c.mute_for(&bob, ch, 3600).await, StatusCode::NO_CONTENT);
-    let after = OffsetDateTime::now_utc();
+    let after = database_now(&c.pool).await;
     assert_eq!(c.muted(&bob, ch).await, Some(true));
     let until = c.muted_until(&bob, ch).await.expect("says when");
     let hour = time::Duration::hours(1);
     assert!(
-        until >= before + hour - time::Duration::seconds(1) && until <= after + hour,
+        (before + hour..=after + hour).contains(&until),
         "an hour from when the server took it: {until}"
     );
 

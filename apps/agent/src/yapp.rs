@@ -277,10 +277,17 @@ async fn again(e: Error, tries: &mut u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the server gave up on a request that took too long (408). That's no answer: it goes on with
+/// what was asked, and may be done with it already.
+pub(crate) fn took_too_long(e: &Error) -> bool {
+    matches!(e, Error::Api { status: 408, .. })
+}
+
 /// Whether it may be better in a while.
-fn passes(e: &Error) -> bool {
+pub(crate) fn passes(e: &Error) -> bool {
     match e {
         Error::Network(_) => true,
+        e if took_too_long(e) => true,
         Error::Api { status, .. } => *status == 429 || *status >= 500,
         _ => false,
     }
@@ -313,6 +320,22 @@ mod tests {
     }
 
     #[test]
+    fn whats_said_again_is_what_nobody_refused() {
+        let says = |status| Error::Api {
+            status,
+            code: yapp_bot::types::ErrorCode::Unknown,
+            message: String::new(),
+            retry_after: None,
+        };
+        for status in [408, 429, 500, 503] {
+            assert!(passes(&says(status)), "{status}");
+        }
+        for status in [400, 403, 404, 409] {
+            assert!(!passes(&says(status)), "{status}");
+        }
+    }
+
+    #[test]
     fn a_server_that_says_too_little_gets_no_order_through() {
         let config = Config {
             server: "https://yapp.example".parse().unwrap(),
@@ -323,6 +346,7 @@ mod tests {
             ai: None,
             works_with: None,
             pages_in: None,
+            tabs: true,
         };
         let person = |id: UserId| json!({ "id": id, "username": "mira", "display_name": "Mira" });
         let me = |owner: serde_json::Value, features: &[&str]| {

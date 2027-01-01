@@ -37,7 +37,9 @@ any bot's messages do.
 
 **One person can't use it up.** The server lets a bot say 30 things a minute and 5,000 a day, to everybody together. The
 helper answers each person 12 times a minute and 300 times a day, and everybody 20 times a minute. Who writes more is told
-once a minute, and otherwise gets no words. A program that takes longer than 30 seconds is stopped.
+once a minute, and otherwise gets no words. Who was told only that two of theirs are waiting is told once more if they reach
+the 12. Once the bot's day is used up, each person is told so once, 50 people at most. A program that takes longer than 30
+seconds is stopped.
 
 ## Routes
 

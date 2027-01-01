@@ -16,6 +16,7 @@ use crate::made_up_program::makes_program;
 
 const HERE: &str = "MADE_UP_AI";
 pub const MODE: &str = "default";
+const GOES_ON: &str = "goes-on";
 
 /// A made-up AI tool in a folder of its own.
 pub struct MadeUp {
@@ -48,6 +49,11 @@ impl MadeUp {
 
     pub fn program(&self) -> PathBuf {
         self.here.join("made-up-ai")
+    }
+
+    /// It goes on from "stay".
+    pub fn may_go_on(&self) {
+        fs::write(self.here.join(GOES_ON), "").unwrap();
     }
 
     /// What it says it can do, and whether it takes a word in the middle of a turn.
@@ -373,6 +379,19 @@ impl Playing {
                 out.read_line(&mut ready).unwrap();
             }
             "wait" => std::thread::sleep(Duration::from_millis(with.as_u64().unwrap())),
+            // Until the test says so, with `MadeUp::may_go_on`.
+            "stay" => {
+                while !self.here.join(GOES_ON).exists() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            // It writes a file of its folder.
+            "writes" => {
+                let cwd = PathBuf::from(self.begun["cwd"].as_str().unwrap());
+                let file = cwd.join(word("file"));
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, word("text")).unwrap();
+            }
             // It works on until it's cancelled, and takes the words that come meanwhile.
             "work" => loop {
                 let message = self.input.recv().unwrap();

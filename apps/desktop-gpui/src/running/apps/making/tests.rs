@@ -219,13 +219,24 @@ impl Opened<'_> {
     }
 
     fn comes_to_say(&mut self, words: &str) {
+        self.comes_to(words, |label| label.contains(words));
+    }
+
+    /// Until something is called just that. "Start" is in other words on the page too, while its
+    /// button is still "Stop".
+    #[cfg(unix)]
+    fn comes_to_offer(&mut self, name: &str) {
+        self.comes_to(name, |label| label == name);
+    }
+
+    fn comes_to(&mut self, what: &str, is_it: impl Fn(&str) -> bool) {
         let there = run_jobs_until(&self.rt, self.cx, |cx| {
             cx.executor().advance_clock(ASK_EVERY);
             let tree = a11y_tree::tree(cx);
             let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
-            labels.any(|label| label.contains(words))
+            labels.any(&is_it)
         });
-        assert!(there, "{words}: {:?}", self.tree().nodes);
+        assert!(there, "{what}: {:?}", self.tree().nodes);
     }
 
     fn name_it(&mut self, name: &str) {
@@ -298,6 +309,9 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
     assert!(on_page, "the keys start at the top of the next page");
     assert!(o.says("Step 2: Start it"));
     assert!(o.says("Waiting for it to start"));
+    assert!(o.says("It makes a folder with two files in it."));
+    assert!(o.says("Then paste this line."));
+    assert_eq!(o.tree().notes_said_twice(), Vec::<&str>::new());
 
     o.press("Copy the line");
     let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
@@ -415,6 +429,8 @@ fn opened_again_it_says_which_computer_and_makes_a_code_when_asked(cx: &mut Test
     o.comes_to_say("ADA-LAPTOP has sent its page.");
     o.comes_to_say("yapp-panel");
     assert!(!o.says("--link"));
+    assert!(o.says("It's linked to ADA-LAPTOP. To start it there again"));
+    assert!(o.says("To move it to another computer, make a code."));
     o.press("Copy the line");
     let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert!(copied.is_some_and(|line| line.ends_with(" run")));
