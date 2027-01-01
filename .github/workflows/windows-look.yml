@@ -22,14 +22,13 @@ defaults:
 
 jobs:
   build:
-    name: ${{ matrix.way }} ${{ matrix.n }}
+    name: machine ${{ matrix.n }}
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
-        way: [old, new]
-        n: [1, 2, 3]
+        n: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,22 +53,21 @@ jobs:
           FILES: ""
           PART: server
         run: scripts/tests-to-run.sh "$PART"
-      - name: The tests as they are on main
-        if: matrix.way == 'old'
+      # Machines differ by more than what is measured, so one machine builds both, in turn.
+      - name: Both ways in turn
+        env:
+          OLD: ff42ae9d9db8bd3b7f449126dbd1180fa727160f
+          NEW: ${{ github.sha }}
         run: |
-          git fetch --depth 1 origin ff42ae9d9db8bd3b7f449126dbd1180fa727160f
-          git checkout FETCH_HEAD -- apps/server/tests
-      - name: Build the tests
-        run: |
-          cargo test --workspace $TESTS --no-run --timings
-          ls -l target/debug/build/yapp-server/*/out/server-*.exe
-      - name: How long each program took
-        shell: python
-        run: |
-          import glob, json, re
-          page = open(sorted(glob.glob("target/cargo-timings/cargo-timing*.html"))[-1], encoding="utf-8").read()
-          units = json.loads(re.search(r"const UNIT_DATA = (\[.*?\]);\n", page, re.S)[1])
-          end = max(float(u["start"]) + float(u["duration"]) for u in units)
-          for u in sorted(units, key=lambda u: -float(u["duration"]))[:4]:
-              print("==", u["name"], u["target"].strip(), "from", round(float(u["start"])), "took", round(float(u["duration"])))
-          print("== all", round(end), "s;", len(units), "crates and programs")
+          git fetch --depth 1 origin "$OLD"
+          cargo test --workspace $TESTS --no-run
+          for way in old new new old old new; do
+            ref=$OLD
+            if [ "$way" = new ]; then ref=$NEW; fi
+            rm -rf apps/server/tests
+            git checkout "$ref" -- apps/server/tests
+            cargo clean -p yapp-server -p yapp-client-core
+            cargo test --workspace $TESTS --no-run --timings
+            echo "== $way"
+            python scripts/took.py
+          done
