@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use yapp_domain::{ChannelId, ChannelUse};
 
@@ -15,17 +15,33 @@ use crate::ui::note::note;
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod ways;
+
+/// The sentence of a [`line`], as it's drawn and as a screen reader says it.
+pub(crate) struct About {
+    drawn: AnyElement,
+    spoken: SharedString,
+}
+
+impl<T: Into<SharedString>> From<T> for About {
+    fn from(words: T) -> About {
+        let spoken: SharedString = words.into();
+        let drawn = spoken.clone().into_any_element();
+        About { drawn, spoken }
+    }
+}
 
 /// One line in a list of them: what it's about, a sentence on it, and its button, which goes
 /// under the words where there's no room beside them.
 pub(crate) fn line(
     glyph: Icon,
     title: &'static str,
-    about: &'static str,
+    about: impl Into<About>,
     button: Stateful<Div>,
     t: &Theme,
 ) -> AnyElement {
     let c = t.colors;
+    let about = about.into();
     let words = div()
         .flex_1()
         .min_w(px(220.0))
@@ -34,12 +50,12 @@ pub(crate) fn line(
             div()
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
-                .child(about),
+                .child(about.drawn),
         );
     let row = div()
         .id(title)
         .role(Role::ListItem)
-        .aria_label(format!("{title}. {about}"))
+        .aria_label(format!("{title}. {}", about.spoken))
         .flex()
         .items_center()
         .gap(Theme::space(3))

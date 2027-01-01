@@ -87,6 +87,8 @@ fn sheet_by(cx: &mut TestAppContext, page: WelcomeDto, opened_by: OpenedBy) -> S
                 WelcomeEvent::Close => "close",
                 WelcomeEvent::OpenChannel(_) => "open",
                 WelcomeEvent::Agreed => "agreed",
+                WelcomeEvent::StartRoom => "start a room",
+                WelcomeEvent::Search => "search",
             });
         })
         .detach();
@@ -302,7 +304,8 @@ fn a_screen_reader_gets_what_it_says(cx: &mut TestAppContext) {
 #[gpui::test]
 fn one_you_opened_yourself_stays_though_its_empty(cx: &mut TestAppContext) {
     let s = sheet(cx, WelcomeDto::default());
-    a11y_tree::tree(s.cx).explains(&["There's no welcome page here yet."]);
+    // How to begin in YAPP is the page then.
+    assert!(a11y_tree::tree(s.cx).has("List", "New to YAPP?"));
     assert!(s.said.lock().unwrap().is_empty());
 }
 
@@ -366,4 +369,37 @@ fn someone_silenced_by_rules_can_read_them_from_the_call(cx: &mut TestAppContext
     tree.labelled("Rules to agree to");
     tree.explains(&["Agree to the rules of Games to speak."]);
     tree.labelled("Read the rules");
+}
+
+#[gpui::test]
+fn the_help_for_someone_new_comes_last_and_leads_there(cx: &mut TestAppContext) {
+    let mut s = sheet(cx, page());
+    s.press("Search");
+    assert_eq!(*s.said.lock().unwrap(), ["search"]);
+    let (sheet, room) = (s.sheet.clone(), ChannelId::new());
+    sheet.update(s.cx, |sheet, cx| {
+        sheet.rooms = vec![(room, "hangout".into())];
+        cx.notify();
+    });
+    s.press("Go to hangout");
+    assert_eq!(*s.said.lock().unwrap(), ["search", "open"]);
+}
+
+#[gpui::test]
+fn while_rules_wait_theres_only_the_rules(cx: &mut TestAppContext) {
+    let mut waits = WelcomeDto {
+        must_accept: true,
+        rules: "Be kind.".into(),
+        rules_version: 1,
+        ..page()
+    };
+    let s = sheet(cx, waits.clone());
+    let helps = |cx: &mut gpui::VisualTestContext| a11y_tree::tree(cx).has("List", "New to YAPP?");
+    assert!(!helps(s.cx));
+    waits.must_accept = false;
+    waits.accepted_version = 1;
+    waits.suggested.clear();
+    s.sheet
+        .update(s.cx, |sheet, cx| sheet.pretend_page(waits, cx));
+    assert!(helps(s.cx), "under the rules you agreed to");
 }
