@@ -24,7 +24,7 @@ use gpui::{
 use yapp_client_core::cache::{MessageView, Timeline};
 
 use crate::composer::ComposeTarget;
-use crate::motion::{self, Moving, between};
+use crate::motion::{self, Movement, Moving, between};
 use crate::reply_place::Goes;
 use crate::shell::Shell;
 
@@ -42,6 +42,8 @@ const WITH_FILES_WITHIN: Duration = Duration::from_secs(600);
 const SHORT: usize = 200;
 /// The most that are kept, on their way or landed.
 const MOST: usize = 8;
+/// From this many points on it goes calmly: a lively spring would go too far past its place.
+const LONG_WAY: f32 = 120.0;
 /// The name, the picture and what else is round the words come after them: then, and this softly.
 const ROUND_AFTER: Duration = Duration::from_millis(190);
 
@@ -87,7 +89,8 @@ impl Landings {
         self.leaving.retain(|leaving| leaving.of != timeline);
     }
 
-    /// Another channel is open: nothing of the one before is on its way any more.
+    /// Another channel is open, or something covers the chat: nothing there is on its way any
+    /// more.
     pub(crate) fn cut_short(&mut self) {
         self.leaving.clear();
         self.landed.clear();
@@ -162,6 +165,8 @@ pub(crate) struct Landing {
 #[derive(Clone, Copy, Default)]
 struct Shared {
     is_measured: bool,
+    /// How it flies, if it's a long way.
+    long_way: Option<Moving>,
     lead_wide: Pixels,
     /// How wide the words are, unless they're many.
     words_wide: Option<Pixels>,
@@ -172,6 +177,7 @@ struct Shared {
 /// The ways of the words, of the room for them, and of what's round them.
 #[derive(Clone, Copy)]
 struct Way {
+    began: Instant,
     flies: Moving,
     grows: Moving,
     round: Moving,
@@ -179,36 +185,41 @@ struct Way {
 
 impl Way {
     fn begins(now: Instant) -> Self {
-        let share = |by, at| {
-            let mut way = Moving::share(0.0, at);
-            way.go(1.0, by, at);
-            way
-        };
         Way {
-            flies: share(motion::FLIGHT, now),
-            grows: share(motion::ROOM, now),
-            round: share(motion::LET_GO, now + ROUND_AFTER),
+            began: now,
+            flies: Self::goes(motion::FLIGHT, now),
+            grows: Self::goes(motion::ROOM, now),
+            round: Self::goes(motion::LET_GO, now + ROUND_AFTER),
         }
+    }
+
+    /// From 0 to 1.
+    fn goes(by: Movement, at: Instant) -> Moving {
+        let mut way = Moving::share(0.0, at);
+        way.go(1.0, by, at);
+        way
     }
 }
 
 impl Landing {
     /// How far the words have come, from 0 to 1 and a little past it.
     fn flown(&self, now: Instant) -> f32 {
-        self.way.flies.at(now)
+        self.flies().at(now)
+    }
+
+    fn flies(&self) -> Moving {
+        self.shared.get().long_way.unwrap_or(self.way.flies)
     }
 
     fn is_over(&self, now: Instant) -> bool {
-        let Way {
-            flies,
-            grows,
-            round,
-        } = self.way;
-        ![flies, grows, round].iter().any(|way| way.moves(now))
+        let Way { grows, round, .. } = self.way;
+        ![self.flies(), grows, round]
+            .iter()
+            .any(|way| way.moves(now))
     }
 
-    /// How wide the lead and the words are, as it sets out.
-    fn measure(&self, window: &Window) {
+    /// How wide the lead and the words are, and how far they go, as it sets out to `to`.
+    fn measure(&self, to: Bounds<Pixels>, window: &Window) {
         let mut shared = self.shared.get();
         if std::mem::replace(&mut shared.is_measured, true) {
             return;
@@ -226,6 +237,14 @@ impl Landing {
             let lines = self.words.lines().map(|line| wide(line.to_owned().into()));
             lines.fold(px(0.0), Pixels::max)
         });
+        self.shared.set(shared);
+        // Its row has no height yet.
+        let mut lies = to.origin;
+        if self.rises {
+            lies.y -= to.size.height;
+        }
+        let far = (lies - self.start(to.size)).magnitude() as f32;
+        shared.long_way = (far > LONG_WAY).then(|| Way::goes(motion::trip(far), self.way.began));
         self.shared.set(shared);
     }
 
@@ -319,8 +338,15 @@ impl Shell {
         let Some(from) = from.filter(|_| !cx.reduce_motion()) else {
             return;
         };
-        let newest = pane.and_then(|pane| self.list_of(pane));
-        let newest = newest.and_then(|list| list.loaded_rows().map(|row| row.local_id).max());
+        // Where you can't see them come, they don't set out.
+        let Some(list) = pane.and_then(|pane| self.list_of(pane)) else {
+            return;
+        };
+        // A list that just opened hasn't read its end yet.
+        if let Some(last) = list.len().checked_sub(1) {
+            list.row(last);
+        }
+        let newest = list.loaded_rows().map(|row| row.local_id).max();
         self.landings.leaves(Leaving {
             of,
             to,
@@ -341,6 +367,10 @@ impl Shell {
         row: &MessageView,
         cx: &App,
     ) -> Option<Landing> {
+        // They'd be drawn over that too.
+        if self.window_covered() {
+            self.landings.cut_short();
+        }
         let now = cx.background_executor().now();
         if !self.landings.leaving.is_empty()
             && row.author.id == self.client.user_id()

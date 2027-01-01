@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Context;
 
-use super::{Landing, Landings, Leaving};
+use super::{Landings, Leaving};
 use crate::motion::{self, Moving};
 use crate::shell::Shell;
 
@@ -26,18 +26,12 @@ impl Leaving {
     }
 }
 
-impl Landing {
-    /// Whether it's far enough from its place for the eye to see it fly.
-    fn flies(&self, now: Instant) -> bool {
-        self.way.flies.at(now) < 0.99 && self.way.flies.moves(now)
-    }
-}
-
 impl Landings {
-    /// Whether words are on their way, or about to be.
+    /// Whether words are on their way, or about to be. Until all of it is over the note would
+    /// find its place without them, and then jump clear of them.
     pub(super) fn in_the_air(&self, now: Instant) -> bool {
         self.leaving.iter().any(|words| words.is_soon_there(now))
-            || self.landed.iter().any(|(_, landing)| landing.flies(now))
+            || self.landed.iter().any(|(_, landing)| !landing.is_over(now))
     }
 
     /// How much of the note `id` is seen, and whether that changes.

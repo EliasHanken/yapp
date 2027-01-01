@@ -445,6 +445,8 @@ impl Shell {
             return;
         };
         let draft = composer.draft_text(cx);
+        // First, so that the words have somewhere to land.
+        self.show_answered_thread(target, goes, window, cx);
         self.words_leave(target, goes, &text, false, cx);
         let Some(composer) = self.composer_mut(target) else {
             return;
@@ -500,7 +502,6 @@ impl Shell {
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
-        self.show_answered_thread(target, goes, window, cx);
     }
 
     /// With files or a GIF: upload the files, then send them with `text` and `gif` as

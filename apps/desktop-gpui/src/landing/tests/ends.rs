@@ -1,4 +1,5 @@
-//! A flight that ends otherwise than in peace: taken back, refused, or left for another channel.
+//! A flight that ends otherwise than in peace: taken back, refused, covered, or left for another
+//! channel.
 //! And the note with Undo, which stands where the words fly.
 
 use std::time::Duration;
@@ -68,6 +69,35 @@ fn its_note_comes_once_the_words_have_landed(cx: &mut TestAppContext) {
     assert_eq!(seen(&mut o), 1.0);
 }
 
+/// The note comes to where it stays: clear of the newest words, also of those still landing.
+#[gpui::test]
+fn its_note_doesnt_jump_once_all_of_it_has_landed(cx: &mut TestAppContext) {
+    let (mut o, ..) = chat(cx, 40);
+    let long = "A line of it, which goes on for a while and then some more of it. ".repeat(6);
+    o.cx.simulate_input(&long);
+    rests(&mut o);
+    o.press("enter");
+    assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 41)));
+    assert!(o.until(|s| s.toasts.id().is_some()));
+    let mut tops = Vec::new();
+    for nth in 0..80 {
+        frame(o.cx);
+        if let Some(toast) = o.cx.debug_bounds("toast") {
+            tops.push((
+                nth,
+                f32::from(toast.top()),
+                f32::from(words(&mut o, 40).top()),
+            ));
+        }
+    }
+    let first = tops.first().expect("it comes").1;
+    assert!(
+        tops.iter().all(|(_, top, _)| (top - first).abs() < 1.0),
+        "frame, its top, and the words' top: {:?}",
+        &tops[..tops.len().min(30)]
+    );
+}
+
 #[gpui::test]
 fn with_less_motion_its_note_is_there_at_once(cx: &mut TestAppContext) {
     let (mut o, ..) = chat(cx, 40);
@@ -129,6 +159,33 @@ fn in_another_channel_nothing_of_it_flies(cx: &mut TestAppContext) {
     let there = words(&mut o, 40);
     rests(&mut o);
     assert_eq!(there, words(&mut o, 40), "it's simply there");
+}
+
+/// What flies is drawn over all else, so nothing may once something covers the chat.
+#[gpui::test]
+fn under_what_covers_the_window_nothing_flies_on(cx: &mut TestAppContext) {
+    let (mut o, ..) = chat(cx, 40);
+    o.cx.simulate_input("On my way");
+    frame(o.cx);
+    o.press("enter");
+    assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 41)));
+    for _ in 0..4 {
+        frame(o.cx);
+    }
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    let now = o.cx.executor().now();
+    assert!(o.shell(|s, _, _| s.window_covered()));
+    let row = rows(&mut o) - 1;
+    let flown = o.shell(|s, _, cx| {
+        let row = s
+            .list
+            .as_mut()
+            .and_then(|list| list.row(row))
+            .expect("there");
+        s.landing(ComposeTarget::Channel, &row, cx)
+            .map(|l| l.flown(now))
+    });
+    assert_eq!(flown, None, "still on its way, over the settings");
 }
 
 /// The server says no while the words are on their way: they land, and it says why there.
