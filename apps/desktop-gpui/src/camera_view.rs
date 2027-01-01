@@ -23,6 +23,7 @@ use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::camera_pane::{PANE_HEIGHT, PANE_WIDTH};
 use crate::ended_unseen::Shown;
 use crate::lifecycle::PutAway;
+use crate::live_call::rounded_off;
 use crate::person_menu::MenuPlace;
 use crate::share_video::Fit;
 use crate::shell::{Modal, ModalKind, Shell};
@@ -38,6 +39,8 @@ pub(crate) mod shell_tests;
 
 /// A face on a camera tile while its first picture is on its way.
 const WAITING_FACE: f32 = 56.0;
+/// How wide the line around a tile is, where the speaking ring shows.
+const RIM: f32 = 2.0;
 
 impl Shell {
     /// Whether your camera is on on this device: your tile then draws what you send.
@@ -465,11 +468,12 @@ impl Shell {
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.rail)
-            .border_2()
+            .border(px(RIM))
             .border_color(ring)
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
+            .children(rounded_off(t.radius.md - RIM, c.bg, &t))
             .child(over)
             .children(on_it)
             .children(sound);
@@ -539,7 +543,7 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(c.sidebar)
+            .bg(c.bg)
             .child(
                 div()
                     .id("large-picture")
@@ -557,6 +561,7 @@ impl Shell {
                             .overflow_hidden()
                             .bg(c.rail)
                             .child(video)
+                            .when(!alone, |d| d.children(rounded_off(t.radius.md, c.bg, &t)))
                             .child(self.over_picture(TileId::Person(user), Fit::Whole, cx))
                             .children(on_it.into_iter().flatten()),
                     ),

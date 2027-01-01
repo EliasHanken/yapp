@@ -281,7 +281,7 @@ fn home_says_how_much_waits_and_so_does_its_community(cx: &mut TestAppContext) {
             assert!(number.bottom() < icon.center().y, "{many}");
             assert!(number.top() < icon.top(), "{many}");
             assert!(
-                number.right() <= px(58.0),
+                number.right() <= px(crate::theme::LAYOUT.rail_width + 2.0),
                 "{many}: its edge may go, not its red"
             );
         }

@@ -128,8 +128,6 @@ impl DocsPage {
             .flex()
             .items_center()
             .gap(Theme::space(1))
-            .border_b_1()
-            .border_color(self.theme.colors.line)
     }
 
     /// What's shown, by name.

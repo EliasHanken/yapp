@@ -75,9 +75,9 @@ pub(crate) fn speaking_glow(level: f32, colour: gpui::Hsla) -> gpui::BoxShadow {
 }
 
 /// The colour a face's speaking ring and glow light in: their own colour (`paint`), or
-/// the accent when they chose none.
+/// the green of what's live when they chose none.
 pub(crate) fn ring_colour(paint: Option<crate::avatar::Paint>, t: &Theme) -> gpui::Hsla {
-    paint.map_or(t.colors.accent, |p| p.ring(t))
+    paint.map_or(t.colors.success, |p| p.ring(t))
 }
 
 /// `picture` (an avatar `size` across), ringed in `colour` ([`ring_colour`]) with a glow
@@ -1011,10 +1011,10 @@ mod tests {
     use crate::avatar::Paint;
 
     #[test]
-    fn a_speaking_ring_is_the_accent_without_a_colour_and_theirs_with_one() {
+    fn a_speaking_ring_is_green_without_a_colour_and_theirs_with_one() {
         for dark in [false, true] {
             let t = Theme::load(dark);
-            assert_eq!(ring_colour(None, &t), t.colors.accent, "as today");
+            assert_eq!(ring_colour(None, &t), t.colors.success, "live");
             let teal = Paint::chosen(Some(ProfileColour::Teal));
             assert_eq!(ring_colour(teal, &t), teal.expect("teal").ring(&t));
         }

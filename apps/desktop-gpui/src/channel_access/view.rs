@@ -462,14 +462,14 @@ pub(crate) fn role_chip(what: &str, role: &RoleDto, on: bool, t: &Theme) -> Stat
         .py(px(4.0))
         .rounded(px(t.radius.md))
         .border_1()
-        .border_color(if on { c.accent } else { c.line })
+        .border_color(if on { c.text } else { c.line })
         .when(on, |d| d.bg(c.hover))
         .cursor_pointer()
         .hover(|s| s.bg(c.hover))
         .focus_visible(|s| s.border_color(c.focus_ring))
         .child(icon(glyph(role.icon).0, 14.0, ink(role.colour, t)))
         .child(role.name.clone())
-        .children(on.then(|| icon(Icon::Check, 12.0, c.accent)))
+        .children(on.then(|| icon(Icon::Check, 12.0, c.text)))
 }
 
 fn wrapped() -> Div {

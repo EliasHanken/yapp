@@ -182,7 +182,8 @@ impl Shell {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(2.0))
+            // With little room they stand closer before any of them goes.
+            .gap(px(if room < Room::Arrow { 2.0 } else { 0.0 }))
             .px(Theme::space(2))
             .pt(px(4.0))
             .pb(Theme::space(2))
@@ -589,7 +590,7 @@ fn formatting_button(t: &Theme) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.0))
+        .rounded_full()
         .border_1()
         .border_color(gpui::transparent_black())
         .text_size(px(12.5))

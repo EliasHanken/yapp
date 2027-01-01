@@ -619,7 +619,7 @@ impl Shell {
             .py(Theme::space(3))
             .border_b_1()
             .border_color(c.line)
-            .child(icon(Icon::Actions, 15.0, c.accent))
+            .child(icon(Icon::Actions, 15.0, c.soft))
             .child(div().flex_1().min_w_0().child(open.input.clone()))
             .child(
                 div()

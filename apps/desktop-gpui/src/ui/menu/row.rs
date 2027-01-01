@@ -167,7 +167,7 @@ pub(super) fn item<A>(
         )
         .map(|d| match (item.checked, item.switch) {
             (Some(on), true) => d.child(switch(on, t)),
-            (Some(true), false) => d.child(icon(Icon::Check, CHECK.into(), c.accent)),
+            (Some(true), false) => d.child(icon(Icon::Check, CHECK.into(), c.text)),
             _ => d,
         })
         .when(submenu, |d| {

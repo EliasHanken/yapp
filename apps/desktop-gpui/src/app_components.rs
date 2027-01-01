@@ -22,8 +22,9 @@ use crate::icons::{Icon, icon};
 use crate::message_card::CardAt;
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, ring_around};
 use crate::ui::icon_button::icon_button;
+use crate::ui::press::pointed_fill;
 
 /// What you did with a component, and what it said (for the answer's card).
 enum Pick {
@@ -434,7 +435,12 @@ impl Shell {
                             .child(icon(Icon::ShowYourShare, 12.0, c.muted))
                             .child(div().truncate().child(line)),
                     )
-                    .child(div().text_size(px(t.size.body)).line_clamp(6).child(m.body)),
+                    .child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .line_clamp(6)
+                            .child(m.body),
+                    ),
             )
             .child(
                 icon_button(
@@ -578,7 +584,7 @@ pub(crate) fn spoken(label: &str, state: Option<InteractionState>, bot: &str) ->
     }
 }
 
-/// A bot's button, in our style: `style` sets its colours (primary in the accent);
+/// A bot's button, in our style: `style` sets its colours (primary as the main action);
 /// waiting, it says so and takes no clicks; failed, it says `bot` didn't answer.
 pub(crate) fn chip(
     id: SharedString,
@@ -590,9 +596,11 @@ pub(crate) fn chip(
 ) -> gpui::Stateful<gpui::Div> {
     let c: ThemeColors = t.colors;
     let (fill, ink, edge) = match style {
-        ButtonStyle::Primary => (c.accent_strong, c.on_strong, c.accent_strong),
-        ButtonStyle::Danger => (c.bg, c.danger, c.danger),
-        ButtonStyle::Secondary | ButtonStyle::Unknown => (c.bg, c.text, c.line),
+        ButtonStyle::Primary => (c.act, c.on_act, c.act),
+        ButtonStyle::Danger => (c.fill, c.danger, gpui::transparent_black()),
+        ButtonStyle::Secondary | ButtonStyle::Unknown => {
+            (c.fill, c.text, gpui::transparent_black())
+        }
     };
     let (edge, glyph) = match state {
         None => (edge, None),
@@ -610,23 +618,29 @@ pub(crate) fn chip(
         .gap(px(4.0))
         .h(px(28.0))
         .px(px(10.0))
-        .rounded(px(t.radius.sm))
+        .rounded_full()
         .border_1()
         .border_color(edge)
         .bg(fill)
-        .shadow_sm()
         .text_size(px(t.size.small))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
         .cursor_pointer()
         .when(primary, |d| {
-            d.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75))
+            d.hover(|s| s.opacity(0.9))
+                .active(|s| s.opacity(0.75))
+                .focus_visible(|s| s.shadow(ring_around(&c)))
         })
         .when(!primary, |d| {
-            d.hover(|s| s.bg(c.hover))
-                .active(|s| s.bg(c.hover).border_color(c.muted))
+            // Red words read on no more than that.
+            let pointed = match style {
+                ButtonStyle::Danger => c.selected,
+                _ => pointed_fill(Some(c.fill), t),
+            };
+            d.hover(|s| s.bg(pointed))
+                .active(|s| s.bg(pointed).border_color(c.muted))
+                .focus_visible(|s| s.border_color(c.focus_ring))
         })
-        .focus_visible(|s| s.border_color(c.focus_ring))
         .children(glyph.map(|(g, color)| icon(g, 12.0, color)))
         .child(label.to_owned())
 }

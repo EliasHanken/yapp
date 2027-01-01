@@ -177,7 +177,7 @@ impl Dropdown {
                     div()
                         .w(px(14.0))
                         .flex_none()
-                        .when(picked, |d| d.child(icon(Icon::Check, 14.0, c.accent))),
+                        .when(picked, |d| d.child(icon(Icon::Check, 14.0, c.text))),
                 )
                 .children((option.sign).map(|sign| icon(sign, 14.0, c.muted).flex_none()))
                 .child(
