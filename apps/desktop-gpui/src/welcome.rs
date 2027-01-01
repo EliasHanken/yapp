@@ -9,8 +9,8 @@ pub fn welcome_shown(workspaces: usize, channel_open: bool) -> bool {
 }
 
 use gpui::{
-    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::first_day::line;
@@ -23,7 +23,15 @@ use crate::ui::note::note;
 use crate::ui::scrollbar::Scrolls as _;
 
 impl Shell {
-    pub(crate) fn render_welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_welcome(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        // The message box has the keys from the start and isn't drawn here: Tab would do nothing.
+        if self.composer.input.focus_handle(cx).is_focused(window) {
+            cx.defer_in(window, |this, window, cx| window.focus(&this.focus, cx));
+        }
         let t = self.theme;
         let friends = self.client.server_has_friends();
         let hello = format!("Welcome, {}", self.client.user().display_name);

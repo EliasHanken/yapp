@@ -4182,7 +4182,8 @@ impl Render for Shell {
                                     self.workspaces.len(),
                                     self.channel.is_some(),
                                 ) {
-                                    let welcome = self.render_welcome(cx).into_any_element();
+                                    let welcome =
+                                        self.render_welcome(window, cx).into_any_element();
                                     d.children(banner)
                                         .child(self.with_way_to_sidebar(welcome, cx))
                                 } else if let Some(wide) = for_you {

@@ -4,21 +4,26 @@ use yapp_domain::{ChannelMedium, Role, UserId};
 use super::JOIN_AND_THEY_SEE;
 use crate::a11y_tree::tree;
 use crate::shell::ModalKind;
-use crate::shell_fixture::{open, workspace};
+use crate::shell_fixture::{Opened, open, workspace};
 use crate::stage::shell_tests::seat;
 
 #[gpui::test]
 fn without_a_community_there_are_three_ways_to_begin(cx: &mut TestAppContext) {
     let mut o = open(cx, Vec::new(), Vec::new());
+    fn buttons(o: &mut Opened<'_>) -> Vec<String> {
+        let tree = tree(o.cx);
+        let lines = tree.children_of(tree.labelled("Ways to begin"));
+        let labels = lines.iter().filter_map(|line| line.label.as_deref());
+        labels.flat_map(|line| tree.buttons_in(line)).collect()
+    }
     let ways = ["Join with a link", "Create a community", "Add friend"];
-    assert_eq!(tree(o.cx).buttons_in("Ways to begin"), ways[..2]);
+    assert_eq!(buttons(&mut o), ways[..2]);
     o.shell(|s, _, cx| {
         s.client.pretend_server_has(true, true);
         cx.notify();
     });
-    let now = tree(o.cx);
-    assert_eq!(now.buttons_in("Ways to begin"), ways);
-    now.explains(&["First you need some people. There are three ways to begin."]);
+    assert_eq!(buttons(&mut o), ways);
+    tree(o.cx).explains(&["First you need some people. There are three ways to begin."]);
     for (way, opens) in
         ways.into_iter()
             .zip([ModalKind::NewItem, ModalKind::NewItem, ModalKind::AddFriend])
