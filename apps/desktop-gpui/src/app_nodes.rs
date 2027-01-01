@@ -108,7 +108,7 @@ impl Shell {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(text.clone())
                     .into_any_element(),
-                WidgetNode::Text { text, small } => div()
+                WidgetNode::Text { text, small, .. } => div()
                     .flex()
                     .flex_col()
                     .when(*small, |d| {

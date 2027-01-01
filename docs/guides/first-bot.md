@@ -245,6 +245,20 @@ workspace. Real events are never recorded to replay later.
   search, notifications and older apps have. Nobody is notified by being on a card. To
   change it, build the message again and `i.update(message)`. The demo bot's `/standup`
   posts one.
+- **Numbers, lists and test results in a card.** A card takes one of the charts and up to 30
+  of the rows that panels have, without buttons:
+
+  ```rust
+  let run = TestRun::new(212)
+      .failed("an empty basket can't be paid", "expected 409, got 200")
+      .took(Duration::from_secs(64));
+  let message = Message::text("The build of `main` failed: 1 of 213 tests.")
+      .card(Card::new().tests(run).compared("ms", [("2.4", 910), ("2.5", 640)]));
+  ```
+
+  `chart` is for numbers over time, `compared` for things side by side, and `rows` for
+  everything else. A long list folds in the message. An older app gets a sentence with the
+  numbers, which the server writes.
 - **The widget.** A bot can keep a small panel in a channel's Details column: ask for
   the `widgets` scope, declare a `[[widgets]]` in the manifest, and set its content with
   `client.set_widget(channel, "my-widget", nodes)`, a list of what a card holds, and

@@ -245,7 +245,7 @@ impl<'a> Reader<'a> {
             row.value_note.as_deref(),
             running.as_deref(),
             at.as_deref(),
-            row.tone.and_then(tone_word),
+            row.tone.and_then(RowTone::word),
             bar.as_deref(),
         ];
         let parts: Vec<&str> = (parts.into_iter().flatten())
@@ -299,19 +299,6 @@ impl<'a> Reader<'a> {
             }
         })
     }
-}
-
-/// How something on a row is doing, in a word; none for a tone this app doesn't know.
-pub fn tone_word(tone: RowTone) -> Option<&'static str> {
-    Some(match tone {
-        RowTone::Good => "good",
-        RowTone::Busy => "busy",
-        RowTone::Warning => "something's wrong",
-        RowTone::Bad => "bad",
-        RowTone::Off => "off",
-        RowTone::Unsure => "not known",
-        RowTone::Unknown => return None,
-    })
 }
 
 /// What `person` goes by: their username until they set a name.

@@ -11,7 +11,8 @@ use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
     AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_WRITE, ANSWER_LATER, BOT_FORWARDED,
-    BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, PANEL_CHARTS, PANELS, PANELS_2,
+    BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, MESSAGE_CARDS_2, PANEL_CHARTS,
+    PANELS, PANELS_2,
 };
 
 use crate::app::AppState;
@@ -85,6 +86,7 @@ impl BotPrincipal {
             scopes: rules::scope_names(&self.scopes),
             features: [
                 MESSAGE_CARDS,
+                MESSAGE_CARDS_2,
                 PANELS,
                 ANSWER_LATER,
                 LINES,

@@ -839,9 +839,12 @@ impl Shell {
 /// come live there's none: YAPP's own words are there, and a bot's could pass for them.
 pub(super) fn foot<'a>(lines: &WidgetNode, next: Option<&'a WidgetNode>) -> Option<&'a String> {
     match (lines, next) {
-        (WidgetNode::Lines { sheets }, Some(WidgetNode::Text { text, small: true })) => {
-            (!sheets.iter().any(|sheet| sheet.live)).then_some(text)
-        }
+        (
+            WidgetNode::Lines { sheets },
+            Some(WidgetNode::Text {
+                text, small: true, ..
+            }),
+        ) => (!sheets.iter().any(|sheet| sheet.live)).then_some(text),
         _ => None,
     }
 }

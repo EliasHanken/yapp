@@ -6,7 +6,7 @@ use yapp_protocol::chart::Chart;
 
 use crate::text::Wrong;
 
-/// Charts on one page: each is drawn and measured anew whenever the page is.
+/// Charts on a panel's page: each is drawn and measured anew whenever the page is.
 pub const CHARTS: usize = 8;
 /// Series in one chart.
 pub const SERIES: (usize, usize) = (1, 3);
@@ -44,8 +44,15 @@ fn cant_show(number: &Number) -> Option<Wrong> {
 /// When its last number was.
 pub(crate) fn last(chart: &Chart) -> OffsetDateTime {
     let counts = chart.series.iter().map(|series| series.values.len());
-    let steps = counts.max().unwrap_or(0).saturating_sub(1).min(POINTS.1);
-    let long = i64::from(chart.every_seconds) * steps as i64;
+    moment(
+        chart,
+        counts.max().unwrap_or(0).saturating_sub(1).min(POINTS.1),
+    )
+}
+
+/// When a step of it begins.
+pub(crate) fn moment(chart: &Chart, step: usize) -> OffsetDateTime {
+    let long = i64::from(chart.every_seconds) * step as i64;
     chart.from.saturating_add(Duration::seconds(long))
 }
 
