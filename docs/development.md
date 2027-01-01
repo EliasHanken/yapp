@@ -204,6 +204,7 @@ again on your pull request:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
+python3 scripts/licences.py --check
 cargo test --workspace
 ```
 

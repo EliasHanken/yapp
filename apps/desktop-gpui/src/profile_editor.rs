@@ -23,8 +23,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window, div,
     img, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientError, ClientHandle, ProfileImage};
-use yapp_domain::{ProfileColour, ProfileImageId, UserId};
+use yapp_client_core::{AccountKey, ClientError, ClientHandle, ProfileImage};
+#[cfg(test)]
+use yapp_domain::UserId;
+use yapp_domain::{ProfileColour, ProfileImageId};
 use yapp_protocol::http::{ProfileDto, UserDto};
 use yapp_protocol::profile::StatusTextDto;
 
@@ -107,21 +109,21 @@ impl Draft {
 /// Unsaved profile edits by account, for this run of the app: Settings is made anew
 /// each time it opens, so they're kept here (in memory only, never written down).
 #[derive(Default)]
-struct Drafts(HashMap<UserId, Draft>);
+struct Drafts(HashMap<AccountKey, Draft>);
 
 impl Global for Drafts {}
 
 impl Drafts {
-    fn keep(&mut self, user: UserId, draft: Draft) {
-        self.0.insert(user, draft);
+    fn keep(&mut self, whose: AccountKey, draft: Draft) {
+        self.0.insert(whose, draft);
     }
 
-    fn get(&self, user: UserId) -> Option<&Draft> {
-        self.0.get(&user)
+    fn get(&self, whose: AccountKey) -> Option<&Draft> {
+        self.0.get(&whose)
     }
 
-    fn forget(&mut self, user: UserId) {
-        self.0.remove(&user);
+    fn forget(&mut self, whose: AccountKey) {
+        self.0.remove(&whose);
     }
 }
 
@@ -405,8 +407,8 @@ impl ProfileEditor {
         if let Remote::Loaded(p) = &self.profile {
             let p = p.clone();
             self.remember_extras(&p);
-            let me = p.user.id;
-            let draft = cx.try_global::<Drafts>().and_then(|d| d.get(me)).cloned();
+            let whose = self.client.account_key();
+            let draft = (cx.try_global::<Drafts>().and_then(|d| d.get(whose))).cloned();
             if let Some(draft) = &draft {
                 let (picture, banner) = draft.base;
                 self.picture =
@@ -555,7 +557,6 @@ impl ProfileEditor {
         let Remote::Loaded(current) = &self.profile else {
             return;
         };
-        let me = current.user.id;
         let (saved, now) = (self.saved_status.as_ref(), time::OffsetDateTime::now_utc());
         self.status_end
             .follow(self.status.read(cx).text(), saved, now);
@@ -578,11 +579,12 @@ impl ProfileEditor {
                 typed(&self.bio, &current.bio),
             )
         };
+        let whose = self.client.account_key();
         let drafts = cx.default_global::<Drafts>();
         if unsaved {
-            drafts.keep(me, draft);
+            drafts.keep(whose, draft);
         } else {
-            drafts.forget(me);
+            drafts.forget(whose);
         }
         cx.notify();
     }
@@ -1560,12 +1562,13 @@ mod tests {
 
     #[test]
     fn an_unsaved_draft_is_kept_for_its_account_until_saved_or_undone() {
-        let (ada, bob) = (UserId::new(), UserId::new());
+        let [ada, elsewhere, bob] = crate::equal_ids_tests::keys();
         let mut drafts = Drafts::default();
         let typed = Draft::new(None, Some("Typed but not saved".into()));
         drafts.keep(ada, typed.clone());
         assert_eq!(drafts.get(ada), Some(&typed));
         assert_eq!(drafts.get(bob), None, "another account's draft isn't shown");
+        assert_eq!(drafts.get(elsewhere), None, "nor another server's");
         drafts.forget(ada);
         assert_eq!(drafts.get(ada), None);
     }
