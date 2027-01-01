@@ -930,6 +930,10 @@ impl Worker {
                     Some(acp::How::Open) | None => {}
                 }
                 now.last_words.clear();
+                let is_over = matches!(step.how, Some(acp::How::Done | acp::How::Failed));
+                if is_over && now.steps.is_a_command(&step.id) {
+                    self.looks_around();
+                }
             }
             Ok(Tells::Said(text)) => {
                 if now.last_words.len() < LAST_WORDS {
@@ -1133,6 +1137,8 @@ impl Worker {
     /// what it left running.
     async fn ends(&mut self, why: Option<Why>) {
         self.ends_the_ai().await;
+        // No further step would find it, and nothing of the AI's is left that could add to it.
+        self.looks_around();
         self.docs.calls_off();
         let Some(mut now) = self.now.take() else {
             return;
@@ -1334,15 +1340,33 @@ impl Worker {
         }
         now.steps
             .is_no_look(asked["id"].as_str().unwrap_or_default());
-        if let Verdict::Shut(why, told) = verdict
-            && !std::mem::replace(&mut now.said_shut, true)
-        {
-            tell(why);
-            // It's about safety, so it goes before a no that was said earlier.
-            now.no = Some(shown::REFUSED_ALL);
-            let answers = now.order.id();
-            self.says(answers, shown::refuses_all(told));
+        if let Verdict::Shut(why, told) = verdict {
+            self.is_shut(why, told);
         }
+    }
+
+    /// Whether a command left something in the folder that no wall keeps out. The look before a step
+    /// finds it only if there's another one.
+    fn looks_around(&mut self) {
+        if self.now.as_ref().is_none_or(|now| now.said_shut) {
+            return;
+        }
+        if let Some((why, told)) = self.setup.guard.what_turned_up() {
+            self.is_shut(&why, told);
+        }
+    }
+
+    /// Each step is refused from now on: both sides hear why, once in a job.
+    fn is_shut(&mut self, why: &str, told: &str) {
+        let Some(now) = self.now.as_mut().filter(|now| !now.said_shut) else {
+            return;
+        };
+        now.said_shut = true;
+        tell(why);
+        // It's about safety, so it goes before a no that was said earlier.
+        now.no = Some(shown::REFUSED_ALL);
+        let answers = now.order.id();
+        self.says(answers, shown::refuses_all(told));
     }
 
     async fn tick(&mut self) {

@@ -211,9 +211,16 @@ impl Guard {
 
     /// Whether an order may go in now: settings can have turned up since.
     pub fn is_right(&self) -> bool {
-        self.wrong_from_the_start().is_none()
-            && no_settings_of_its_own(&self.folder, &self.home).is_ok()
-            && self.new_git().is_none()
+        self.wrong_from_the_start().is_none() && self.what_turned_up().is_none()
+    }
+
+    /// Why nothing runs from now on, if something turned up in the folder since the start, and what
+    /// the channel hears. For a look that no step asks for.
+    pub fn what_turned_up(&self) -> Option<(String, &'static str)> {
+        match no_settings_of_its_own(&self.folder, &self.home) {
+            Err(why) => Some((why.to_string(), SETTINGS)),
+            Ok(()) => self.new_git(),
+        }
     }
 
     /// Why nothing runs once a `.git` turned up further down, and what the channel hears. If the
@@ -232,8 +239,8 @@ impl Guard {
             Ok(now) => now,
             Err(why) if why.is::<TooLong>() => {
                 let why = format!(
-                    "yapp-agent looks for new git folders before each step. In {} that takes more \
-                     than {} seconds, so this step is refused. Tell your person: take big folders \
+                    "yapp-agent looks for new git folders, also before each step. In {} that takes \
+                     more than {} seconds, so each step is refused. Tell your person: take big folders \
                      that the agent doesn't need out of it, or try again if the computer is busy.",
                     self.folder.display(),
                     LOOKS.as_secs()

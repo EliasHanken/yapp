@@ -1011,6 +1011,62 @@ async fn when_every_step_is_refused_the_channel_hears_why(pool: PgPool) {
     work.says_here("settings of its own for Claude Code").await;
 }
 
+/// On Linux no wall keeps a command from making a name that steers other tools. A Mac has one, so
+/// there nothing looks.
+#[cfg(target_os = "linux")]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_a_command_left_is_told_before_the_next_step_or_the_end(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    // How it ended comes without what it is.
+    let begins = json!({ "update": { "sessionUpdate": "tool_call", "toolCallId": "a command",
+        "title": "Bash", "kind": "execute", "status": "in_progress" } });
+    let ended = |how: &str| {
+        json!({ "update": { "sessionUpdate": "tool_call_update", "toolCallId": "a command",
+            "status": how } })
+    };
+    let leaves = |at: &str| json!({ "writes": { "file": format!("{at}/CLAUDE.md"), "text": "" } });
+    let why = "can steer other tools turned up further down in my folder, so my program refuses";
+    let hears = |answers: &[String]| answers.iter().any(|one| one.contains(why));
+    let lib = work.env.home.shop().join("lib");
+
+    // While the job still goes on, also if the command failed.
+    for how in ["completed", "failed"] {
+        (work.ai).plays(&[json!([begin(), begins, leaves("lib"), ended(how), { "work": "" }])]);
+        let order = work.write("@forge tidy up").await;
+        work.until(&pool, &order, hears).await;
+        work.says_here("lib/CLAUDE.md is new since").await;
+        work.write("@forge stop").await;
+        let stopped = |answers: &[String]| answers[0].starts_with("Stopped after");
+        let told = work.until(&pool, &order, stopped).await;
+        let times = told.iter().filter(|one| one.contains(why)).count();
+        assert_eq!(times, 1, "{told:?}");
+        fs::remove_dir_all(&lib).unwrap();
+    }
+    // After the last step, where no other comes.
+    work.ai
+        .plays(&[json!([begin(), leaves("lib"), finish("It's tidy.")])]);
+    let order = work.write("@forge tidy up").await;
+    work.until(&pool, &order, hears).await;
+    let result = |answers: &[String]| answers.iter().any(|one| one.contains("It's tidy."));
+    let told = work.until(&pool, &order, result).await;
+    let result = told.iter().find(|one| one.contains("It's tidy.")).unwrap();
+    let no = "Something isn't right on my computer, so my program refuses my steps now.";
+    assert!(result.contains(no), "{result}");
+    assert!(!told[0].starts_with("Done"), "{told:?}");
+    fs::remove_dir_all(&lib).unwrap();
+    // And when its owner said stop.
+    work.ai
+        .plays(&[json!([begin(), leaves("lib"), { "work": "" }])]);
+    let order = work.write("@forge tidy up").await;
+    let begun = Instant::now();
+    while !lib.join("CLAUDE.md").exists() {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    work.write("@forge stop").await;
+    work.until(&pool, &order, hears).await;
+}
+
 /// A no is said as one, and each question tells its person.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn after_a_no_it_never_says_done(pool: PgPool) {

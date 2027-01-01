@@ -269,9 +269,9 @@ pub const TOO_LONG: &str = "this was too long for one go. Write to me and I take
 /// Of the kind that no result silences, like the next one.
 pub const LEFT_ITS_WALLS: &str = "The AI on my computer switched to a way of working that I don't \
     allow, so I ended it.";
-/// What a job that goes on after [`refuses_all`] comes to.
-pub const REFUSED_ALL: &str = "Something wasn't right on my computer, so my program refused my steps. \
-    The channel says what.";
+/// What a job comes to after [`refuses_all`], also if its last step was over by then.
+pub const REFUSED_ALL: &str = "Something isn't right on my computer, so my program refuses my steps \
+    now. The channel says what.";
 
 /// To the message of a job that was going on when the program ended.
 pub fn cut_off(ago: Duration) -> String {

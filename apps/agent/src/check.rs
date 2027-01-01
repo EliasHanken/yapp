@@ -245,7 +245,7 @@ pub enum Gap {
 
 /// For an agent that's connected. Commands that only look may run without a question there, so
 /// Auto's rule counts: a wall that nobody tried holds it back. **So does what no wall holds:** our
-/// guard sees that at the next step alone, and not after the last one of a turn.
+/// guard only sees that once it's there, after each command and at the end of a job.
 pub fn for_connected(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Walls {
     let kept = Checked::read(Way::Connected, agents);
     match kept.filter(|read| read.is_for(Way::Connected, version)) {
