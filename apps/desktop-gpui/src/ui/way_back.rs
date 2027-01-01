@@ -49,7 +49,7 @@ pub(crate) fn back_button(
         Some(key) => button.shortcut(key),
         None => button,
     };
-    button.build(t).border_color(t.colors.line)
+    button.framed(t.colors.line).build(t)
 }
 
 /// A name on the path before the last. Pressed, it leads there.

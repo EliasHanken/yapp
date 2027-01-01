@@ -168,7 +168,12 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     }
     // Nor agents, which are for docs and answer to the AI tools' switch.
     if !state.config.agents() {
-        let theirs = [version::AGENTS, version::AGENTS_WRITE, version::AGENTS_TAB];
+        let theirs = [
+            version::AGENTS,
+            version::AGENTS_WRITE,
+            version::AGENTS_TAB,
+            version::AGENTS_DOING,
+        ];
         features.retain(|f| !theirs.contains(&f.as_str()));
     }
     // Not listed when the operator switched them off (`--no-official-bots`).
@@ -214,6 +219,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
     let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
     let wants_doing = features.iter().any(|f| f == version::DOING);
+    let wants_agent_doing = features.iter().any(|f| f == version::AGENTS_DOING);
     let speaks_docs = features.iter().any(|f| f == version::DOCS_LIVE);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
@@ -339,6 +345,15 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                     )
                     .await
                     .map_err(|_| close::BAD_FRAME)?;
+                }
+            }
+            if wants_agent_doing {
+                // As what friends do: one frame for each job.
+                for now in hub.agent_doings_for(conn) {
+                    let frame = ServerFrame::AgentDoing(now);
+                    send_frame(socket, &frame, state.config.send_timeout)
+                        .await
+                        .map_err(|_| close::BAD_FRAME)?;
                 }
             }
             if wants_moderation {

@@ -285,7 +285,7 @@ impl SoundPickerDialog {
                 .py(px(6.0))
                 .rounded(px(t.radius.sm))
                 .border_1()
-                .border_color(if picked { c.accent } else { c.bg })
+                .border_color(if picked { c.text } else { c.bg })
                 .when(picked, |d| d.bg(c.selected))
                 .hover(|s| s.bg(c.hover))
                 .cursor_pointer()
@@ -295,7 +295,7 @@ impl SoundPickerDialog {
                 .child(icon(
                     Icon::Sounds,
                     15.0,
-                    if picked { c.accent } else { c.muted },
+                    if picked { c.text } else { c.muted },
                 ))
                 .child(div().flex_1().min_w_0().truncate().child(name));
             self.grid.cell(ix, row, window, &t).into_any_element()

@@ -492,7 +492,7 @@ fn source_rows<V: 'static>(
             .py(px(6.0))
             .rounded(px(t.radius.sm))
             .border_1()
-            .border_color(if picked { c.accent } else { c.bg })
+            .border_color(if picked { c.text } else { c.bg })
             .when(picked, |d| d.bg(c.selected))
             .when(!shared_now, |d| {
                 d.hover(|s| s.bg(c.hover))
@@ -502,7 +502,7 @@ fn source_rows<V: 'static>(
                     }))
             })
             .when(shared_now, |d| says_disabled(d).cursor_default())
-            .child(icon(glyph, 15.0, if picked { c.accent } else { c.muted }))
+            .child(icon(glyph, 15.0, if picked { c.text } else { c.muted }))
             .child(
                 div()
                     .flex_1()

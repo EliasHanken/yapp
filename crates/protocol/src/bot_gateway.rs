@@ -82,6 +82,10 @@ pub enum BotServerFrame {
         anyone: bool,
         /// Somebody listens to the bot there.
         listened: bool,
+        /// Everybody in the workspace sees the room
+        /// ([`BotVoiceRoomDto::everyone`](crate::bot_voice::BotVoiceRoomDto::everyone)).
+        #[serde(default)]
+        everyone: bool,
     },
     /// The bot's place in this room ended, and not because it left.
     #[serde(rename = "voice.ended")]

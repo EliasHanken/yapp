@@ -469,7 +469,7 @@ impl EmojiPicker {
                 .rounded(px(t.radius.sm))
                 .border_1()
                 .border_color(if active {
-                    c.accent
+                    c.text
                 } else {
                     gpui::transparent_black()
                 })

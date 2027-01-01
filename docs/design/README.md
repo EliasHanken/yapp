@@ -7,17 +7,33 @@ desktop conventions; it is not a mobile layout enlarged.
 [`ui-concepts.html`](../../ui-concepts.html) is a **reference**, not a mandate or a
 prototype.
 
-## Direction: Workbench (#140)
+## Direction: clean, darker, black and white first (#1236)
 
-Chosen by the founder on 2026-12-16. The work feel of the best tools for focused work,
-in YAPP's own words and shapes:
+Chosen by the founder on 2027-01-01, in place of the grey Workbench of 2026-12-16 (#140). It keeps
+Workbench's order (what's where didn't move) and changes how it looks. The page it was chosen from
+is [`new-look.html`](new-look.html); how things move is in [`motion.md`](motion.md).
 
-- quiet neutral greys, light and dark as equals;
-- one accent, `#6d83f2`, used with purpose;
-- hairlines (1 px) between areas instead of boxes and cards;
-- an icon on everything clickable, with a tooltip that names it and shows its shortcut;
-- small, dense, calm type: 13 px body, 11.5 px muted labels;
-- undo for what can be taken back (a toast), a confirm only for what can't.
+- **Black and white first.** Dark is a black ground with near-black sheets on it; light is a soft
+  grey ground with white ones. They're equals: each has the same pieces and passes the same tests.
+- **One main action**, white on dark and black on light. Where everything is quiet, one thing
+  stands out without a colour.
+- **Colour only where it means something**: lilac is new, red is for you or can't be undone,
+  green is live, amber is idle. Besides those only people and communities bring colours.
+- **Soft sheets with room between them** instead of hairlines between areas. A line stays only
+  where two things share one sheet, such as a call over its chat.
+- **Soft corners**: what you press is a pill or a circle, what holds something is round by its size.
+- An icon on everything clickable, with a tooltip that names it and shows its shortcut; undo for
+  what can be taken back (a toast), a confirm only for what can't.
+
+### What GPUI can't draw
+
+It can't blur what's behind something, scale a panel, or cut what's inside by round corners: it
+clips to straight edges. So nothing is designed with glass, and round corners are drawn:
+
+- The page's sheet has the ground painted over its corners, last (`ui/sheet.rs`). What scrolls
+  under them looks cut round.
+- A camera or a shared screen gets the same from `live_call::rounded_off`.
+- A picture rounds itself. What fills a panel to its edge has the panel's corner less its line.
 
 ## Tokens
 
@@ -30,49 +46,67 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 
 | Token | Light | Dark | For |
 |---|---|---|---|
-| `bg` | `#ffffff` | `#111214` | The page |
-| `sidebar` | `#f7f7f8` | `#0d0e10` | Channel list |
-| `rail` | `#f0f0f2` | `#0a0b0c` | Workspace rail |
-| `panel` | `#fbfbfc` | `#16171a` | Menus, dialogs, cards |
-| `raised` | `#ffffff` | `#1a1b1f` | The composer |
-| `edge`, `edge_focus` | black 8 %, 14 % | white 7 %, 13 % | The composer's hairline, at rest and while you write |
-| `lift` | black 9 % | black 36 % | The composer's shadow while you write |
-| `line` | `#e6e6e9` | `#24262b` | Hairlines |
-| `hover` | `#efeff1` | `#1e2024` | Under the pointer |
-| `selected` | `#e9e9ec` | `#23252b` | The chosen row |
-| `text` | `#1b1c1f` | `#e7e8ea` | Body text |
-| `soft` | `#3f4249` | `#b9bcc3` | Rows not chosen, quiet icons |
-| `muted` | `#61656d` | `#8b9099` | Labels, hints, times |
-| `faint` | `#8a8e96` | `#6b707a` | A hint that only repeats what is taught elsewhere: the resting box's "/ commands" (held to 3:1) |
-| `accent` | `#6d83f2` | `#6d83f2` | Marks without words: dots, ticks, rings |
-| `accent_strong` | `#5266dc` | `#5266dc` | Fills under words: primary buttons, counts |
-| `accent_text` | `#4a5ed4` | `#8d9ef7` | Accent words: links, mentions |
-| `on_strong` | `#ffffff` | `#ffffff` | Words on a strong fill |
-| `accent_pill` | accent 12 % | accent 16 % | Behind a mention |
-| `mention_me` | accent 7 % | accent 8 % | Behind a message that mentions you |
-| `selection` | accent 25 % | accent 35 % | Selected text |
-| `focus_ring` | `#5266dc` | `#6d83f2` | Keyboard focus |
-| `danger` | `#c03530` | `#f07a72` | Errors, what can't be undone |
-| `danger_strong` | `#c03530` | `#c03530` | Fills under words: Delete, mention counts |
-| `danger_pill` | danger 12 % | danger 18 % | Behind the icon of what you've cut off: muted, deafened |
-| `added_pill` | `#e6f0ec` | `#182c25` | Behind words that came, where two versions of a page are compared. They're underlined in `success` too |
-| `removed_pill` | `#f7e6e6` | `#392525` | Behind words that went, in `danger` and struck through |
-| `success` | `#1a7a50` | `#3fb27f` | Online, connected |
-| `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
-| `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Tooltips and the notes about your call (inverted). "Done  Undo" isn't: it has a menu's surface, `text` and `accent_text` |
-| `toast_muted`, `toast_line` | `#a4a7ae`, `#3a3c42` | `#55585f`, `#c9cbd0` | A shortcut hint on a tooltip |
-| `toast_action` | `#9aa8f8` | `#4357c9` | What a note offers to press |
-| `scrim` | `#10131740` | `#00000080` | Behind a dialog |
+| `bg` | `#ffffff` | `#0b0b0c` | The page: the sheet |
+| `sidebar` | `#eeeef0` | `#000000` | The ground of the window, which the channel list and the details lie on |
+| `rail` | `#eeeef0` | `#000000` | The same ground, under the rail. The two are always one colour |
+| `panel` | `#f3f3f5` | `#1a1a1c` | Menus, dialogs, cards, tiles in a call |
+| `raised` | `#f1f1f3` | `#1a1a1c` | The composer |
+| `edge`, `edge_focus` | black 4 %, black 18 % | white 6 %, white 22 % | A hairline around what's raised, and the composer's while you write |
+| `lift` | black 8 % | black 55 % | The composer's shadow while you write |
+| `line` | black 8 % | white 9 % | Hairlines, where two things on one sheet need one |
+| `hover` | black 4 % | white 6 % | Under the pointer |
+| `selected` | black 8 % | white 11 % | The chosen row, and a button whose menu is open |
+| `fill` | black 6 % | white 9 % | A quiet button, a tag, the rail's own tiles, the box you're in at the foot of the sidebar |
+| `code` | black 6 % | white 8 % | Behind code among words |
+| `text` | `#0a0a0b` | `#f5f5f7` | Body text |
+| `soft` | `#47474d` | `#bcbcc2` | Rows not chosen, quiet icons |
+| `muted` | `#5f5f66` | `#9b9ba3` | Labels, hints, times |
+| `faint` | `#84848c` | `#6e6e76` | A hint that only repeats what is taught elsewhere: the resting box's "/ commands" (held to 3:1) |
+| `act` | `#000000` | `#ffffff` | The one main action, and what's switched on or chosen: Send, Save, a switch, a tick |
+| `on_act` | `#ffffff` | `#000000` | Words on that |
+| `accent` | `#4250d6` | `#8a98ff` | New, or for you. Marks without words: dots, the line over new messages |
+| `accent_strong` | `#4250d6` | `#8a98ff` | The same under words: counts, a mention of you |
+| `accent_text` | `#4250d6` | `#98a5ff` | Accent words: links, mentions of others |
+| `on_strong` | `#ffffff` | `#000000` | Words on the accent |
+| `accent_pill` | accent 10 % | accent 16 % | Behind a mention of someone else |
+| `mention_me` | accent 6 % | accent 8 % | Behind a message that mentions you |
+| `selection` | accent 22 % | accent 32 % | Selected text |
+| `focus_ring` | `#0a0a0b` | `#f5f5f7` | Keyboard focus: the text colour, so it's never taken for news |
+| `danger` | `#b52922` | `#ff6b62` | Errors, what can't be undone |
+| `danger_strong` | `#b52922` | `#d63a31` | Under words: Delete, Leave, and the count of what's for you |
+| `on_danger` | `#ffffff` | `#ffffff` | Words on that |
+| `danger_pill` | danger 11 % | danger 17 % | Behind the icon of what you've cut off: muted, deafened |
+| `added_pill` | `#e3f1e9` | `#11291e` | Behind words that came, where two versions of a page are compared. They're underlined in `success` too |
+| `removed_pill` | `#fde5e3` | `#3a1513` | Behind words that went, in `danger` and struck through |
+| `success` | `#0c6a39` | `#34c77b` | Live: online, in a call, speaking |
+| `warning` | `#8a5200` | `#ffb84d` | Idle, reconnecting |
+| `toast`, `toast_text` | `#000000`, `#ffffff` | `#ffffff`, `#000000` | Tooltips and the notes about your call (inverted). "Done  Undo" isn't: it has a menu's surface, `text` and `accent_text` |
+| `toast_muted`, `toast_line` | `#a6a6ad`, `#3c3c41` | `#55555c`, `#c9c9ce` | A shortcut hint on a tooltip |
+| `toast_action` | `#9aa8f8` | `#4250d6` | What a note offers to press |
+| `scrim` | black 28 % | black 60 % | Behind a dialog |
+
+`line`, `hover`, `selected`, `fill` and `code` are see-through, so they're as plain on the ground as
+on a sheet. What needs one solid colour, such as the rim a status mark cuts out of a picture,
+asks `theme::contrast::over` for what it looks like there.
 
 ### Scales
 
 - Spacing: 4 / 8 / 12 / 16 / 24 (`Theme::space(1..=5)`).
-- Radii: 4 (pills, hints), 6 (rows, icon buttons, buttons), 8 (menus, toasts), 10
-  (dialogs), 12 (the composer).
-- Type: 11.5 caption, 12 small, 13 body, 15 title. The UI font is the system's (SF on
+- Radii: 6 (tags, hints), 10 (rows), 12 (messages, cards, tiles), 15 (menus), 18 (sheets), 20
+  (dialogs, the box at the foot of the sidebar). The composer is 22, nearly half its height at
+  rest. Buttons are pills, icon buttons and people circles.
+- Type: 12 caption, 13 small, 14 body, 17 title. The UI font is the system's (SF on
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
-- Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
-  pictures 18 (sidebar rows), 24 (Details, the call's box), 28 (messages, you at the foot).
+- Shell: rail 64 with tiles of 40, sidebar 244, details 268, header 52, 8 around a sheet, icon
+  buttons 30 with 16 px icons; pictures 18 (sidebar rows), 24 (Details, the call's box), 36
+  (messages, you at the foot).
+- The header has no line under it. What's scrolled away under it fades out over 14 px
+  (`sheet::soft_top`), and nothing does while the list is at its start.
+- A 1440 × 900 window shows 13 of the messages it showed 14 of before this look. Measure that again
+  when a message row, the header or the composer gets higher.
+- Someone without a picture has their initials on a colour from their id, one of 24, quieter than
+  those people choose. Whoever isn't here is paler, less so on light, where white letters fade.
+- The open row in a community's sidebar takes the community's colour only if somebody chose one.
 - The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
@@ -121,7 +155,7 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   left is 212 wide, 168 in a small window; the page is a column of at most 640 in the middle, under
   a 20 px title, with Close in the corner. Your call is at the foot of your settings' list, in
   short in a small window (`settings_popup.rs`).
-- Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
+- Workspace icons: 40 in the rail, corners 32 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
   a picture over all of it; until a picture is here, the letters stand in. The open one has a ring in the text colour, 2 wide with a gap of 2; the ring turns
@@ -136,9 +170,9 @@ colour, so it also reads in grey.
 | --- | --- | --- |
 | Rest | nothing out of the ordinary; an open microphone too | grey line icon |
 | On its way | starting or stopping | accent outline |
-| Sending | people get it from you: camera, screen, terminal | `accent_strong` fill, solid icon |
+| Sending | people get it from you: camera, screen, terminal | `act` fill, solid icon |
 | Cut off | you're muted or deafened, or someone muted you | `danger_pill`, a line through the icon |
-| Open | the menu or panel it shows is there | `accent_pill` |
+| Open | the menu or panel it shows is there | `selected` |
 
 A line through an icon means muted or deafened and nothing else.
 
@@ -261,26 +295,19 @@ height and one way to use them. Docs is the first; the others follow a few at a 
 - A dot is `accent_text`, which reads on `hover` and `selected` in both themes; `accent` doesn't.
 - Only the rows in sight are drawn (`Heights`), with empty space for the rest.
 
-### Accessibility adjustments from the mockup
+### Contrast
 
 WCAG AA asks 4.5:1 for text and 3:1 for marks without words. `theme/contrast.rs` checks
-every pairing the views draw, in both themes, on every test run. Where the mockup's
-colour fell short for how it's used, a second token carries an accessible shade and the
-mockup's colour keeps its other jobs:
-
-| Mockup | Ratio | Instead, for words |
-|---|---|---|
-| White on accent `#6d83f2` | 3.40 | `accent_strong` `#5266dc` under white: 4.89 |
-| Accent words on white | 3.40 | `accent_text` `#4a5ed4`: 5.46 |
-| Accent focus ring on the chosen row (light) | 2.8 | `focus_ring` `#5266dc`: 4.0 |
-| Accent words on a light note (dark theme) | 2.77 | `toast_action` `#4357c9`: 4.97 |
+every pairing the views draw, in both themes, on every test run, and the see-through tokens on
+every surface they lie on. Colour is never the only sign: what's for you has an @ in a list, and on
+a community's icon only what's for you is a number, where the rest is a dot.
 
 ## Shell anatomy (M0 workload)
 
 ```
 ┌──────┬────────────┬──────────────────────────────────┬─────────────┐
 │ rail │ sidebar    │ header: Workspace / # channel    │ details     │
-│ 56px │ 236px      ├──────────────────────────────────┤ (optional,  │
+│ 64px │ 244px      ├──────────────────────────────────┤ (optional,  │
 │      │ search     │ virtualized message list          │  ⌘I)        │
 │ ws1  │ channels   │  grouped by author + 5 min        │ members     │
 │ ws2  │            │  day separators                   │             │

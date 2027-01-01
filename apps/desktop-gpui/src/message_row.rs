@@ -1,7 +1,7 @@
 //! A message row in the channel or the open thread (#166, Workbench): groups of one
-//! author's messages set apart by a hairline, the name and time quiet, a continuation's
+//! author's messages set apart by room, the name and time quiet, a continuation's
 //! time in its gutter under the pointer, a message that mentions you tinted with a mark
-//! at its edge, and the day and "New" lines as labels on a hairline. Pressing the
+//! at its edge, the day as quiet words in the middle and "New" as a label on a line. Pressing the
 //! author's picture or name opens their profile card. The hover bar and More are
 //! `toolbar` (a right-click on the row opens More's menu at the pointer); what a row
 //! offers is decided in `model`.
@@ -102,12 +102,6 @@ impl Shell {
                 .child(self.render_deleted_root(&row, pane, cx))
                 .into_any_element();
         }
-        let hairline = model::hairline_above(
-            layout.header,
-            prev.is_none(),
-            layout.day_separator.is_some(),
-            new_line,
-        );
         let mentions_me = row.author.id != me && row.mentions(self.client.username());
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
@@ -262,9 +256,6 @@ impl Shell {
             .flex_col()
             .when(new_line, |d| d.child(new_divider(&t)))
             .when_some(layout.day_separator, |d, day| d.child(day_divider(day, &t)))
-            .when(hairline, |d| {
-                d.child(div().mx(Theme::space(4)).mt(px(4.0)).h(px(1.0)).bg(c.line))
-            })
             .child(
                 div()
                     .id(("msg-body", local_id as u64 as usize))
@@ -287,13 +278,16 @@ impl Shell {
                     })
                     .flex()
                     .gap(Theme::space(3))
-                    .px(Theme::space(4))
-                    .pt(if layout.header {
-                        px(t.layout.message_group_gap / 2.0)
-                    } else {
-                        px(1.0)
+                    .mx(Theme::space(2))
+                    .px(Theme::space(2))
+                    .rounded(px(t.radius.md))
+                    // Half of the room over a group is the row's own, so it's lit with it.
+                    .when(layout.header, |d| {
+                        let half = px(t.layout.message_group_gap / 2.0);
+                        d.mt(half).pt(half)
                     })
-                    .pb(px(1.0))
+                    .when(!layout.header, |d| d.pt(px(1.0)))
+                    .pb(px(2.0))
                     .relative()
                     // Lit while the pointer is on it, on its toolbar (which blocks the
                     // row's own hover beneath it), or while its More menu is open.
@@ -304,9 +298,10 @@ impl Shell {
                             div()
                                 .absolute()
                                 .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(2.0))
+                                .top(px(6.0))
+                                .bottom(px(6.0))
+                                .w(px(3.0))
+                                .rounded_full()
                                 .bg(c.accent),
                         )
                     })
@@ -779,9 +774,23 @@ fn gutter_time(time: &str, local_id: i64, edited: Option<Edited>, t: &Theme) -> 
         .into_any_element()
 }
 
-/// A label on a hairline across the list: the day, or "New messages".
-fn divider(label: String, line: gpui::Hsla, words: gpui::Hsla, t: &Theme) -> Div {
+/// The day a group of messages was sent.
+fn day_divider(day: String, t: &Theme) -> Div {
     div()
+        .flex()
+        .justify_center()
+        .pt(Theme::space(4))
+        .pb(Theme::space(1))
+        .text_size(px(t.size.caption))
+        .text_color(t.colors.muted)
+        .child(day)
+}
+
+/// Where the messages since you last read begin: a label on a line across the list.
+fn new_divider(t: &Theme) -> Div {
+    let line = t.colors.accent;
+    div()
+        .pt(Theme::space(2))
         .flex()
         .items_center()
         .gap(Theme::space(2))
@@ -792,29 +801,13 @@ fn divider(label: String, line: gpui::Hsla, words: gpui::Hsla, t: &Theme) -> Div
                 .px(Theme::space(2))
                 .py(px(1.0))
                 .rounded_full()
-                .border_1()
-                .border_color(line)
-                .bg(t.colors.bg)
+                .bg(t.colors.accent_strong)
                 .text_size(px(t.size.caption))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(words)
-                .child(label),
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.colors.on_strong)
+                .child("New messages"),
         )
         .child(div().flex_1().h(px(1.0)).bg(line))
-}
-
-/// The day a group of messages was sent.
-fn day_divider(day: String, t: &Theme) -> Div {
-    let c = t.colors;
-    divider(day, c.line, c.muted, t)
-        .pt(Theme::space(4))
-        .pb(Theme::space(1))
-}
-
-/// Where the messages since you last read begin.
-fn new_divider(t: &Theme) -> Div {
-    let c = t.colors;
-    divider("New messages".to_owned(), c.accent, c.accent_text, t).pt(Theme::space(2))
 }
 
 /// The colour of an author's name at the head of their messages: their own colour

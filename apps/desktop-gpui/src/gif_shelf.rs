@@ -352,7 +352,7 @@ impl GifShelf {
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .hover(|s| s.border_color(c.accent))
+            .hover(|s| s.border_color(c.text))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), false, cx)))
             .child(gif_face(image, ("gif-img", i), &t))
             .child(

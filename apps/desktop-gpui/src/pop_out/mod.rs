@@ -938,7 +938,7 @@ impl Shell {
                 .aria_label(SharedString::from(format!("{named}, popped out. Put back")))
                 .map(reachable)
                 .cursor_pointer()
-                .hover(|s| s.border_color(c.accent))
+                .hover(|s| s.border_color(c.text))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(put_back)
                 .child(icon(

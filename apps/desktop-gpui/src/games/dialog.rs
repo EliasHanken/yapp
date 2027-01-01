@@ -30,7 +30,7 @@ use crate::ui::scrollbar::Scrolls as _;
 
 /// The highest the list gets, and what's around it in the dialog.
 const LIST_HIGH: f32 = 320.0;
-const AROUND: f32 = 244.0;
+const AROUND: f32 = 256.0;
 /// How much more is said of a game with a program, where there's room for that.
 const LONGER: f32 = 60.0;
 /// Nobody is at its table yet.
@@ -402,7 +402,7 @@ impl GamesDialog {
             .py(Theme::space(2))
             .rounded(px(t.radius.sm))
             .border_1()
-            .border_color(if chosen { c.accent } else { c.bg })
+            .border_color(if chosen { c.text } else { c.bg })
             .when(chosen, |d| d.bg(c.selected))
             .hover(|s| s.bg(c.hover))
             .cursor_pointer()

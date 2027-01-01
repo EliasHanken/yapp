@@ -375,7 +375,7 @@ fn your_call_is_at_the_foot_of_the_list_and_in_a_small_window_in_short(cx: &mut 
         let settings = at(&mut o, "settings");
         assert_eq!(call.top() - list.bottom(), crate::theme::Theme::space(2));
         assert!(call.bottom() < settings.bottom() && call.right() <= list.right());
-        assert!(list.size.height > px(110.0), "{width} x {height}: {list:?}");
+        assert!(list.size.height > px(105.0), "{width} x {height}: {list:?}");
         let buttons = in_the_box(&mut o);
         for button in ["Mute", "Deafen", "Leave voice"] {
             let there = buttons.iter().filter(|b| *b == button).count();

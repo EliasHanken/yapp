@@ -9,8 +9,9 @@
 //!   change what's said to play. `201` with a pass as it comes in, and with `?pass=true`, for a
 //!   bot that lost its connection to the media server; `200` without one when only the words
 //!   change. `not_found` if it can't see the room or it's no voice room; `forbidden` if nobody
-//!   allowed it there, it may not speak, or it was sent out; `conflict` if nobody is there,
-//!   [`MAX_BOTS_IN_ROOM`] bots are, or it plays in [`MAX_ROOMS_OF_BOT`] rooms.
+//!   allowed it there, it may not speak, or it was sent out. And `409`: `room_empty` if nobody is
+//!   there, `bots_full` if [`MAX_BOTS_IN_ROOM`] bots are, `too_many_rooms` if it plays in
+//!   [`MAX_ROOMS_OF_BOT`] rooms.
 //! - `DELETE /v1/bot/voice/{channel}`: leave. `204`, also when it wasn't there, and never refused
 //!   for asking too often.
 //! - `POST /v1/bot/voice/{channel}/here` ([`HereRequest`], [`HereResponse`]): which of these
@@ -106,6 +107,11 @@ pub struct BotVoiceRoomDto {
     pub name: String,
     /// Somebody is in the room.
     pub anyone: bool,
+    /// Everybody in the workspace sees the room: it isn't private, and nobody is kept out of it.
+    /// Only then may its name, or what plays there, be told elsewhere. Who doesn't, or how many,
+    /// is never said.
+    #[serde(default)]
+    pub everyone: bool,
 }
 
 /// Why a bot's place ended.

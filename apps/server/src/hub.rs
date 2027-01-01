@@ -15,6 +15,7 @@
 //! call's signals travel ([`direct`]). And who sits at a game in which channel
 //! ([`game_seats`]), and at which table ([`game_tables`]).
 
+mod agent_doing;
 mod asides;
 mod blocks;
 mod calls;
@@ -55,6 +56,8 @@ pub type ConnId = u64;
 /// A frame serialized once and shared by every recipient.
 pub type EncodedFrame = Utf8Bytes;
 
+pub(crate) use agent_doing::is_of as is_agent_of;
+pub use agent_doing::{AgentJob, AgentMaySay, AgentWord, AgentWordRefused};
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::{CallEnded, RingRefused};
@@ -407,6 +410,8 @@ struct Inner {
     docs: docs::Docs,
     /// What people are doing, for their friends.
     doings: doing::Doings,
+    /// What agents do for their jobs, for those who may read those.
+    agent_doings: agent_doing::AgentDoings,
 }
 
 impl Inner {
@@ -776,6 +781,7 @@ impl Hub {
             }
             inner.docs_disconnected((entry.user, entry.session), &mut docs);
             inner.doing_disconnected(conn, (entry.user, entry.session), &mut dead);
+            inner.agent_doings_disconnected(conn);
             // A device that can't be told who watches its terminal doesn't share one, and
             // one that can't be told it's over doesn't watch.
             inner.hold_company(&mut out);
@@ -1138,6 +1144,7 @@ impl Hub {
                 }
             }
         }
+        let mut came = Vec::new();
         for (id, conn) in &told {
             let Some(entry) = inner.conns.get_mut(id) else {
                 continue;
@@ -1148,15 +1155,19 @@ impl Hub {
                 .copied()
                 .collect();
             entry.channels.extend(&new);
-            for ch in new {
+            for ch in &new {
                 inner
                     .by_channel
-                    .entry(ch)
+                    .entry(*ch)
                     .or_default()
                     .insert(*id, conn.clone());
             }
+            came.push(((id, conn), new));
         }
-        let (_, dead) = deliver(told.iter().map(|(id, conn)| (id, conn)), &frame);
+        let (_, mut dead) = deliver(told.iter().map(|(id, conn)| (id, conn)), &frame);
+        for (conn, new) in came {
+            inner.show_gained_agent_doings(conn, &new, &mut dead);
+        }
         let mut out = voice::Outbox::default();
         inner.show_gained_games(told.iter().map(|(id, conn)| (id, conn)), gained, &mut out);
         drop(inner);
