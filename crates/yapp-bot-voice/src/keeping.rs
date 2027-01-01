@@ -449,8 +449,10 @@ fn place_ended(wants: &mut Wants) -> Option<Stay> {
 fn why_not(e: yapp_bot::Error) -> Not {
     use yapp_bot::Error;
     match &e {
+        // A server on 0.0.15 says `conflict` for all three reasons. This is the one to wait for,
+        // and to try again after.
         Error::Api {
-            code: ErrorCode::RoomEmpty,
+            code: ErrorCode::RoomEmpty | ErrorCode::Conflict,
             ..
         } => Not::NobodyThere,
         Error::Api {

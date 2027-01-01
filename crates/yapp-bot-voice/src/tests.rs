@@ -430,6 +430,19 @@ async fn an_empty_room_holds_the_song_until_somebody_comes() {
     nothing_is_missing(&trial.heard());
 }
 
+/// Servers on 0.0.15 have one code for every reason why a bot can't play now.
+#[tokio::test(start_paused = true)]
+async fn an_older_servers_conflict_is_an_empty_room_to_come_back_to() {
+    let (trial, room) = Trial::joined().await;
+    (trial.server).refuses((0..2).map(|_| refusal(409, ErrorCode::Conflict)));
+    trial.ends(PlaceEnded::Empty);
+    sleep(90 * SECOND).await;
+    assert_eq!(room.state(), State::NobodyThere);
+    trial.server.is.lock().unwrap().answers.clear();
+    trial.says(true, true);
+    assert!(is_in(room.until(is_in).await));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_room_that_stays_empty_is_given_up() {
     let (trial, room) = Trial::joined().await;

@@ -22,7 +22,8 @@ there, the bot forgets the queue and leaves, until somebody writes `/play` again
 
 The panel **Music** shows the same on a page beside a chat, with folders and stations to press. It
 shows a room only if you name it as `room` in `music.toml`, and only while everybody in the
-community can see that room: never a private one, or one that somebody is kept out of.
+community can see that room: never a private one, or one that somebody is kept out of. That needs
+a server newer than 0.0.15: with an older one the page shows no room.
 
 | File | What's in it |
 |---|---|
