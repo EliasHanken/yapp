@@ -154,9 +154,9 @@ mod tests {
     #[test]
     fn an_upgrade_waits_when_an_action_is_new_or_called_something_else() {
         let (order, restart) = (("order", "Send an order"), ("restart", "Restart it"));
-        let approved = manifest(&["asks"], &[order, restart]);
+        let approved = manifest(&["asks", "messages:write"], &[order, restart]);
         let to = |actions: &[_]| {
-            let offered = manifest(&["asks"], actions);
+            let offered = manifest(&["asks", "messages:write"], actions);
             upgrade(approved.scopes(), approved.actions(), &offered)
         };
         assert_eq!(to(&[restart, order]), Upgrade::Automatic);

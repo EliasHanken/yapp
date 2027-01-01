@@ -93,7 +93,16 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
         Scope::parse,
         Problem::UnknownScope,
     );
-    let granted: BTreeSet<Scope> = scopes.iter().map(|(_, s)| *s).collect();
+    let mut granted: BTreeSet<Scope> = scopes.iter().map(|(_, s)| *s).collect();
+    // Its card is a message. As stored, it's left without the right to ask.
+    if let Some((path, _)) = scopes.iter().find(|(_, s)| *s == Scope::Asks)
+        && !granted.contains(&Scope::MessagesWrite)
+    {
+        r.fail(path, Problem::NeedsScope(Scope::MessagesWrite));
+        if lenient {
+            granted.remove(&Scope::Asks);
+        }
+    }
     let events = r.names(
         table,
         "events",
@@ -119,7 +128,6 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
     let mut config = r.config(table);
     let mut limits = r.limits(table);
 
-    let mut granted = granted;
     let mut needs_newer_host = false;
     if lenient {
         let (fatal, rest): (Vec<_>, Vec<_>) = (r.errors.drain(..))

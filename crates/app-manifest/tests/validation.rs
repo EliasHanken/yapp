@@ -504,6 +504,30 @@ fn an_action_has_an_id_and_a_title_of_its_own() {
     }
 }
 
+/// The card is a message, so an app that may not write one could never ask.
+#[test]
+fn asking_needs_writing_messages() {
+    let alone = minimal_with("scopes = [\"commands\", \"asks\"]\n");
+    assert_eq!(
+        errors(&alone),
+        [FieldError::new(
+            "scopes[1]",
+            Problem::NeedsScope(Scope::MessagesWrite)
+        )]
+    );
+    // As stored, it may not ask.
+    let json = concat!(
+        r#"{"manifest":1,"id":"com.example.shop","name":"Shop","version":"1.0.0","#,
+        r#""host_api":"^1","scopes":["asks","commands"],"actions":[{"id":"a","title":"A"}]}"#
+    );
+    let (m, _) = Manifest::from_stored_json(json).expect("reads as stored");
+    assert_eq!(
+        m.scopes().iter().copied().collect::<Vec<_>>(),
+        [Scope::Commands]
+    );
+    assert!(m.actions().is_empty());
+}
+
 /// Without the scope, with a key that may make it stricter, or with a title that no card can show,
 /// an action read as stored isn't one: the bot can't ask for it, and the rest of the app goes on.
 #[test]
@@ -522,7 +546,7 @@ fn a_stored_action_it_cant_read_or_isnt_granted_is_left_out() {
         let (m, _) = Manifest::from_stored_json(&json).expect("reads as stored");
         m.actions().iter().map(|a| a.id.clone()).collect::<Vec<_>>()
     };
-    assert_eq!(stored(r#""asks""#), ["a"]);
+    assert_eq!(stored(r#""asks","messages:write""#), ["a"]);
     assert!(stored(r#""messages:write""#).is_empty());
 }
 
