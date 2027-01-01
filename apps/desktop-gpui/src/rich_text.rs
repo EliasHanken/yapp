@@ -196,7 +196,7 @@ fn restyle<T>(
     out
 }
 
-/// How much was gone through to draw a text, for tests: a clock says something else on every
+/// How much was gone through to draw a text or the pages of Docs, for tests: a clock says something else on every
 /// machine.
 pub(crate) mod steps {
     #[cfg(test)]

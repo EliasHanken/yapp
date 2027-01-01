@@ -354,6 +354,19 @@ async fn an_export_holds_the_pages_and_comments_somebody_wrote(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_exports_pages_stand_as_in_the_list(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    for title in ["Evening 10", "Evening 9"] {
+        let page = f.page(title, "").await;
+        f.save(&f.bob, page, "Bring dice").await;
+    }
+    let zip = exported(&f.c, &f.bob).await;
+    let pages = zip.json("docs.json")["workspaces"][0]["pages"].clone();
+    let titles = pages.as_array().unwrap().iter().map(|p| &p["title"]);
+    assert_eq!(titles.collect::<Vec<_>>(), ["Evening 9", "Evening 10"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_export_holds_nothing_of_docs_that_somebody_may_not_read(pool: PgPool) {
     let f = Fx::new(pool).await;
     // Bob wrote in all of these, and said something about each.

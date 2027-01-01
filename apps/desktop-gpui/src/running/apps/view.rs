@@ -21,6 +21,7 @@ use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
 use crate::ui::check_box::check_row;
 use crate::ui::empty_state::empty_state;
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
@@ -38,7 +39,6 @@ impl Render for AppsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hand_keys(window, cx);
         let t = self.theme;
-        let c = t.colors;
         let page = div()
             .track_focus(&self.focus)
             .flex()
@@ -52,11 +52,14 @@ impl Render for AppsPage {
             return page.child(rooms.clone());
         }
         let notice = self.notice.clone().map(|n| outcome(n, &t));
-        page.child(div().text_color(c.muted).child(format!(
-            "Apps add commands, buttons and panels to {}. Each runs as a bot that may \
+        page.child(note(
+            format!(
+                "Apps add commands, buttons and panels to {}. Each runs as a bot that may \
                  only do what you approve here.",
-            self.workspace_name
-        )))
+                self.workspace_name
+            ),
+            &t,
+        ))
         .children(self.render_from_yapp(cx))
         .children(self.may_make().then(|| self.render_make(cx)))
         .child(match &self.review {
@@ -93,12 +96,7 @@ impl AppsPage {
                     .track_focus(&self.make_button)
                     .on_click(cx.listener(|this, _, _, cx| this.make(None, cx))),
             )
-            .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(t.colors.muted)
-                    .child(says),
-            )
+            .child(note(says, &t).text_size(px(t.size.caption)))
     }
 
     fn render_install(&self, cx: &mut Context<Self>) -> Div {

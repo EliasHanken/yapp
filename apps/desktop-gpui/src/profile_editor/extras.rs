@@ -20,6 +20,7 @@ use crate::status_sentence;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::in_view::in_view;
+use crate::ui::note::note;
 
 impl ProfileEditor {
     /// The time where you are at `now`, as others will see it on your card.
@@ -107,10 +108,11 @@ impl ProfileEditor {
                 div().flex().flex_wrap().gap(px(6.0)).children(swatches),
             ))
             .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child("Your card's band, and your picture when you have none, take it on."),
+                note(
+                    "Your card's band, and your picture when you have none, take it on.",
+                    &t,
+                )
+                .text_size(px(t.size.caption)),
             );
         let on = self.local_time.unwrap_or(self.saved_local_time);
         let detail = "Shows the time where you are, which tells people roughly where you live.";

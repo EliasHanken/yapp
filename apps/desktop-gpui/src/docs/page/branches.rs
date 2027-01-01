@@ -176,11 +176,16 @@ impl DocsPage {
 
     /// You may take `doc` out of where it is, with all that's in it.
     pub(super) fn may_take_out(&self, doc: &DocSummaryDto) -> bool {
+        self.may_take_out_itself(doc) && (self.inside_of(doc).iter()).all(|d| self.may_change(d))
+    }
+
+    /// The same, if you may change all that's in it.
+    pub(super) fn may_take_out_itself(&self, doc: &DocSummaryDto) -> bool {
         let over = match self.way_to(doc).last() {
             Some(over) => self.may_change(over),
             None => self.may_write_in(doc.workspace_id),
         };
-        over && self.may_change(doc) && (self.inside_of(doc).iter()).all(|d| self.may_change(d))
+        over && self.may_change(doc)
     }
 
     /// You may delete `doc`, with what's in it: also taking it out isn't enough, where everyone
@@ -191,7 +196,8 @@ impl DocsPage {
         self.may_take_out(doc) && may(doc) && self.inside_of(doc).into_iter().all(may)
     }
 
-    /// What you can do with `doc`, over its page; `None` if that's nothing.
+    /// What you can do with `doc`, over its page; `None` if that's nothing, which is so where you
+    /// may not change it. The whole list is gone through for it, so it's only made to be shown.
     pub(super) fn menu_for(&self, doc: &DocSummaryDto) -> Option<Menu<DocAction>> {
         self.menu_of(doc, false)
     }
@@ -203,8 +209,7 @@ impl DocsPage {
 
     fn menu_of(&self, doc: &DocSummaryDto, in_list: bool) -> Option<Menu<DocAction>> {
         use DocAction::*;
-        let (change, take_out) = (self.may_change(doc), self.may_take_out(doc));
-        if !change {
+        if !self.may_change(doc) {
             return None;
         }
         let mut menu = Menu::new("doc-menu", doc.title.clone());
@@ -229,7 +234,7 @@ impl DocsPage {
         if in_list && !is_folder(doc) {
             menu = menu.item(MenuItem::new(History, "History").icon(Icon::Pending));
         }
-        if take_out && self.client.server_has_doc_trees() {
+        if self.may_take_out(doc) && self.client.server_has_doc_trees() {
             menu = menu.item(MenuItem::new(Move, "Move…").icon(Icon::Move));
         }
         if self.may_set_access(doc) {

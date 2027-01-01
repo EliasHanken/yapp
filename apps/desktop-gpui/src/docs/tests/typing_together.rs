@@ -633,7 +633,7 @@ fn the_list_shows_who_has_which_page_open(cx: &mut TestAppContext) {
 
 impl Fx<'_> {
     /// What was written in House rules couldn't be joined with it.
-    fn copied_beside(&mut self, text: &str, why: WhyCopied) {
+    pub(super) fn copied_beside(&mut self, text: &str, why: WhyCopied) {
         let (client, id) = (self.client(), self.rules().id);
         self.o
             .rt

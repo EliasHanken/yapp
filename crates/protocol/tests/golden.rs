@@ -4163,7 +4163,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         FEATURES, GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE,
         app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, AGENTS_TAB]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
     assert!(named.contains(&APPS_ANSWER), "the app makes them");
     assert!(named.contains(&LINES), "the app draws them");
@@ -4178,6 +4178,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     assert!(named.contains(&DOCS_SEARCH), "and finds words in them");
     assert!(named.contains(&AGENTS), "`yapp-cli agent` makes them");
     assert!(named.contains(&AGENTS_WRITE), "and lets them in to write");
+    assert!(named.contains(&AGENTS_TAB), "and says which may make tabs");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(named.contains(&GAMES_CARD), "Play is on the message");

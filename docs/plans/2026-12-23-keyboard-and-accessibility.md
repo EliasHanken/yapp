@@ -177,6 +177,7 @@ messages, then E R T S P M Space Enter ⌫ ⌘E ⌘C · Tab, arrows, Home, End, 
 | ⇧⌘G | GIFs | Free. Letters are safe on all layouts |
 | F6, ⇧F6; on Mac also ⌥⌘→ ⌥⌘← | next, previous part: servers, channels, messages, box, side panel | Mac laptops need fn for F6, hence the pair. Not Ctrl+Alt+arrows on Linux: desktops use them |
 | ⌘/ or `?` outside typing; F1 on Windows and Linux | keys for where you are | `/` is ⇧7 in Norway and still arrives as `cmd-/`: bind **without** key equivalents. The Mac menu bar must not take ⌘? |
+| ⌘I on an icon in the rail | what goes on there, as the pointer shows it | ⌘I is the details elsewhere, so it means the same |
 | ⇧⌘J | jump letters | Free. ⇧⌘Space is a password manager's |
 | ⌘+ ⌘− ⌘0 | text size | Bind `=` and `+`: a key of its own in Norway |
 | ⇧⌘P | the sounds of your call | Free. ⇧⌘S is your screen's; ⇧⌘B sends a file by Bluetooth on some Macs |

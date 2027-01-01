@@ -298,6 +298,9 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
     assert!(on_page, "the keys start at the top of the next page");
     assert!(o.says("Step 2: Start it"));
     assert!(o.says("Waiting for it to start"));
+    assert!(o.says("It makes a folder with two files in it."));
+    assert!(o.says("Then paste this line."));
+    assert_eq!(o.tree().notes_said_twice(), Vec::<&str>::new());
 
     o.press("Copy the line");
     let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
@@ -415,6 +418,8 @@ fn opened_again_it_says_which_computer_and_makes_a_code_when_asked(cx: &mut Test
     o.comes_to_say("ADA-LAPTOP has sent its page.");
     o.comes_to_say("yapp-panel");
     assert!(!o.says("--link"));
+    assert!(o.says("It's linked to ADA-LAPTOP. To start it there again"));
+    assert!(o.says("To move it to another computer, make a code."));
     o.press("Copy the line");
     let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert!(copied.is_some_and(|line| line.ends_with(" run")));
