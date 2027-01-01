@@ -637,6 +637,10 @@ impl Call for LiveKitCall {
         Box::pin(switching)
     }
 
+    fn share_up_to(&self, lines: u32) {
+        self.sharers[ShareSlot::First.index()].up_to(lines);
+    }
+
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
         let stopping = self.sharers[slot.index()].stop(self.room.clone());
         Box::pin(stopping)

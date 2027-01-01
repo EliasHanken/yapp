@@ -66,8 +66,8 @@ pub(crate) mod win_com;
 mod win_sound;
 
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
@@ -255,8 +255,7 @@ const MOST_FPS: u32 = 60;
 #[derive(Clone)]
 pub struct FrameOut {
     source: NativeVideoSource,
-    size: FrameSize,
-    fps: u32,
+    sized: Arc<Sized>,
     ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
     own_windows: Option<Arc<OwnWindows>>,
@@ -265,6 +264,14 @@ pub struct FrameOut {
     turn: Option<Turn>,
     rests: Arc<AtomicBool>,
 }
+
+/// How large and how often a capture's frames go out, and who hears when that changes.
+struct Sized {
+    now: Mutex<(FrameSize, u32)>,
+    changed: Mutex<Option<Changed>>,
+}
+
+type Changed = Box<dyn Fn(FrameSize, u32) + Send + Sync>;
 
 /// Whether a share shows this app's own windows, and who hears when that changes.
 struct OwnWindows {
@@ -282,8 +289,10 @@ impl FrameOut {
     ) -> Self {
         FrameOut {
             source,
-            size,
-            fps: MOST_FPS,
+            sized: Arc::new(Sized {
+                now: Mutex::new((size, MOST_FPS)),
+                changed: Mutex::default(),
+            }),
             ended: Arc::new(ended),
             said_ended: Arc::new(AtomicBool::new(false)),
             own_windows: None,
@@ -301,7 +310,43 @@ impl FrameOut {
 
     /// No more than `fps` frames a second are of use, so no more need be captured.
     pub(crate) fn at_most(self, fps: u32) -> Self {
-        FrameOut { fps, ..self }
+        self.resize(self.size(), fps);
+        self
+    }
+
+    /// From now on the largest picture to send is `size`, `fps` times a second.
+    pub(crate) fn resize(&self, size: FrameSize, fps: u32) {
+        let lock = |p: PoisonError<_>| p.into_inner();
+        let before = std::mem::replace(
+            &mut *self.sized.now.lock().unwrap_or_else(lock),
+            (size, fps),
+        );
+        let changed = self.sized.changed.lock();
+        let changed = changed.unwrap_or_else(PoisonError::into_inner);
+        if let Some(changed) = changed.as_ref().filter(|_| before != (size, fps)) {
+            changed(size, fps);
+        }
+    }
+
+    /// `changed` hears of a new size and rate, for a capture that doesn't look at them with
+    /// each frame, and at once if they aren't `asked` any more. In place of whoever heard
+    /// before. It mustn't hold on to this.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn on_resize(
+        &self,
+        asked: (FrameSize, u32),
+        changed: impl Fn(FrameSize, u32) + Send + Sync + 'static,
+    ) {
+        let mut hears = (self.sized.changed.lock()).unwrap_or_else(PoisonError::into_inner);
+        let now = self.sized();
+        if now != asked {
+            changed(now.0, now.1);
+        }
+        *hears = Some(Box::new(changed));
+    }
+
+    fn sized(&self) -> (FrameSize, u32) {
+        *(self.sized.now.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Frames are offered to `preview` too, to draw your own share in the app.
@@ -341,14 +386,15 @@ impl FrameOut {
         (self.own_windows.as_ref()).is_some_and(|own| own.shown.load(Ordering::SeqCst))
     }
 
-    /// The largest picture to send; a capture scales its frames to fit.
+    /// The largest picture to send; a capture scales its frames to fit. It may change on the
+    /// way.
     pub fn size(&self) -> FrameSize {
-        self.size
+        self.sized().0
     }
 
-    /// The most frames a second to capture.
+    /// The most frames a second to capture. It may change on the way.
     pub fn fps(&self) -> u32 {
-        self.fps
+        self.sized().1
     }
 
     /// Send one frame, captured now.
@@ -405,7 +451,7 @@ impl FrameOut {
 impl fmt::Debug for FrameOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FrameOut")
-            .field("size", &self.size)
+            .field("size", &self.size())
             .finish()
     }
 }
@@ -547,6 +593,27 @@ mod tests {
     fn sound_can_go_with_what_the_app_shares_on_macos_and_windows_and_not_on_linux_yet() {
         let possible = cfg!(any(target_os = "macos", target_os = "windows"));
         assert_eq!(platform().support().system_audio, possible);
+    }
+
+    /// A stream that was asked for its pictures once, and has to be asked again.
+    #[tokio::test]
+    async fn a_running_capture_hears_of_another_size_once_also_from_while_it_started() {
+        let size = |width, height| FrameSize { width, height };
+        let (small, large) = (size(64, 36), size(128, 72));
+        let resolution = VideoResolution {
+            width: 64,
+            height: 36,
+        };
+        let out = FrameOut::new(NativeVideoSource::new(resolution, true), small, |_| {});
+        let (tx, heard) = mpsc::channel();
+        let asked = (out.size(), out.fps());
+        out.resize(large, 30);
+        out.on_resize(asked, move |size, fps| tx.send((size, fps)).unwrap());
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [(large, 30)]);
+        out.resize(large, 30);
+        assert!(heard.try_recv().is_err(), "the same");
+        out.clone().resize(small, 60);
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [(small, 60)]);
     }
 
     #[tokio::test]
