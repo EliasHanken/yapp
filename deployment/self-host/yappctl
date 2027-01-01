@@ -539,7 +539,7 @@ connected() { # to the database, but not as one of the users in the SQL list $1
 }
 # What is there now is moved aside, and put back if anything fails.
 restore() {
-    local from=${1:-} made now answer new_key='' file odd earlier
+    local from=${1:-} made now answer new_key='' file odd earlier tries try last=''
     is_set_up
     if [ -z "$from" ]; then
         say "Which one? sudo yappctl restore <folder>"
@@ -571,6 +571,12 @@ restore() {
     # After one that was killed, that one's name stays first: it moved away what people had.
     echo "$aside" >> "$restoring"
     systemctl stop yapp-backup.timer yapp-backup.service yapp-server
+    # One killed after it moved the database and before the folder: that folder belongs with it.
+    if ! has_database yapp; then
+        mapfile -t tries < "$restoring"
+        for try in "${tries[@]}"; do if has_database "yapp_$try"; then last=$try; fi; done
+        [ -z "$last" ] || [ ! -d "$data" ] || [ -e "$data.$last" ] || mv "$data" "$data.$last"
+    fi
     # One that was killed may have moved them already, and made nothing new in their place.
     if has_database yapp; then runuser -u postgres -- psql -qc "ALTER DATABASE yapp RENAME TO yapp_$aside"; fi
     [ ! -d "$data" ] || mv "$data" "$data.$aside"
@@ -625,6 +631,10 @@ put_back() { # what restore, or rollback.sh, moved aside; runs without `set -e`
     if [ -f "$restoring" ]; then
         left=$(grep -vxF -- "$1" "$restoring")
         if [ -n "$left" ]; then echo "$left" > "$restoring"; else rm -f "$restoring"; fi
+    fi
+    if [ -f "$restoring" ]; then
+        say "A restore before this one stopped half-way, so YAPP isn't as people left it. That is still here: $(kept_by "$(head -n 1 "$restoring")"). To restore again: sudo yappctl restore <folder>" >&2
+        return
     fi
     if healthy; then say "It runs as before." >&2; else say "It doesn't answer: sudo journalctl -u yapp-server -n 50" >&2; fi
 }
