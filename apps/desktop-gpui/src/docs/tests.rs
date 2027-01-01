@@ -82,6 +82,8 @@ struct Kept {
     typing: bool,
     /// Who sees and changes a doc, once that's been set.
     access: Option<SetDocAccessRequest>,
+    /// The workspace's roles beside its built-in ones and Raiders.
+    more_roles: Vec<yapp_protocol::roles::RoleDto>,
     /// What's said about each doc.
     threads: Vec<DocThreadDto>,
     /// Those who are asked about and can’t see any.
@@ -286,7 +288,8 @@ impl Kept {
         }
         if let ["workspaces", _, listed] = parts[..] {
             let raiders = a_role("Raiders", &[]);
-            let roles = built_ins().into_iter().chain([raiders]).collect();
+            let roles = built_ins().into_iter().chain([raiders]);
+            let roles = roles.chain(self.more_roles.clone()).collect();
             let members = vec![a_member("Tom", yapp_domain::Role::Member, &[])];
             return match listed {
                 "roles" => json(200, &ListRolesResponse { roles }),

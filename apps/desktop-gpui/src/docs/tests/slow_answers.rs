@@ -216,6 +216,38 @@ fn closing_rules(cx: &mut TestAppContext) -> Fx<'_> {
 }
 
 #[gpui::test]
+fn once_the_most_roles_see_a_doc_the_others_cant_be_chosen(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.shell(|s, _, _| {
+        let ws = s.workspaces[1].id;
+        let me = yapp_domain::Standing::built_in(yapp_domain::Role::Owner);
+        s.client.pretend_all_to_run(ws, me)
+    });
+    {
+        let mut kept = f.kept.lock().unwrap();
+        kept.more_roles = (0..yapp_domain::MAX_ROLES_PER_USE)
+            .map(|n| super::a_role(&format!("Team {n}"), &[]))
+            .collect();
+        kept.access = Some(super::SetDocAccessRequest {
+            from: 0,
+            everyone: false,
+            roles: kept.more_roles.iter().map(|role| role.id).collect(),
+            people: Vec::new(),
+            changers: Default::default(),
+            change_roles: Vec::new(),
+            change_people: Vec::new(),
+        });
+    }
+    f.at_rules();
+    f.click("docs-access");
+    f.sees("CheckBox", "Raiders");
+    let tree = super::a11y_tree::tree(f.o.cx);
+    assert!(tree.labelled("Raiders").disabled);
+    let chosen = tree.labelled("Team 0");
+    assert!(!chosen.disabled, "a chosen one can be taken off");
+}
+
+#[gpui::test]
 fn the_line_over_an_open_page_says_who_sees_it_now(cx: &mut TestAppContext) {
     let mut f = closing_rules(cx);
     assert!(!f.says_only_some());
