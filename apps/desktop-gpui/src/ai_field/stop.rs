@@ -24,7 +24,7 @@ use crate::send_menu::SendPage;
 use crate::shell::Shell;
 use crate::theme::contrast::over;
 use crate::ui::focus::{reachable, ring_around};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// An agent that hasn't stopped by then can be told again.
 const AGAIN_AFTER: Duration = Duration::from_secs(10);
@@ -146,7 +146,10 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.opacity(0.9))
             .focus_visible(|s| s.shadow(ring_around(&c)))
-            .tooltip(Tooltip::with_keys(label, keys, t))
+            // Over the arrow it would lie on the menu that opens there.
+            .when(!(in_channel && self.send_menu.is_open()), |button| {
+                button.tip(Tooltip::with_keys(label, keys, t))
+            })
             .when(has_ways, |button| {
                 // A right click, or holding it, has the other ways to send.
                 button

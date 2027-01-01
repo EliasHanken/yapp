@@ -16,8 +16,8 @@ use yapp_agent::trust::Trust;
 use yapp_domain::ClientMessageId;
 
 use crate::check::{
-    PROXY, as_if_all_were_tried, as_if_the_shell_was_lost, as_if_with_a_gap, check_connected,
-    outside,
+    PROXY, as_if_a_builders_were_tried, as_if_all_were_tried, as_if_the_shell_was_lost,
+    as_if_with_a_gap, check_builder, check_connected, outside,
 };
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
@@ -47,18 +47,38 @@ impl Drop for Work {
 
 impl Work {
     pub async fn new(pool: &PgPool) -> Work {
+        Work::with(pool, false).await
+    }
+
+    /// Forge as a Builder, with its walls tried.
+    #[cfg(target_os = "macos")]
+    pub async fn of_a_builder(pool: &PgPool) -> Work {
+        Work::with(pool, true).await
+    }
+
+    async fn with(pool: &PgPool, builds: bool) -> Work {
         let env = Env::new(pool).await;
         env.home.claude_is_signed_in(KEY);
         let line = env.new_agent("Forge").await;
-        let (well, said) = env.connect(&line, &env.home.shop(), "y\n").await;
+        let shop = env.home.shop();
+        let (well, said) = match builds {
+            true => env.connect_as(&line, &shop, "1\ny\n").await,
+            false => env.connect(&line, &shop, "y\n").await,
+        };
         assert!(well, "{said}");
         let ai = MadeUp::new(&env.home.path.join("ai"));
         // Only a check lets it do more than read.
         outside(&env.home, "walled");
         ai.plays(&[json!([{ "walls": "walled" }])]);
-        let checked = check_connected(&env.home);
+        let checked = match builds {
+            true => check_builder(&env.home),
+            false => check_connected(&env.home),
+        };
         assert!(checked.status.success(), "{}", words(&checked));
-        as_if_all_were_tried(&env.home);
+        match builds {
+            true => as_if_a_builders_were_tried(&env.home),
+            false => as_if_all_were_tried(&env.home),
+        }
         ai.forgets();
         let mut work = Work {
             own: env.own_of("forge-bot"),
@@ -154,6 +174,14 @@ impl Work {
     pub fn types(&mut self, line: &str) {
         let input = self.worker.as_mut().unwrap().stdin.as_mut().unwrap();
         writeln!(input, "{line}").unwrap();
+    }
+
+    /// Yes to the question that `says` ends with, with the number that it wants.
+    #[cfg(target_os = "macos")]
+    pub fn types_its_yes(&mut self, says: &str) {
+        let (_, number) = says.rsplit_once("For yes type: y ").unwrap();
+        let number = number.split_whitespace().next().unwrap();
+        self.types(&format!("y {number}"));
     }
 
     /// A question with `part` in it is there, and can be answered.
@@ -1009,6 +1037,31 @@ async fn when_every_step_is_refused_the_channel_hears_why(pool: PgPool) {
     let times = told.iter().filter(|one| one.contains(why)).count();
     assert_eq!(times, 1, "{told:?}");
     work.says_here("settings of its own for Claude Code").await;
+}
+
+/// A command made it. Nothing may come after that one, so it's looked for right then, and once more when
+/// the AI is gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_git_folder_that_a_command_left_is_told_at_once(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let writes = |file: &str| json!({ "writes": { "file": file, "text": "x" } });
+    let why = "A new git folder turned up in my folder, so my program refuses";
+    let hears = |answers: &[String]| answers.iter().any(|one| one.contains(why));
+    work.ai.plays(&[
+        json!([begin(), { "runs": "make one" }, writes("lib/.git/config"), { "ran": null },
+            { "stay": null }, { "say": "Done." }]),
+        json!([begin(), writes("lib/.git/config"), { "say": "Done." }]),
+    ]);
+    let order = work.write("@forge make it").await;
+    work.until(&pool, &order, hears).await;
+    work.ai.may_go_on();
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
+    work.until(&pool, &order, over).await;
+    fs::remove_dir_all(work.env.home.shop().join("lib")).unwrap();
+    let order = work.write("@forge make it again").await;
+    let told = work.until(&pool, &order, hears).await;
+    let times = told.iter().filter(|one| one.contains(why)).count();
+    assert_eq!(times, 1, "{told:?}");
 }
 
 /// A no is said as one, and each question tells its person.

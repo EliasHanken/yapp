@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{App, Global, SharedString};
-use yapp_client_core::ClientHandle;
 use yapp_client_core::format::Segment;
-use yapp_domain::{UserId, WorkspaceId};
+use yapp_client_core::{AccountKey, ClientHandle};
+use yapp_domain::WorkspaceId;
 use yapp_protocol::http::MemberDto;
 
 use crate::job::Jobs;
@@ -20,7 +20,7 @@ type Usernames = Rc<HashSet<String>>;
 /// The people of each workspace a page was opened of, by whose account. A view that draws their
 /// names observes this.
 #[derive(Default)]
-pub(super) struct Everyone(HashMap<(UserId, WorkspaceId), Usernames>);
+pub(super) struct Everyone(HashMap<(AccountKey, WorkspaceId), Usernames>);
 
 impl Global for Everyone {}
 
@@ -35,7 +35,7 @@ impl Nameable {
     /// In a page of `workspace`, as far as its people are known.
     pub(super) fn of(client: &ClientHandle, workspace: Option<WorkspaceId>, cx: &App) -> Self {
         let all = cx.try_global::<Everyone>();
-        let people = workspace.and_then(|w| all?.0.get(&(client.user_id(), w)).cloned());
+        let people = workspace.and_then(|w| all?.0.get(&(client.account_key(), w)).cloned());
         Nameable {
             you: client.user().username.into(),
             people: people.unwrap_or_default(),
@@ -76,32 +76,37 @@ impl Nameable {
 }
 
 /// `members` are the people of `workspace` now. Bots are told nothing from a page.
-pub(super) fn learn(me: UserId, workspace: WorkspaceId, members: &[MemberDto], cx: &mut App) {
+pub(super) fn learn(
+    whose: AccountKey,
+    workspace: WorkspaceId,
+    members: &[MemberDto],
+    cx: &mut App,
+) {
     let people = members.iter().map(|m| &m.user).filter(|user| !user.bot);
     let people: HashSet<String> = people.map(|user| user.username.to_lowercase()).collect();
     let known = cx.try_global::<Everyone>();
-    let known = known.and_then(|all| all.0.get(&(me, workspace)));
+    let known = known.and_then(|all| all.0.get(&(whose, workspace)));
     if known.is_none_or(|known| **known != people) {
         let all = &mut cx.default_global::<Everyone>().0;
-        all.insert((me, workspace), Rc::new(people));
+        all.insert((whose, workspace), Rc::new(people));
     }
 }
 
 /// A page of `workspace` is open: ask who's there now. Those last seen will do until then, and
 /// without a connection.
 pub(super) fn ask(workspace: WorkspaceId, client: &ClientHandle, rt: &Jobs, cx: &mut App) {
-    let me = client.user_id();
+    let whose = client.account_key();
     let is_known = cx
         .try_global::<Everyone>()
-        .is_some_and(|all| all.0.contains_key(&(me, workspace)));
+        .is_some_and(|all| all.0.contains_key(&(whose, workspace)));
     if !is_known && let Some(seen) = client.remembered_people(workspace) {
-        learn(me, workspace, &seen.members, cx);
+        learn(whose, workspace, &seen.members, cx);
     }
     let client = client.clone();
     let job = rt.spawn(async move { client.members(workspace).await });
     cx.spawn(async move |cx| match job.await {
         Ok(Ok(members)) => {
-            cx.update(|cx| learn(me, workspace, &members, cx));
+            cx.update(|cx| learn(whose, workspace, &members, cx));
         }
         Ok(Err(e)) => log::warn!("asking who a page may name: {e}"),
         Err(e) => log::warn!("asking who a page may name: {e}"),
@@ -121,6 +126,20 @@ mod tests {
     use yapp_client_core::format::rendered;
 
     use super::*;
+
+    #[gpui::test]
+    fn who_can_be_named_is_known_for_one_account(cx: &mut gpui::TestAppContext) {
+        let (_rt, client, _dir) = crate::form::testing::offline_client();
+        let here = WorkspaceId::new();
+        let tom = crate::role_look::tests::a_member("Tom", yapp_domain::Role::Member, &[]);
+        cx.update(|cx| {
+            learn(client.account_key(), here, &[tom], cx);
+            assert!(Nameable::of(&client, Some(here), cx).has("@tom"));
+            for (other, _dir) in crate::equal_ids_tests::others_with_the_same_ids(&client) {
+                assert!(!Nameable::of(&other, Some(here), cx).has("@tom"));
+            }
+        });
+    }
 
     fn named(text: &str) -> Vec<(String, Named)> {
         let shown = rendered(text);

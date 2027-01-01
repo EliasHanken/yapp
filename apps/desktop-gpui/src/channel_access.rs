@@ -13,7 +13,7 @@ use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, ScrollHandle,
     Subscription, Task, Window,
 };
-use yapp_client_core::{ClientError, ClientHandle, role_rules};
+use yapp_client_core::{AccountKey, ClientError, ClientHandle, role_rules};
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Level, RoleId, UserId, WorkspaceId};
 use yapp_protocol::channel_access::ChannelAccessResponse;
 use yapp_protocol::http::{MemberDto, UserDto};
@@ -51,10 +51,10 @@ pub(crate) enum AccessEvent {
 
 impl EventEmitter<AccessEvent> for AccessPage {}
 
-/// What was chosen on pages that closed before it was saved, by who and which channel, for
-/// this run of the app.
+/// What was chosen on pages that closed before it was saved, by whose account and which channel,
+/// for this run of the app.
 #[derive(Default)]
-struct Unsaved(HashMap<(UserId, ChannelId), Chosen>);
+struct Unsaved(HashMap<(AccountKey, ChannelId), Chosen>);
 
 impl Global for Unsaved {}
 
@@ -112,7 +112,7 @@ impl AccessPage {
             input.set_label("Add someone, by name", cx);
             input
         });
-        let whose = (client.user_id(), target.channel);
+        let whose = (client.account_key(), target.channel);
         let subs = vec![
             cx.subscribe(&add, |_, _, _: &Changed, cx| cx.notify()),
             // Escape drops what's typed first, then closes the dialog.

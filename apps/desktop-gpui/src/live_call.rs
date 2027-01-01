@@ -32,7 +32,7 @@ use crate::ui::cut;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::note::note;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::watchers::SHOWS_SHORT;
 use crate::watching::share_name;
 
@@ -326,7 +326,7 @@ impl Shell {
                 this.tile_does(TileId::Share(share), TileAction::Watch, window, cx);
             }));
         match self.client.says_who_watches() {
-            true => watch.tooltip(Tooltip::builder(SHOWS_SHORT, t)),
+            true => watch.tip(Tooltip::builder(SHOWS_SHORT, t)),
             false => watch,
         }
     }

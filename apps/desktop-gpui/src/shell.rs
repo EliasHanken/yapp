@@ -1836,6 +1836,7 @@ impl Shell {
         // An edit waits in the channel being left.
         self.leave_edit(cx);
         self.panels.leave();
+        self.leave_work_in_chat();
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.let_boxes_rest();

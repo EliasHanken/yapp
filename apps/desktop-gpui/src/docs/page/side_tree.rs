@@ -39,7 +39,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::look::Look;
 use crate::ui::menu::{ContextMenu, MenuEvent, ShowMenu};
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::ui_font::{ui_font, width_of};
 
 /// How wide it is.
@@ -645,7 +645,7 @@ impl DocsPage {
                 d.aria_description(SharedString::from(about.join(" ")))
             })
             .when(is_cut && shown.is_none(), |d| {
-                d.tooltip(Tooltip::builder(title, t))
+                d.tip_beside(Tooltip::builder(title, t))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.press_in_tree(pressed.clone(), cx)))
             .when(has_menu, |d| {

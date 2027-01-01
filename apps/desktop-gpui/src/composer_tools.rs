@@ -88,6 +88,10 @@ impl Shell {
     /// The + of `target`'s field: all there is to add is in its menu.
     pub(crate) fn render_add(&self, target: ComposeTarget, cx: &mut Context<Self>) -> AnyElement {
         let add = IconButton::new("composer-add", Icon::Add, "Add, mention or format");
+        // Over it a hint would lie on the menu that opens there.
+        let is_open =
+            self.tools_for == target && (self.add_menu.is_open() || self.format_menu.is_open());
+        let add = if is_open { add.no_tooltip() } else { add };
         add.build(&self.theme)
             .debug_selector(|| "composer-add".into())
             .on_click(cx.listener(move |this, click, window, cx| {

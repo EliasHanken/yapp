@@ -22,7 +22,7 @@ use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
 use crate::ui::keycap::keycap;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 impl Shell {
     /// The command `target`'s draft uses, if its chip's command is still offered here.
@@ -259,7 +259,7 @@ impl Shell {
                 .id("command-answers")
                 .role(Role::Status)
                 .aria_label(spoken.clone())
-                .tooltip(Tooltip::builder(spoken, t))
+                .tip(Tooltip::builder(spoken, t))
                 .min_w_0()
                 .flex()
                 .items_center()

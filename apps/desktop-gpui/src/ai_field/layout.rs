@@ -16,7 +16,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// How high the pills' row is, with the room over it, and how high a pill is.
 pub(crate) const PILLS: f32 = 46.0;
@@ -62,7 +62,7 @@ impl Shell {
             let pill = pill("where-it-runs", &self.theme)
                 .role(Role::Label)
                 .aria_value(says.clone())
-                .tooltip(Tooltip::builder(says, self.theme))
+                .tip(Tooltip::builder(says, self.theme))
                 .child(icon(Icon::Screen, 18.0, self.theme.colors.soft))
                 .child(div().min_w_0().truncate().child(place));
             self.steps_in(pill.into_any_element(), 2)
@@ -95,7 +95,7 @@ impl Shell {
         // In words what its ball shows.
         let does = self.agent_does(agent.id);
         let does = does.map_or(String::new(), |(_, does)| format!(". {does}"));
-        let chip = chip.tooltip(Tooltip::builder(format!("{name}{does}"), t));
+        let chip = chip.tip(Tooltip::builder(format!("{name}{does}"), t));
         let chip = match others > 0 && self.asks_agent().is_some() {
             false => chip
                 .role(Role::Label)
@@ -125,7 +125,7 @@ impl Shell {
         let name = SharedString::from(self.current_title());
         let place = div()
             .id("sent-to")
-            .tooltip(Tooltip::builder(name.clone(), t))
+            .tip(Tooltip::builder(name.clone(), t))
             .h(px(PILL))
             .min_w_0()
             .px(px(10.0))
@@ -166,7 +166,7 @@ impl Shell {
                     .aria_value(heard)
                     .min_w_0()
                     .text_color(color)
-                    .tooltip(Tooltip::builder(says.clone(), t))
+                    .tip(Tooltip::builder(says.clone(), t))
                     .child(soft_words("how-it-goes-words", says))
                     .into_any_element()
             }),
@@ -180,7 +180,7 @@ impl Shell {
             .role(Role::Label)
             .aria_value(sees.clone())
             .text_color(t.colors.muted)
-            .tooltip(Tooltip::builder(
+            .tip(Tooltip::builder(
                 format!("{sees}. You ask in the channel, and it answers there"),
                 t,
             ))

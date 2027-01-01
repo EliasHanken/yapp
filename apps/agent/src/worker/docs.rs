@@ -15,6 +15,7 @@ use yapp_domain::{DocEditId, DocId, MessageId};
 use super::{TWICE, Waits, Worker};
 use crate::bridge::May;
 use crate::checked::Checked;
+use crate::job::asks;
 use crate::job::shown::{self, Inside};
 use crate::job::{self, Ended, How, Theirs};
 use crate::job_page::jobs::{Jobs, Then};
@@ -407,7 +408,11 @@ impl Worker {
         let letters = page.text.chars().count();
         let here = shown::asks_for_a_page_here(&self.setup.name, &page.title, &inside, letters);
         let what = Waits::Page(call, What::Make(page));
-        self.opens(what, &here, shown::asks_for_a_page(&owner), None);
+        let there = match self.setup.today.0 {
+            May::Build => asks::there(&owner),
+            May::LookOnly | May::WorkInItsFolder => shown::asks_for_a_page(&owner),
+        };
+        self.opens(what, &here, there, None, None);
     }
 
     /// What the AI is told if [`may_ask`](Self::may_ask) said no.

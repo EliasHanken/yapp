@@ -229,7 +229,7 @@ CI runs the same on Linux and Windows for each pull request that's ready for rev
 
 | Job | What it runs |
 |---|---|
-| Linux lint, Windows lint | fmt, `cargo deny` and the release files' checks (Linux only), clippy |
+| Linux lint, Windows lint | fmt, `cargo deny`, the licences of what's built in and the release files' checks (Linux only), clippy |
 | Linux tests (media) | The call engine's tests with a LiveKit, every library's unit tests, the desktop app's too, and the measurements over a bad network |
 | Linux tests (server) | The server's and the client's tests |
 | Linux tests (app) | The programs' unit tests and every other crate's tests; then the app opens its window |

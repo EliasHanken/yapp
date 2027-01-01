@@ -10,6 +10,7 @@
 #[cfg_attr(not(test), allow(dead_code))]
 mod a11y_tree;
 mod activity;
+mod agent_word;
 mod ahead;
 mod ai_field;
 mod alone;
@@ -25,6 +26,7 @@ mod aside;
 mod ask;
 #[cfg(test)]
 mod at_once_tests;
+mod at_work;
 mod attachments;
 mod avatar;
 mod ball;
@@ -104,6 +106,8 @@ mod editing;
 mod effects_picker;
 mod emoji_picker;
 mod ended_unseen;
+#[cfg(test)]
+mod equal_ids_tests;
 mod errors;
 mod escape;
 mod file_dialog;

@@ -27,7 +27,7 @@ use crate::ui::avatar::{AvatarSize, badge_for, with_status};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{Edge, Menu, MenuEvent, MenuItem, ShowMenu};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::speaking_ring;
 
 const PICTURE: AvatarSize = AvatarSize::Message;
@@ -253,7 +253,7 @@ impl Shell {
             .debug_selector(|| "your-profile".into())
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{said}. Your profile")))
-            .tooltip(Tooltip::builder(tip, t))
+            .tip(Tooltip::builder(tip, t))
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -288,7 +288,7 @@ impl Shell {
             .role(Role::Button)
             .aria_label(SharedString::from(format!("Your status: {label}")))
             .aria_expanded(self.status_menu.target().is_some())
-            .tooltip(Tooltip::builder("Change your status", t))
+            .tip(Tooltip::builder("Change your status", t))
             // Not also a press on your picture.
             .occlude()
             .size(px(BADGE_BUTTON))
