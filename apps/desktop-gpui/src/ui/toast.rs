@@ -1,6 +1,6 @@
 //! "Done. Undo": the short note after an action that can be taken back (muting a
-//! channel, and later removing a pin or a reaction). It floats near the top of the
-//! page, goes away on its own, and Undo (or ⌘Z) reverses the action. Actions that
+//! channel, and later removing a pin or a reaction). It floats at the bottom right of
+//! the page (`toasting.rs`), goes away on its own, and Undo (or ⌘Z) reverses the action. Actions that
 //! can't be undone ask first instead (`confirm`).
 //!
 //! [`Toasts`] keeps the one showing and decides when it goes; [`toast`] draws it. A
@@ -138,7 +138,7 @@ impl<V> Toasts<V> {
 }
 
 /// The toast `id` ([`Toasts::id`]): `text`, then Undo and its shortcut when `on_undo` is
-/// given. An inverted chip, announced politely to screen readers, the same words again too.
+/// given. A raised surface like a menu's, announced politely to screen readers, the same words again too.
 /// While something is `carried` it can be let go on what's under the toast.
 pub fn toast(
     id: u64,
@@ -153,22 +153,26 @@ pub fn toast(
         .debug_selector(|| "toast".into())
         .role(Role::Status);
     say::politely(chip, text.clone())
+        .min_w_0()
         .flex()
         .items_center()
         .gap(Theme::space(3))
         .px(Theme::space(3))
         .py(px(8.0))
         .rounded(px(t.radius.md))
-        .bg(c.toast)
-        .text_color(c.toast_text)
+        .border_1()
+        .border_color(c.line)
+        .bg(c.panel)
+        .text_color(c.text)
         .text_size(px(t.size.body))
         .shadow_lg()
         .when(!carried, |d| d.occlude())
-        .child(text)
+        .child(div().min_w_0().child(text))
         .when_some(on_undo, |d, on_undo| {
             d.child(
                 div()
                     .id("toast-undo")
+                    .debug_selector(|| "toast-undo".into())
                     .role(Role::Button)
                     .aria_label("Undo")
                     .map(reachable)
@@ -176,15 +180,17 @@ pub fn toast(
                     .px(px(2.0))
                     .rounded(px(t.radius.xs))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.toast_action)
+                    .flex_none()
+                    .text_color(c.accent_text)
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .focus_visible(|s| s.underline())
                     .on_click(on_undo)
                     .child("Undo"),
             )
-            .child(tooltip::keys_hint(
+            .child(tooltip::framed_keys(
                 shortcut::label(crate::keys::UNDO.shown()).into(),
+                (c.line, c.muted),
                 t,
             ))
         })

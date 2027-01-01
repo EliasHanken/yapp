@@ -26,6 +26,7 @@ use crate::drafts::left_of;
 use crate::edit_lost::NOT_SENT;
 use crate::icons::{Icon, icon};
 use crate::message_list::PENDING_GRACE_MS;
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::text_input::{MESSAGE_ROW, TextInput};
 use crate::theme::Theme;
@@ -809,6 +810,10 @@ impl Shell {
                     .text_size(px(t.size.caption))
                     .child(status)
             }))
+            // The channel's says so with what may stand in its place (`shell.rs`).
+            .when(!in_channel, |d| {
+                d.child(self.toast_room.keeps_off(Part::Side))
+            })
             .into_any_element()
     }
 

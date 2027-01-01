@@ -126,15 +126,15 @@ tokens! {
     success => Success,
     /// Needs attention soon: idle, reconnecting.
     warning => Warning,
-    /// The undo toast and tooltips: an inverted chip over the page.
+    /// Tooltips and the notes about your call: an inverted chip over the page.
     toast => Toast,
-    /// Words on a toast or tooltip.
+    /// Words on such a note or tooltip.
     toast_text => ToastText,
-    /// A shortcut hint on a toast or tooltip.
+    /// A shortcut hint on a tooltip.
     toast_muted => ToastMuted,
-    /// The frame of a shortcut hint on a toast or tooltip.
+    /// The frame of a shortcut hint on a tooltip.
     toast_line => ToastLine,
-    /// A toast's action (Undo).
+    /// What such a note offers to press.
     toast_action => ToastAction,
     /// The first series of a chart, its line or its bars; the others are told apart by how they go
     /// too.

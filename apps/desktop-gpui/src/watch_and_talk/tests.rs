@@ -494,6 +494,7 @@ fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
             }]);
             let wide = "Something happened that takes a good many words to tell all about";
             s.show_toast(wide, None, cx);
+            s.tell_of_lost_call(room, cx);
             cx.notify();
         });
         for (width, height) in [(1440.0, 900.0), (900.0, 600.0), (560.0, 400.0)] {
@@ -502,10 +503,10 @@ fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
             assert_eq!(o.shell(|s, _, _| s.picture_alone()), alone, "{width} wide");
             let mut at = |name| Some((name, o.cx.debug_bounds(name)?));
             let corner = alone.then_some("picture-corner");
-            let floating: Vec<_> = (corner.into_iter().chain(["ring-card", "toast"]))
+            let floating: Vec<_> = (corner.into_iter().chain(["ring-card", "toast", "notice"]))
                 .filter_map(&mut at)
                 .collect();
-            assert_eq!(floating.len(), 2 + usize::from(alone), "{floating:?}");
+            assert_eq!(floating.len(), 3 + usize::from(alone), "{floating:?}");
             let bars = match (yours, alone) {
                 (true, true) => &BARS[..1],
                 (true, false) => &BARS[..],

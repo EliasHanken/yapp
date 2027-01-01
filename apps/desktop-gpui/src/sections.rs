@@ -139,7 +139,10 @@ impl Render for Section {
             [ComposeTarget::Channel, ComposeTarget::Thread]
                 .into_iter()
                 .filter(|pane| Part::of(*pane) == part)
-                .for_each(|pane| shell.look_for_edit(pane));
+                .for_each(|pane| {
+                    shell.look_for_edit(pane);
+                    shell.begin_toast_room(pane);
+                });
             draw(shell, window, cx)
         });
         let height = match part {

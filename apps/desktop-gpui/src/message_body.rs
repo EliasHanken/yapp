@@ -116,6 +116,9 @@ impl Shell {
                 None => SelectableText::read_only(words.clone(), color),
             }
             .formatted(segments, rich);
+            if let Some(tell) = self.toast_room.words_of(key) {
+                text = text.telling_where(tell);
+            }
             let Some(language) = code else {
                 text = text
                     .mentions(pills, &t)

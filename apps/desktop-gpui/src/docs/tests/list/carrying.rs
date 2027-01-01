@@ -545,7 +545,8 @@ impl Fx<'_> {
     }
 }
 
-/// What was said of the last move lies over the top of the list for a while.
+/// What was said of the last move lies over the end of what's seen of the list for a while: in a
+/// window as low as this over its top.
 #[gpui::test]
 fn it_can_be_let_go_through_a_toast(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
@@ -554,11 +555,14 @@ fn it_can_be_let_go_through_a_toast(cx: &mut TestAppContext) {
     f.drags("doc-Bosses", "doc-House rules");
     f.is_told("Moved to House rules.");
     f.sees("TreeItem", "House rules. Ada, just now, 1 inside");
+    f.picks("doc-Bosses");
+    let top = f.o.cx.debug_bounds("docs-top-Gamers").unwrap();
+    (f.o.cx).simulate_resize(size(px(1200.0), top.bottom() + px(16.0)));
+    f.o.cx.run_until_parked();
     let toast = f.o.cx.debug_bounds("toast").unwrap();
     let top = f.o.cx.debug_bounds("docs-top-Gamers").unwrap();
     let under = top.intersect(&toast).center();
     assert!(top.contains(&under) && toast.contains(&under));
-    f.picks("doc-Bosses");
     f.moves_to(under);
     assert!(f.notes("Move here"));
     f.lets_go_there(under);

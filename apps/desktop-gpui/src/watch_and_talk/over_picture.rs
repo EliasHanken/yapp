@@ -16,6 +16,7 @@ use gpui::{
 use super::your_microphone;
 use crate::call_button::Tip;
 use crate::keys;
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::stage::{TileAction, TileId, named};
 use crate::theme::Theme;
@@ -254,7 +255,8 @@ impl Shell {
             .children(theirs.map(|user| self.render_share_volume_button(user, cx)))
             .children(sound.map(|s| self.render_sound_switch("full-screen-sound", &s, cx)))
             .children(stop)
-            .child(back);
+            .child(back)
+            .child(self.toast_room.keeps_off(Part::Shell));
         div()
             .absolute()
             .bottom(Theme::space(4))

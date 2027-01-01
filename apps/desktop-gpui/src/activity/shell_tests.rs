@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     Context, Entity, Focusable as _, Modifiers, MouseButton, NavigationDirection, TestAppContext,
-    VisualTestContext,
+    VisualTestContext, px,
 };
 use yapp_client_core::{ClientEvent, InboxKey};
 use yapp_domain::{
@@ -346,6 +346,35 @@ fn a_mention_counts_on_home_and_on_its_community(cx: &mut TestAppContext) {
     assert_eq!(o.waiting(), 4);
     assert!(o.has("Workspace Acme, open, 2 for you"));
     assert_eq!(o.red(), 2);
+}
+
+/// It said so over the words of the first row.
+#[gpui::test]
+fn done_is_said_in_the_corner_and_over_no_row(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.open_for_you();
+    o.press("down e");
+    o.wait_for_toast();
+    o.cx.run_until_parked();
+    let toast = o.cx.debug_bounds("toast").expect("Done");
+    assert_eq!(o.rows(), 2);
+    // Its headings are counted too.
+    let rows = [
+        "activity-row-0",
+        "activity-row-1",
+        "activity-row-2",
+        "activity-row-3",
+    ];
+    let rows: Vec<_> = (rows.into_iter())
+        .filter_map(|row| o.cx.debug_bounds(row))
+        .collect();
+    assert!(rows.len() >= 2);
+    for row in rows {
+        assert!(!toast.intersects(&row), "{toast:?} {row:?}");
+    }
+    let window = o.cx.update(|window, _| window.viewport_size());
+    assert_eq!(toast.right(), window.width - px(16.0));
+    assert_eq!(toast.bottom(), window.height - px(16.0));
 }
 
 #[gpui::test]
