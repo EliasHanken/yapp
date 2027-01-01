@@ -610,6 +610,7 @@ pub async fn register(
         meta,
         state.config.workspace_sign_up,
         &state.sign_up_ceilings,
+        state.config.most_accounts,
         // Only for apps that show them: no codes exist that nobody saw.
         features.onboarding,
     )
