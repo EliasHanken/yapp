@@ -31,6 +31,7 @@ on:
       - third_party/**
       - scripts/libwebrtc.*
       - .github/workflows/ci.yml
+      - .github/workflows/*-tests.yml
       - .github/actions/**
   schedule:
     - cron: "0 3 * * *"
@@ -92,7 +93,7 @@ jobs:
           # Whether main's caches fit: then the jobs have a short time limit. What the
           # caches are made from is the list at the top, for a push to main.
           if printf '%s\n' "$files" \
-            | grep -qE '^(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|third_party/|scripts/libwebrtc\.|\.github/workflows/ci\.yml|\.github/actions/)'
+            | grep -qE '^(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|third_party/|scripts/libwebrtc\.|\.github/workflows/(ci|[a-z]+-tests)\.yml|\.github/actions/)'
           then cached=false; else cached=true; fi
           echo "cached=$cached" >> "$GITHUB_OUTPUT"
           # The jobs get the list in an environment variable, which can't be long on
@@ -140,12 +141,12 @@ jobs:
       # A part of affected-tests.sh that no job names would be tested nowhere.
       - name: Every part of the tests runs on Linux and on Windows
         run: |
-          lists="$(sed -n 's/^ *parts: \[\(.*\)\]$/\1/p' .github/workflows/ci.yml)"
-          [ "$(wc -l <<<"$lists")" -eq 2 ]
-          while read -r list; do
-            echo "$list"
-            [ "$(tr -cs 'a-z' '\n' <<<"$list" | sort | xargs)" = "$(scripts/affected-tests.sh --parts | sort | xargs)" ]
-          done <<<"$lists"
+          parts="$(scripts/affected-tests.sh --parts | sort | xargs)"
+          for system in linux windows; do
+            here="$(system=$system yq '.jobs | to_entries | map(select(.key | test("^" + strenv(system) + "-"))) | .[].value | (.with.part // .env.PARTS // "")' .github/workflows/ci.yml | sort | xargs)"
+            echo "$system: $here"
+            [ "$here" = "$parts" ]
+          done
       - run: cargo fmt --all --check
       - run: cargo deny check
       - name: Desktop release files, offline checks (packaging/)
@@ -155,17 +156,38 @@ jobs:
       # With the app's drawing benchmark, which nothing else here compiles.
       - run: cargo clippy --workspace --all-targets --features yapp-desktop/drawing-bench -- -D warnings
 
-  # The tests, in parts beside each other (scripts/affected-tests.sh says what's in each).
-  linux-tests:
-    name: Linux tests (${{ matrix.parts }})
+  # The tests, in parts beside each other (scripts/affected-tests.sh says what's in each). The
+  # long ones are built once and run on several machines, which prove that every test ran.
+  linux-media:
+    name: Linux tests (media)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    uses: ./.github/workflows/linux-tests.yml
+    with:
+      part: media
+      machines: 3
+      files: ${{ needs.changes.outputs.files }}
+      cached: ${{ needs.changes.outputs.cached == 'true' }}
+
+  linux-server:
+    name: Linux tests (server)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    uses: ./.github/workflows/linux-tests.yml
+    with:
+      part: server
+      machines: 2
+      files: ${{ needs.changes.outputs.files }}
+      cached: ${{ needs.changes.outputs.cached == 'true' }}
+
+  linux-app:
+    name: Linux tests (app)
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"media":60,"server":40,"app":35}')[matrix.parts] || 60 }}
-    strategy:
-      fail-fast: false # one part's failure doesn't hide another's
-      matrix:
-        parts: [media, server, app]
+    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 35 || 60 }}
+    env:
+      PARTS: app
     services:
       postgres:
         image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -190,51 +212,20 @@ jobs:
           key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
       - name: libwebrtc, checked against its SHA-256
         run: scripts/libwebrtc.sh
-      - name: LiveKit for the call engine's end-to-end test (loopback only)
-        if: matrix.parts == 'media'
-        uses: ./.github/actions/livekit
-      - name: A worse network for LiveKit, for the impaired-network test
-        if: matrix.parts == 'media'
-        # `tc netem` from a helper container in LiveKit's network namespace: it changes only
-        # what LiveKit sends, never the runner's own network. The test removes its netem
-        # after each scenario, also when it fails (crates/media-livekit/tests/impaired.rs);
-        # it runs in its own step below, so that its numbers show in the log. `tc` is pinned
-        # to its upstream version (`~6.15`), not one build: Alpine keeps only a package's
-        # newest build in a branch, so an exact pin would break on its next security fix.
-        run: |
-          sudo modprobe sch_netem
-          docker run -d --name livekit-netem --network container:livekit --cap-add NET_ADMIN \
-            alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
-            sh -c 'apk add --no-cache -q "iproute2-tc~6.15" && exec sleep infinity'
-          for _ in $(seq 60); do
-            docker exec livekit-netem tc -V >/dev/null 2>&1 && break
-            sleep 1
-          done
-          docker exec livekit-netem tc qdisc show dev eth0
       - name: Rust toolchain, and what earlier runs compiled
         uses: ./.github/actions/cargo-setup
         with:
           cache: linux
-          save: ${{ matrix.parts == 'app' }}
+          save: "true"
       - name: Tests to run, for a pull request those its changes can break
-        shell: bash
+        id: tests
         env:
           FILES: ${{ needs.changes.outputs.files }}
-          PARTS: ${{ matrix.parts }}
-        run: |
-          tests="$(scripts/affected-tests.sh $PARTS <<<"$FILES" | tr '\n' ' ')"
-          echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
-          echo "LEFT_OUT=$(scripts/affected-tests.sh --left-out <<<"$FILES" | xargs)" | tee -a "$GITHUB_ENV"
+        run: scripts/tests-to-run.sh $PARTS
       # No tests means this part has none the change can break. Cargo would run them all.
       - name: Build the tests
         if: env.TESTS != ''
-        shell: bash
         run: cargo test --workspace $TESTS --no-run
-      # A run without them would pass as well.
-      - name: The app's tests are among them
-        if: contains(matrix.parts, 'media')
-        shell: bash
-        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
       # Half of a database test's time went to the migrations
       # (apps/server/tests/new_databases.rs).
       - name: New databases start out migrated
@@ -243,54 +234,17 @@ jobs:
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
         if: env.TESTS != ''
-        # The slowest took 20 minutes (media), 16 (server) and 7 (app), and 8 pass before
-        # them. Below the job's own limit with those: a job stopped at that leaves no log.
-        timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"media":40,"server":27,"app":20}')[matrix.parts] || 40 }}
-        shell: bash
-        run: scripts/run-tests-but.sh "$LEFT_OUT" --workspace --no-fail-fast $TESTS
+        # Below the job's own limit: a job stopped at that leaves no log.
+        timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 20 || 40 }}
+        run: cargo test --workspace --no-fail-fast $TESTS
       - name: Run the tests in the documentation
-        if: contains(matrix.parts, 'app')
         run: cargo test --workspace --doc
       - name: Build the desktop app
-        if: matrix.parts == 'app'
         run: cargo build --locked --workspace --bin yapp-gpui --test hand_over
       - name: The desktop app opens its window (X11 and Wayland)
-        if: matrix.parts == 'app'
         uses: ./.github/actions/linux-window-smoke
         with:
           app: target/debug/yapp-gpui
-      - name: Calls and screen shares over a bad network (prints what it measured)
-        if: contains(env.TESTS, '--test impaired')
-        env:
-          YAPP_TEST_NETEM_CONTAINER: livekit-netem
-        # The binaries the step above built: asking cargo for them by name rebuilt 25-156
-        # crates, as it resolves features differently. One after the other, so only one
-        # call goes through the impaired network at a time.
-        run: |
-          built="$(cargo test --workspace $TESTS --no-run --message-format=json)"
-          for test in impaired share_impaired; do
-            bin="$(jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t and .profile.test) | .executable' <<<"$built")"
-            "$bin" --nocapture
-          done
-      - name: Mouth-to-ear rig and join timeline (prints what it measured)
-        if: contains(env.TESTS, '--test mouth_to_ear')
-        # docs/benchmarks/voice.md: about two minutes; ignored in the full run, as it
-        # measures. It prints a table and a `RIG-JSON` line per test. Not blocking yet:
-        # a busy shared runner could miss a burst, and there's no baseline for this
-        # runner to check against. It becomes blocking (this line goes, and the step
-        # gets YAPP_RIG_BASELINE) once a baseline from a few CI runs is committed under
-        # docs/benchmarks/raw/.
-        continue-on-error: true
-        env:
-          YAPP_TEST_NETEM_CONTAINER: livekit-netem
-          YAPP_RIG_MACHINE: github-ubuntu-24.04
-        run: |
-          built="$(cargo test --workspace $TESTS --no-run --message-format=json)"
-          bin="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "mouth_to_ear" and .profile.test) | .executable' <<<"$built")"
-          "$bin" --ignored --nocapture --test-threads=1
-          # Again with the jitter buffer's tuning, off in the app until these say it
-          # helps on the jittery and lossy network (crates/media-livekit/src/neteq.rs).
-          YAPP_VOICE_NETEQ_TUNING=1 "$bin" mouth_to_ear_per_noise_preset --ignored --nocapture --test-threads=1
       - name: Disk left
         if: always()
         run: df -h . && du -sh target || true # there is none when nothing was built
@@ -321,100 +275,39 @@ jobs:
           cache: windows-lint
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
-  windows-tests:
-    name: Windows tests (${{ matrix.parts }})
+  windows-media:
+    name: Windows tests (media)
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    runs-on: windows-2025
-    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"server":50,"media app":60}')[matrix.parts] || 60 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # No LiveKit here, so the call engine's tests take a minute, not ten.
-        parts: [server, media app]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The runner's own server keeps its files on C:, where making and dropping a test's
-      # database took three times as long. The data lasts as long as the job, so nothing
-      # waits for the disk; it listens on this machine only.
-      - name: Postgres (preinstalled on the runner), with its files on the fast disk
-        shell: pwsh
-        run: |
-          $data = Join-Path $env:RUNNER_TEMP "postgres"
-          & (Join-Path $env:PGBIN "initdb.exe") -D $data -U yapp -A trust -E UTF8 --locale=C --no-sync
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Add-Content (Join-Path $data "postgresql.conf") @"
-          listen_addresses = '127.0.0.1'
-          fsync = off
-          synchronous_commit = off
-          full_page_writes = off
-          "@
-          # Not `pg_ctl` in this shell: it would wait for the server's output to end.
-          $start = Start-Process -PassThru -WindowStyle Hidden (Join-Path $env:PGBIN "pg_ctl.exe") `
-            -ArgumentList "-D `"$data`" -l `"$data\log.txt`" -w start"
-          $start.WaitForExit(60000) | Out-Null
-          & (Join-Path $env:PGBIN "psql.exe") -h 127.0.0.1 -U yapp -d postgres -c "CREATE DATABASE yapp" -c "SELECT version()"
-          if ($LASTEXITCODE) { Get-Content "$data\log.txt"; exit 1 }
-      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
-      # here with +crt-static (GPUI's own home, Zed, does the same).
-      - name: libwebrtc download (cached by its tag)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .libwebrtc/downloads
-          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
-      - name: libwebrtc, checked against its SHA-256
-        shell: bash
-        run: scripts/libwebrtc.sh
-      - name: Rust toolchain, and what earlier runs compiled
-        uses: ./.github/actions/cargo-setup
-        with:
-          cache: windows
-          save: ${{ contains(matrix.parts, 'app') }}
-      - name: Tests to run, for a pull request those its changes can break
-        shell: bash
-        env:
-          FILES: ${{ needs.changes.outputs.files }}
-          PARTS: ${{ matrix.parts }}
-        run: |
-          tests="$(scripts/affected-tests.sh $PARTS <<<"$FILES" | tr '\n' ' ')"
-          echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
-          echo "LEFT_OUT=$(scripts/affected-tests.sh --left-out <<<"$FILES" | xargs)" | tee -a "$GITHUB_ENV"
-      # The app's tests make thousands of small databases there. TEMP is on C:, where they
-      # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
-      # Not for the server's part: Postgres has its files on this disk too, and whether that
-      # part gains or loses isn't measured.
-      - name: Temporary files on the fast disk
-        if: contains(matrix.parts, 'app')
-        shell: pwsh
-        run: '"TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV'
-      # No tests means this part has none the change can break. Cargo would run them all.
-      - name: Build the tests
-        if: env.TESTS != ''
-        shell: bash
-        run: cargo test --workspace $TESTS --no-run
-      # A run without them would pass as well.
-      - name: The app's tests are among them
-        if: contains(matrix.parts, 'media')
-        shell: bash
-        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
-      # Half of a database test's time went to the migrations
-      # (apps/server/tests/new_databases.rs).
-      - name: New databases start out migrated
-        if: env.TESTS != ''
-        run: cargo test --workspace --test new_databases -- --ignored
-      # Run every test binary, so one failure does not hide the others.
-      - name: Run the tests
-        if: env.TESTS != ''
-        # They took over 25 on a slow runner, and 17 pass before them. Below the job's own
-        # limit with those: a job stopped at that leaves no log.
-        timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"server":33,"media app":40}')[matrix.parts] || 40 }}
-        shell: bash
-        run: scripts/run-tests-but.sh "$LEFT_OUT" --workspace --no-fail-fast $TESTS
-      - name: Run the tests in the documentation
-        if: contains(matrix.parts, 'app')
-        run: cargo test --workspace --doc
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      part: media
+      machines: 3
+      files: ${{ needs.changes.outputs.files }}
+      cached: ${{ needs.changes.outputs.cached == 'true' }}
+
+  windows-server:
+    name: Windows tests (server)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      part: server
+      machines: 3
+      files: ${{ needs.changes.outputs.files }}
+      cached: ${{ needs.changes.outputs.cached == 'true' }}
+
+  windows-app:
+    name: Windows tests (app)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      part: app
+      machines: 2
+      files: ${{ needs.changes.outputs.files }}
+      cached: ${{ needs.changes.outputs.cached == 'true' }}
+      save: true
 
   # What branch protection waits for, under the names it knows. It always reports, and
   # passes only if every job of that system passed or a docs-only change had none: a job
@@ -423,7 +316,16 @@ jobs:
   # the run that starts with "ready for review" reports.
   required:
     name: ${{ github.event.pull_request.draft && format('Draft, not checked - {0}', matrix.name) || matrix.name }}
-    needs: [changes, linux-lint, linux-tests, windows-lint, windows-tests]
+    needs:
+      - changes
+      - linux-lint
+      - linux-media
+      - linux-server
+      - linux-app
+      - windows-lint
+      - windows-media
+      - windows-server
+      - windows-app
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -433,22 +335,24 @@ jobs:
       matrix:
         include:
           - name: Linux (fmt, clippy, deny, test)
-            lint: linux-lint
-            tests: linux-tests
+            system: linux
           - name: Windows (clippy, test)
-            lint: windows-lint
-            tests: windows-tests
+            system: windows
     steps:
       - env:
           DRAFT: ${{ github.event.pull_request.draft }}
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
-          # A job in parts has one result: success only if every part passed.
-          LINT: ${{ needs[matrix.lint].result }}
-          TESTS: ${{ needs[matrix.tests].result }}
+          # A job on several machines has one result: success only if all passed.
+          LINT: ${{ needs[format('{0}-lint', matrix.system)].result }}
+          MEDIA: ${{ needs[format('{0}-media', matrix.system)].result }}
+          SERVER: ${{ needs[format('{0}-server', matrix.system)].result }}
+          APP: ${{ needs[format('{0}-app', matrix.system)].result }}
         run: |
-          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, tests: $TESTS"
+          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, media: $MEDIA, server: $SERVER, app: $APP"
           if [ "$DRAFT" = true ]; then exit 0; fi
           if [ "$CHANGES" != success ]; then exit 1; fi
           if [ "$CODE" = false ]; then exit 0; fi
-          [ "$LINT" = success ] && [ "$TESTS" = success ]
+          for result in "$LINT" "$MEDIA" "$SERVER" "$APP"; do
+            [ "$result" = success ] || exit 1
+          done
