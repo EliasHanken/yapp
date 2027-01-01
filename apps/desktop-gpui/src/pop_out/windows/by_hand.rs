@@ -79,6 +79,8 @@ fn popped_out_tiles_on_the_real_screen() {
         })
         .detach();
     });
+    // As the app does at its end: here with both tiles open, after the checks.
+    crate::quitting::close_what_is_left();
     assert!(!checks || done.get(), "it got to the end");
 }
 
