@@ -26,7 +26,7 @@ fn pack(here: &Path, system: &str) -> Vec<u8> {
     let mut rows = Vec::new();
     for line in list.lines().filter(|line| !line.starts_with('#')) {
         let mut fields: Vec<&str> = line.split('|').map(str::trim).collect();
-        let [.., places, _, _, names] = fields[..] else {
+        let [.., places, _, _, _, names] = fields[..] else {
             panic!("built-in.txt: {line}")
         };
         let places = places
@@ -41,7 +41,7 @@ fn pack(here: &Path, system: &str) -> Vec<u8> {
             texts.entry(path.clone()).or_insert_with(|| read(path));
         }
         let last = fields.len() - 1;
-        fields[last - 3] = &places;
+        fields[last - 4] = &places;
         fields.pop();
         rows.push((fields.join("|"), paths));
     }
