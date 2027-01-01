@@ -10,6 +10,7 @@ use yapp_domain::{AppId, InstallationId, UserId};
 use yapp_protocol::apps::{AppDto, UpdateAppRequest};
 use yapp_protocol::http::AuditAction;
 
+use crate::apps::asks::ends::{self, Whose};
 use crate::apps::developers::{self, Action, AppRegistration, Developer};
 use crate::apps::limits::Asked;
 use crate::apps::live::app_live;
@@ -596,6 +597,9 @@ pub(crate) async fn set_paused(
     } else {
         AuditAction::AppResumed
     };
+    if paused {
+        ends::stop(db, Whose::App(app)).await?;
+    }
     for (workspace, bot) in installed_in(db, app).await? {
         moderation::record_without_actor(db, workspace, action, Some(bot), manifest_id).await?;
     }
@@ -733,6 +737,9 @@ pub(crate) async fn kill_in(
     } else {
         AuditAction::AppUnkilled
     };
+    if killed {
+        ends::stop(db, Whose::App(app)).await?;
+    }
     for (workspace, bot) in installed_in(db, app).await? {
         match admin {
             Some(admin) => {

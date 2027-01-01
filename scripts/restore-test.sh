@@ -46,6 +46,15 @@ echo "== seeding a server to back up"
 sql postgres "CREATE DATABASE $src" >/dev/null
 sql postgres "CREATE DATABASE $dst" >/dev/null
 DATABASE_URL="$host_base/$src" "$server" seed --profile demo >/dev/null
+# A bot's ask that is open, and one with a yes that the bot didn't fetch.
+sql "$src" "INSERT INTO app_asks (id, message_id, channel_id, workspace_id, app_id, installation_id,
+    client_ask_id, action, action_title, card, fingerprint, until, state, answer, answered_by, answered_at)
+  SELECT m.id, m.id, m.channel_id, c.workspace_id, m.id, m.id, m.id, 'a', 'A', '{}', '', now() + interval '1 day',
+    CASE WHEN m.n = 1 THEN 'open' ELSE 'yes' END, CASE WHEN m.n = 2 THEN 'yes' END,
+    CASE WHEN m.n = 2 THEN m.author_id END, CASE WHEN m.n = 2 THEN now() END
+  FROM (SELECT *, row_number() OVER (ORDER BY id) AS n FROM messages) m
+  JOIN channels c ON c.id = m.channel_id WHERE m.n <= 2 AND c.workspace_id IS NOT NULL" >/dev/null
+[ "$(sql "$src" "SELECT count(*) FROM app_asks")" = 2 ] || { echo "no asks to back up" >&2; exit 1; }
 mkdir -p "$work/src-data"
 head -c 200000 /dev/urandom > "$work/src-data/0193f0aa-upload"
 printf 'a picture' > "$work/src-data/0193f0ab-avatar"
@@ -69,6 +78,12 @@ counts "$dst" > "$work/dst.counts"
 diff "$work/src.counts" "$work/dst.counts"
 [ "$(wc -l < "$work/src.counts")" -gt 10 ] || { echo "suspiciously few tables" >&2; exit 1; }
 diff -r "$work/src-data" "$work/dst-data"
+
+echo "== no ask outlived it, and only the owners may answer one today"
+over=$(sql "$dst" "SELECT string_agg(state, ' ' ORDER BY state) FROM app_asks")
+[ "$over" = "stopped void" ] || { echo "asks after the restore: $over" >&2; exit 1; }
+early=$(sql "$dst" "SELECT count(*) FROM memberships WHERE role <> 'owner' AND role_since < now() - interval '1 hour'")
+[ "$early" = 0 ] || { echo "$early people kept their role's age" >&2; exit 1; }
 
 echo "== starting a server on the copy and signing in"
 port=$((20000 + $$ % 20000))

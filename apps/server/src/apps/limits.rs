@@ -53,6 +53,9 @@ pub struct Budget {
     pub places_per_minute: u32,
     /// Times it asks who is in one ([`super::speaking`]).
     pub heres_per_minute: u32,
+    /// Yeses it takes, results it says and asks it takes back ([`super::asks`]): not writes, so that
+    /// a busy bot can still fetch a yes. Refused ones too.
+    pub asks_per_minute: u32,
     /// Pages an agent makes, and pictures it adds to pages, refused ones too: writes as well.
     pub new_pages_per_day: u32,
     pub doc_pictures_per_day: u32,
@@ -80,6 +83,7 @@ impl Default for Budget {
             doc_bytes_per_day: 200_000,
             places_per_minute: 20,
             heres_per_minute: MAX_ASKS_A_MINUTE,
+            asks_per_minute: 60,
             new_pages_per_day: 20,
             doc_pictures_per_day: 40,
         }
@@ -149,6 +153,8 @@ pub enum Use {
     Place,
     /// Asking who of some people is in a voice room.
     Here,
+    /// Taking a yes, saying how it went, or taking an ask back.
+    Ask,
     /// Making one as an agent, with so many bytes in it.
     NewPage(u32),
     /// Adding a picture to one as an agent.
@@ -180,6 +186,7 @@ enum Counter {
     DocBytes,
     Places,
     Heres,
+    Asks,
     NewPages,
     DocPictures,
 }
@@ -286,6 +293,12 @@ impl BotLimiter {
                 budget.heres_per_minute,
                 MINUTE,
                 "times a minute of asking who is in a voice room",
+            )],
+            Use::Ask => vec![(
+                Counter::Asks,
+                budget.asks_per_minute,
+                MINUTE,
+                "times a minute of taking a yes, saying how it went or taking an ask back",
             )],
             Use::PanelChange(_) => vec![
                 (
@@ -503,7 +516,8 @@ fn span(counter: Counter) -> Duration {
         | Counter::Panel
         | Counter::PanelChanges
         | Counter::Places
-        | Counter::Heres => MINUTE,
+        | Counter::Heres
+        | Counter::Asks => MINUTE,
         Counter::DocChanges => HOUR,
         Counter::WritesDay
         | Counter::PanelBytes

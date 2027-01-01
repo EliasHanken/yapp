@@ -22,6 +22,7 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::http::AuditAction;
 
+use crate::apps::asks::ends::{self, Whose};
 use crate::apps::live::{app_live, installation_live};
 use crate::apps::outbox;
 use crate::apps::panels::{self, Placed};
@@ -330,7 +331,8 @@ pub(crate) async fn offer_version(
     Ok(())
 }
 
-/// Run `installation` on `version`; its bot takes the version's name.
+/// Run `installation` on `version`; its bot takes the version's name. An ask that this version
+/// couldn't make is over, as are all if the bot was called something else.
 async fn move_to(
     db: &mut PgConnection,
     installation: InstallationId,
@@ -343,12 +345,22 @@ async fn move_to(
         .bind(version)
         .execute(&mut *db)
         .await?;
-    sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
-        .bind(bot.as_uuid())
-        .bind(manifest.name())
-        .execute(db)
-        .await?;
-    Ok(())
+    let renamed = sqlx::query(
+        "UPDATE users SET display_name = $2 WHERE id = $1 AND display_name IS DISTINCT FROM $2",
+    )
+    .bind(bot.as_uuid())
+    .bind(manifest.name())
+    .execute(&mut *db)
+    .await?;
+    let may_ask = renamed.rows_affected() == 0
+        && [Scope::Asks, Scope::MessagesWrite]
+            .iter()
+            .all(|scope| manifest.scopes().contains(scope));
+    let kept: Vec<(String, String)> = (manifest.actions().iter())
+        .filter(|_| may_ask)
+        .map(|action| (action.id.clone(), action.title.clone()))
+        .collect();
+    ends::stop_all_but(db, Whose::Installation(installation), &kept).await
 }
 
 /// What a manager's change needs to know about an installation.
@@ -537,6 +549,7 @@ pub async fn set_enabled(
         }
         if !enabled {
             panels::jobs::stop_all(&mut tx, installation).await?;
+            ends::stop(&mut tx, Whose::Installation(installation)).await?;
         }
         moderation::record(&mut tx, workspace, actor, action, Some(bot), &name).await?;
     }
@@ -583,6 +596,8 @@ pub(super) async fn give_token(
     let row = may_have_token(tx, actor, installation).await?;
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
     let token = set_token(tx, installation).await?;
+    // Whoever held the old one may have asked.
+    ends::stop(tx, Whose::Installation(installation)).await?;
     let another = hold_token(tx, installation, actor).await?;
     for gone in [
         "DELETE FROM app_link_codes WHERE installation_id = $1",
@@ -677,6 +692,7 @@ pub(super) async fn take_away(
         UserId::from_uuid(row.bot_id),
     );
     outbox::app_uninstalled(&mut *tx, installation).await?;
+    ends::stop(&mut *tx, Whose::Installation(installation)).await?;
     let panels = panels::of_installation(&mut *tx, installation).await?;
     sqlx::query("DELETE FROM app_installations WHERE id = $1")
         .bind(installation.as_uuid())

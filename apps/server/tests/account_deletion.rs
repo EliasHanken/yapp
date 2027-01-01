@@ -686,6 +686,8 @@ const KEPT: &[(&str, &str)] = &[
     ("look_pictures", "sent_by"),
     ("workspace_looks", "changed_by"),
     ("invites", "created_by"),
+    // That somebody answered stays on the card, as their messages do.
+    ("app_asks", "answered_by"),
     ("app_installations", "installed_by"),
     ("app_installations", "token_holder"),
     ("apps", "developer_id"),

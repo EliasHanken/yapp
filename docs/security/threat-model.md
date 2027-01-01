@@ -33,7 +33,7 @@ what's simpler and what's weaker, is in its plan. Designs in a page (step 7) and
 (step 6) get rows of their own before their code.
 
 A bot that asks a person for a yes (2026-12-28, [ADR-0016](../adr/0016-extensions.md#amendment-2026-12-28-a-bot-asks-a-person-says-yes),
-[plan](../plans/2026-12-26-needs-your-yes.md)) added planned rows **T181–T188**. Nothing of it is built.
+[plan](../plans/2026-12-26-needs-your-yes.md)) added planned rows **T181–T188**. Of it, the server makes, shows and ends an ask. Nobody can answer one and no bot can fetch a yes, so the rows stay planned until they can.
 
 ## Scope and assets
 

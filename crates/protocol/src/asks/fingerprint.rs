@@ -25,6 +25,8 @@ pub const MAX_ASK_WHY_CHARS: usize = 300;
 /// Of an action's id and title: what a manifest takes.
 pub const MAX_ASK_ACTION_CHARS: usize = 32;
 pub const MAX_ASK_ACTION_TITLE_CHARS: usize = 60;
+/// Of the line with an answer, and of the bot's last one. Neither is on the card.
+pub const MAX_ASK_SAYS_CHARS: usize = 200;
 
 /// Why a card has no fingerprint, so that nobody can say yes to it. It names the field, as it's
 /// called on the wire, and never says what's in it.
@@ -157,11 +159,16 @@ impl Fields {
         max: usize,
     ) -> Result<(), AskCardError> {
         if let Some(text) = text.into() {
-            check(name, text, [text.as_str()], max)?;
+            check_line(name, text, max)?;
             self.add(number, text.as_bytes());
         }
         Ok(())
     }
+}
+
+/// Can `text`, called `name` on the wire, be shown on one line as it is?
+pub fn check_line(name: &'static str, text: &str, max: usize) -> Result<(), AskCardError> {
+    check(name, text, [text], max)
 }
 
 /// Can `text`, which is these `lines`, be shown as it is? Hidden characters are those that

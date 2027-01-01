@@ -1,6 +1,6 @@
 # "This needs your yes": the card
 
-**Status: approved by the founder** (2026-12-26), with the look and the four picks at the end. Nothing is built. For 0.0.10 ([#767](https://github.com/EliasHanken/yapp/issues/767)).
+**Status: approved by the founder** (2026-12-26), with the look and the four picks at the end. The ADR says what is built. For 0.0.10 ([#767](https://github.com/EliasHanken/yapp/issues/767)).
 Code read on main at 9cff7e22a. Sizes (S, M, L) are guesses.
 
 > **Where this plan and [ADR-0016's amendment of 2026-12-28](../adr/0016-extensions.md#amendment-2026-12-28-a-bot-asks-a-person-says-yes) differ,

@@ -9,6 +9,7 @@
 pub mod agents;
 pub mod api;
 pub mod app_log;
+pub mod asks;
 pub mod bot;
 pub mod command_options;
 pub mod commands;
@@ -62,4 +63,7 @@ pub async fn changed(state: &AppState, whose: panels::Whose) {
     })
     .await;
     panels::tell_of(state, whose).await;
+    if let Err(e) = asks::ends::tell(state).await {
+        tracing::warn!(error = %e, "telling of asks that a change to an app ended");
+    }
 }
