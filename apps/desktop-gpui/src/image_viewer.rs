@@ -13,18 +13,23 @@ pub(crate) mod menu;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
+
 use gpui::{
-    AnyElement, Context, CursorStyle, FocusHandle, FontWeight, InteractiveElement as _,
+    AnyElement, Bounds, Context, CursorStyle, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PinchEvent, Pixels, Point, Role, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, actions, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::{ClientError, Toward};
+use yapp_domain::AttachmentId;
 use yapp_protocol::http::AttachmentDto;
 
 use crate::attachments::{DAMAGED, LocalFile, damaged_in_place};
+use crate::beside_chat::{Card, ViewerIs};
+use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::file_menu::{self, FileAction};
 use crate::form::{self, step_focus_within, trap_focus};
@@ -54,6 +59,8 @@ pub(crate) const KEY_CONTEXT: &str = "ImageViewer";
 /// An open image viewer.
 pub(crate) struct ImageViewer {
     gallery: Gallery,
+    /// The picture it was opened with, and where that was pressed.
+    pressed: (AttachmentId, ComposeTarget),
     focus: FocusHandle,
     /// What had focus before it opened, to go back to.
     restore: Option<FocusHandle>,
@@ -137,11 +144,23 @@ fn zoom_buttons(frame: Frame, zoom: Zoom) -> [(IconButton, f32); 2] {
 }
 
 impl Shell {
-    /// Open `file` in the viewer, with the other images of the list it's in to step to:
-    /// the channel's, or the open thread's.
+    /// Open `file` in the viewer, pressed in the channel's messages.
+    #[cfg(any(test, feature = "drawing-bench"))]
     pub(crate) fn open_image_viewer(
         &mut self,
         file: AttachmentDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_image_viewer_from(file, ComposeTarget::Channel, window, cx)
+    }
+
+    /// Open `file`, pressed in `pane`, in the viewer, with the other images of the list it's in
+    /// to step to: the channel's, or the open thread's.
+    pub(crate) fn open_image_viewer_from(
+        &mut self,
+        file: AttachmentDto,
+        pane: ComposeTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -157,11 +176,13 @@ impl Shell {
             Some(gallery) => (gallery, beyond),
             None => (Gallery::single(file), Beyond::nothing()),
         };
+        let pressed = (gallery.current().id, pane);
         let focus = cx.focus_handle();
         let restore = self.keys_to_give_back(window, cx);
         window.focus(&focus, cx);
         self.image_viewer = Some(ImageViewer {
             gallery,
+            pressed,
             focus,
             restore,
             note: None,
@@ -170,7 +191,31 @@ impl Shell {
             beyond,
         });
         self.look_further(window, cx);
+        if let Some((card, path, place)) = self.picture_in_viewer(window) {
+            self.picture_opens(card, path, place, cx);
+        }
         cx.notify();
+    }
+
+    /// The shown picture, as it lies in the messages, and where it is in the window; nothing
+    /// while it isn't there yet.
+    fn picture_in_viewer(&self, window: &Window) -> Option<(Card, PathBuf, Bounds<Pixels>)> {
+        let frame = self.viewer_frame(window)?;
+        let viewer = self.image_viewer.as_ref()?;
+        let id = viewer.gallery.current().id;
+        let Some(LocalFile::Ready(path)) = self.local_files.get(&id) else {
+            return None;
+        };
+        let (left, top, w, h) = frame.placed(viewer.zoom);
+        let at = point(px(SIDE_ROOM + left), px(TOP_ROOM + top));
+        let pane = match (viewer.pressed, viewer.beyond.timeline()) {
+            ((pressed, pane), _) if pressed == id => pane,
+            // One you stepped to is in the list they're all from.
+            (_, Some(Timeline::Thread { .. })) => ComposeTarget::Thread,
+            _ => ComposeTarget::Channel,
+        };
+        let place = Bounds::new(at, size(px(w), px(h)));
+        Some((Card::Picture(id, pane), path.clone(), place))
     }
 
     /// The message on screen that `file` is in, and the list it's in: the channel's, or
@@ -187,9 +232,13 @@ impl Shell {
     /// Close the viewer, and give focus back to what had it.
     pub(crate) fn close_image_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picture_menu.close(window, cx);
+        let picture = self.picture_in_viewer(window);
         let Some(viewer) = self.image_viewer.take() else {
             return;
         };
+        if let Some((card, path, place)) = picture {
+            self.picture_goes_back(card, path, place, cx);
+        }
         if let Some(focus) = &viewer.restore {
             window.focus(focus, cx);
         }
@@ -448,7 +497,16 @@ impl Shell {
     ) -> Option<AnyElement> {
         let menu = self.render_picture_menu(window, cx);
         let frame = self.viewer_frame(window);
-        let viewer = self.image_viewer.as_ref()?;
+        let Some(viewer) = self.image_viewer.as_ref() else {
+            return self.render_closed_viewer();
+        };
+        let shown = self.picture_in_viewer(window);
+        let shown = shown.map(|(card, _, place)| (card, place));
+        self.beside.viewer_shows(shown);
+        let ViewerIs {
+            shows,
+            picture: on_its_way,
+        } = self.viewer_is();
         let (file, focus, zoom) = (
             viewer.gallery.current().clone(),
             viewer.focus.clone(),
@@ -555,6 +613,7 @@ impl Shell {
             .text_size(px(t.size.small))
             .text_color(c.muted);
         let picture = match (path, failed) {
+            _ if on_its_way.is_some() => picture_box,
             (Some(path), _) => picture_box.child(moving_picture(
                 SharedString::from(format!("viewer-img-{id}")),
                 path,
@@ -693,13 +752,14 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(c.bg)
+                .bg(c.bg.opacity(shows))
                 .text_color(c.text)
                 .flex()
                 .flex_col()
-                .child(toolbar)
+                .child(toolbar.opacity(shows))
                 .child(stage)
                 .child(caption)
+                .children(on_its_way)
                 .children(menu)
                 .into_any_element(),
         )

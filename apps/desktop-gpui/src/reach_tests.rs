@@ -367,7 +367,9 @@ fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppCon
     o.tab_to("Open cat.png");
     o.press("enter");
     assert!(o.shell(|s, _, _| s.image_viewer.is_some()));
-    // There and in the message under it.
+    // There, once it has grown from its place in the message, and in the message under it.
+    o.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     assert!((0..20).any(|_| says_so(&mut o) == 2));
     assert!(a11y_tree::tree(o.cx).has("Button", "Save…"));
 }

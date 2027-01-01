@@ -21,6 +21,8 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 | Menus, toolbars, small things | spring, hardly past its goal | 240 to 300 ms |
 | Switches and tabs | one pill, its front edge ahead of its back edge | 220 and 340 ms |
 | Field, call, page | spring | 380 to 500 ms |
+| A card that grows into its page | spring; its picture comes along to where the page has it | 480 ms |
+| A page back into its card | spring, never past it | 400 ms |
 | The light round a field | runs round its edge both ways from what was pressed, then rests | 900 ms, gone in 150 |
 | Long trips | spring on a low arc, longer the further | up to 600 ms |
 | Leaving | fast start, soft end, no bounce | 150 ms, always quicker than coming |
