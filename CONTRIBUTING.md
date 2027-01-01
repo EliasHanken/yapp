@@ -9,10 +9,12 @@ YAPP is and the rules no change may break.
 ## Outside contributions
 
 YAPP is open source under AGPL-3.0, and you're welcome to read, run, fork and open issues.
-**We can't merge pull requests from outside the core team yet:** first we'll ask
-contributors to sign a contributor licence agreement (see
-[ADR-0001](docs/adr/0001-licensing.md)), and that isn't in place. Until then, an issue is
-the best way to propose a change. Found a vulnerability? See [SECURITY.md](SECURITY.md).
+Pull requests are welcome too. **Before we merge your first one, we ask you to agree to our
+[contributor licence agreement](CLA.md)**, with one comment. In short: you keep your copyright,
+YAPP may also offer your work under other licences, commercial ones included, and it stays
+available under its open licence. Everyone who contributes agrees once, the core team too.
+Issues, ideas and trying things out need no agreement. Found a vulnerability? See
+[SECURITY.md](SECURITY.md).
 
 ## Your first change
 
@@ -26,8 +28,7 @@ the best way to propose a change. Found a vulnerability? See [SECURITY.md](SECUR
    [Where to look](docs/architecture.md#where-to-look) is the map for everything else.
 4. **Make it, look at it, test it.** Then follow [the flow](#the-flow).
 
-Not in the core team? Steps 1 to 3 are open to you, and your pull request waits for the
-agreement described above.
+Is it your first pull request? Agree to the [agreement](CLA.md#how-to-agree) in a comment on it.
 
 You can help without writing code, too: try YAPP on your computer and tell us what felt wrong.
 Windows and Linux need it most.
@@ -49,8 +50,8 @@ Fixing a bug, a text or a document needs no asking.
 The app and the server are under AGPL-3.0. What others build on (the protocol, the client core,
 the bot kit and a few more) is under Apache-2.0 or MIT, whichever the user prefers. The
 `license` line in each crate's `Cargo.toml` says which; `license.workspace = true` means AGPL.
-The contributor agreement above is planned so that the project can also offer other licences
-later; [ADR-0001](docs/adr/0001-licensing.md) says why.
+The [contributor licence agreement](CLA.md) lets the project offer other licences as well;
+[ADR-0001](docs/adr/0001-licensing.md) says why.
 
 ## Where work comes from
 
