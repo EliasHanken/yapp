@@ -108,4 +108,17 @@ impl ClientHandle {
             .map(|(_, doing)| *doing)
             .collect()
     }
+
+    /// The agents that are at work now on what the message `order` in `channel` asks for, but for
+    /// those you've blocked.
+    pub fn agents_doing_for(&self, channel: ChannelId, order: MessageId) -> Vec<UserId> {
+        let held = self.shared.agent_doings.lock();
+        let of_it = held
+            .keys()
+            .filter(|(there, _, of)| (*there, *of) == (channel, order));
+        let agents = of_it.map(|(_, agent, _)| *agent);
+        agents
+            .filter(|agent| !self.shared.blocks.contains(*agent))
+            .collect()
+    }
 }

@@ -4,6 +4,7 @@
 
 mod adding;
 mod chart;
+mod in_chat;
 mod jobs;
 mod lines;
 mod live_lines;
