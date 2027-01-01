@@ -50,8 +50,11 @@ pub(crate) const FRONT: Movement = Movement::new(220.0, LIVELY);
 pub(crate) const BACK: Movement = Movement::new(340.0, LIVELY);
 /// A number that rolls to the next.
 pub(crate) const NUMBER: Movement = Movement::new(300.0, CALM);
-/// A field, a call or a page that changes its shape.
-pub(crate) const PAGE: Movement = Movement::new(440.0, LIVELY);
+/// The message field that becomes the one for AI, and back.
+pub(crate) const FIELD: Movement = Movement::new(380.0, LIVELY);
+pub(crate) const FIELD_BACK: Movement = Movement::new(380.0, CALM);
+/// What the field has to choose from as it opens, one after the other.
+pub(crate) const CHOICE: Movement = Movement::new(400.0, LIVELY);
 /// Words that come in place of others.
 pub(crate) const WORDS: Movement = Movement::new(260.0, CALM);
 /// What you wrote, on its way from the field to its row, and the row that makes room for it.

@@ -70,6 +70,7 @@ icons! {
     ShowCall => "panel-top-open",
     Fold => "chevron-up",
     Unfold => "chevron-down",
+    Up => "arrow-up",
     Disclose => "chevron-right",
     Close => "x",
     Deafen => "headphone-off",

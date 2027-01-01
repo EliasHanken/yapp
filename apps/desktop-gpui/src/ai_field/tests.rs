@@ -261,7 +261,7 @@ fn it_is_one_shape_all_the_way(cx: &mut TestAppContext) {
     assert!(has_keys(&mut o));
     o.press(AI);
     let ai = grows(&mut o, 60);
-    assert!(ai > open && open > rests, "{rests}, {open}, {ai}");
+    assert!(ai > open && open == rests, "{rests}, {open}, {ai}");
 }
 
 /// Nothing is drawn for a field at rest, lit or not. While the agent is at work it's drawn as
@@ -301,6 +301,7 @@ fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
     works(&mut o, true);
     o.cx.update(|_, cx| cx.set_reduce_motion(true));
     works(&mut o, true);
+    drawn(&mut o, 1);
     assert_eq!(drawn(&mut o, 3), 0, "less motion");
 }
 
@@ -337,35 +338,30 @@ fn an_agent_at_work_isnt_typing(cx: &mut TestAppContext) {
 fn it_fits_a_narrow_window(cx: &mut TestAppContext) {
     let (mut o, _) = with_agents(cx, &["Atlas", "Forge"]);
     o.press(AI);
+    settles(&mut o);
     for window in (600..=1600).step_by(40) {
         o.cx.simulate_resize(size(px(window as f32), px(800.0)));
         let field = o.cx.debug_bounds("composer-box").expect("the field");
-        let mut left = field.left();
-        for part in ["field-ai", "composer-add", "ask-agent", "who-sees", "send"] {
-            let at = o.cx.debug_bounds(part);
-            let at = at.unwrap_or_else(|| panic!("no {part} at {window}"));
-            let fits = at.left() >= left && at.right() <= field.right();
-            assert!(
-                fits,
-                "{part} at {window}: {at:?} in {field:?}, after {left:?}"
-            );
-            left = at.right();
+        for row in [
+            &["ask-agent"][..],
+            &["composer-add", "field-chat", "field-ai", "send"],
+            &["who-sees"],
+        ] {
+            let mut left = field.left();
+            for part in row {
+                let at = o.cx.debug_bounds(part);
+                let at = at.unwrap_or_else(|| panic!("no {part} at {window}"));
+                let fits = at.left() >= left && at.right() <= field.right();
+                assert!(
+                    fits,
+                    "{part} at {window}: {at:?} in {field:?}, after {left:?}"
+                );
+                left = at.right();
+            }
         }
         let tree = a11y_tree::tree(o.cx);
         assert!(tree.times_said("Everyone in #general sees it") > 0);
     }
-}
-
-/// The other actions aren't beside Chat and AI: they're among the tools, and in the + menu.
-#[gpui::test]
-fn the_actions_are_among_the_tools(cx: &mut TestAppContext) {
-    let (mut o, _) = with_agents(cx, &["Atlas"]);
-    let left = |o: &mut Opened<'_>, what| o.cx.debug_bounds(what).map(|at| at.left());
-    assert!(left(&mut o, "composer-actions-button") > left(&mut o, "composer-add"));
-    o.press(AI);
-    assert_eq!(left(&mut o, "composer-actions-button"), None);
-    click(&mut o, "composer-add");
-    assert!(a11y_tree::tree(o.cx).has("MenuItem", "Actions"));
 }
 
 /// An agent that says what it does is shown doing that. While it waits for you, the light does
@@ -414,4 +410,5 @@ fn it_says_what_an_agent_does(cx: &mut TestAppContext) {
     assert_eq!(says(None), (None, false));
 }
 
+mod alive;
 mod whom;

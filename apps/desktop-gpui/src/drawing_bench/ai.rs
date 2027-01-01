@@ -10,13 +10,14 @@ use crate::ai_field::made_up::agent;
 use crate::appearance::choose;
 use crate::composer::ComposeTarget;
 
-/// Draws on for `ms`, a frame at a time.
-fn goes_on(chat: &mut super::Chat, ms: u64) -> Result<(), String> {
-    for _ in 0..ms / 16 {
-        chat.cx.advance_clock(Duration::from_millis(16));
-        chat.frames(1, |_, _, _, cx| cx.notify())?;
+/// Draws on for `ms`, a frame at a time, and what each took.
+fn goes_on(chat: &mut super::Chat, ms: u64) -> Result<Vec<Duration>, String> {
+    let mut took = Vec::new();
+    for _ in 0..ms / 8 {
+        chat.cx.advance_clock(Duration::from_millis(8));
+        took.extend(chat.frames(1, |_, _, _, cx| cx.notify())?);
     }
-    Ok(())
+    Ok(took)
 }
 
 /// Puts the pictures of the chat over `fixture` in `folder`, and prints what a frame costs at
@@ -28,7 +29,8 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
     let channel = channel.ok_or("a fixture without a channel")?.id;
     let window = chat.window;
     let me = client.user_id();
-    let atlas = agent("Atlas", me, true);
+    let mut atlas = agent("Atlas", me, true);
+    atlas.computer_label = Some("Mac mini".into());
     let bot = atlas.bot.id;
     let agents = vec![atlas, agent("Forge", me, false)];
     for (theme, how) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
@@ -52,10 +54,32 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
         })?;
         goes_on(&mut chat, 500)?;
         picture(&mut chat, "1-rests")?;
+        chat.frames(1, |_, shell, _, cx| {
+            let words = "The start page looks good now.\nShall we show it to the others tomorrow?";
+            let input = shell.composer.input.clone();
+            input.update(cx, |input, cx| input.set_text(words, cx));
+            cx.notify();
+        })?;
+        goes_on(&mut chat, 600)?;
+        picture(&mut chat, "1-two-lines")?;
+        chat.frames(1, |_, shell, window, cx| shell.open_add_menu(window, cx))?;
+        goes_on(&mut chat, 600)?;
+        picture(&mut chat, "1-adds")?;
+        chat.frames(1, |_, shell, window, cx| {
+            shell.close_add_menu(window, cx);
+            let input = shell.composer.input.clone();
+            input.update(cx, |input, cx| input.set_text("", cx));
+        })?;
+        goes_on(&mut chat, 600)?;
         chat.frames(1, |_, shell, window, cx| shell.turn_to_ai(true, window, cx))?;
-        goes_on(&mut chat, 120)?;
-        picture(&mut chat, "2-on-its-way")?;
-        goes_on(&mut chat, 2000)?;
+        // The same moments as the demo's.
+        let mut took = Vec::new();
+        for (name, ms) in [("2-opens-a", 24), ("2-opens-b", 72), ("2-opens-c", 96)] {
+            took.extend(goes_on(&mut chat, ms)?);
+            picture(&mut chat, name)?;
+        }
+        took.extend(goes_on(&mut chat, 2000)?);
+        super::print(&format!("{theme}, opens"), &took);
         picture(&mut chat, "3-ai")?;
         super::print(
             "lit, at rest",
@@ -65,6 +89,13 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
             let words = "Make the start page work on a phone, and show me how it looks";
             let input = shell.composer.input.clone();
             input.update(cx, |input, cx| input.set_text(words, cx));
+            cx.notify();
+        })?;
+        goes_on(&mut chat, 600)?;
+        picture(&mut chat, "3-written")?;
+        chat.frames(1, |_, shell, _, cx| {
+            let input = shell.composer.input.clone();
+            input.update(cx, |input, cx| input.set_text("", cx));
             shell.client.pretend_typing(channel, bot, true);
             cx.notify();
         })?;
@@ -74,7 +105,8 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
         chat.frames(1, |_, shell, window, cx| {
             shell.turn_to_ai(false, window, cx)
         })?;
-        goes_on(&mut chat, 1500)?;
+        let took = goes_on(&mut chat, 1500)?;
+        super::print(&format!("{theme}, goes back"), &took);
         picture(&mut chat, "5-chat-again")?;
         chat.frames(1, |_, shell, _, cx| {
             let input = shell.composer.input.clone();

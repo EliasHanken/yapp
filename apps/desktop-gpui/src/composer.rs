@@ -7,9 +7,9 @@
 //! Delivery state of sent messages is shown on the rows themselves.
 
 use gpui::{
-    AnimationExt as _, AnimationPhase, AnyElement, App, Context, Entity, Focusable,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Role, StatefulInteractiveElement as _, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
@@ -20,16 +20,15 @@ use yapp_domain::{InstallationId, MessageBody, MessageId};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::composer_tools::TOOL_ROW;
 use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
 use crate::drafts::left_of;
 use crate::edit_lost::NOT_SENT;
 use crate::icons::{Icon, icon};
 use crate::message_list::PENDING_GRACE_MS;
-use crate::motion::{self, between};
 use crate::sections::Part;
 use crate::shell::Shell;
+use crate::soft_height::soft_height;
 use crate::text_input::{MESSAGE_ROW, TextInput};
 use crate::theme::Theme;
 use crate::ui::press::pointed_fill;
@@ -709,10 +708,11 @@ impl Shell {
     }
 
     /// `target`'s composer, the channel's or the open thread's (one component, ADR-0015):
-    /// at rest one line (⇧⌘J, or Chat and AI, the placeholder and a faint "/ commands"; in the channel
+    /// at rest one line (⇧⌘J, the placeholder and a faint "/ commands"; in the channel
     /// "Scheduled (n)" while you have some); while you write, the reply line, the text,
     /// the files and one row of tools, or a command's chip and who answers it. The ⇧⌘J
-    /// palette, the draft's GIF and the suggestion lists open above it.
+    /// palette, the draft's GIF and the suggestion lists open above it. A channel's that has Chat
+    /// and AI is one shape for both (`ai_field/shape.rs`).
     pub(crate) fn render_composer(
         &self,
         target: ComposeTarget,
@@ -756,7 +756,7 @@ impl Shell {
             });
         // Another channel's field isn't this one on its way: it's there at once.
         let place = (self.timeline_of(target)).map(|timeline| timeline.channel().to_string());
-        let shape = SharedString::from(format!("shape-{}", place.unwrap_or_default()));
+        let place = place.unwrap_or_default();
         let is_dark = c.bg.l < 0.5;
         let light = offers_ai.then(|| {
             let runs = self.asked_is_at_work();
@@ -764,61 +764,37 @@ impl Shell {
         });
         let frame = if let Some(recording) = self.render_recording_bar(target, window, cx) {
             recording
+        } else if offers_ai {
+            self.render_chat_and_ai(frame, &place, cx)
         } else if writing {
             let reply = self.render_reply_bar(target, cx);
             let voice = self.render_voice_message_draft(target, cx);
             let form = self.render_form(target, cx);
             let text = match form {
                 Some(_) => None,
-                None => Some(self.render_text_row(target, cx)),
+                None => {
+                    let text = self.render_text_row(target, cx).into_any_element();
+                    Some(soft_height(format!("text-{place}"), text))
+                }
             };
-            // Below one line of text the field has room for more, and a press there writes.
-            let writes = cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                this.focus_composer_of(target, window, cx)
-            });
             let files = (!model.attachments().is_empty())
                 .then(|| self.render_pending_files(target, cx).into_any_element());
             let strip = (model.form().is_none()).then(|| self.render_composer_strip(target, cx));
-            // It grows into the AI field as one shape: text and tools in one go.
-            let opens = if in_channel { self.ai_opens(cx) } else { 1.0 };
-            if opens != 1.0 {
-                window.request_animation_frame();
-            }
-            let grown = move |frame: gpui::Stateful<gpui::Div>, at: AnimationPhase| {
-                // From one line it's new here, and its own spring begins at the end.
-                let ai = at.0 * opens;
-                // In light it's white for AI, as the light round it is clearest on that.
-                let ground = match is_dark {
-                    true => c.raised,
-                    false => motion::mix(c.raised, c.bg, ai),
-                };
-                let text = text.map(|text| {
-                    div()
-                        .min_h(px(between(ONE_LINE, AI_TEXT, ai)))
-                        .pt(px(13.0))
-                        .pb(px(6.0))
-                        .px(px(14.0))
-                        .when(asks, |d| d.on_mouse_down(MouseButton::Left, writes))
-                        .child(text)
-                });
-                let strip = strip.map(|strip| {
-                    let shown = between(RESTS_HIGHER, TOOL_ROW, opens);
-                    div()
-                        .flex_none()
-                        .when(opens != 1.0, |d| d.h(px(shown)).overflow_hidden())
-                        .child(strip)
-                });
-                frame
-                    .bg(ground)
-                    .children(reply)
-                    .children(voice)
-                    .children(form)
-                    .children(text)
-                    .children(files)
-                    .children(strip)
-            };
+            let text = text.map(|text| {
+                let text = div()
+                    .min_h(px(ONE_LINE))
+                    .pt(px(13.0))
+                    .pb(px(6.0))
+                    .child(text);
+                text.px(px(14.0))
+            });
             frame
-                .with_spring(shape.clone(), motion::PAGE.to(asks), grown)
+                .children(reply)
+                .children(voice)
+                .children(form)
+                .children(text)
+                .children(files)
+                .children(strip)
                 .into_any_element()
         } else {
             let scheduled = in_channel.then(|| self.render_scheduled_pill(true, cx));
@@ -832,12 +808,7 @@ impl Shell {
                 .gap(px(10.0))
                 // Tab goes to the text first, which opens the box; the button is then
                 // after it.
-                .child(match offers_ai {
-                    true => self.render_chat_or_ai(true, cx),
-                    false => actions_button(&t, target, true, cx)
-                        .tab_stop(false)
-                        .into_any_element(),
-                })
+                .child(actions_button(&t, target, true, cx).tab_stop(false))
                 .child(
                     div()
                         .flex_1()
@@ -892,11 +863,11 @@ impl Shell {
                     .children(self.render_actions(target, cx))
                     .child(frame),
             )
-            .children(status.map(|status| {
-                div()
-                    .pt(Theme::space(1))
-                    .text_size(px(t.size.caption))
-                    .child(status)
+            .child(soft_height(format!("{id}-status-{place}"), {
+                let line = div().text_size(px(t.size.caption));
+                let line =
+                    line.children(status.map(|status| div().pt(Theme::space(1)).child(status)));
+                line.into_any_element()
             }))
             // The channel's says so with what may stand in its place (`shell.rs`).
             .when(!in_channel, |d| {
@@ -912,11 +883,19 @@ impl Shell {
         let notice = self
             .render_composer_notice(cx)
             .or_else(|| self.render_slow_wait());
-        if let Some(first) = notice.or_else(|| self.render_command_state()) {
-            return Some(first);
-        }
+        let first = notice.or_else(|| self.render_command_state());
         let typing = self.typing_line();
         let agents = self.render_agents_at_work();
+        if self.asks_agent().is_some() {
+            let typing = typing.map(|typing| {
+                let typing = div().min_w_0().truncate().child(typing);
+                typing.into_any_element()
+            });
+            return self.render_ai_line(first, agents.into_iter().chain(typing).collect(), cx);
+        }
+        if first.is_some() {
+            return first;
+        }
         (typing.is_some() || !agents.is_empty()).then(|| {
             div()
                 .flex()
@@ -971,9 +950,9 @@ impl Open {
 
 /// How round the composer's corners are: nearly half of its height at rest, and the same
 /// while it's open, so it grows without changing its shape.
-pub(crate) const COMPOSER_CORNER: f32 = 22.0;
+pub(crate) const COMPOSER_CORNER: f32 = 26.0;
 /// How high it is at rest.
-const AT_REST: f32 = 48.0;
+pub(crate) const AT_REST: f32 = 52.0;
 
 /// The composer's frame: a soft raised surface without a line around it. While you write in
 /// it a hairline shows its edge and a soft shadow lifts it. No coloured ring: colour lives in
@@ -999,11 +978,8 @@ pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
         })
 }
 
-/// How high the text is with one line in it, and at least while the field asks an agent.
-const ONE_LINE: f32 = 13.0 + MESSAGE_ROW + 6.0;
-const AI_TEXT: f32 = ONE_LINE + 26.0;
-/// How much higher than one line the composer is at rest: from there its tools come out.
-const RESTS_HIGHER: f32 = AT_REST - 2.0 - ONE_LINE;
+/// How high the text is with one line in it.
+pub(crate) const ONE_LINE: f32 = 13.0 + MESSAGE_ROW + 6.0;
 
 /// The size of what you write in the composer: a step up from the 13 px of the page,
 /// so writing has room.

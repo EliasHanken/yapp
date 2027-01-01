@@ -6,7 +6,7 @@
 //! the selection, or starts a format at the caret.
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement,
+    Anchor, AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     point, prelude::FluentBuilder as _, px,
 };
@@ -20,6 +20,7 @@ use crate::composer::{ComposeTarget, actions_button, send_button};
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::Icon;
 use crate::keys;
+use crate::send_menu::SendPage;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::fitting::fitting;
@@ -42,6 +43,12 @@ pub(crate) enum Add {
     Emoji,
     Formatting,
     Actions,
+    /// Record a voice message.
+    Voice,
+    /// Ways to send what's written, and what's scheduled.
+    Silently,
+    Later,
+    Scheduled,
     /// `/` with only this app's commands listed.
     AppCommands(InstallationId),
 }
@@ -149,12 +156,8 @@ impl Shell {
         let (has_text, in_code) = (!input.text().is_empty(), input.in_code_block());
         let hint = key_hint_for(composer.replying_to().is_some(), has_text, in_code)
             .filter(|_| room < Room::NoHint);
-        let asks = in_channel && self.asks_agent().is_some();
-        let offers_ai = in_channel && self.offers_ai();
-        // An agent is asked in words, with a file maybe: the rest is in the + menu.
-        let folded = asks || room >= Room::OnePlus;
+        let folded = room >= Room::OnePlus;
         let send_in_words = room < Room::Arrow;
-        let hint = hint.filter(|_| !asks);
         // They're in the + menu too.
         let fun = room < Room::Icons && self.fun_within_reach(target);
         let add = match folded {
@@ -183,7 +186,6 @@ impl Shell {
             true => (format_menu, None),
             false => (None, format_menu),
         };
-        let actions = |with_key, cx: &mut Context<Self>| actions_button(&t, target, with_key, cx);
         let row = div()
             .w_full()
             .flex()
@@ -193,10 +195,7 @@ impl Shell {
             .px(Theme::space(2))
             .pt(px(4.0))
             .pb(Theme::space(2))
-            .children(offers_ai.then(|| self.render_chat_or_ai(false, cx)))
-            // Beside Chat and AI it would look like more of AI: there it's among the tools, and
-            // in the + menu where those are.
-            .children((!offers_ai).then(|| actions(room < Room::Icons, cx)))
+            .child(actions_button(&t, target, room < Room::Icons, cx))
             .when(room < Room::Icons, |d| {
                 d.child(div().w(px(1.0)).h(px(16.0)).mx(Theme::space(1)).bg(c.line))
             })
@@ -218,7 +217,6 @@ impl Shell {
         let row = match folded {
             true => row,
             false => row
-                .children(offers_ai.then(|| actions(false, cx)))
                 .child(
                     tool(
                         "composer-mention",
@@ -265,8 +263,7 @@ impl Shell {
                         .children(over_format),
                 ),
         };
-        row.children(self.render_asked(cx).filter(|_| asks))
-            .child(div().flex_1())
+        row.child(div().flex_1())
             .child(
                 div()
                     .flex_none()
@@ -280,18 +277,8 @@ impl Shell {
                         KeyHint::NewLine => key_hint(keys::NEW_LINE.shown(), "new line", &t),
                         KeyHint::SendFromCode => key_hint(keys::SEND_NOW.shown(), "send", &t),
                     }))
-                    .children((self.render_who_sees(room < Room::Arrow)).filter(|_| asks))
-                    .children(
-                        (!asks)
-                            .then(|| self.render_record_button(target, cx))
-                            .flatten(),
-                    )
+                    .children(self.render_record_button(target, cx))
                     .map(|d| match in_channel {
-                        true if asks => {
-                            d.child(send_button("Ask", send_in_words, &t).on_click(
-                                cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                            ))
-                        }
                         true => d
                             .children(self.render_scheduled_pill(room < Room::Icons, cx))
                             .child(self.render_send_split("Send", send_in_words, cx)),
@@ -304,6 +291,42 @@ impl Shell {
                     })
                     .when(waiting, |d| d.opacity(0.5)),
             )
+            .into_any_element()
+    }
+
+    /// The + of a field that has Chat and AI: all there is to add is in its menu.
+    pub(crate) fn render_add(&self, cx: &mut Context<Self>) -> AnyElement {
+        let target = ComposeTarget::Channel;
+        let add = IconButton::new("composer-add", Icon::Add, "Add, mention or format");
+        add.build(&self.theme)
+            .debug_selector(|| "composer-add".into())
+            .on_click(cx.listener(move |this, click, window, cx| {
+                this.toggle_add_menu(target, click, window, cx)
+            }))
+            .into_any_element()
+    }
+
+    /// What that + opens, and the formats its menu opens.
+    pub(crate) fn render_add_menus(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let here = self.tools_for == ComposeTarget::Channel;
+        let adds = (here && self.add_menu.is_open())
+            .then(|| self.render_add_menu(true, cx).into_any_element());
+        let formats = (here && self.format_menu.is_open())
+            .then(|| self.render_format_menu(cx).into_any_element());
+        adds.into_iter().chain(formats).collect()
+    }
+
+    /// The emoji button of that field.
+    pub(crate) fn render_emoji_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let target = ComposeTarget::Channel;
+        IconButton::new("composer-emoji", Icon::Emoji, "Emoji")
+            .shortcut(":")
+            .build(&self.theme)
+            .debug_selector(|| "composer-emoji".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.writing_in = target;
+                this.open_emoji_picker(EmojiTarget::Composer(target), window, cx)
+            }))
             .into_any_element()
     }
 
@@ -340,6 +363,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// The open channel's + menu, for the pictures.
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn open_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let click = ClickEvent::default();
+        self.toggle_add_menu(ComposeTarget::Channel, &click, window, cx);
+    }
+
     /// Close the + menu; the caret goes back to its composer.
     pub(crate) fn close_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_menu.close();
@@ -368,6 +398,37 @@ impl Shell {
         self.format_menu.close();
         self.focus_composer_of(self.tools_for, window, cx);
         cx.notify();
+    }
+
+    /// `menu` with what has a button elsewhere, and here only an arrow: a voice message, and the
+    /// ways to send. An order is sent as it is.
+    fn with_ways_to_send(&self, mut menu: Menu<Add>, cx: &App) -> Menu<Add> {
+        let target = ComposeTarget::Channel;
+        if self.asks_agent().is_some() {
+            return menu;
+        }
+        if self.may_record_in(target) {
+            menu = menu.item(
+                MenuItem::new(Add::Voice, "Voice message")
+                    .icon(Icon::Mic)
+                    .shortcut(keys::RECORD.shown()),
+            );
+        }
+        let scheduled = self.client.scheduled().len();
+        let is_written = !self.composer.is_blank(cx);
+        if scheduled > 0 || is_written {
+            menu = menu.separator();
+        }
+        if is_written {
+            menu = menu
+                .item(MenuItem::new(Add::Silently, "Send silently").icon(Icon::BellOff))
+                .item(MenuItem::new(Add::Later, "Send later…").icon(Icon::Pending));
+        }
+        if scheduled > 0 {
+            let says = format!("Scheduled ({scheduled})");
+            menu = menu.item(MenuItem::new(Add::Scheduled, says).icon(Icon::Message));
+        }
+        menu
     }
 
     fn add_chose(&mut self, add: Add, window: &mut Window, cx: &mut Context<Self>) {
@@ -405,6 +466,10 @@ impl Shell {
                 self.writing_in = target;
                 self.toggle_actions(window, cx)
             }
+            Add::Voice => self.record_voice_message(target, None, window, cx),
+            Add::Silently => self.submit_as(true, window, cx),
+            Add::Later => self.toggle_send_menu(SendPage::Later, None, window, cx),
+            Add::Scheduled => self.toggle_send_menu(SendPage::Scheduled, None, window, cx),
             Add::AppCommands(app) => {
                 let Some(composer) = self.composer_mut(target) else {
                     return;
@@ -514,6 +579,7 @@ impl Shell {
                         .icon(Icon::Actions)
                         .shortcut(keys::ACTIONS.shown()),
                 );
+                menu = self.with_ways_to_send(menu, cx);
             }
         }
         // Apps' commands are the channel's (a command isn't a reply in a thread).

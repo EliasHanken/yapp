@@ -243,6 +243,7 @@ mod shell_fixture;
 mod sidebar;
 mod sign_in;
 mod small_moves;
+mod soft_height;
 mod soundboard;
 mod sounds;
 mod stage;

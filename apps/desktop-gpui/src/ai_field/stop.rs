@@ -1,0 +1,270 @@
+//! Stop: while the agent that the field asks works on what you asked it here, and the field is
+//! empty, its button stops that. It sends what you'd write for it, "@atlas-bot stop", so the
+//! agent does the same, and everyone in the channel sees it.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnimationExt as _, AnyElement, App, Context, Div, Hsla, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::{ConnectionState, SendOptions, TRYING_OUT};
+use yapp_domain::{ChannelId, UserId};
+
+use crate::blocking::shown_name;
+use crate::composer::ComposeTarget;
+use crate::icons::{Icon, icon};
+use crate::keys;
+use crate::motion;
+use crate::peace::slow_wait_text;
+use crate::send_menu::SendPage;
+use crate::shell::Shell;
+use crate::theme::contrast::over;
+use crate::ui::focus::reachable;
+use crate::ui::tooltip::Tooltip;
+
+/// An agent that hasn't stopped by then can be told again.
+const AGAIN_AFTER: Duration = Duration::from_secs(10);
+
+/// Whom you told to stop, and when.
+#[derive(Clone, Copy)]
+pub(super) struct Stopping {
+    channel: ChannelId,
+    agent: UserId,
+    at: Instant,
+}
+
+/// How long the button is held for the ways to send.
+const HELD_FOR: Duration = Duration::from_millis(450);
+
+/// The round button while it's pressed, and whether that opened its menu.
+#[derive(Default)]
+pub(super) struct Held {
+    press: u64,
+    is_down: bool,
+    opened: bool,
+}
+
+/// How big the round button and what's in it are.
+const ROUND: f32 = 36.0;
+const SQUARE: f32 = 12.0;
+const ARROW: f32 = 20.0;
+
+impl Shell {
+    /// The agent that the field's button stops now, instead of asking it: the one it asks, while
+    /// that has taken up something here and nothing is written.
+    fn to_stop(&self, cx: &App) -> Option<UserId> {
+        let asked = self.asks_agent()?.id;
+        // An agent stops for its owner alone.
+        let works = self.is_your_agent(asked) && self.agent_does(asked).is_some();
+        (works && !self.has_something_to_send(cx)).then_some(asked)
+    }
+
+    pub(super) fn stops_now(&self, cx: &App) -> bool {
+        self.to_stop(cx).is_some()
+    }
+
+    /// Whether the channel's field has anything in it that a press on its button sends.
+    fn has_something_to_send(&self, cx: &App) -> bool {
+        let here = self.timeline_of(ComposeTarget::Channel);
+        !self.composer.is_blank(cx)
+            || !self.composer.model().attachments().is_empty()
+            || here.is_some_and(|here| {
+                self.draft_gifs.get(here).is_some() || self.voice_message_ready(here)
+            })
+    }
+
+    fn is_stopping(&self, agent: UserId, now: Instant) -> bool {
+        self.ai_field.stopping.is_some_and(|stopping| {
+            (Some(stopping.channel), stopping.agent) == (self.channel, agent)
+                && now.saturating_duration_since(stopping.at) < AGAIN_AFTER
+        })
+    }
+
+    /// Before each draw: an agent that stopped can be told again when it works the next time.
+    pub(super) fn settle_stopping(&mut self) {
+        let Some(stopping) = self.ai_field.stopping else {
+            return;
+        };
+        let works = self.agent_does(stopping.agent).is_some();
+        if self.channel == Some(stopping.channel) && !works {
+            self.ai_field.stopping = None;
+        }
+    }
+
+    /// The round button at the foot of a field that has Chat and AI: an arrow that sends, or a
+    /// square while there's something to stop.
+    pub(crate) fn render_round(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let now = cx.background_executor().now();
+        let stop = self.to_stop(cx);
+        let stopping = stop.is_some_and(|agent| self.is_stopping(agent, now));
+        let send = match self.composer.input.read(cx).in_code_block() {
+            true => keys::SEND_NOW.shown(),
+            false => keys::SEND.shown(),
+        };
+        let asked = self.asks_agent().map(shown_name);
+        let (label, keys) = match (asked, stop.is_some(), stopping) {
+            (None, ..) => ("Send".to_owned(), Some(send)),
+            (Some(name), false, _) => (format!("Ask {name}"), Some(send)),
+            (Some(name), true, false) => (format!("Stop {name}"), None),
+            (Some(name), true, true) => (format!("Stopping {name}"), None),
+        };
+        let label = SharedString::from(label);
+        let in_chat = self.asks_agent().is_none();
+        let stops = stop.is_some();
+        let can = (stops && !stopping) || self.has_something_to_send(cx);
+        let rests = Hsla::from(over(c.fill, c.raised));
+        let button = div()
+            .id("send")
+            .debug_selector(|| "send".into())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .map(reachable)
+            .relative()
+            .flex_none()
+            .size(px(ROUND))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .tooltip(Tooltip::with_keys(label, keys, t))
+            .when(in_chat, |button| {
+                // A right click, or holding it, has the other ways to send.
+                button
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_send_menu(SendPage::Main, None, window, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.round_is_down(window, cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.ai_field.held.is_down = false),
+                    )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.ai_field.held.is_down = false;
+                match stop {
+                    _ if std::mem::take(&mut this.ai_field.held.opened) => {}
+                    Some(agent) => this.stop_agent(agent, cx),
+                    None => this.submit(window, cx),
+                }
+            }))
+            .with_spring("send-can", motion::COLOUR.to(can), move |button, can| {
+                let ink = motion::mix(c.muted, c.on_act, can.0);
+                let sign = div().absolute().top_0().left_0().size_full();
+                let sign = sign.with_spring("send-stops", motion::SMALL.to(stops), {
+                    move |sign, at| sign.children(signs(at.0, ink))
+                });
+                button.bg(motion::mix(rests, c.act, can.0)).child(sign)
+            });
+        button.into_any_element()
+    }
+
+    /// The round button is pressed: if it's still down in a moment, the other ways to send open.
+    fn round_is_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = &mut self.ai_field.held;
+        held.press += 1;
+        (held.is_down, held.opened) = (true, false);
+        let press = held.press;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HELD_FOR).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let held = &mut this.ai_field.held;
+                if held.is_down && held.press == press {
+                    (held.is_down, held.opened) = (false, true);
+                    this.toggle_send_menu(SendPage::Main, None, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Tell `agent` to stop what it does in the open channel, once.
+    fn stop_agent(&mut self, agent: UserId, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(channel) = self.channel else {
+            return;
+        };
+        let asked = self.asks_agent().filter(|asked| asked.id == agent);
+        let Some(username) = asked.map(|asked| asked.username.clone()) else {
+            return;
+        };
+        if self.is_stopping(agent, now) {
+            return;
+        }
+        let cant = if self.trying_out.is_some() {
+            Some(TRYING_OUT.to_owned())
+        } else if let Some(left) = self.slow_wait(channel) {
+            Some(slow_wait_text(left))
+        } else {
+            // It would be sent once you're back, to whatever the agent does by then.
+            (self.client.connection() != ConnectionState::Online)
+                .then(|| "You're offline".to_owned())
+        };
+        if let Some(why) = cant {
+            self.show_problem_in(ComposeTarget::Channel, format!("Not stopped: {why}"));
+            return cx.notify();
+        }
+        self.ai_field.stopping = Some(Stopping {
+            channel,
+            agent,
+            at: now,
+        });
+        self.drop_problem_in(ComposeTarget::Channel);
+        let client = self.client.clone();
+        let says = format!("@{username} stop");
+        let job = self.rt.spawn(async move {
+            let sent = client.send_with(channel, &says, Vec::new(), SendOptions::default());
+            sent.await
+        });
+        cx.spawn(async move |this, cx| {
+            let why = match job.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(why) = why {
+                let _ = this.update(cx, |this, cx| {
+                    this.ai_field.stopping = None;
+                    this.show_problem_in(ComposeTarget::Channel, format!("Not stopped: {why}"));
+                    cx.notify();
+                });
+                return;
+            }
+            cx.background_executor().timer(AGAIN_AFTER).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// The arrow, which goes up and away, and the square that comes in its place, `stop` of the way.
+fn signs(stop: f32, ink: Hsla) -> [Div; 2] {
+    let seen = stop.clamp(0.0, 1.0);
+    let middle = |side: f32| px((ROUND - side) / 2.0);
+    let side = SQUARE * stop.max(0.0);
+    [
+        div()
+            .absolute()
+            .left(middle(ARROW))
+            .top(middle(ARROW) - px(8.0 * stop))
+            .opacity(1.0 - seen)
+            .child(icon(Icon::Up, ARROW, ink)),
+        div()
+            .absolute()
+            .left(middle(side))
+            .top(middle(side))
+            .size(px(side))
+            .rounded(px(3.5))
+            .bg(ink)
+            .opacity(seen),
+    ]
+}

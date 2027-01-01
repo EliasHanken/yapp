@@ -414,6 +414,12 @@ impl Shell {
         )
     }
 
+    /// The menu if it's open, over the top right of what it's in.
+    pub(crate) fn render_open_send_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let page = self.send_menu.open_for().copied()?;
+        Some(self.render_send_menu(page, cx).into_any_element())
+    }
+
     fn render_send_menu(&self, page: SendPage, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let scheduled = self.client.scheduled();
