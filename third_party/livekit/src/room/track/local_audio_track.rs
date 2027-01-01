@@ -13,7 +13,13 @@
 // limitations under the License.
 
 use core::panic;
-use std::{fmt::Debug, sync::Arc};
+use std::{
+    fmt::Debug,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 use libwebrtc::{prelude::*, stats::RtcStats};
 use livekit_protocol as proto;
@@ -167,8 +173,29 @@ impl LocalAudioTrack {
         self.inner.info.read().transceiver.clone()
     }
 
+    /// YAPP: what sends it while it's published, and which one that is: each time it's
+    /// published, also by the SDK after a reconnect, it gets another. No two have the
+    /// same number, whichever track they send.
+    pub fn rtc_sender(&self) -> Option<(u64, RtpSender)> {
+        let (number, transceiver) = {
+            let info = self.inner.info.read();
+            (info.transceiver_number, info.transceiver.clone()?)
+        };
+        // Libwebrtc may have this wait, and nobody else is to.
+        Some((number, transceiver.sender()))
+    }
+
+    /// YAPP: the number of [`Self::rtc_sender`], without a wait.
+    pub fn rtc_sender_number(&self) -> Option<u64> {
+        let info = self.inner.info.read();
+        info.transceiver.as_ref().map(|_| info.transceiver_number)
+    }
+
     pub(crate) fn set_transceiver(&self, transceiver: Option<RtpTransceiver>) {
-        self.inner.info.write().transceiver = transceiver;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut info = self.inner.info.write();
+        info.transceiver_number = NEXT.fetch_add(1, Ordering::Relaxed);
+        info.transceiver = transceiver;
     }
 
     pub(crate) fn update_info(&self, info: proto::TrackInfo) {

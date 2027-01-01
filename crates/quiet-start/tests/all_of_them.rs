@@ -53,8 +53,8 @@ fn look_in(folder: &Path, root: &Path, found: &mut Vec<String>) {
             continue;
         }
         if path.is_dir() {
-            if !["tests", "examples", "benches"]
-                .contains(&&*path.file_name().unwrap().to_string_lossy())
+            let folder = path.file_name().unwrap().to_string_lossy();
+            if !["tests", "examples", "benches"].contains(&&*folder) && !folder.ends_with("_tests")
             {
                 look_in(&path, root, found);
             }

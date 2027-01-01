@@ -62,6 +62,18 @@ class CaptureProcessorSlot {
 // the slot. It stands still once the thread that captures has ended.
 uint64_t capture_frames_processed();
 
+// YAPP patch: whether something recorded is, just now, on its way through the APM to
+// all that send it. It counts while one of these is there (AdmProxy).
+bool recorded_in_hand();
+
+class RecordedInHand {
+ public:
+  RecordedInHand();
+  ~RecordedInHand();
+  RecordedInHand(const RecordedInHand&) = delete;
+  RecordedInHand& operator=(const RecordedInHand&) = delete;
+};
+
 // The webrtc::CustomProcessing an APM owns; it hands every call on to a slot
 // that outlives the APM's own copy.
 class CaptureProcessorForwarder : public webrtc::CustomProcessing {

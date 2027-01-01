@@ -118,7 +118,7 @@ impl Turns {
 
     /// You're heard aside now, or would be if you said something.
     pub(super) fn is_aside(&self) -> bool {
-        matches!(self.step, Step::Aside(None))
+        matches!(self.step, Step::Aside(None)) && self.microphone.is_handed_to_few()
     }
 
     /// The key went down: from here on the room hears nothing of you.
@@ -147,7 +147,7 @@ impl Turns {
     /// nothing of it.
     pub(super) fn may_let_in(&self) -> bool {
         match self.step {
-            _ if self.carries => false,
+            _ if self.carries || !self.microphone.is_emptied() => false,
             Step::Room | Step::Back(_) => true,
             Step::Held(..) => self.microphone.gate().is_quiet() || !self.microphone.is_open(),
             Step::Aside(_) | Step::RunningOut { .. } => false,
@@ -224,26 +224,28 @@ impl Turns {
                     };
                     return None;
                 }
-                if way.theirs_alone {
+                let handed = self.microphone.is_handed_to_few();
+                if way.theirs_alone && handed {
                     *held_up = None;
                     gate.lend(LENT);
                     return Some(LOOK);
                 }
-                // Until it's sure who may have it, it waits.
+                // Until it's sure who may have it, and that nobody else is handed it, it waits.
                 gate.take_back();
                 let since = *held_up.get_or_insert(now);
                 if now.saturating_duration_since(since) >= HELD {
                     gate.forget_line();
                     *held_up = Some(now);
                 }
-                Some(LOOK)
+                Some(if handed { LOOK } else { SOON })
             }
             Step::RunningOut {
                 let_go,
                 stopped,
                 lost,
             } => {
-                if way.is_open() && !*lost {
+                // You were told that it failed: then it doesn't come later either.
+                if way.is_open() && !*lost && !self.microphone.hands_over_late() {
                     gate.lend(LENT);
                     if key {
                         let turn = Turn {
@@ -259,7 +261,15 @@ impl Turns {
                 }
                 // If it goes on later, the room listens: nothing is left by then. Nor is there
                 // for whoever gets this track the next time.
+                // What's held back for them until they're handed it isn't kept for longer than
+                // while you hold the key.
+                let waits = !*lost
+                    && !self.microphone.is_handed_to_few()
+                    && now.saturating_duration_since(*let_go) < HELD;
                 let is_settled = gate.is_settled();
+                if waits {
+                    return Some(SOON);
+                }
                 if stopped.is_so(gate.pieces(), now) || is_settled {
                     self.carries = !is_settled;
                     let until = *let_go + AGAIN;
@@ -277,6 +287,9 @@ impl Turns {
                 let left = until.saturating_duration_since(now);
                 if !left.is_zero() {
                     return Some(left);
+                }
+                if !self.microphone.is_handed_to_room() {
+                    return Some(SOON);
                 }
                 self.direct.aside(false);
                 self.microphone.room_hears();
