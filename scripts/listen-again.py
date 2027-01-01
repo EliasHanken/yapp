@@ -5,17 +5,16 @@ machine that gives it no time, and says what was red. Not for main.
 """
 import collections, os, re, signal, subprocess, sys, tempfile, time
 
-# Who is stopped, for how long, how often (ms).
-WAYS = [("nobody", 0, 1000)] + [
-    (who, stop, every) for stop, every in ((20, 200), (60, 500), (250, 2000)) for who in ("the test", "LiveKit")
-]
+# Who is stopped, for how long, how often (ms): never a longer while without a stop.
+WAYS = [(who, stop, every) for stop, every in ((15, 25), (30, 50), (40, 50), (90, 100)) for who in ("the test", "LiveKit")]
 
 
 def signal_to(who, test, sig):
     if who == "the test":
         test.send_signal(sig)
     else:
-        subprocess.run(["sudo", "kill", f"-{sig.name[3:]}", *livekit], check=True)
+        for pid in livekit:
+            os.kill(int(pid), sig)
 
 
 if __name__ == "__main__":
