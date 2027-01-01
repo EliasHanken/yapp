@@ -46,6 +46,56 @@ class Texts(unittest.TestCase):
             self.assertEqual(licences.covered(expression, found), enough, expression)
 
 
+class BesideAProgram(unittest.TestCase):
+    """The file that goes along with a program that can't show them itself."""
+
+    def setUp(self):
+        licences.problems.clear()
+        self.addCleanup(licences.problems.clear)
+
+    def test_it_has_what_is_in_that_program_and_each_text_once(self):
+        mit, apache = "LICENSES/MIT.txt", "LICENSES/Apache-2.0.txt"
+        empty = licences.Row(*[""] * len(licences.FIELDS))
+        rows = [
+            empty._replace(name="one", version="1.0", by="Ada", licence="MIT OR Apache-2.0", source="https://one.example",
+                           where="app-linux server-linux", texts=f"{mit} {apache}"),
+            empty._replace(name="two", licence="MIT", where="server-linux", note="Changed by us.", texts=mit),
+            empty._replace(name="three", licence="MIT", where="app-linux server-linux-else", texts=mit),
+        ]
+        file = licences.beside("server-linux", rows)
+        self.assertIn("one 1.0\n  by Ada\n  MIT OR Apache-2.0: texts 1, 2\n  https://one.example\n", file)
+        self.assertIn("two\n  MIT: text 1\n  Changed by us.\n", file)
+        self.assertNotIn("three", file)
+        for path in (mit, apache):
+            self.assertEqual(file.count(licences.tidy(licences.read_text(path).encode()).strip()), 1)
+
+    def test_the_servers_and_the_agents_have_all_of_theirs(self):
+        rows = licences.read_list()
+        for where in ("server-linux", "agent-linux", "agent-macos", "agent-windows"):
+            file = licences.beside(where, rows)
+            inside = [row for row in rows if where in row.where.split()]
+            self.assertGreater(len(inside), 100)
+            for row in inside:
+                self.assertIn(f"\n{row.name} {row.version}".rstrip() + "\n", file)
+
+    def test_only_for_a_program_we_have(self):
+        for where in ("server-macos", "server", "app-linux", ""):
+            with self.assertRaises(SystemExit):
+                licences.beside(where, licences.read_list())
+
+    def test_a_release_without_the_file_is_told(self):
+        build = "run: cargo build --release --locked -p yapp-server\n"
+        written = 'scripts/licences.py --file server-linux > "$stage/LICENCES.txt"\n'
+        licences.look_at_release("a.yml", build + "# " + written)
+        self.assertIn("a.yml releases the server without its licences", licences.problems[0])
+        licences.problems.clear()
+        licences.look_at_release("a.yml", build + written)
+        licences.look_at_release("b.yml", "cargo build -p yapp-desktop -p yapp-term\n")
+        self.assertEqual(licences.problems, [])
+        licences.look_at_release("c.yml", "cargo build -p yapp-else\n")
+        self.assertIn("yapp-else is released, and isn't in PROGRAMS", licences.problems[0])
+
+
 class Crates(unittest.TestCase):
     """One made-up crate, `tiny`, in a folder of its own."""
 
@@ -106,54 +156,6 @@ class Crates(unittest.TestCase):
 
     def locked(self, name):
         return licences.re.search(rf'name = "{name}"\nversion = "(.*)"', licences.read_text("Cargo.lock"))[1]
-
-
-class BesideAProgram(unittest.TestCase):
-    """The file that goes along with a program that can't show them itself."""
-
-    def setUp(self):
-        licences.problems.clear()
-        self.addCleanup(licences.problems.clear)
-
-    def test_it_has_what_is_in_that_program_and_each_text_once(self):
-        mit, apache = "LICENSES/MIT.txt", "LICENSES/Apache-2.0.txt"
-        rows = [
-            licences.Row("one", "1.0", "Ada", "MIT OR Apache-2.0", "app-linux server-linux", "https://one.example", "", f"{mit} {apache}"),
-            licences.Row("two", "", "", "MIT", "server-linux", "", "Changed by us.", mit),
-            licences.Row("three", "3.0", "Eve", "MIT", "app-linux server-linux-else", "", "", mit),
-        ]
-        file = licences.beside("server-linux", rows)
-        self.assertIn("one 1.0\n  by Ada\n  MIT OR Apache-2.0: texts 1, 2\n  https://one.example\n", file)
-        self.assertIn("two\n  MIT: text 1\n  Changed by us.\n", file)
-        self.assertNotIn("three", file)
-        for path in (mit, apache):
-            self.assertEqual(file.count(licences.tidy(licences.read_text(path).encode()).strip()), 1)
-
-    def test_the_servers_and_the_agents_have_all_of_theirs(self):
-        rows = licences.read_list()
-        for where in ("server-linux", "agent-linux", "agent-macos", "agent-windows"):
-            file = licences.beside(where, rows)
-            inside = [row for row in rows if where in row.where.split()]
-            self.assertGreater(len(inside), 100)
-            for row in inside:
-                self.assertIn(f"\n{row.name} {row.version}".rstrip() + "\n", file)
-
-    def test_only_for_a_program_we_have(self):
-        for where in ("server-macos", "server", "app-linux", ""):
-            with self.assertRaises(SystemExit):
-                licences.beside(where, licences.read_list())
-
-    def test_a_release_without_the_file_is_told(self):
-        build = "run: cargo build --release --locked -p yapp-server\n"
-        written = 'scripts/licences.py --file server-linux > "$stage/LICENCES.txt"\n'
-        licences.look_at_release("a.yml", build + "# " + written)
-        self.assertIn("a.yml releases the server without its licences", licences.problems[0])
-        licences.problems.clear()
-        licences.look_at_release("a.yml", build + written)
-        licences.look_at_release("b.yml", "cargo build -p yapp-desktop -p yapp-term\n")
-        self.assertEqual(licences.problems, [])
-        licences.look_at_release("c.yml", "cargo build -p yapp-else\n")
-        self.assertIn("yapp-else is released, and isn't in PROGRAMS", licences.problems[0])
 
 
 if __name__ == "__main__":
