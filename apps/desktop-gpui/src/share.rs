@@ -294,6 +294,7 @@ pub(crate) fn start_error(e: &ShareError) -> Option<String> {
         ShareError::TryingOut
         | ShareError::NotAllowed
         | ShareError::OneOnly
+        | ShareError::AlreadyShared
         | ShareError::OtherCall => Some(crate::errors::sentence(&e.to_string())),
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
     }
@@ -840,6 +841,10 @@ mod tests {
         assert_eq!(
             start_error(&ShareError::Busy).as_deref(),
             Some("A share is still starting or stopping. Try again in a moment.")
+        );
+        assert_eq!(
+            start_error(&ShareError::AlreadyShared).as_deref(),
+            Some("You already share that.")
         );
         assert_eq!(
             start_error(&ShareError::Failed("this app can't share a screen".into())),
