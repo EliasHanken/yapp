@@ -44,17 +44,17 @@ WINDOWS = os.name == "nt"
 SECONDS = {
     "yapp-gpui/lib": (380, 510),
     "yapp-media-livekit/lib": (520, 115),
-    "yapp-server/test/server": (400, 700),
+    "yapp-server/test/server": (130, 250),
+    "yapp-server/test/server_d_to_n": (160, 310),
+    "yapp-server/test/server_o_to_z": (140, 280),
     "yapp-client-core/test/client_core": (265, 480),
     "yapp-agent/test/agent": (200, 1),
     "yapp-lab/test/seed": (87, 85),
     "yapp-app-content/test/sdk": (55, 50),
     "yapp-panel/lib": (36, 1),
+    "yapp-media-livekit/test/media_livekit": (200, 25),
     "yapp-media-livekit/test/direct": (50, 1),
     "yapp-media-livekit/test/side_talk": (42, 1),
-    "yapp-media-livekit/test/sharing": (42, 1),
-    "yapp-media-livekit/test/restart": (35, 1),
-    "yapp-media-livekit/test/listen_together": (30, 1),
 }
 CUT_FROM = 40  # tests
 
