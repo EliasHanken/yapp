@@ -12,7 +12,7 @@ use crate::made_up_console::{OURS, words};
 use crate::worker::{Work, begin};
 
 /// The job's page as the server has it, once `is` is so.
-async fn tab(pool: &PgPool, order: &str, is: impl Fn(&str) -> bool) -> String {
+pub async fn tab(pool: &PgPool, order: &str, is: impl Fn(&str) -> bool) -> String {
     let begun = Instant::now();
     loop {
         let tab = page_of(pool, order).await;
@@ -31,7 +31,7 @@ async fn page_of(pool: &PgPool, order: &str) -> Option<String> {
 }
 
 /// Whoever manages the channel says yes, as in the app.
-async fn is_allowed(work: &Work, pool: &PgPool) {
+pub async fn is_allowed(work: &Work, pool: &PgPool) {
     let allowed = "INSERT INTO agent_tab_channels (installation_id, channel_id) \
         SELECT a.installation_id, $1::uuid FROM agents a \
         JOIN users u ON u.id = a.bot_id WHERE u.username = 'forge-bot'";
@@ -39,7 +39,7 @@ async fn is_allowed(work: &Work, pool: &PgPool) {
     assert_eq!(allowed.execute(pool).await.unwrap().rows_affected(), 1);
 }
 
-fn writes(file: &str, text: &str) -> Value {
+pub fn writes(file: &str, text: &str) -> Value {
     json!({ "writes": { "file": file, "text": text } })
 }
 
