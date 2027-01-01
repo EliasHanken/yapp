@@ -9,7 +9,7 @@ use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 fn name(o: &mut Opened<'_>, row: usize) -> Option<Bounds<Pixels>> {
-    let row = o.shell(|s, _, _| s.list.as_ref()?.row(row)).expect("there");
+    let row = o.shell(|s, _, _| s.list.as_mut()?.row(row)).expect("there");
     let name: &'static str = Box::leak(format!("author-{}", row.local_id).into_boxed_str());
     o.cx.debug_bounds(name)
 }

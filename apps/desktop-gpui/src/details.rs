@@ -268,8 +268,8 @@ impl Shell {
     }
 
     /// The panel's title for `ch`, and what's going on there: who's in voice, what it's
-    /// for, the agents and what they do, what's pinned, what came lately, what its apps show, which panels it has and
-    /// which agents may add some if you say so, and then its people.
+    /// for, the agents and what they do, what's pinned, what came lately, what its apps show,
+    /// which panels it has and which agents may add some if you say so, and then its people.
     fn channel_details(
         &mut self,
         ch: ChannelSummary,

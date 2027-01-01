@@ -3765,7 +3765,7 @@ impl Shell {
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2))
+                        .pb(Theme::space(4))
                         .scrollbar("messages-bar", with_unloaded(&state, unloaded), &t)
                         .on_moved(cx, Self::messages_dragged),
                     )
