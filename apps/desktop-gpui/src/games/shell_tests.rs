@@ -32,7 +32,7 @@ pub(crate) fn game(name: &str) -> GameDto {
     }
 }
 
-fn opened(cx: &mut TestAppContext) -> Opened<'_> {
+pub(crate) fn opened(cx: &mut TestAppContext) -> Opened<'_> {
     cx.update(pretend_window);
     open(
         cx,

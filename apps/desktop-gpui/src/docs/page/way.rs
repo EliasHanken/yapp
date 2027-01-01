@@ -1,25 +1,29 @@
 //! The top of what's open in Docs: back as a button of its own, and beside it the path, "Docs /
 //! Raids / Bosses". The names before the last lead there. In a small window the middle ones are
-//! behind "…", in a menu. It's made from the list of pages you see, so it names nothing else.
+//! behind "…", in a menu. It's made from the list of pages you see, so it names nothing else. For
+//! a page you opened from For you, that's the first name, as back leads there.
 
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_protocol::docs::DocSummaryDto;
 
-use super::DocsPage;
+use super::{DocsAsk, DocsPage, ForYou};
+use crate::activity::FOR_YOU;
 use crate::docs::is_folder;
 use crate::icons::Icon;
 use crate::keys;
+use crate::theme::Theme;
 use crate::ui::menu::{Edge, Menu, MenuEvent, MenuItem};
 use crate::ui::way_back::{Here, Place, back_button, dots, path};
 
 /// Where a name on the path leads.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Way {
+    ForYou,
     /// To the list.
     List,
     /// To what the page is in.
@@ -33,6 +37,7 @@ pub(super) enum Way {
 impl Way {
     fn glyph(&self) -> Icon {
         match self {
+            Way::ForYou => Icon::Bell,
             Way::List => Icon::Book,
             Way::Over(doc) if is_folder(doc) => Icon::Folder,
             Way::Over(_) | Way::Page => Icon::File,
@@ -48,7 +53,11 @@ impl DocsPage {
     pub(super) fn way_over(&self, about: &DocSummaryDto) -> Vec<Named> {
         let over = self.way_to(about).into_iter();
         let over = over.map(|d| (d.title.clone().into(), Way::Over(Box::new(d.clone()))));
-        std::iter::once(("Docs".into(), Way::List))
+        let first = match self.for_you {
+            ForYou::BehindPage => (FOR_YOU, Way::ForYou),
+            ForYou::No | ForYou::BehindList => ("Docs", Way::List),
+        };
+        std::iter::once((first.0.into(), first.1))
             .chain(over)
             .collect()
     }
@@ -58,6 +67,17 @@ impl DocsPage {
         let mut way = self.way_over(about);
         way.push((about.title.clone().into(), Way::Page));
         way
+    }
+
+    /// The way from the list back to For you. Only the button if it `is_tight`.
+    pub(super) fn render_way_out(&self, is_tight: bool, cx: &mut Context<Self>) -> Div {
+        let names = vec![(FOR_YOU.into(), Way::ForYou)];
+        let [back, path] = self.render_way(FOR_YOU, names, Here::new("docs-title", "Docs"), cx);
+        let way = div().flex().items_center().gap(Theme::space(1)).child(back);
+        match is_tight {
+            true => way.flex_none(),
+            false => way.flex_1().min_w_0().child(path),
+        }
     }
 
     /// The button back to `to`, and the path through `names` to `here`.
@@ -72,7 +92,11 @@ impl DocsPage {
         let back = back_button("docs-back", to, Some(keys::BACK.here(cx)), &t)
             .track_focus(&self.back)
             .on_click(cx.listener(|this, _, window, cx| {
-                this.go_back(window, cx);
+                // Over the list it leads out of Docs, also while you're finding something there.
+                match this.shows_list() && this.bin.is_none() && this.seeing.is_none() {
+                    true => this.go_way(Way::ForYou, window, cx),
+                    false => _ = this.go_back(window, cx),
+                }
             }));
         // Whose they are isn't on the path: every page here is of the community you're in.
         let whose = self.place.as_ref();
@@ -80,7 +104,8 @@ impl DocsPage {
         let places = names.iter().enumerate().map(|(ix, (name, way))| {
             let way = way.clone();
             let go = cx.listener(move |this, _, window, cx| this.go_way(way.clone(), window, cx));
-            Place::new(name.clone(), go).says(whose.clone().filter(|_| ix == 0))
+            let is_docs = ix == 0 && name == "Docs";
+            Place::new(name.clone(), go).says(whose.clone().filter(|_| is_docs))
         });
         let places = places.collect();
         let behind = cx.processor(move |this, hidden: Range<usize>, _, cx| {
@@ -137,6 +162,7 @@ impl DocsPage {
 
     fn go_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         match way {
+            Way::ForYou => cx.emit(DocsAsk::BackToForYou),
             Way::Back => {
                 self.go_back(window, cx);
             }

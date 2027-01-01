@@ -123,6 +123,110 @@ fn a_screen_reader_finds_what_each_page_explains_once(cx: &mut TestAppContext) {
     }
 }
 
+/// And the lines on the page itself, where there's nothing yet and under what you fill in.
+#[gpui::test]
+fn and_every_line_that_says_what_to_know(cx: &mut TestAppContext) {
+    type Filled = fn(&mut RunPanel, &mut Context<RunPanel>);
+    const AS_IT_IS: Filled = |_, _| ();
+    let pages: [(RunPage, Filled, &[&str]); 9] = [
+        (
+            RunPage::Reports,
+            |p, _| p.reports = Some(Remote::Loaded(Vec::new())),
+            &["Nothing to look at. Reported messages and people show up here."],
+        ),
+        (
+            RunPage::Held,
+            |p, _| {
+                p.peace.held = Some(Remote::Loaded(Vec::new()));
+                p.peace.filter = Some(Remote::Loaded(yapp_protocol::peace::WordFilterResponse {
+                    entries: Vec::new(),
+                    note: String::new(),
+                }));
+            },
+            &[
+                "Nothing is held.",
+                "No words yet. Messages with a word here are blocked, or held for a moderator.",
+                "Matches whole words, whatever their case, accents or look-alike letters. \
+                 Moderators, admins and the owner aren't filtered.",
+            ],
+        ),
+        (
+            RunPage::People,
+            |p, _| p.peace.timeouts = Some(Remote::Loaded(Vec::new())),
+            &[
+                "No one is timed out.",
+                "If a raid starts: pause invites, make newcomers read-only and slow every \
+                 channel, until you lift it.",
+            ],
+        ),
+        (
+            RunPage::Apps,
+            AS_IT_IS,
+            &[
+                "Apps add commands, buttons and panels to Gamers. Each runs as a bot that may \
+                 only do what you approve here.",
+            ],
+        ),
+        (
+            RunPage::Webhooks,
+            AS_IT_IS,
+            &[
+                "A webhook is a secret URL that GitHub, CI or a script posts to. Its messages \
+                 appear in a channel of Gamers from its own bot.",
+                "There's no text channel here for it to post in yet.",
+            ],
+        ),
+        (
+            RunPage::Welcome,
+            |p, cx| {
+                let editor = p.welcome_editor.clone().expect("the owner's");
+                editor.update(cx, |e, cx| e.pretend_rules_changed(cx));
+            },
+            &[
+                "The rules changed: everyone else will be asked to agree to them before they \
+                 post again.",
+                "For everyone here who hasn't chosen their own in Settings.",
+            ],
+        ),
+        (
+            RunPage::Emoji,
+            |p, _| p.emoji = Some(Remote::Loaded(Vec::new())),
+            &[
+                "No custom emoji yet.",
+                "PNG, JPEG, GIF or WebP, up to 256 KB. Leave the name empty to use the file's.",
+            ],
+        ),
+        (
+            RunPage::Bans,
+            |p, _| p.bans = Some(Remote::Loaded(Vec::new())),
+            &["No one is banned."],
+        ),
+        (
+            RunPage::Log,
+            |p, _| {
+                p.log = Some(Remote::Loaded(AuditLogResponse {
+                    entries: Vec::new(),
+                    has_more: false,
+                }))
+            },
+            &[
+                "Nothing yet. Removals, bans, role changes, deleted messages and join links show \
+                 up here.",
+            ],
+        ),
+    ];
+    for (tab, fill, says) in pages {
+        let p = page(cx, Standing::built_in(Role::Owner), tab);
+        p.view.update(p.cx, |p, cx| {
+            fill(p, cx);
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(p.cx);
+        tree.explains(says);
+        assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+    }
+}
+
 #[test]
 fn each_switch_opens_its_pages_and_no_others() {
     use RunPage::*;

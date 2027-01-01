@@ -494,6 +494,8 @@ fn a_role_is_mentioned_by_the_letters_and_digits_of_its_name() {
 fn names_can_be_compared_by_what_is_drawn_of_them() {
     let drawn = yapp_domain::only_whats_drawn;
     assert_eq!(drawn("No\u{3164}bo\u{034F}dy\u{200B}"), "Nobody");
+    // Not assigned yet, so in no category of what is hidden; Unicode says to draw nothing for it.
+    assert_eq!(drawn("pay\u{2065}@shop"), "pay@shop");
     // What makes a character look as it does stays.
     let heart = "Ida \u{2764}\u{FE0F}";
     assert_eq!(drawn(heart), heart);

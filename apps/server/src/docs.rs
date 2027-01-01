@@ -39,8 +39,8 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    DocEditId, DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOCS, MAX_DOCS_IN_ALL, UserId,
-    WorkspaceId,
+    DocEditId, DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOC_TITLE_CHARS, MAX_DOCS,
+    MAX_DOCS_IN_ALL, UserId, WorkspaceId,
 };
 use yapp_protocol::docs::{
     DeleteDocQuery, DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest,
@@ -87,6 +87,25 @@ macro_rules! from_docs {
         )
     };
 }
+
+/// SQL: docs `d` with their versions `v` by title, as the database sorts words, but that the first
+/// four numbers in a title count as numbers: 6 is before 60. They're filled up with zeros for that,
+/// so one can be as long as a title ([`MAX_DOC_TITLE_CHARS`]). It's four and not all of them, as a
+/// thousand titles full of numbers would keep the database busy at each question for the list.
+macro_rules! by_title {
+    () => {
+        " ORDER BY (SELECT concat(n[1], lpad(nullif(n[2], ''), 80, '0'), \
+         n[3], lpad(nullif(n[4], ''), 80, '0'), n[5], lpad(nullif(n[6], ''), 80, '0'), \
+         n[7], lpad(nullif(n[8], ''), 80, '0'), n[9]) FROM regexp_match(lower(v.title), \
+         '^([^0-9]*)([0-9]*)([^0-9]*)([0-9]*)([^0-9]*)([0-9]*)([^0-9]*)([0-9]*)(.*)$') n), \
+         lower(v.title), d.id"
+    };
+}
+const _: () = assert!(
+    MAX_DOC_TITLE_CHARS <= 80,
+    "by_title! fills numbers up to 80"
+);
+use by_title;
 
 #[derive(sqlx::FromRow)]
 struct DocRow {
@@ -200,7 +219,8 @@ pub async fn docs(
     let rows: Vec<DocRow> = sqlx::query_as(concat!(
         doc_columns!(),
         from_docs!("true"),
-        "WHERE d.workspace_id = $1 AND v.version = d.version ORDER BY lower(v.title), d.id",
+        "WHERE d.workspace_id = $1 AND v.version = d.version",
+        by_title!(),
     ))
     .bind(workspace.as_uuid())
     .fetch_all(&mut *conn)

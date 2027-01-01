@@ -255,6 +255,16 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   receives your microphone, and nobody hears you. `crates/media-livekit/src/call/`:
   `announced_just_before_…` in `microphone_tests.rs`, `after_two_reconnects_and_a_share_…`
   in `aside_tests.rs`. Not offered yet.
+- **And** in `src/room/mod.rs` (`republishing`): the room says `Reconnected` once every track
+  is back, also those a reconnect before that one was still publishing. Upstream says it when
+  the last reconnect's own are, so we took your camera or share for lost and ended it. The
+  same after a resume (`handle_resumed`).
+  `…_on_its_way_back_through_a_second_reconnect_…` in
+  `crates/media-livekit/src/call/reconnect_tests.rs`. Not offered yet.
+- **And** in `src/room/mod.rs` and `src/room/e2ee/manager.rs` (`on_local_track_published`): a
+  track that another thread unpublishes just as it's published is left alone. Upstream
+  unwraps the track and its transceiver, which are gone by then, and the panic ends whatever
+  published it. `crates/media-livekit/tests/taken_out_meanwhile.rs`. Not offered yet.
 - **And** in `src/rtc_engine/mod.rs`, `src/rtc_engine/rtc_session.rs` and `src/room/mod.rs`:
   what goes to the log never holds an access token. Upstream writes the text of a server's
   refusal, which can quote it, and the whole of an event or a signal that takes long, of which

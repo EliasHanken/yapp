@@ -91,8 +91,7 @@ fn names_changed_while_docs_was_away_arent_old(cx: &mut TestAppContext) {
     f.shell(|s, _, cx| s.close_docs(cx));
     f.is_for_two_instead();
     let asked = f.kept.lock().unwrap().lists_asked;
-    let ws = f.ws;
-    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.others_changed_the_list();
     f.shell(|s, window, cx| s.open_docs(window, cx));
     f.did(|kept| kept.lists_asked > asked);
     f.sees("TreeItem", "House rules. Ada, just now, only for 2 people");

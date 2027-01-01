@@ -658,7 +658,7 @@ fn unpack_dmg(dmg: &Path, into: &Path) -> Result<(), String> {
 fn unpack_zip(zip: &Path, name: &str, into: &Path) -> Result<(), String> {
     let dir = into.with_extension("unzip");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let result = run(std::process::Command::new("tar")
+    let result = run(yapp_quiet_start::command("tar")
         .arg("-xf")
         .arg(zip)
         .arg("-C")

@@ -1,7 +1,8 @@
 //! Following threads and reading them (ADR-0015, slice 6b): the server keeps who follows
 //! which thread and how far they've read it (`threads.follow.v1`); this device holds a
 //! copy, kept by `thread.state` frames and the list fetched on connecting, and counts a
-//! followed thread's unread replies from the replies it holds.
+//! followed thread's unread replies from the replies it holds. Follow and Unfollow show on
+//! the click, and go back if the server says no ([`crate::at_once`]).
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -145,32 +146,64 @@ impl ClientHandle {
         self.shared.cache.thread_unread(root, self.shared.user.id)
     }
 
-    /// The threads you follow, the one replied to last first.
+    /// The threads you follow, the one replied to last first, also those you're
+    /// [leaving](FollowedThread::leaving). One you've just followed counts its unread once
+    /// the server has answered.
     pub fn followed_threads(&self) -> Result<Vec<FollowedThread>> {
-        self.shared.cache.followed_threads(self.shared.user.id)
+        // Looked at first, as in [`crate::at_once::Over`].
+        let changed = self.shared.following.now();
+        let mut threads = self.shared.cache.followed_threads(self.shared.user.id)?;
+        for (root_id, (channel_id, on)) in changed {
+            match threads.iter_mut().find(|t| t.root_id == root_id) {
+                Some(held) => held.leaving = !on,
+                None if on => threads.push(FollowedThread {
+                    channel_id,
+                    root_id,
+                    unread: 0,
+                    leaving: false,
+                }),
+                None => {}
+            }
+        }
+        Ok(threads)
+    }
+
+    /// Whether the thread under `root` shows as followed.
+    pub fn follows_thread(&self, root: MessageId) -> bool {
+        let yours = self.shared.following.shown(&root);
+        yours.map_or_else(
+            || matches!(self.thread_follow(root), Ok(Some(f)) if f.following),
+            |(_, on)| on,
+        )
     }
 
     /// Follow the thread under `root` in `channel` (`on`) or unfollow it, on all your
-    /// devices. Needs a connection and a server with thread follows.
-    pub async fn set_thread_following(
+    /// devices. Needs a connection and a server with thread follows. It shows here from this
+    /// call on, before what it returns is awaited, and goes back if the server refuses.
+    pub fn set_thread_following(
         &self,
         channel: ChannelId,
         root: MessageId,
         on: bool,
-    ) -> Result<()> {
-        self.shared.api.follow_thread(channel, root, on).await?;
-        // The server says so to every device; this one needn't wait for it.
-        let read_seq = self
-            .thread_follow(root)?
-            .map_or(yapp_domain::Seq::ZERO, |f| f.read_seq);
-        self.shared
-            .thread_state(ThreadStateDto {
-                channel_id: channel,
-                root_id: root,
-                following: on,
-                read_seq,
-            })
-            .await
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let (sh, look) = (self.shared.clone(), self.shared.clone());
+        let shows = self.shows_at_once().then_some((channel, on));
+        let change = (sh.following).change(root, shows, move || look.follows_changed());
+        async move {
+            let ask = async {
+                sh.api.follow_thread(channel, root, on).await?;
+                // The server says so to every device; this one needn't wait for it.
+                let held = sh.cache.thread_follow(root)?;
+                sh.thread_state(ThreadStateDto {
+                    channel_id: channel,
+                    root_id: root,
+                    following: on,
+                    read_seq: held.map_or(yapp_domain::Seq::ZERO, |f| f.read_seq),
+                })
+                .await
+            };
+            change.settle(ask).await
+        }
     }
 
     /// You've read the thread under `root` up to its newest reply held here: at once on

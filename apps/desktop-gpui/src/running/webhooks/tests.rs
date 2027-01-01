@@ -148,6 +148,11 @@ fn the_new_url_is_offered_to_copy_and_never_shown(cx: &mut TestAppContext) {
 
     let tree = a11y_tree::tree(cx);
     tree.labelled("URL for GitHub");
+    tree.explains(&[
+        "Copy it now: it's shown only once, and anyone who has it can post in #deploys. A script \
+         posts JSON like {\"text\": \"Deployed\"} to the URL. For GitHub, use the GitHub URL as the \
+         Payload URL, application/json, and the secret as the Secret.",
+    ]);
     for action in ["Copy URL", "Copy GitHub URL", "Copy GitHub secret", "Done"] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }

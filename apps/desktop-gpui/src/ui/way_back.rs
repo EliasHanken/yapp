@@ -14,6 +14,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, actions, container_query, div,
     prelude::FluentBuilder as _, px,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::icons::Icon;
 use crate::theme::Theme;
@@ -192,12 +193,13 @@ pub(crate) fn path(
 }
 
 /// As much of `name` as `fits` with a "…" after it, if all of it doesn't. Its box is then as wide
-/// as what's left of it, so the "/" after it is as near as after any other.
+/// as what's left of it, so the "/" after it is as near as after any other. A letter keeps its
+/// accent, and a joined emoji stays whole.
 fn cut(name: &str, fits: impl Fn(&str) -> bool) -> Option<SharedString> {
     if fits(name) {
         return None;
     }
-    let ends: Vec<usize> = name.char_indices().map(|(at, _)| at).collect();
+    let ends: Vec<usize> = name.grapheme_indices(true).map(|(at, _)| at).collect();
     let left = |end: usize| format!("{}…", name[..end].trim_end());
     let fitting = ends.partition_point(|end| fits(&left(*end)));
     Some(left(ends[fitting.saturating_sub(1)]).into())
@@ -300,6 +302,7 @@ pub(crate) fn dots(id: &'static str, behind: String, is_open: bool, t: &Theme) -
         .debug_selector(move || id.to_owned())
         .role(Role::Button)
         .aria_label(SharedString::from(format!("More of the path: {behind}")))
+        .aria_expanded(is_open)
         .when(!is_open, |d| d.tooltip(Tooltip::builder(behind, *t)))
         .min_w(px(NAME_HIGH))
         .justify_center()
@@ -469,6 +472,19 @@ mod tests {
         let (before, slash, here) = (at("way-0"), at("slash"), at("here"));
         let to_name = slash.left() - (before.right() - px(AROUND / 2.0));
         assert_eq!(here.left() - slash.right(), to_name);
+    }
+
+    #[test]
+    fn a_name_is_never_cut_inside_a_letter() {
+        let fits = |most: usize| move |words: &str| words.chars().count() <= most;
+        // "é" as "e" with its accent after it, and a family of three joined to one picture.
+        assert_eq!(cut("Cafe\u{301} at noon", fits(5)).unwrap(), "Caf…");
+        assert_eq!(cut("Cafe\u{301} at noon", fits(6)).unwrap(), "Cafe\u{301}…");
+        let family = "Us \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} at home";
+        for most in 4..9 {
+            assert_eq!(cut(family, fits(most)).unwrap(), "Us…", "{most}");
+        }
+        assert_eq!(cut(family, fits(9)).unwrap(), format!("{}…", &family[..21]));
     }
 
     #[gpui::test]

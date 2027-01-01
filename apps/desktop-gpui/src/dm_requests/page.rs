@@ -46,6 +46,7 @@ use crate::ui::focus::reachable;
 use crate::ui::keys_to::KeysTo;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -901,10 +902,8 @@ impl RequestsPage {
                     .gap(px(2.0))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(sentence))
                     .child(
-                        div()
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child("Accept to reply. Nobody is told if you ignore it."),
+                        note("Accept to reply. Nobody is told if you ignore it.", &t)
+                            .text_size(px(t.size.small)),
                     ),
             )
             .child(self.answers(r.id, "request-bar", cx))
@@ -1226,6 +1225,7 @@ mod tests {
         let tree = a11y_tree::tree(o.cx);
         let bar = tree.labelled("Mira wants to message you");
         assert_eq!(bar.role, "Group");
+        tree.explains(&["Accept to reply. Nobody is told if you ignore it."]);
         assert_eq!(tree.labelled("Mira").role, "Heading");
         tree.labelled("Back to Requests");
         // No composer: nothing here writes.

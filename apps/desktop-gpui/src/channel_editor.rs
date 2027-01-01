@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 use crate::ui::problem::{not_yet, problem};
 
 /// The longest topic, in characters (the server's limit).
@@ -373,9 +374,10 @@ impl ChannelEditor {
                 .gap(Theme::space(2))
                 .child(div().font_weight(FontWeight::MEDIUM).child("Slow mode"))
                 .child(strip)
-                .child(div().text_color(t.colors.muted).child(
+                .child(note(
                     "How long each person waits between messages here. Moderators, admins and \
                      the owner don't wait.",
+                    &t,
                 ))
                 .into_any_element(),
         )
@@ -519,6 +521,15 @@ mod tests {
         });
         cx.run_until_parked();
         (view, cx, (rt, dir))
+    }
+
+    #[gpui::test]
+    fn what_slow_mode_does_is_there_for_a_screen_reader(cx: &mut TestAppContext) {
+        let (_view, cx, _kept) = open_with(cx, Some(0));
+        a11y_tree::tree(cx).explains(&[
+            "How long each person waits between messages here. Moderators, admins and the owner \
+             don't wait.",
+        ]);
     }
 
     #[gpui::test]
