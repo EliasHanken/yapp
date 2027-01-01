@@ -296,6 +296,14 @@ fn page(how: JobHow) -> JobPage {
     }
 }
 
+/// `page` without what an older server doesn't know, and would refuse.
+fn as_before(page: &mut JobPage) {
+    page.made.clear();
+    for step in &mut page.steps {
+        step.by = None;
+    }
+}
+
 impl Says {
     /// `page` with what the AI said of `job`. A sentence that `page` has already stays.
     fn of(job: &Job, page: JobPage, whys: &BTreeMap<String, String>) -> Says {
@@ -320,7 +328,7 @@ impl Says {
                 How::Now => StepHow::Now,
                 How::Open => StepHow::Open,
             },
-            by: None,
+            by: step.by,
             failed: false,
             instead: None,
             count: None,
@@ -421,8 +429,9 @@ impl Keeper {
                 files: self.files.shown(&says.whys, &mut self.named, &self.secrets),
                 ..says.page.clone()
             };
-            if takes == Takes::More {
-                page.made = self.made.now(&says.results, is_over).await;
+            match takes {
+                Takes::More => page.made = self.made.now(&says.results, is_over).await,
+                Takes::Page => as_before(&mut page),
             }
             let same = said.as_ref().filter(|(was, _)| *was == page);
             if same.is_some_and(|(_, at)| at.elapsed() < SIGN_OF_LIFE) {

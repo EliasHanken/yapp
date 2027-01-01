@@ -678,8 +678,10 @@ pub fn how_it_is(job: Option<&Job>, took: Duration, beside: Beside, silent: Dura
     if !past.is_empty() {
         lines.push(format!("Behind me: {}", past.join(", ")));
     }
-    if let Some(now) = of(How::Now).next() {
-        lines.push(format!("Now: {}", now.title.as_str()));
+    // With helpers there can be several.
+    let now: Vec<_> = of(How::Now).map(|step| step.title.as_str()).collect();
+    if !now.is_empty() {
+        lines.push(format!("Now: {}", now.join(", ")));
     }
     if let Some(ready) = &job.ready {
         lines.push(format!("Ready to look at: {}", ready.as_str()));
@@ -741,7 +743,7 @@ mod tests {
     #[test]
     fn the_work_is_a_promise_and_a_plan() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 3 })).unwrap();
+        job.is_at(&json!({ "step": 3 }), false).unwrap();
         let beside = Beside {
             helpers: 2,
             ..Beside::default()
@@ -770,7 +772,7 @@ mod tests {
         let titles: Vec<_> = (1..=11).map(|n| format!("Part {n}")).collect();
         job.plans(titles.iter().map(|title| (title.as_str(), How::Open)), &[]);
         for (at, first, last) in [(1, 1, 6), (5, 4, 9), (11, 6, 11)] {
-            job.is_at(&json!({ "step": at })).unwrap();
+            job.is_at(&json!({ "step": at }), false).unwrap();
             let lines = steps(&job);
             assert_eq!(lines.len(), STEPS + 1);
             assert!(lines[0].contains(&format!("Part {first}")), "{lines:?}");
@@ -778,7 +780,7 @@ mod tests {
             assert_eq!(lines[6], "and 5 more");
         }
         for not in [json!({}), json!({ "step": 0 }), json!({ "step": 12 })] {
-            job.is_at(&not).unwrap_err();
+            job.is_at(&not, false).unwrap_err();
         }
     }
 
@@ -825,7 +827,7 @@ mod tests {
     #[test]
     fn a_step_that_wasnt_allowed_gets_no_tick() {
         let mut job = trip();
-        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step })).unwrap();
+        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step }), false).unwrap();
         at(&mut job, 2);
         job.is_refused();
         at(&mut job, 3);
@@ -1098,7 +1100,7 @@ mod tests {
     #[test]
     fn how_we_are_doing_is_known_here() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 2 })).unwrap();
+        job.is_at(&json!({ "step": 2 }), false).unwrap();
         let beside = Beside {
             asks: true,
             ..Beside::default()

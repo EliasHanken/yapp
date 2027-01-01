@@ -12,6 +12,7 @@ use tokio::io::{AsyncWriteExt as _, BufReader, copy};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
+use yapp_bot::types::MOST_HELPERS;
 use yapp_mcp_lines::{Line, next_line};
 
 use crate::in_answer;
@@ -247,10 +248,13 @@ fn tools() -> [Value; 12] {
         ),
         tool(
             NOW,
-            "Say which of your steps you're at, each time you come to the next.",
+            "Say which of your steps you're at, each time you come to the next, and which a helper of \
+             yours begins.",
             json!({
                 "step": { "type": "integer", "minimum": 1,
                     "description": "Its number, by the steps you gave with begin" },
+                "helper": { "type": "integer", "minimum": 1, "maximum": MOST_HELPERS,
+                    "description": "If a helper does it: which one, by a number you give it" },
                 "files": why_files(),
             }),
             &["step"],

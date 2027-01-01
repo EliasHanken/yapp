@@ -1537,7 +1537,10 @@ impl Worker {
                 now.changes += u8::from(tells);
                 tells.then(|| shown::changed(&now.job))
             }),
-            NOW => now.job.is_at(&call.with).map(|()| None),
+            NOW => {
+                let helped = !now.helpers.is_empty();
+                now.job.is_at(&call.with, helped).map(|()| None)
+            }
             ADD_TO_ANSWER => {
                 let added = match &self.me {
                     Some(me) if me.shows_charts => now.shows.add(&call.with, secrets),

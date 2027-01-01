@@ -7,10 +7,10 @@
 
 pub mod asks;
 mod ended;
+mod plan;
 pub mod shown;
 mod theirs;
 
-use std::cmp::Ordering;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -20,16 +20,15 @@ use yapp_domain::MessageId;
 
 use crate::own::{Kind, Own};
 pub use ended::{Ended, Why};
+pub use plan::{How, Step};
 pub use theirs::Theirs;
 
 const TITLE_CHARS: usize = 60;
 const SENTENCE_CHARS: usize = 200;
-const STEP_CHARS: usize = 80;
 const RESULT_CHARS: usize = 2000;
 const LINE_CHARS: usize = 200;
 /// What nobody checked.
 const OPEN_CHARS: usize = 400;
-const STEPS: usize = 30;
 const DECIDED: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,28 +58,10 @@ pub struct Promise {
     pub you_get: Theirs,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Step {
-    pub title: Theirs,
-    pub how: How,
-    /// Something that it needed wasn't allowed. So it isn't past it by going on.
-    #[serde(default)]
-    pub refused: bool,
-}
-
 /// Whether these words only say that there's nothing.
 fn says_nothing(text: &str) -> bool {
     let text = text.trim().trim_end_matches('.').to_lowercase();
     ["", "nothing", "nothing i know of", "none", "no"].contains(&&*text)
-}
-
-/// Where the agent is with a step, by what it says. It's no check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum How {
-    Past,
-    Now,
-    Open,
 }
 
 /// How it came out, in the agent's words.
@@ -154,61 +135,6 @@ impl Job {
         let changed = self.promise.as_ref().is_some_and(|was| *was != promise);
         self.promise = Some(promise);
         Ok(changed)
-    }
-
-    /// The plan as it is now. An empty one takes none away.
-    pub fn plans<'a>(&mut self, steps: impl Iterator<Item = (&'a str, How)>, secrets: &[String]) {
-        let step = |(title, how)| {
-            let title = Theirs::plain_line(title, STEP_CHARS, secrets)?;
-            let mut before = self.steps.iter();
-            let refused = before.any(|step| step.title == title && step.refused);
-            Some(Step {
-                title,
-                how: if refused && how == How::Past {
-                    How::Open
-                } else {
-                    how
-                },
-                refused,
-            })
-        };
-        let steps: Vec<_> = steps.filter_map(step).take(STEPS).collect();
-        if !steps.is_empty() {
-            self.steps = steps;
-        }
-    }
-
-    /// The AI is at `step` of its plan, counted from one, and past those before.
-    pub fn is_at(&mut self, with: &Value) -> Result<(), No> {
-        let at = with["step"]
-            .as_u64()
-            .and_then(|at| usize::try_from(at).ok());
-        let at = at.filter(|at| (1..=self.steps.len()).contains(at));
-        let at = at.ok_or_else(|| {
-            let last = self.steps.len();
-            format!("`step` is a number from 1 to {last}, by the steps you gave with begin.")
-        })?;
-        for (n, step) in self.steps.iter_mut().enumerate() {
-            step.how = match (n + 1).cmp(&at) {
-                Ordering::Less if step.refused => How::Open,
-                Ordering::Less => How::Past,
-                Ordering::Equal => {
-                    // It tries it again.
-                    step.refused = false;
-                    How::Now
-                }
-                Ordering::Greater => How::Open,
-            };
-        }
-        Ok(())
-    }
-
-    /// Something that the step it's at needs wasn't allowed.
-    pub fn is_refused(&mut self) {
-        let mut steps = self.steps.iter_mut();
-        if let Some(step) = steps.find(|step| step.how == How::Now) {
-            step.refused = true;
-        }
     }
 
     pub fn is_ready(&mut self, with: &Value, secrets: &[String]) -> Result<(), No> {
