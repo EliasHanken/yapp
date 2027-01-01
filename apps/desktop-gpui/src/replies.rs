@@ -67,7 +67,8 @@ impl Shell {
     ) -> Option<AnyElement> {
         let answer = self.composer(composer)?.replying_to()?;
         let target = &answer.message;
-        let whereabouts = match answer.thread_root() {
+        let in_thread = (answer.thread_root()).filter(|_| !self.is_order(composer));
+        let whereabouts = match in_thread {
             Some(_) => " in a thread",
             None => "",
         };
