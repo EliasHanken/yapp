@@ -847,7 +847,12 @@ async fn an_agent_names_only_what_it_may_read(pool: PgPool) {
     let general = a.c.s.a_general;
     let (agent, order, plans) = with_plans(&a).await;
     let other = a.c.page(&a.alice, a.ws(), "Other", None).await;
+    // Nothing came of a job in a folder, though the agent may look into this one.
     let folder = a.c.folder(&a.alice, a.ws(), "Folder", None).await;
+    let let_in = "INSERT INTO agent_places (bot_id, doc_id, may, let_in_by) SELECT g.bot_id, $1, \
+                  'read', g.owner_id FROM agents g JOIN users u ON u.id = g.bot_id \
+                  WHERE u.display_name = 'Skipper'";
+    a.run(let_in, folder.as_uuid()).await;
     let gone = a.c.page(&a.alice, a.ws(), "Gone", None).await;
     a.let_in(&a.bob, &agent, gone).await;
     assert_eq!(a.c.deleted(&a.alice, gone, 0).await, StatusCode::NO_CONTENT);
