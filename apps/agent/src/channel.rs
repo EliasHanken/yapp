@@ -1220,6 +1220,12 @@ impl Channel {
         self.and_shown(then, now)
     }
 
+    /// Something its person should know of, that stops nothing.
+    pub fn tells(&self, what: &str) -> Vec<Do> {
+        let open = self.open.iter();
+        open.map(|open| Do::Say(open.id, what.to_owned())).collect()
+    }
+
     /// Whether to show it as typing now, as one shows a person: from its owner's message until its
     /// answer, unless it's the person's turn.
     pub fn types(&mut self, now: Instant) -> bool {

@@ -12,6 +12,7 @@ use yapp_protocol::roles::ListRolesResponse;
 
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
+use crate::equal_ids_tests::others_with_the_same_ids;
 use crate::form::testing::{Asked, run_jobs_until, serve};
 use crate::role_look::tests::{a_member, a_role, built_ins};
 
@@ -381,7 +382,20 @@ fn what_isnt_saved_is_there_again_when_the_page_is(cx: &mut TestAppContext) {
     });
     let chosen = kept(&page, shown.cx);
     assert!(chosen.is_some());
-    let page = shown.opened_again(Some(page));
+    let made = page.read_with(shown.cx, |p, _| (p.client.clone(), p.target.clone()));
+    drop(page);
+    // What's dropped goes at the end of an update.
+    shown.cx.update(|_, _| {});
+    for (other, _dir) in others_with_the_same_ids(&made.0) {
+        let (rt, theme) = (crate::job::Jobs::on(shown.rt.handle()), Theme::load(false));
+        let target = made.1.clone();
+        let theirs = (shown.cx).new(|cx| AccessPage::new(rt, other, theme, target, cx));
+        assert!(
+            kept(&theirs, shown.cx).is_none(),
+            "the same ids, not theirs"
+        );
+    }
+    let page = shown.opened_again(None);
     assert_eq!(kept(&page, shown.cx), chosen);
     page.read_with(shown.cx, |p, _| {
         assert!(

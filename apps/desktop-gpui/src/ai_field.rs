@@ -41,7 +41,7 @@ use crate::segmented::{segment, segmented};
 use crate::shell::Shell;
 use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 pub(crate) use light::light;
 
 /// An agent's ball in the field, and in the menu of them.
@@ -171,6 +171,20 @@ impl Shell {
             },
             _ => Ok(text),
         }
+    }
+
+    /// What `order`, which `target`'s field sends, has before the words that were written.
+    pub(crate) fn put_before(
+        &self,
+        target: ComposeTarget,
+        order: &str,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let agent = (self.asks_agent()).filter(|_| target == ComposeTarget::Channel)?;
+        let typed = self.composer.draft_text(cx);
+        let before = order.strip_suffix(typed.trim())?;
+        let names_it = before == format!("@{} ", agent.username);
+        names_it.then(|| SharedString::from(before.to_owned()))
     }
 
     /// `text`, which was taken back, as it was written.
@@ -351,7 +365,7 @@ impl Shell {
                 .tab_stop(!at_rest)
                 // With the keys on it the resting field would open under the press.
                 .map(keeps_focus)
-                .tooltip(Tooltip::with_keys(
+                .tip(Tooltip::with_keys(
                     if ai {
                         "Ask an agent"
                     } else {
@@ -541,10 +555,10 @@ impl Shell {
             .role(Role::Label)
             .aria_value(SharedString::from(says.clone()))
             .map(|line| match in_words {
-                true => line.child(says).tooltip(Tooltip::builder(more, t)),
+                true => line.child(says).tip(Tooltip::builder(more, t)),
                 false => line
                     .child(icon(sign, 14.0, color))
-                    .tooltip(Tooltip::builder(format!("{says}. {more}"), t)),
+                    .tip(Tooltip::builder(format!("{says}. {more}"), t)),
             });
         Some(line.into_any_element())
     }

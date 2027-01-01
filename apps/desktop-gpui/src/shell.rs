@@ -604,6 +604,8 @@ pub struct Shell {
     /// How big the window was at the last draw, in points.
     pub(crate) window_is: Size<f32>,
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
+    /// What you sent, on its way to its row.
+    pub(crate) landings: crate::landing::Landings,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -1019,6 +1021,7 @@ impl Shell {
             thread_was_seen: false,
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
+            landings: Default::default(),
             stepped_in: Default::default(),
             side_panel: Default::default(),
             sidebar: crate::sidebar::Sidebar::new(cx),
@@ -1769,6 +1772,7 @@ impl Shell {
             self.views.insert(prev, list.view);
         }
         self.channel = Some(channel);
+        self.landings.cut_short();
         self.ai_field_elsewhere(cx);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
@@ -1835,6 +1839,7 @@ impl Shell {
         // An edit waits in the channel being left.
         self.leave_edit(cx);
         self.panels.leave();
+        self.leave_work_in_chat();
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.let_boxes_rest();

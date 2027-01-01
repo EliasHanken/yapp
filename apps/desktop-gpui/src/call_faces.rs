@@ -31,7 +31,7 @@ use crate::ui::button::secondary_button;
 use crate::ui::cut;
 use crate::ui::menu::{ShowMenu, UnderButton};
 use crate::ui::toolbar::Toolbar;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::{mute_mark, speaking_ring};
 
 use self::lasted::InIt;
@@ -212,7 +212,7 @@ impl Shell {
             .debug_selector(move || format!("in-call-{user}"))
             .role(Role::ListItem)
             .aria_label(says.clone())
-            .tooltip(Tooltip::builder(says, t));
+            .tip(Tooltip::builder(says, t));
         let face = (self.call_faces.keys)
             .button(Spot::Person(user), face)
             .relative()
@@ -295,7 +295,7 @@ impl Shell {
         let more = div()
             .id("more-in-call")
             .debug_selector(|| "more-in-call".into())
-            .tooltip(Tooltip::builder(names, t))
+            .tip(Tooltip::builder(names, t))
             .flex_none()
             .m(px(AROUND))
             .h(px(FACE))

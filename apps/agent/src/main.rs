@@ -13,6 +13,8 @@ use yapp_agent::claude::Version;
 use yapp_agent::folder::Around;
 use yapp_agent::job_page::Made;
 use yapp_agent::keep::Place;
+#[cfg(unix)]
+use yapp_agent::level::{self, Level};
 use yapp_agent::line::Line;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
@@ -134,6 +136,21 @@ enum Todo {
         /// Try them for the agents that you connected, which `run` starts.
         #[arg(long, hide = true)]
         connected: bool,
+        /// Try them for those of these that are Builders. Their walls are others.
+        #[arg(long, hide = true, conflicts_with = "connected")]
+        builder: bool,
+    },
+    /// How much an agent that you connected may do on this computer. End it first.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Level {
+        agent: String,
+        /// It works freely in its folder, and asks you here before anything outside it.
+        #[arg(long, required_unless_present = "careful")]
+        builder: bool,
+        /// Its folder alone, and no internet.
+        #[arg(long, conflicts_with = "builder")]
+        careful: bool,
     },
     /// Before you run, commit or push what an agent made: list what could start a program or steer
     /// a tool for you. Git folders further down, links that lead out, and changes in files such as
@@ -152,6 +169,8 @@ enum Todo {
     CheckHook {
         #[arg(long)]
         agent: PathBuf,
+        #[arg(long)]
+        builder: bool,
     },
     /// For `check`: a program with a made-up secret, for as long as somebody holds its input.
     #[cfg(unix)]
@@ -294,10 +313,27 @@ async fn run(todo: Todo) -> Result<ExitCode> {
         #[cfg(unix)]
         Todo::Alone { program, args } => alone::becomes(&program, &args)?,
         #[cfg(unix)]
-        Todo::Check { connected } => {
-            let way = match connected {
-                true => Way::Connected,
-                false => Way::Console,
+        Todo::Level {
+            agent,
+            builder,
+            careful: _,
+        } => {
+            let level = match builder {
+                true => Level::Builder,
+                false => Level::Careful,
+            };
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            level::choose(&Own::of_all()?, &agent, level, &mut talk)?;
+        }
+        #[cfg(unix)]
+        Todo::Check { connected, builder } => {
+            let way = match (connected, builder) {
+                (_, true) => Way::Builder,
+                (true, false) => Way::Connected,
+                (false, false) => Way::Console,
             };
             return check::run(way, &Own::of_all()?, &mut stdout()).await;
         }
@@ -313,7 +349,7 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             }
         }
         #[cfg(unix)]
-        Todo::CheckHook { agent } => check::hook::run(&Own::at(agent)).await?,
+        Todo::CheckHook { agent, builder } => check::hook::run(&Own::at(agent), builder).await?,
         #[cfg(unix)]
         Todo::StandIn => {
             std::io::copy(&mut stdin().lock(), &mut std::io::sink())?;

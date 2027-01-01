@@ -167,12 +167,6 @@ impl Steps {
         }
     }
 
-    /// Whether the step `id` runs a command. How it ended can come without what it is.
-    pub fn is_a_command(&self, id: &str) -> bool {
-        let mut steps = self.steps.iter();
-        steps.any(|step| step.id == id && step.kind == Kind::Run)
-    }
-
     /// The tool asked us about the step `id`, so it doesn't only look, whatever we answer. Or
     /// something refused it.
     pub fn is_no_look(&mut self, id: &str) {

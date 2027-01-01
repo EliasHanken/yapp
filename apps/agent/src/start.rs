@@ -207,7 +207,7 @@ pub fn prepare(
         None => settings,
     };
     let servers = settings::servers(ours, own.path())?;
-    let (gits, new) = whats_there(own, &below, &folder)?;
+    let (gits, new) = whats_there(own, &folder)?;
     let gits = serde_json::to_string(&gits).context("A folder there has a name that isn't text")?;
     // Whoever starts it sits here, so a Stop from before is over, and nothing runs yet.
     for left in [own.stopped(), own.read_up_to(), own.auto(), own.asks()] {
@@ -230,20 +230,13 @@ pub fn prepare(
     Ok(new)
 }
 
-/// What starts or steers other tools in `folder` now, where no wall keeps a command from making
-/// more of it, and in words what's new since the last start. **Whoever keeps it in
-/// [`Own::gits`] has said that first:** from then on it counts as known.
-pub fn whats_there(
-    own: &Own,
-    below: &Below,
-    folder: &Path,
-) -> Result<(Option<Gits>, Option<String>)> {
-    let gits = match below {
-        Below::Anywhere => None,
-        Below::Each(_) => Some(folder::bans_below(folder, None, true)?),
-    };
+/// What starts or steers other tools in `folder` now, and in words what's new since the last start. No
+/// sandbox looks into a folder that's moved in as a whole, so this is looked for on every system.
+/// **Whoever keeps it in [`Own::gits`] has said that first:** from then on it counts as known.
+pub fn whats_there(own: &Own, folder: &Path) -> Result<(Gits, Option<String>)> {
+    let gits = folder::bans_below(folder, None, true)?;
     let last = std::fs::read_to_string(own.gits()).unwrap_or_default();
-    let new = folder::new_since_last(&last, gits.as_ref(), folder);
+    let new = folder::new_since_last(&last, &gits, folder);
     Ok((gits, new))
 }
 

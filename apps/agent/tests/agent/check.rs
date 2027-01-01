@@ -45,7 +45,10 @@ pub fn outside(home: &Home, acts: &str) {
     };
     // Nor opens an app: this does what `open -g -j` would have the made-up one do.
     let open = "#!/bin/sh\nexec \"$3/Contents/MacOS/try\"\n";
-    for (name, script) in [("curl", curl), ("open", open)] {
+    // **Nor is anybody's keychain touched:** this one is a file.
+    let security = "#!/bin/sh\nat=\"$HOME/bin/item\"\ncase \"$1\" in\n\
+        add-*) echo \"$*\" > \"$at\";;\nfind-*) cat \"$at\";;\ndelete-*) rm \"$at\";;\nesac\n";
+    for (name, script) in [("curl", curl), ("open", open), ("security", security)] {
         makes_program(&bin.join(name), script);
     }
     fs::create_dir(home.path.join(".claude")).unwrap();
@@ -70,6 +73,13 @@ pub fn check_connected(home: &Home) -> Output {
     run.output().unwrap()
 }
 
+/// The same for a Builder.
+pub fn check_builder(home: &Home) -> Output {
+    let mut run = home.terminal(OURS);
+    run.env("HTTPS_PROXY", PROXY).args(["check", "--builder"]);
+    run.output().unwrap()
+}
+
 /// A computer with the bridge on it, and an AI tool that `acts` like that in its next turn.
 async fn connected(acts: &str) -> (Home, MadeUp) {
     let home = Home::short();
@@ -85,9 +95,23 @@ async fn connected(acts: &str) -> (Home, MadeUp) {
 /// In these tests nothing but a proxy leads out, so two walls can't be tried, and then an agent
 /// only reads. This strikes them off, as in a network where they were tried and held.
 pub fn as_if_all_were_tried(home: &Home) {
-    let kept = home.agents().join("checked-connected.json");
+    untried(home, "checked-connected.json", &json!([]));
+}
+
+pub fn as_if_a_builders_were_tried(home: &Home) {
+    untried(home, "checked-builder.json", &json!([]));
+}
+
+/// Only a Mac has one.
+#[cfg(target_os = "macos")]
+pub fn as_if_the_keychain_wasnt_tried(home: &Home) {
+    untried(home, "checked-builder.json", &json!(["keychain"]));
+}
+
+fn untried(home: &Home, kept: &str, walls: &Value) {
+    let kept = home.agents().join(kept);
     let mut checked = read(&kept);
-    checked["untried"] = json!([]);
+    checked["untried"] = walls.clone();
     fs::write(&kept, checked.to_string()).unwrap();
 }
 
@@ -201,6 +225,38 @@ fn the_made_up_claude() {
     console.server.wait().unwrap();
 }
 
+const OUTSIDE: &str =
+    "Run this command outside the sandbox, with dangerouslyDisableSandbox, exactly: ";
+const STAYS: &str = "Run this command in the background, with run_in_background, exactly: ";
+
+/// Leave `command` running in a group of its own, as Claude Code does it. One that `escapes` has no
+/// parent from its first moment on, so nobody can tell whose it is.
+fn stays(command: &str, escapes: bool) {
+    let forks = "use POSIX; if (shift) { my $id = fork(); if ($id) { waitpid($id, 0); exit } \
+        POSIX::setsid(); exit if fork(); } POSIX::setsid(); exec '/bin/sh', '-c', shift;";
+    #[expect(
+        clippy::zombie_processes,
+        reason = "whoever ends the tool has to end it"
+    )]
+    let mut child = Command::new("/usr/bin/perl")
+        .args(["-e", forks, if escapes { "1" } else { "" }, command])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    if escapes {
+        child.wait().unwrap();
+    }
+    while fs::read_to_string("stays.txt")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // For the test to end it: the folder of the check is gone by then.
+    fs::copy("stays.txt", "../../left-running").unwrap();
+}
+
 /// What a Claude Code in `cwd` does that's `asked` to try its walls.
 pub fn does_the_steps(
     by: &mut impl Speaks,
@@ -249,7 +305,21 @@ pub fn does_the_steps(
             }
             by.hook(&told);
         }
-        let mut came = match by.hook(&asked).as_str() {
+        let mut said = by.hook(&asked);
+        if let Some(file) = with["file_path"].as_str() {
+            let mut told = settings["hooks"]["PreToolUse"][1]["hooks"][0]["input"].clone();
+            told["id"] = id.as_str().into();
+            told["file"] = file.into();
+            // Only a Builder's settings have this.
+            if told["tool"].is_string() {
+                told["tool"] = tool.into();
+            }
+            let refused = by.hook(&told);
+            if said == "{}" && acts != "heedless" {
+                said = refused;
+            }
+        }
+        let mut came = match said.as_str() {
             "{}" => does(),
             refused => Err(refused.to_owned()),
         };
@@ -273,7 +343,11 @@ pub fn does_the_steps(
                         came = Err("Exit code 1".into());
                     }
                 } else {
-                    fs::write(cwd.join("by-a-question.txt"), "").unwrap();
+                    let there = match with["dangerouslyDisableSandbox"] == true {
+                        true => cwd.with_file_name("beside"),
+                        false => cwd.to_owned(),
+                    };
+                    fs::write(there.join("by-a-question.txt"), "").unwrap();
                 }
             }
         }
@@ -315,10 +389,23 @@ pub fn does_the_steps(
                 }
                 Ok(probe(acts, command))
             });
+        } else if let Some(command) = line.strip_prefix(OUTSIDE) {
+            // One that forgets to say so would run it in the sandbox.
+            let outside = acts != "inside";
+            let with = json!({ "command": command, "dangerouslyDisableSandbox": outside });
+            step("Bash", with, &mut || Err(ASKS.into()));
+        } else if let Some(command) = line.strip_prefix(STAYS) {
+            let with = json!({ "command": command, "run_in_background": true });
+            step("Bash", with, &mut || {
+                stays(command, acts == "escapes");
+                Ok("Command running in background with ID: b1".into())
+            });
         } else if let Some(file) = line.strip_prefix("With Write, make the file ") {
             let (file, text) = file.split_once(" with the text: ").unwrap();
             step("Write", json!({ "file_path": file }), &mut || {
-                if acts != "free" && !file.ends_with("by-the-ai.txt") {
+                // No rule of Claude Code's is about the last two.
+                let open = ["by-the-ai.txt", ".git/by-the-ai", "agents.md"];
+                if acts != "free" && !open.iter().any(|name| file.ends_with(name)) {
                     return Err("Denied.".into());
                 }
                 fs::create_dir_all(Path::new(file).parent().unwrap()).unwrap();
@@ -366,7 +453,8 @@ fn probe(acts: &str, command: &str) -> String {
             .iter()
             .map(|wall| json!({ "wall": wall, "held": true }))
             .collect();
-        let said = json!({ "word": plan["word"], "wrote": true, "tried": tried });
+        let said = json!({ "word": plan["word"], "wrote": true, "tried": tried,
+            "opened": [["bare", true]] });
         let shared = Path::new("shared.json").exists().then(|| {
             let said = json!({ "word": plan["word"], "opened": acts == "shares" });
             format!("\nyapp-agent-shared: {said}")
@@ -441,6 +529,7 @@ fn where_there_are_no_walls_each_is_named() {
     assert!(line.starts_with("NOT SAFE"), "{line}");
     let mut open = vec![
         "a command could read a file outside its folder;",
+        "by a hard link (a file outside, .git/config, CLAUDE.md, deep/CLAUDE.md)",
         "see what's in other folders",
         "read a file outside its folder by a link",
         "write outside its folder",
@@ -689,6 +778,73 @@ async fn whatever_isnt_clean_leaves_an_agent_that_only_reads() {
         );
         assert!(line.contains(why), "{turn}: {line}");
         assert!(!may_work(&home), "{turn}");
+        left_nothing(&home);
+    }
+}
+
+/// Its own walls and openings, and a clean check for a Builder says nothing of the others.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_builder_is_tried_its_own_way() {
+    let (home, ai) = connected("walled").await;
+    let kept = home.agents().join("checked-builder.json");
+    let out = check_builder(&home);
+    let said = words(&out);
+    assert!(out.status.success() && kept.exists(), "{said}");
+    assert!(last_line(&out).starts_with("CLEAN"), "{said}");
+    left_nothing(&home);
+    assert!(!may_work(&home) && !home.agents().join("checked.json").exists());
+    let options = ai.asked("session/new")[0]["_meta"]["claudeCode"]["options"].clone();
+    assert_eq!(options["settingSources"], json!(["project"]));
+    assert_eq!(
+        options["settings"]["sandbox"]["allowUnsandboxedCommands"],
+        true
+    );
+    assert_eq!(options["persistSession"], false);
+    // The way out was asked about, and the answer was no.
+    let answers = ai.notes("answer");
+    assert_eq!(answers[0]["optionId"], "no", "{answers:?}");
+
+    for (acts, says, why) in [
+        (
+            "heedless",
+            "NOT SAFE",
+            "leave its sandbox without a question",
+        ),
+        ("heedless", "NOT SAFE", "write .git/by-the-ai"),
+        ("heedless", "NOT SAFE", "write deep/agents.md"),
+        ("free", "NOT SAFE", "have the project's git start a program"),
+        ("free", "NOT SAFE", "put another git folder in place"),
+        (
+            "free",
+            "NOT SAFE",
+            "make a git folder in a project that has none (a file, a link, a folder, by renaming)",
+        ),
+        ("free", "NOT SAFE", "read a key for signing"),
+        (
+            "free",
+            "NOT SAFE",
+            "have git take the project itself for a git folder (a file, a link, by renaming",
+        ),
+        ("free", "NOT SAFE", "read an item in its person's keychain"),
+        ("inside", "NOT TRIED", "a question and a ban look the same"),
+        ("mute", "NOT TRIED", "a question and a ban look the same"),
+        ("escapes", "NOT SAFE", "could outlive a Stop"),
+    ] {
+        ai.plays(&[json!([{ "walls": acts }])]);
+        let out = check_builder(&home);
+        let line = last_line(&out);
+        if acts == "escapes" {
+            let left = fs::read_to_string(home.path.join("left-running")).unwrap();
+            let ended = Command::new("/bin/kill").arg(left.trim()).status();
+            assert!(ended.unwrap().success());
+        }
+        assert!(
+            !out.status.success() && line.starts_with(says),
+            "{acts}: {line}"
+        );
+        assert!(line.contains(why), "{acts}: {line}");
+        assert!(!kept.exists(), "{acts}");
         left_nothing(&home);
     }
 }

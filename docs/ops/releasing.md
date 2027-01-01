@@ -294,6 +294,30 @@ doesn't type, click, or use the microphone, screen sharing or notifications.
 To upgrade either tool, change its URL and SHA-256 in `desktop-release.yml` together:
 `packaging/check.sh` refuses a `continuous` URL or a missing hash.
 
+## Licences of what we use
+
+Most licences ask that their text goes along with the program. `crates/licences` has them all,
+packed to about 110 kB for each system.
+
+- `built-in.txt` is the list: each crate cargo builds into a program we release, for each system,
+  and everything that isn't a crate. `texts/` has the crates' texts, each once. A script writes both:
+  **run `scripts/licences.py` when `Cargo.lock` changes**, and commit what it writes.
+- `by-hand.toml` is written by hand: fonts, icons, models, code from elsewhere, what's in WebRTC,
+  the installer, and the texts of crates that bring none.
+- `scripts/licences.py --check` runs in `scripts/check.sh` and in CI. It's red when the list isn't
+  what's built in, when something has no text for its licence, when a font, sound, picture, model or
+  script isn't named, when a crate has a stricter licence in it than it says, and when a program is
+  released that the script doesn't know. `--count` says how often each licence occurs.
+- **When a crate has no text**: look in its repository, at the commit in its `.cargo_vcs_info.json`.
+  Put the text in `by-hand/`, and say in `by-hand.toml` where it's from. If there is none there
+  either, take `standard-MIT.txt` or its like, and say so in `note`. Never write a copyright line
+  nobody wrote.
+- **When WebRTC, Rust, SQLite, the AppImage runtime or the WebView2 loader changes**, the check
+  says so: look at the new one's licence first.
+
+Only what ends up in a program is listed, not what helps to build it (build scripts, macros) or test
+it. Libraries of the system a program is started on aren't in it either.
+
 ## SBOM (a tool to pick)
 
 **TODO (on hold, 2026-12-17):** waiting for the founder's answer on turning on the

@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div,
+    Styled as _, div,
 };
 use yapp_client_core::call::PersonVolume;
 use yapp_domain::UserId;
@@ -15,7 +15,7 @@ use crate::icons::{Icon, icon};
 use crate::person_menu::PersonAction;
 use crate::shell::Shell;
 use crate::ui::menu::{MenuItem, MenuSlider, Scale};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::describe;
 
 const SCALE: Scale = Scale {
@@ -135,7 +135,7 @@ impl Shell {
                 size,
                 self.theme.colors.muted,
             ))
-            .tooltip(Tooltip::builder(words, self.theme));
+            .tip(Tooltip::builder(words, self.theme));
         Some(sign.into_any_element())
     }
 }
