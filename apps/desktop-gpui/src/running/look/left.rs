@@ -79,6 +79,12 @@ impl Left {
     }
 }
 
+/// Whether a save that a page closed on is still on its way.
+#[cfg(test)]
+pub(in crate::running) fn is_saving(cx: &App) -> bool {
+    (cx.try_global::<Unsaved>()).is_some_and(|all| all.left.values().any(|left| left.saving))
+}
+
 /// Have `page` told how the save goes that its last one closed on.
 pub(super) fn wait(whose: Whose, page: WeakEntity<LookPage>, cx: &mut App) {
     cx.default_global::<Unsaved>().waiting.insert(whose, page);

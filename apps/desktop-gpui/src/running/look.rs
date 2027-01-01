@@ -10,6 +10,9 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(super) use left::is_saving;
+
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::PathBuf;
