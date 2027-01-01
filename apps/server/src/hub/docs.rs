@@ -407,24 +407,18 @@ impl Inner {
         let people_changed = std::mem::take(&mut doc.people_changed);
         let devices: Vec<Device> = doc.devices.keys().copied().collect();
         let here = people_changed.then(|| Here::new(doc));
+        let authors = edits.iter().filter_map(|e| e.user_id);
+        let left = gone.iter().map(|(_, user)| *user);
+        let users = devices.iter().map(|(user, _)| *user);
+        // Asked once for all: for each reader anew, it's every two of them, and the hub waits.
+        let blocked = (self.blocks).between(&users.chain(authors).chain(left).collect());
         // Nearly everyone is told the same, which is written once.
-        let blocked = |viewer: UserId| -> Vec<UserId> {
-            let users = devices.iter().map(|(user, _)| *user);
-            let authors = edits.iter().filter_map(|e| e.user_id);
-            let left = gone.iter().map(|(_, user)| *user);
-            let mut hidden: Vec<UserId> = (users.chain(authors).chain(left))
-                .filter(|u| self.blocks.hidden(viewer, *u))
-                .collect();
-            hidden.sort();
-            hidden.dedup();
-            hidden
-        };
         type Frames = (Option<EncodedFrame>, Vec<EncodedFrame>);
         let mut same: HashMap<(Vec<UserId>, usize), Frames> = HashMap::new();
         let keeps_free = |conn: &Conn| conn.tx.max_capacity() / 4;
         for device in &devices {
             let viewer = device.0;
-            let hidden = blocked(viewer);
+            let hidden = blocked.get(&viewer).cloned().unwrap_or_default();
             let mut news = None;
             if let Some(here) = &here {
                 let people = doc.people(here, viewer, &hidden);
