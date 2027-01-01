@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::UserId;
 use yapp_protocol::apps::Approval;
 use yapp_server::apps::official::OfficialBots;
@@ -28,6 +28,7 @@ fn approval(version: &str, scopes: &[&str]) -> Approval {
     Approval {
         version: version.into(),
         scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        actions: Vec::new(),
     }
 }
 
@@ -70,6 +71,14 @@ async fn an_admin_registers_installs_upgrades_and_rotates_from_the_client(pool: 
     let listed = alice.installations(env.s.ws_a).await.unwrap();
     let pending = listed[0].pending_upgrade.as_ref().expect("waiting");
     assert_eq!(pending.version, "1.1.0");
+    // Not as it's there now: the server's own words say what to do.
+    let id = installed.installation.id;
+    let other = approval("1.1.0", &["messages:write"]);
+    let refused = alice.approve_app_upgrade(id, other).await.unwrap_err();
+    assert!(
+        matches!(&refused, ClientError::Refused(why) if why.contains("look again")),
+        "{refused:?}"
+    );
     let approved = alice
         .approve_app_upgrade(
             installed.installation.id,

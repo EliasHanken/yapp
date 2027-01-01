@@ -586,11 +586,7 @@ async fn installed_again_it_cant_take_the_old_yes(pool: PgPool) {
     let ask = s.yes().await;
     s.uninstalls().await;
     assert_eq!(s.state(&ask).await, AskState::Void, "its card stays");
-    let app = s.app.installation.app_id;
-    let r =
-        s.c.install(&s.alice, s.c.s.ws_a, app, "1.0.0", &SCOPES)
-            .await;
-    s.app = r.json().await.unwrap();
+    s.installs_again().await;
     assert_eq!(
         s.takes(&ask, Uuid::new_v4()).await.status(),
         StatusCode::NOT_FOUND

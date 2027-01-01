@@ -64,6 +64,7 @@ fn installation() -> InstallationDto {
             version: "2.0.0".into(),
             scopes: vec!["members:read".into(), "messages:read".into()],
             actions: Vec::new(),
+            needs_newer_server: false,
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
         last_delivery: Some(DeliveryDto {
@@ -94,6 +95,28 @@ fn a_waiting_version_says_what_it_asks_a_yes_for() {
     assert_eq!(
         serde_json::from_value::<PendingUpgradeDto>(wire).unwrap(),
         waiting
+    );
+    waiting.needs_newer_server = true;
+    assert_eq!(json!(waiting)["needs_newer_server"], true);
+}
+
+/// An approval names what the admin saw the app ask a yes for. Without any it's as it always was,
+/// which a server from before them takes too.
+#[test]
+fn an_approval_names_the_actions() {
+    let wire = json!({
+        "app_id": uid(22), "version": "1.0.0", "scopes": ["asks", "messages:write"],
+        "actions": [{ "id": "order", "title": "Send an order" }],
+    });
+    let mut request: InstallAppRequest = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(request.approval.actions[0].title, "Send an order");
+    assert_eq!(json!(request), wire);
+    request.approval.actions.clear();
+    let old = json!(request);
+    assert!(!old.as_object().unwrap().contains_key("actions"));
+    assert_eq!(
+        serde_json::from_value::<InstallAppRequest>(old).unwrap(),
+        request
     );
 }
 
@@ -129,6 +152,7 @@ fn golden_apps() {
             approval: Approval {
                 version: "1.0.0".into(),
                 scopes: vec!["messages:read".into()],
+                actions: Vec::new(),
             },
         },
     );

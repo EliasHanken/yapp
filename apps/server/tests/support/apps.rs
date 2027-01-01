@@ -32,10 +32,18 @@ pub fn manifest_for(id: &str, version: &str, scopes: &[&str], more: &str) -> Str
 
 pub const SCOPES: [&str; 2] = ["messages:read", "messages:write"];
 
+/// An approval of the manifest `toml` that names all it asks for, as the app sends one.
+pub fn names_all(toml: &str) -> Value {
+    let manifest = Manifest::from_toml(toml).unwrap();
+    let scopes = Vec::from_iter(manifest.scopes().iter().map(|s| s.as_str()));
+    let actions = manifest.actions().iter();
+    let actions = Vec::from_iter(actions.map(|a| json!({ "id": a.id, "title": a.title })));
+    json!({ "version": manifest.version().to_string(), "scopes": scopes, "actions": actions })
+}
+
 impl Ctx {
     /// Register the app `id` as `token`'s person, asking for `scopes` (and `more`), and
-    /// install it into `ws_a` with all of them approved. One that asks people for a yes isn't
-    /// taken yet: it's registered without, and what it asks is stored directly.
+    /// install it into `ws_a` with all that it asks for approved.
     pub async fn bot_app(
         &self,
         token: &str,
@@ -43,48 +51,20 @@ impl Ctx {
         scopes: &[&str],
         more: &str,
     ) -> InstallAppResponse {
-        let whole = manifest_for(id, "1.0.0", scopes, more);
-        let without: Vec<&str> = scopes.iter().copied().filter(|s| *s != "asks").collect();
-        let asks = without.len() < scopes.len();
-        let taken = match asks {
-            true => manifest_for(id, "1.0.0", &without, ""),
-            false => whole.clone(),
-        };
-        let r = self.register(token, &taken).await;
+        let toml = manifest_for(id, "1.0.0", scopes, more);
+        let r = self.register(token, &toml).await;
         assert_eq!(r.status(), StatusCode::OK, "register {id}");
         let app: RegisterAppResponse = r.json().await.unwrap();
-        if asks {
-            let whole = Manifest::from_toml(&whole).unwrap();
-            let sql = "UPDATE app_versions SET manifest = $2, scopes = $3, events = $4 \
-                       WHERE app_id = $1";
-            let stored = sqlx::query(sql)
-                .bind(app.app.id.as_uuid())
-                .bind(whole.to_canonical_json())
-                .bind(scopes)
-                .bind(Vec::from_iter(whole.events().iter().map(|e| e.as_str())));
-            stored.execute(&self.pool).await.unwrap();
-        }
-        let r = self
-            .install(token, self.s.ws_a, app.app.id, "1.0.0", scopes)
-            .await;
+        let (ws, seen) = (self.s.ws_a, names_all(&toml));
+        let r = self.install_as(token, ws, app.app.id, seen).await;
         assert_eq!(r.status(), StatusCode::OK, "install {id}");
         r.json().await.unwrap()
     }
 
-    /// Its developer's new version of `app`, past the check that takes none yet that asks people
-    /// for a yes.
-    pub async fn offers(&self, app: AppId, toml: &str) {
-        let sql = "SELECT developer_id FROM apps WHERE id = $1";
-        let developer: uuid::Uuid = sqlx::query_scalar(sql)
-            .bind(app.as_uuid())
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
-        let (developer, official) = (UserId::from_uuid(developer), Default::default());
-        let manifest = Manifest::from_toml(toml).unwrap();
-        yapp_server::apps::registry::upload_read(&self.pool, developer, app, &official, &manifest)
-            .await
-            .unwrap();
+    /// [`Self::upload`], which the server takes.
+    pub async fn offers(&self, token: &str, app: AppId, toml: &str) {
+        let r = self.upload(token, app, toml).await;
+        assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
     }
 
     /// Register an app from `toml` as `token`'s person, made an instance admin first, so
@@ -150,12 +130,21 @@ impl Ctx {
         version: &str,
         scopes: &[&str],
     ) -> reqwest::Response {
-        self.post_json(
-            token,
-            &format!("/v1/workspaces/{ws}/apps"),
-            &json!({ "app_id": app, "version": version, "scopes": scopes }),
-        )
-        .await
+        let named = json!({ "version": version, "scopes": scopes });
+        self.install_as(token, ws, app, named).await
+    }
+
+    /// Install `app` with `approval`, whatever that names.
+    pub async fn install_as(
+        &self,
+        token: &str,
+        ws: WorkspaceId,
+        app: AppId,
+        mut approval: Value,
+    ) -> reqwest::Response {
+        approval["app_id"] = json!(app);
+        self.post_json(token, &format!("/v1/workspaces/{ws}/apps"), &approval)
+            .await
     }
 
     /// Install `app` at 1.0.0 with [`SCOPES`] into `ws` as `token`'s person.
@@ -190,12 +179,19 @@ impl Ctx {
         version: &str,
         scopes: &[&str],
     ) -> reqwest::Response {
-        self.post_json(
-            token,
-            &format!("/v1/installations/{id}/approve"),
-            &json!({ "version": version, "scopes": scopes }),
-        )
-        .await
+        let named = json!({ "version": version, "scopes": scopes });
+        self.approve_as(token, id, &named).await
+    }
+
+    /// Approve what waits for `id` with `approval`, whatever that names.
+    pub async fn approve_as(
+        &self,
+        token: &str,
+        id: InstallationId,
+        approval: &Value,
+    ) -> reqwest::Response {
+        self.post_json(token, &format!("/v1/installations/{id}/approve"), approval)
+            .await
     }
 
     /// Make `message` one of a bot that asks for a yes, answered by `person` with the line "Go on".

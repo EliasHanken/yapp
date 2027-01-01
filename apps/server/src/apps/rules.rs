@@ -7,6 +7,8 @@ use yapp_app_manifest::{Action, Manifest, Scope};
 use yapp_domain::Username;
 use yapp_protocol::apps::Approval;
 
+use crate::error::AppError;
+
 /// Longest username (`yapp_domain::Username`).
 const USERNAME_CHARS: usize = 32;
 
@@ -60,14 +62,37 @@ pub fn upgrade(scopes: &BTreeSet<Scope>, actions: &[Action], offered: &Manifest)
     }
 }
 
-/// Does `approval` name exactly `version` and `scopes`, as the admin was shown them?
-/// The order scopes are listed in doesn't matter; repeating one, or naming one the
-/// version doesn't ask for (known or not), does.
-pub fn approval_matches(approval: &Approval, version: &str, scopes: &BTreeSet<Scope>) -> bool {
-    let named: BTreeSet<&str> = approval.scopes.iter().map(String::as_str).collect();
-    approval.version == version
-        && named.len() == approval.scopes.len()
-        && named == scopes.iter().map(|s| s.as_str()).collect()
+/// Does `approval` name exactly `version` and all that its `manifest` asks for, as the admin was
+/// shown it? The order things are listed in doesn't matter; repeating one, or naming one the
+/// version doesn't ask for (known or not), does, and so does any other letter in a title.
+pub fn check_approval(
+    approval: &Approval,
+    version: &str,
+    manifest: &Manifest,
+) -> Result<(), AppError> {
+    let mut scopes: Vec<&str> = approval.scopes.iter().map(String::as_str).collect();
+    let mut asked: Vec<&str> = manifest.scopes().iter().map(|s| s.as_str()).collect();
+    scopes.sort_unstable();
+    asked.sort_unstable();
+    if approval.version != version || scopes != asked {
+        return Err(AppError::ManifestChanged);
+    }
+    let seen = approval.actions.iter().map(|a| (&a.id, &a.title));
+    let mut seen: Vec<_> = seen.collect();
+    let mut asked: Vec<_> = (manifest.actions().iter().map(|a| (&a.id, &a.title))).collect();
+    // An app from before the actions sends none, whatever its admin would think of them.
+    if seen.is_empty() && !asked.is_empty() {
+        return Err(AppError::Conflict(
+            "this app asks people for a yes, and the YAPP you use can't show you to what: update \
+             YAPP, then look at the app again",
+        ));
+    }
+    seen.sort_unstable();
+    asked.sort_unstable();
+    match seen == asked {
+        true => Ok(()),
+        false => Err(AppError::ManifestChanged),
+    }
 }
 
 /// Scope names in canonical order, as stored and sent.
@@ -93,6 +118,8 @@ pub fn version_detail(name: &str, version: &str, scopes: &BTreeSet<Scope>) -> St
 
 #[cfg(test)]
 mod tests {
+    use yapp_protocol::apps::AppActionDto;
+
     use super::*;
 
     fn set(scopes: &[Scope]) -> BTreeSet<Scope> {
@@ -114,6 +141,7 @@ mod tests {
         Approval {
             version: version.into(),
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            actions: Vec::new(),
         }
     }
 
@@ -168,37 +196,59 @@ mod tests {
 
     #[test]
     fn an_approval_names_the_exact_version_and_scopes() {
-        let scopes = set(&[Scope::MessagesRead, Scope::Commands]);
-        assert!(approval_matches(
-            &approval("1.0.0", &["messages:read", "commands"]),
-            "1.0.0",
-            &scopes
-        ));
-        assert!(!approval_matches(
-            &approval("1.0.1", &["messages:read", "commands"]),
-            "1.0.0",
-            &scopes
-        ));
-        assert!(!approval_matches(
-            &approval("1.0.0", &["messages:read"]),
-            "1.0.0",
-            &scopes
-        ));
-        assert!(!approval_matches(
-            &approval("1.0.0", &["messages:read", "commands", "commands"]),
-            "1.0.0",
-            &scopes
-        ));
-        assert!(!approval_matches(
-            &approval("1.0.0", &["messages:read", "commands", "admin"]),
-            "1.0.0",
-            &scopes
-        ));
-        assert!(approval_matches(
-            &approval("1.0.0", &[]),
-            "1.0.0",
-            &set(&[])
-        ));
+        let app = manifest(&["messages:read", "commands"], &[]);
+        let counts = |version, scopes: &[&str]| {
+            check_approval(&approval(version, scopes), "1.0.0", &app).is_ok()
+        };
+        assert!(counts("1.0.0", &["messages:read", "commands"]));
+        assert!(!counts("1.0.1", &["messages:read", "commands"]));
+        assert!(!counts("1.0.0", &["messages:read"]));
+        let twice = ["messages:read", "commands", "commands"];
+        assert!(!counts("1.0.0", &twice));
+        assert!(!counts("1.0.0", &["messages:read", "commands", "admin"]));
+        let nothing = manifest(&[], &[]);
+        assert!(check_approval(&approval("1.0.0", &[]), "1.0.0", &nothing).is_ok());
+    }
+
+    #[test]
+    fn an_approval_names_the_exact_actions() {
+        let (order, restart) = (("order", "Send an order"), ("restart", "Restart it"));
+        let asks = ["asks", "messages:write"];
+        let check = |has: &[_], names: &[(&str, &str)]| {
+            let actions = names.iter().map(|(id, title)| AppActionDto {
+                id: (*id).to_owned(),
+                title: (*title).to_owned(),
+            });
+            let approval = Approval {
+                actions: actions.collect(),
+                ..approval("1.0.0", &asks)
+            };
+            check_approval(&approval, "1.0.0", &manifest(&asks, has))
+        };
+        assert!(check(&[order, restart], &[restart, order]).is_ok());
+        for other in [
+            &[order][..],
+            &[order, order],
+            &[order, restart, restart],
+            &[order, ("restart", "Restart  it")],
+            &[("order", "Restart it"), ("restart", "Send an order")],
+        ] {
+            let refused = check(&[order, restart], other);
+            assert!(matches!(refused, Err(AppError::ManifestChanged)));
+        }
+        // It's told what to do about it, not that the app changed.
+        let old = check(&[order], &[]);
+        assert!(matches!(old, Err(AppError::Conflict(why)) if why.contains("update YAPP")));
+        // Nor one that asks for nothing, as the admin saw another app then.
+        let fixed = manifest(&["messages:write"], &[]);
+        let approval = Approval {
+            actions: vec![AppActionDto {
+                id: "order".into(),
+                title: "Send an order".into(),
+            }],
+            ..approval("1.0.0", &["messages:write"])
+        };
+        assert!(check_approval(&approval, "1.0.0", &fixed).is_err());
     }
 
     #[test]

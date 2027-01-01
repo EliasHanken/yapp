@@ -51,7 +51,8 @@ details later slices build on, so they can be built in parallel without guessing
 4. **Approval is all or nothing, and of what the admin saw.** The install request carries
    the manifest version and the exact scope list the admin was shown; the server refuses
    it (`409 manifest_changed`) if either differs from the app's current version, so an
-   upgrade landing between review and approval can't be approved unseen. Partial approval
+   upgrade landing between review and approval can't be approved unseen. What the app asks
+   people a yes for counts the same (amendment of 2026-12-28). Partial approval
    (some scopes, not others) is not in M3.
 5. **The bot is a user row of kind `bot`** (`users.kind`, `person` by default), created
    by the install and owned by that one installation. Its display name is the manifest's
@@ -816,8 +817,7 @@ that it did.
   A manifest whose `host_api` ends before 1.2, such as `~1.1` or `<1.2`, doesn't fit any more: it's refused. An app
   that is installed with one loses its commands and panels until its developer uploads another version; its bot goes on
   otherwise. With `^1` nothing changes.
-  The scope needs `messages:write` with it. Until an approval names the actions too, the server takes no manifest that
-  asks for it **(new, 2027-01-01)**: else a list that nobody was shown would count as approved.
+  The scope needs `messages:write` with it.
 - **An agent never gets `asks`** ([ADR-0022](0022-agents.md)), whoever would allow it. An agent's command runs on
   somebody's own computer, and here any admin may say yes, in front of the whole channel. So an agent has
   [a question of its own](../plans/2026-12-29-agents-server.md#endpoints): only its owner sees the command and can say
@@ -829,6 +829,11 @@ that it did.
   change unseen. **The action is on the card**, by its id and by its title as the admin approved it
   **(new, 2027-01-01)**: the bot picks what it does by the action, so whoever says yes has to see which one it is. The
   server puts both there, never the bot, and the app says the title in YAPP's own words.
+- **An approval names the actions**, each by its id and title, beside the version and the scopes, at installing as well
+  as for a version that waits **(new, 2027-01-01)**. What counts is what the admin saw. One that names others is
+  refused, by any letter. So is one that names none though the app has some: that's an app from before the actions, which
+  can't show them, and it's told to update. If the server itself can't read all of a version, which a newer one stored,
+  nobody can approve it, and the app says so for a waiting version too.
 - **Where the bot may post**, in a channel of its workspace, and not in a forum. If nobody who may answer reads that
   channel, the ask is refused and says so.
 - **At most** 3 open and 20 a day for each app and channel, and 10 open for each app in a workspace. They're counted

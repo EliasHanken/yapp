@@ -593,7 +593,12 @@ impl AppsPage {
                             i.bot.display_name, i.version
                         )));
                     }
-                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
+                    Ok(Err(e)) => {
+                        // Another version may wait by now: Review shows that one.
+                        let waits = |r: &Review| matches!(r.target, Target::Upgrade(_));
+                        this.review = this.review.take().filter(|r| !waits(r));
+                        this.notice = Some(Err(errors::user_message(&e, "the server")));
+                    }
                     Err(e) => this.notice = Some(Err(e.to_string())),
                 }
                 this.changed(cx);

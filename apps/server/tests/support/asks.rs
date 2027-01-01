@@ -13,6 +13,7 @@ use yapp_protocol::http::{HistoryResponse, MessageDto};
 use yapp_server::app::Config;
 use yapp_server::apps::limits::Budget;
 
+use super::apps::{manifest_for, names_all};
 use super::support::Ctx;
 
 pub const APP: &str = "com.example.shop";
@@ -154,6 +155,15 @@ impl Shop {
         assert!(r.status().is_success());
         let made: Value = r.json().await.unwrap();
         self.app.token = made["token"].as_str().unwrap().to_owned();
+    }
+
+    /// The app again, after [`Self::uninstalls`].
+    pub async fn installs_again(&mut self) {
+        let (ws, app) = (self.c.s.ws_a, self.app.installation.app_id);
+        let seen = names_all(&manifest_for(APP, "1.0.0", &SCOPES, MORE));
+        let r = self.c.install_as(&self.alice, ws, app, seen).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        self.app = r.json().await.unwrap();
     }
 
     pub async fn uninstalls(&self) {

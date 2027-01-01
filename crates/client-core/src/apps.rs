@@ -103,8 +103,8 @@ impl ClientHandle {
         Ok(self.shared.api.get_json(&path).await?)
     }
 
-    /// Install `app` into `workspace`, approving exactly `approval` (the version and
-    /// scopes you were shown). The answer holds the bot's token, shown this once.
+    /// Install `app` into `workspace`, approving exactly `approval` (the version,
+    /// scopes and actions you were shown). The answer holds the bot's token, shown this once.
     pub async fn install_app(
         &self,
         workspace: WorkspaceId,
@@ -124,7 +124,7 @@ impl ClientHandle {
         decode(resp).await
     }
 
-    /// Approve an installation's waiting upgrade: exactly the version and scopes shown.
+    /// Approve an installation's waiting upgrade: exactly the version, scopes and actions shown.
     pub async fn approve_app_upgrade(
         &self,
         installation: InstallationId,

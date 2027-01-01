@@ -95,7 +95,8 @@ async fn the_card_names_the_action_as_it_was_approved(pool: PgPool) {
     let s = Shop::new(pool).await;
     let named = MORE.replace("Send an order", "Say hello");
     let named = manifest_for(APP, "1.0.1", &SCOPES, &named);
-    s.c.offers(s.app.installation.app_id, &named).await;
+    s.c.offers(&s.alice, s.app.installation.app_id, &named)
+        .await;
     let ask = s.asks().await;
     let card = ask.made.card.known().unwrap();
     assert_eq!(
@@ -347,7 +348,7 @@ async fn another_version_ends_the_asks_it_may_not_make(pool: PgPool) {
     let s = Shop::new(pool).await;
     let ask = s.asks().await;
     let offer = async |toml: String| {
-        s.c.offers(s.app.installation.app_id, &toml).await;
+        s.c.offers(&s.alice, s.app.installation.app_id, &toml).await;
         s.state(&ask).await
     };
     let same = manifest_for(APP, "1.0.1", &SCOPES, MORE);
@@ -482,7 +483,7 @@ async fn deleting_an_ask_never_keeps_its_app_from_a_new_version(pool: PgPool) {
     deleted_just_before(pool, async |s| {
         let scopes = ["asks", "commands", "messages:read", "messages:write"];
         let next = manifest_for(LISTENS, "1.0.1", &scopes, MORE).replace("\"Poll\"", "\"Shop\"");
-        s.c.offers(s.app.installation.app_id, &next).await;
+        s.c.offers(&s.alice, s.app.installation.app_id, &next).await;
     })
     .await;
 }
