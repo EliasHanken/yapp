@@ -149,6 +149,8 @@ impl Servers {
 
 #[cfg(test)]
 mod tests {
+    use yapp_client_core::call::CallQuiet;
+
     use super::*;
     use crate::form::testing::offline_client;
 
@@ -188,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn all_servers_share_the_apps_settings() {
+    fn all_servers_share_the_apps_settings_and_its_one_call() {
         let dir = tempfile::tempdir().expect("a folder");
         let servers = Servers::new(None, dir.path().into());
         let rt = tokio::runtime::Runtime::new().expect("a runtime");
@@ -204,6 +206,10 @@ mod tests {
         let set = rt.block_on(a.set_push_to_talk_key(Some("f13")));
         set.expect("kept");
         assert_eq!(b.push_to_talk_key().as_deref(), Some("f13"));
+        let quiet = a.quiet_call(CallQuiet::Microphone);
+        assert_eq!(b.call_quiet(), Some(CallQuiet::Microphone));
+        drop(quiet);
+        assert_eq!(b.call_quiet(), None);
         rt.block_on(async { tokio::join!(a.shutdown(), b.shutdown()) });
     }
 

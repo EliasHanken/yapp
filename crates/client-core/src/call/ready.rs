@@ -210,6 +210,7 @@ mod tests {
         let c = ClientHandle::without_tasks(&path, UserId::new(), origin).unwrap();
         let engine = Arc::new(Engine::default());
         let _commands = c.shared.calls.set_engine(engine.clone());
+        c.shared.calls.one_call().take(&c.shared).await.unwrap();
         let pass = |url: &str| MediaGrantDto {
             engine: MediaEngine::LiveKit,
             url: url.to_owned(),

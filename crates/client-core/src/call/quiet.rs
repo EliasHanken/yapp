@@ -73,8 +73,9 @@ fn changed(one_call: &OneCall, asked: Option<Arc<Shared>>) {
 }
 
 impl ClientHandle {
-    /// Make the call quiet on this device, whichever client of the app has it, until the answer is dropped. To go from one
-    /// [`CallQuiet`] to another without a gap, ask for the next before dropping the last.
+    /// Make the call quiet on this device, whichever client of the app has it, until the
+    /// answer is dropped. To go from one [`CallQuiet`] to another without a gap, ask for the
+    /// next before dropping the last.
     pub fn quiet_call(&self, what: CallQuiet) -> QuietCall {
         let one_call = self.shared.calls.one_call().clone();
         one_call.quiet().lock().push(what);

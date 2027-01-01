@@ -138,3 +138,68 @@ fn leave(sh: &Arc<Shared>) -> bool {
     });
     choice.self_mute || choice.self_deaf
 }
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt;
+    use url::Url;
+    use yapp_domain::UserId;
+
+    use super::*;
+    use crate::ClientHandle;
+
+    /// Two clients of one app, for the same person's id.
+    fn two(dir: &std::path::Path) -> (OneCall, [ClientHandle; 2]) {
+        let (one_call, ida) = (OneCall::default(), UserId::new());
+        let clients = ["a", "b"].map(|name| {
+            let origin = Url::parse("http://127.0.0.1:9").unwrap();
+            let c = ClientHandle::without_tasks(&dir.join(name), ida, origin).unwrap();
+            c.shared.calls.share_one_call(one_call.clone());
+            c
+        });
+        (one_call, clients)
+    }
+
+    #[tokio::test]
+    async fn the_line_is_for_the_client_you_last_joined_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, [a, b]) = two(dir.path());
+        let (a, b) = (&a.shared, &b.shared);
+        assert!(one.line(a).await.is_none(), "nobody has joined yet");
+        one.take(a).await.unwrap();
+        assert!(one.line(b).await.is_none());
+        assert!(one.line(a).await.is_some());
+        one.take(b).await.unwrap();
+        assert!(one.line(a).await.is_none());
+        assert!(one.line(b).await.is_some());
+    }
+
+    /// However long that takes: nothing of the next call opens before.
+    #[tokio::test(start_paused = true)]
+    async fn the_next_call_gets_the_line_once_the_last_is_off_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, [a, b]) = two(dir.path());
+        one.take(&a.shared).await.unwrap();
+        let of_a = one.line(&a.shared).await.unwrap();
+
+        one.take(&b.shared).await.unwrap();
+        let mut of_b = std::pin::pin!(one.line(&b.shared));
+        assert!(of_b.as_mut().now_or_never().is_none(), "still taken");
+        drop(of_a);
+        assert!(of_b.await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn who_waited_for_the_line_and_isnt_wanted_any_more_doesnt_get_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, [a, b]) = two(dir.path());
+        one.take(&a.shared).await.unwrap();
+        let of_a = one.line(&a.shared).await.unwrap();
+        one.take(&b.shared).await.unwrap();
+        let mut of_b = std::pin::pin!(one.line(&b.shared));
+        assert!(of_b.as_mut().now_or_never().is_none());
+        one.take(&a.shared).await.unwrap();
+        drop(of_a);
+        assert!(of_b.await.is_none());
+    }
+}
