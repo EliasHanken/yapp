@@ -177,10 +177,15 @@ impl Stage {
 
     /// How many of Ada's shares in `slot` LiveKit tells you of.
     fn theirs(&self, slot: ShareSlot) -> usize {
+        self.sids_for_you(slot).len()
+    }
+
+    fn sids_for_you(&self, slot: ShareSlot) -> Vec<TrackSid> {
         let people = self.you.call.room.remote_participants();
         let all = people.values().flat_map(|p| p.track_publications());
         all.filter(|(_, track)| track.source() == source_of(slot))
-            .count()
+            .map(|(sid, _)| sid)
+            .collect()
     }
 
     async fn is_gone_for_you(&self, slot: ShareSlot) -> bool {
@@ -198,6 +203,9 @@ impl Stage {
         let me = self.ada.call.room.local_participant().identity();
         let next = tokio::time::timeout(T, next).await.expect("not stuck");
         next.unwrap().expect("the next one starts");
+        // What is opened is the share that is known of then.
+        let known = async || self.sids_for_you(slot) == self.ada.sids(source_of(slot));
+        assert!(eventually(known).await, "{slot:?}: the next one is there");
         let before = self.screens.captured();
         self.you.call.watch(me.as_str(), slot, seen.frames());
         let comes = eventually(async || seen.number() > before).await;
