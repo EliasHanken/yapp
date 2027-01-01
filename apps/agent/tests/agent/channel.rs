@@ -7,7 +7,6 @@ use crate::made_up_console::{Console, Does, words};
 use crate::setup::Env;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use yapp_agent::folder::gits_below;
 use yapp_agent::own::Own;
 use yapp_domain::ClientMessageId;
 
@@ -568,12 +567,6 @@ async fn a_console_in_another_mode_says_so_in_the_channel(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_git_folder_from_the_last_step_is_told_at_once(pool: PgPool) {
     let mut team = Team::new(&pool).await;
-    // As on Linux, where the sandbox can't keep a command from making one.
-    team.console = None;
-    let gits = gits_below(&team.env.home.shop(), None).unwrap();
-    fs::write(team.own.gits(), serde_json::to_string(&gits).unwrap()).unwrap();
-    fs::remove_file(team.own.read_up_to()).unwrap();
-    team.again().await;
     let git = team.env.home.shop().join("docs/.git");
     let named = |said: &Value| {
         let said = said["systemMessage"].as_str().unwrap_or_default();

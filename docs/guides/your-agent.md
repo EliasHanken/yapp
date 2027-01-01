@@ -328,7 +328,7 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
   Esc. One that its check had no answer about isn't listed there. You can't say yes from YAPP yet.
 - After three in a row, or 20 in all, Claude Code asks you in the console, and the channel says so.
 - **It still doesn't commit or push**: it can't write in `.git`, and has no sign-in and no network.
-- **On Linux and WSL 2** a command can make a `CLAUDE.md`, `.github` or another name it never writes
+- **On Linux and WSL 2, and on a Mac with a folder that's moved in,** a command can make a `CLAUDE.md`, `.github` or another name it never writes
   in a new folder: no wall stops that there, and in Auto you aren't asked first. The console sees it
   at the next step and refuses every one from then on. `start --auto` says so. Look at it and take it away before you
   start again: the next start names it once, and then it counts as yours.
@@ -461,10 +461,12 @@ project's own `.git` it doesn't look into.
   git config --global safe.bareRepository explicit
   ```
 
-- **On Linux and WSL 2** the ban on names further down covers commands only for what was there at the
-  start. This goes for each of the names above: a `.git`, `.cursor` or `CLAUDE.md` that a command
-  makes later in a folder below isn't covered. **Once a new `.git` is there, the console
-  refuses every step** and says where, until you took it away. It looks before each step, after each
+- **The ban on names further down has gaps for commands.** On Linux and WSL 2 it covers only what was
+  there at the start: a `.git`, `.cursor` or `CLAUDE.md` that a command makes later in a folder below
+  isn't covered. On every system a folder that's moved into the project brings along what's in it.
+  **Once a new `.git` is there, or a folder that git takes for one of its own, the console
+  refuses every step** and says where, until you took it away. So does an agent that `yapp-agent`
+  starts itself. It looks before each step, after each
   command and at the end of a turn. A folder that can't be read any more counts the same, as one
   could be in there. **The likeliest false alarm:** `docker compose up` makes a folder for its data
   in the project that belongs to somebody else, and you can't read it. If you know it, start the

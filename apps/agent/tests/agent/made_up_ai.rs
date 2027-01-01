@@ -370,6 +370,13 @@ impl Playing {
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
             }
+            // That command is over.
+            "ran" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let mut asked = settings["hooks"]["PostToolUse"][0]["hooks"][0]["input"].clone();
+                asked["id"] = "a command".into();
+                self.uses("hook", &asked);
+            }
             // All steps of this moment are over.
             "batch" => {
                 let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];

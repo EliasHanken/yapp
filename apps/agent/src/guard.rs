@@ -36,8 +36,8 @@ pub struct Guard {
     pub wrong: Option<String>,
     /// Which Claude Code it is, once it said so.
     pub version: Option<Version>,
-    /// Each `.git` further down when the console was started, where the sandbox can't keep a
-    /// command from making another ([`crate::settings::Below::Each`]).
+    /// What git could take for its own when the console was started, and the names that are never
+    /// written. A command can bring in more, such as in a folder that it moves here as a whole.
     pub gits: Option<Gits>,
     /// Tools of ours that it has besides [`OURS`].
     pub more: &'static [&'static str],
@@ -323,6 +323,15 @@ impl Guard {
                 );
                 (why, NEW_GIT)
             }
+            New::Bare(folder) => {
+                let why = format!(
+                    "{} holds what git takes for a folder of its own, and that's new since this {runs} \
+                     was started, or changed. Git takes the programs it starts from there. Tell your \
+                     person: don't run git in there or go into it, look what's in it, and take it away.",
+                    folder.display()
+                );
+                (why, NEW_GIT)
+            }
             New::Name(name) => {
                 let why = format!(
                     "{} is new since this {runs} was started, and it can start or steer other \
@@ -442,7 +451,7 @@ const ELSEWHERE: &str = "My console is in another folder now, so it refuses each
     Close it and start it again.";
 const SETTINGS: &str = "Settings for Claude Code turned up in my folder, so my console refuses each \
     of my steps. It says there which. Take them away.";
-const NEW_GIT: &str = "A new git folder turned up further down in my folder, so my console refuses \
+const NEW_GIT: &str = "A new git folder turned up in my folder, so my console refuses \
     each of my steps. It says there where. Don't run git there before you took it away.";
 const OTHER_GIT: &str = "The git folder of my project isn't the one I was started with, so I do nothing \
     more there. My computer says more. Look at it before you run git there, and start me again if it's \
@@ -1050,6 +1059,25 @@ mod tests {
             gits: None,
             ..guard
         });
+    }
+
+    /// Without the name, and also right in the project.
+    #[test]
+    fn what_git_takes_for_its_own_is_refused_too() {
+        let (_home, guard) = guard();
+        let guard = Guard {
+            gits: Some(gits_below(&guard.folder, None).unwrap()),
+            ..guard
+        };
+        for inside in [guard.folder.clone(), guard.folder.join("src")] {
+            std::fs::create_dir(inside.join("refs")).unwrap();
+            assert!(guard.is_right());
+            std::fs::write(inside.join("HEAD"), "ref: refs/heads/main").unwrap();
+            let why = "holds what git takes for a folder of its own";
+            refused(&guard, &step(&guard, "Read", "default"), why);
+            assert!(!guard.is_right());
+            std::fs::remove_file(inside.join("HEAD")).unwrap();
+        }
     }
 
     /// Another folder in its place, and the first one shut so that nobody finds it.

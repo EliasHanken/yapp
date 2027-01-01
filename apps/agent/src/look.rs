@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use panel_helper::terminal_safe;
 
+use crate::folder::looks_like_git;
 use crate::settings::{NO_FILES, NO_FOLDERS};
 
 /// More than anybody reads.
@@ -230,12 +231,6 @@ fn leads_out(folder: &Path, path: &Path) -> bool {
         }
     }
     !end.starts_with(folder)
-}
-
-/// Git takes any folder with these for one of its own, whatever it's called.
-fn looks_like_git(folder: &Path) -> bool {
-    let is_there = |name: &str| folder.join(name).exists();
-    is_there("HEAD") && ["objects", "refs", "commondir"].iter().any(|n| is_there(n))
 }
 
 /// Which programs git would start from the settings of `git`, to be said after its name.

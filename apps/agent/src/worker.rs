@@ -456,7 +456,7 @@ impl Setup {
             builders = Some(settings::builder(&places, &secret, &opens)?);
         }
         let today = May::today(level, &around, version);
-        let (gits, new) = start::whats_there(own, &below, &folder)?;
+        let (gits, new) = start::whats_there(own, &folder)?;
         if let Some(new) = new {
             tell(&new);
         }
@@ -471,7 +471,7 @@ impl Setup {
             home: around.home.clone(),
             wrong: None,
             version: Some(version),
-            gits,
+            gits: Some(gits),
             more: &MORE,
             connected: true,
             auto: None,
@@ -1304,6 +1304,7 @@ impl Worker {
     /// what it left running.
     async fn ends(&mut self, why: Option<Why>) {
         self.ends_the_ai().await;
+        self.looks_what_came();
         self.docs.calls_off();
         let Some(mut now) = self.now.take() else {
             return;
@@ -1369,6 +1370,9 @@ impl Worker {
     fn is_called(&mut self, call: Call) {
         if call.tool == HOOK {
             self.hears_of_a_command(&call.with);
+            if self.is_after_a_command(&call.with) {
+                self.looks_what_came();
+            }
             let verdict = self.may_step(&call.with);
             self.is_refused(&call.with, &verdict);
             return call.say(Ok(verdict.answer().to_string()));
@@ -1505,14 +1509,37 @@ impl Worker {
         }
         now.steps
             .is_no_look(asked["id"].as_str().unwrap_or_default());
-        if let Verdict::Shut(why, told) = verdict
-            && !std::mem::replace(&mut now.said_shut, true)
-        {
-            tell(why);
-            // It's about safety, so it goes before a no that was said earlier.
-            now.no = Some(shown::REFUSED_ALL);
-            let answers = now.order.id();
-            self.says(answers, shown::refuses_all(told));
+        if let Verdict::Shut(why, told) = verdict {
+            self.is_shut(why, told);
+        }
+    }
+
+    /// Nothing goes on, and `why`. The channel hears what's `told`, once in a job.
+    fn is_shut(&mut self, why: &str, told: &str) {
+        let now = self.now.as_mut().filter(|now| !now.said_shut);
+        let Some(now) = now else { return };
+        now.said_shut = true;
+        tell(why);
+        // It's about safety, so it goes before a no that was said earlier.
+        now.no = Some(shown::REFUSED_ALL);
+        let answers = now.order.id();
+        self.says(answers, shown::refuses_all(told));
+    }
+
+    /// Whether the hook says with `asked` that a command that it told of is over.
+    fn is_after_a_command(&self, asked: &Value) -> bool {
+        let over = ["PostToolUse", "PostToolUseFailure"].map(|event| asked["event"] == event);
+        let commands = self.now.iter().flat_map(|now| &now.commands);
+        self.setup.guard.is_the_hook(asked)
+            && over.contains(&true)
+            && commands.into_iter().any(|heard| asked["id"] == *heard.step)
+    }
+
+    /// What a command left that could start a program for its person. After the last one no step comes
+    /// that would look.
+    fn looks_what_came(&mut self) {
+        if let Some((why, told)) = self.setup.guard.new_git() {
+            self.is_shut(&why, told);
         }
     }
 

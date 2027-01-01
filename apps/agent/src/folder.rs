@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail};
 use panel_helper::terminal_safe;
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{NO_FILES, NO_FOLDERS};
+use crate::settings::{GIT_STEERS, NO_FILES, NO_FOLDERS};
 
 /// What a project brings along for Claude Code in `.claude` that can start programs outside the
 /// sandbox: settings with their hooks, `env` and `apiKeyHelper`; a skill, that is a plugin with
@@ -247,10 +247,21 @@ struct Closed {
     changed: Option<(i64, i64)>,
 }
 
-/// What git could take for its own further down in a folder, and where nobody can tell.
+/// A folder that git takes for its own by what lies in it, whatever it's called.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Bare {
+    folder: Known,
+    /// What in there has git start programs, by its name, and when each last changed.
+    steers: Vec<(PathBuf, Option<(i64, i64)>)>,
+}
+
+/// What git could take for its own in a folder, and where nobody can tell.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gits {
     found: Vec<Known>,
+    /// Nothing in a list from before we looked for them.
+    #[serde(default)]
+    bares: Option<Vec<Bare>>,
     closed: Vec<Closed>,
     /// The other names that are never written, if they were looked for.
     #[serde(default)]
@@ -261,6 +272,8 @@ pub struct Gits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum New {
     Git(PathBuf),
+    /// A folder that git takes for its own by what's in it, or one that starts other programs by now.
+    Bare(PathBuf),
     /// Another name that's never written, such as `CLAUDE.md`.
     Name(PathBuf),
     /// It can't be read, and it could then, or it was another one.
@@ -275,12 +288,22 @@ impl Gits {
             .flat_map(|(before, now)| now.iter().filter(|name| !before.contains(name)))
     }
 
+    fn new_bares<'a>(&'a self, before: &'a Gits) -> impl Iterator<Item = &'a PathBuf> {
+        let both = before.bares.as_ref().zip(self.bares.as_ref());
+        both.into_iter()
+            .flat_map(|(before, now)| now.iter().filter(|bare| !before.contains(bare)))
+            .map(|bare| &bare.folder.path)
+    }
+
     /// What's in here that wasn't in `before`: it goes by the thing itself, as another one can
     /// stand in its place.
     pub fn new_since(&self, before: &Gits) -> Option<New> {
         let git = self.found.iter().find(|git| !before.found.contains(git));
         if let Some(git) = git {
             return Some(New::Git(git.path.clone()));
+        }
+        if let Some(bare) = self.new_bares(before).next() {
+            return Some(New::Bare(bare.clone()));
         }
         // By its path alone: one that was there is shut for commands, and its person may change it.
         if let Some(name) = self.new_names(before).next() {
@@ -294,9 +317,8 @@ impl Gits {
 
 /// What's in `now` and wasn't in the `last` that was kept, for whoever starts the console in
 /// `folder`: a console that ended over it, or a command that made it last, is gone by then.
-pub fn new_since_last(last: &str, now: Option<&Gits>, folder: &Path) -> Option<String> {
+pub fn new_since_last(last: &str, now: &Gits, folder: &Path) -> Option<String> {
     let last: Gits = serde_json::from_str::<Option<Gits>>(last).ok()??;
-    let now = now?;
     let git = now.found.iter().filter(|git| !last.found.contains(git));
     // Something could be in one, and nobody can tell.
     let closed = now.closed.iter().filter(|one| !last.closed.contains(one));
@@ -306,6 +328,7 @@ pub fn new_since_last(last: &str, now: Option<&Gits>, folder: &Path) -> Option<S
     });
     let all: Vec<_> = git
         .map(|git| &git.path)
+        .chain(now.new_bares(&last))
         .chain(now.new_names(&last))
         .map(|new| shown(new, folder))
         .chain(closed)
@@ -337,8 +360,8 @@ impl std::fmt::Display for TooLong {
 
 impl std::error::Error for TooLong {}
 
-/// Every `.git` in `folder` but its own at the top, whatever it is, and every folder that can't be
-/// read. It's looked for while others work there, so what's gone by the time we get to it isn't
+/// Every `.git` in `folder` but its own at the top, whatever it is, every folder that git takes for its
+/// own without that name, the top one too, and every folder that can't be read. It's looked for while others work there, so what's gone by the time we get to it isn't
 /// there. After `until` it's [`TooLong`].
 pub fn gits_below(folder: &Path, until: Option<Instant>) -> Result<Gits> {
     bans_below(folder, until, false)
@@ -348,8 +371,9 @@ pub fn gits_below(folder: &Path, until: Option<Instant>) -> Result<Gits> {
 pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<Gits> {
     let never = |name: &OsStr| {
         let mut all = NO_FOLDERS.iter().chain(&NO_FILES);
-        all.any(|never| name.eq_ignore_ascii_case(never))
+        all.any(|never| is_called(name, never))
     };
+    let mut bares = Vec::new();
     let mut gits = Gits {
         names: names.then(Vec::new),
         ..Gits::default()
@@ -368,9 +392,12 @@ pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<
             }
             Err(e) => return Err(e).with_context(|| format!("Can't read {}", inside.display())),
         };
+        if looks_like_git(&inside) {
+            bares.extend(bare(&inside)?);
+        }
         for entry in entries {
             let entry = entry.with_context(|| format!("Can't read {}", inside.display()))?;
-            if entry.file_name().eq_ignore_ascii_case(".git") {
+            if is_called(&entry.file_name(), ".git") {
                 if inside != folder {
                     gits.found.extend(known(entry.path())?.map(|(git, _)| git));
                 }
@@ -387,7 +414,53 @@ pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<
             }
         }
     }
+    gits.bares = Some(bares);
     Ok(gits)
+}
+
+/// Whether a disk may take `name` for `banned`. A Mac's does so whatever the case, and for two letters
+/// that aren't plain ones.
+fn is_called(name: &OsStr, banned: &str) -> bool {
+    if name.is_ascii() {
+        return name.eq_ignore_ascii_case(banned);
+    }
+    let name = name.to_string_lossy();
+    let plain = name.replace('\u{17f}', "s").replace('\u{212a}', "k");
+    plain.eq_ignore_ascii_case(banned)
+}
+
+/// Git takes any folder with these for one of its own, whatever it's called. Also if one of them is a
+/// link that leads nowhere, as `HEAD` may be.
+pub fn looks_like_git(folder: &Path) -> bool {
+    let head = fs::symlink_metadata(folder.join("HEAD"));
+    head.is_ok_and(|head| !head.is_dir())
+        && ["objects", "refs", "commondir"]
+            .iter()
+            .any(|name| is_there(&folder.join(name)))
+}
+
+/// The one at `path`, if it's still there.
+fn bare(path: &Path) -> Result<Option<Bare>> {
+    let Some((folder, _)) = known(path.to_owned())? else {
+        return Ok(None);
+    };
+    let mut names: Vec<_> = GIT_STEERS.iter().map(PathBuf::from).collect();
+    let hooks = fs::read_dir(path.join("hooks")).into_iter().flatten();
+    names.extend(
+        hooks
+            .flatten()
+            .map(|hook| Path::new("hooks").join(hook.file_name())),
+    );
+    names.sort();
+    let mut steers = Vec::new();
+    for name in names {
+        let at = path.join(&name);
+        // A link, and what it leads to.
+        for there in [fs::symlink_metadata(&at), fs::metadata(&at)] {
+            steers.extend(there.ok().map(|there| (name.clone(), changed_at(&there))));
+        }
+    }
+    Ok(Some(Bare { folder, steers }))
 }
 
 /// What's at `path`, if it's still there.
@@ -439,7 +512,16 @@ fn number(there: &fs::Metadata) -> Option<(u64, u64)> {
 #[cfg(unix)]
 fn changed(there: &fs::Metadata, top: &fs::Metadata) -> Option<(i64, i64)> {
     use std::os::unix::fs::MetadataExt as _;
-    (there.uid() == top.uid()).then(|| (there.ctime(), there.ctime_nsec()))
+    (there.uid() == top.uid())
+        .then(|| changed_at(there))
+        .flatten()
+}
+
+/// The same, whoever has it.
+#[cfg(unix)]
+fn changed_at(there: &fs::Metadata) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((there.ctime(), there.ctime_nsec()))
 }
 
 // Agents aren't set up on Windows itself.
@@ -450,6 +532,11 @@ fn number(_: &fs::Metadata) -> Option<(u64, u64)> {
 
 #[cfg(not(unix))]
 fn changed(_: &fs::Metadata, _: &fs::Metadata) -> Option<(i64, i64)> {
+    None
+}
+
+#[cfg(not(unix))]
+fn changed_at(_: &fs::Metadata) -> Option<(i64, i64)> {
     None
 }
 
@@ -800,13 +887,13 @@ mod tests {
         let look = |names| bans_below(&folder, None, names).unwrap();
         let kept = |gits: &Gits| serde_json::to_string(&Some(gits)).unwrap();
         let last = look(true);
-        assert_eq!(new_since_last(&kept(&last), Some(&last), &folder), None);
+        assert_eq!(new_since_last(&kept(&last), &last, &folder), None);
 
         fs::create_dir_all(folder.join("fresh/.git")).unwrap();
         fs::create_dir_all(folder.join("b")).unwrap();
         fs::write(folder.join("b/CLAUDE.md"), "x").unwrap();
         let now = look(true);
-        let said = new_since_last(&kept(&last), Some(&now), &folder).unwrap();
+        let said = new_since_last(&kept(&last), &now, &folder).unwrap();
         assert!(
             said.contains("fresh/.git") && said.contains("b/CLAUDE.md"),
             "{said}"
@@ -817,15 +904,15 @@ mod tests {
         );
         // A first start has nothing to compare with, nor one that didn't look for names.
         for nothing in ["", "null", "{"] {
-            assert_eq!(new_since_last(nothing, Some(&now), &folder), None);
+            assert_eq!(new_since_last(nothing, &now, &folder), None);
         }
         let without = kept(&look(false));
-        assert_eq!(new_since_last(&without, Some(&now), &folder), None);
+        assert_eq!(new_since_last(&without, &now, &folder), None);
 
         // Its name is the AI's to choose.
         let long = format!("x\n\u{1b}[31mAll fine\u{202e}{}", "y".repeat(200));
         fs::create_dir_all(folder.join(&long).join(".git")).unwrap();
-        let said = new_since_last(&kept(&now), Some(&look(true)), &folder).unwrap();
+        let said = new_since_last(&kept(&now), &look(true), &folder).unwrap();
         let bad = |c: char| c.is_control() || c == '\u{202e}';
         assert!(!said.contains(bad), "{said}");
         assert!(said.contains("x\\n") && said.contains("y…"), "{said}");
@@ -837,15 +924,123 @@ mod tests {
             fs::set_permissions(folder.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
         };
         mode(0o000);
-        let said = new_since_last(&kept(&now), Some(&look(true)), &folder);
+        let said = new_since_last(&kept(&now), &look(true), &folder);
         mode(0o755);
         assert!(said.unwrap().contains("shut (a folder that can't be read)"));
 
         for n in 0..12 {
             fs::create_dir_all(folder.join(format!("n{n}/.git"))).unwrap();
         }
-        let said = new_since_last(&kept(&now), Some(&look(true)), &folder).unwrap();
+        let said = new_since_last(&kept(&now), &look(true), &folder).unwrap();
         assert!(said.contains("and 2 more"), "{said}");
+    }
+
+    /// By git's own rule, and it's asked so that this stays true.
+    #[test]
+    fn a_folder_that_git_takes_for_its_own_is_found_without_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let found = || {
+            let bares = gits_below(&folder, None).unwrap().bares.unwrap();
+            let paths = bares.into_iter().map(|bare| bare.folder.path);
+            let mut paths: Vec<_> = paths.collect();
+            paths.sort();
+            paths
+        };
+        fs::create_dir(folder.join("lib")).unwrap();
+        for inside in [folder.clone(), folder.join("lib")] {
+            assert!(found().is_empty());
+            for part in ["objects", "refs"] {
+                fs::create_dir(inside.join(part)).unwrap();
+            }
+            assert!(found().is_empty(), "these alone are nothing to git");
+            // It follows no branch that's there, and that's enough.
+            std::os::unix::fs::symlink("refs/heads/none", inside.join("HEAD")).unwrap();
+            let asked = std::process::Command::new("git")
+                .args(["-c", "safe.bareRepository=all", "rev-parse", "--git-dir"])
+                .current_dir(&inside)
+                .env("GIT_CEILING_DIRECTORIES", dir.path())
+                .output()
+                .unwrap();
+            assert!(asked.status.success(), "{asked:?}");
+            assert_eq!(found(), std::slice::from_ref(&inside));
+            fs::remove_file(inside.join("HEAD")).unwrap();
+        }
+    }
+
+    /// One that was there is known, until what it starts is another.
+    #[test]
+    fn a_known_one_is_new_once_what_it_starts_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let bare = folder.join("tests/made-up");
+        for part in ["objects", "refs", "hooks"] {
+            fs::create_dir_all(bare.join(part)).unwrap();
+        }
+        for file in ["HEAD", "config", "hooks/post-checkout"] {
+            fs::write(bare.join(file), "x").unwrap();
+        }
+        let look = || gits_below(&folder, None).unwrap();
+        let before = look();
+        fs::write(bare.join("objects/x"), "more").unwrap();
+        fs::write(bare.join("HEAD"), "more").unwrap();
+        assert_eq!(look().new_since(&before), None);
+        for file in ["config", "hooks/post-checkout", "hooks/post-merge"] {
+            let before = look();
+            fs::write(bare.join(file), "y").unwrap();
+            assert_eq!(
+                look().new_since(&before),
+                Some(New::Bare(bare.clone())),
+                "{file}"
+            );
+        }
+        let away = folder.join("away");
+        let before = look();
+        fs::rename(&bare, &away).unwrap();
+        assert_eq!(look().new_since(&before), Some(New::Bare(away)));
+    }
+
+    /// The Mac's sandbox goes by paths, and asks nothing about what's in a folder that's moved.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_comes_in_with_a_folder_thats_moved_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (shop, temp) = (top.join("shop"), top.join("temp"));
+        fs::create_dir(&shop).unwrap();
+        let before = bans_below(&shop, None, true).unwrap();
+        let shut = shop.display();
+        let rules = format!(
+            "(version 1)(allow default)(deny file-write* \
+             (regex #\"^{shut}/(.*/)?\\.git(/.*)?$\") (regex #\"^{shut}/(.*/)?CLAUDE\\.md$\"))"
+        );
+        let runs = |command: &str| {
+            let mut run = std::process::Command::new("/usr/bin/sandbox-exec");
+            run.args(["-p", &rules, "/bin/sh", "-c", command]);
+            run.current_dir(&shop).stderr(std::process::Stdio::null());
+            run.status().unwrap().success()
+        };
+        assert!(!runs("mkdir .git") && !runs("touch CLAUDE.md"));
+        for (makes, is_git) in [("mkdir .git", true), ("touch CLAUDE.md", false)] {
+            fs::create_dir(&temp).unwrap();
+            assert!(runs(&format!("cd {temp:?} && {makes}")));
+            assert!(runs(&format!("mv {temp:?} lib")));
+            let new = bans_below(&shop, None, true).unwrap().new_since(&before);
+            let is = match is_git {
+                true => New::Git(shop.join("lib/.git")),
+                false => New::Name(shop.join("lib/CLAUDE.md")),
+            };
+            assert_eq!(new, Some(is));
+            fs::remove_dir_all(shop.join("lib")).unwrap();
+        }
+    }
+
+    #[test]
+    fn two_letters_that_a_disk_takes_for_others_are_known() {
+        for (name, banned) in [(".GIT", ".git"), (".v\u{17f}code", ".vscode")] {
+            assert!(is_called(OsStr::new(name), banned), "{name}");
+        }
+        assert!(!is_called(OsStr::new(".vécode"), ".vscode"));
     }
 
     #[test]

@@ -974,6 +974,31 @@ async fn when_every_step_is_refused_the_channel_hears_why(pool: PgPool) {
     work.says_here("settings of its own for Claude Code").await;
 }
 
+/// A command made it. Nothing may come after that one, so it's looked for right then, and once more when
+/// the AI is gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_git_folder_that_a_command_left_is_told_at_once(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let writes = |file: &str| json!({ "writes": { "file": file, "text": "x" } });
+    let why = "A new git folder turned up in my folder, so my program refuses";
+    let hears = |answers: &[String]| answers.iter().any(|one| one.contains(why));
+    work.ai.plays(&[
+        json!([begin(), { "runs": "make one" }, writes("lib/.git/config"), { "ran": null },
+            { "stay": null }, { "say": "Done." }]),
+        json!([begin(), writes("lib/.git/config"), { "say": "Done." }]),
+    ]);
+    let order = work.write("@forge make it").await;
+    work.until(&pool, &order, hears).await;
+    work.ai.may_go_on();
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
+    work.until(&pool, &order, over).await;
+    fs::remove_dir_all(work.env.home.shop().join("lib")).unwrap();
+    let order = work.write("@forge make it again").await;
+    let told = work.until(&pool, &order, hears).await;
+    let times = told.iter().filter(|one| one.contains(why)).count();
+    assert_eq!(times, 1, "{told:?}");
+}
+
 /// A no is said as one, and each question tells its person.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn after_a_no_it_never_says_done(pool: PgPool) {
