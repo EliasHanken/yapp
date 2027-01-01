@@ -193,7 +193,7 @@ impl Shell {
     }
 
     /// Onto `pane`'s list, at the row the keyboard was on if it's still there, else the
-    /// newest (⇧Tab, or "Go to the messages" in ⌘J).
+    /// newest (⇧Tab, or "Go to the messages" in ⇧⌘J).
     /// Whether it went: not when the list is missing or empty.
     pub(crate) fn go_to_rows(
         &mut self,

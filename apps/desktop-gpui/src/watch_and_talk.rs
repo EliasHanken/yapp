@@ -162,7 +162,7 @@ impl Shell {
     /// Before drawing: how big the window is, and no picture alone once there is none, so the
     /// next one opens with everything around it. While it isn't known who shares, the picture
     /// may be back in a moment, alone again. A thread that's in sight again is read, whatever
-    /// was over it, and ⌘J's list goes with the message box it's over.
+    /// was over it, and ⇧⌘J's list goes with the message box it's over.
     pub(crate) fn settle_watching(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_is = window.viewport_size().map(f32::from);
         self.only_picture &= self.watching_large() || !self.client.voice_complete();
