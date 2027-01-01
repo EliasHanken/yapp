@@ -1,148 +1,182 @@
-# The real app in a real window on GitHub's Windows, for whoever has no PC with it: a sandbox
-# with made-up people, the steps in a file done with a real mouse and keys, and pictures to
-# look at. The steps, and what this can't show: docs/testing-on-screen.md, "On Windows,
-# without a PC".
-#
-#   gh workflow run windows-look.yml --ref <branch> -F steps=@steps.txt
-#
-# Started by hand only, which takes write access and a branch of this repository: a fork's
-# pull request can't start it. The branch needs this file, so an older one merges main first.
-#
-# What it keeps, anyone signed in to GitHub can download. Only the sandbox's made-up people
-# are in it, and there's no secret here.
+# Windows media's tests, the old way and the new in turn. Not for main.
 name: windows-look
 
 on:
   workflow_dispatch:
-    inputs:
-      steps:
-        description: A file of steps in the branch, or the steps themselves
-        default: scripts/windows-look/tour.txt
 
 permissions:
-  actions: read # to find the programs an earlier run built
   contents: read
 
-concurrency:
-  group: windows-look-${{ github.ref }}
-  cancel-in-progress: false
-
-# Every CARGO_ setting is ci.yml's, as in windows-test-build.yml.
 env:
   CARGO_TERM_COLOR: always
+  # As in ci.yml, or the caches would be of no use.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  # Keep equal to TAG in scripts/libwebrtc.sh (as in ci.yml).
+  DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
   LIBWEBRTC_TAG: webrtc-a6e4448
   YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  look:
-    name: Look
+  build:
+    name: Build
     runs-on: windows-2025
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: 75
+    outputs:
+      machines: ${{ steps.plan.outputs.machines }}
+      tests: ${{ steps.tests.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Other steps for the same app don't need another build. Only programs that a run of this
-      # workflow here made count: a fork's run can give its files any name.
-      - name: Programs an earlier run built from the same code
-        id: built
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          code="$(git ls-tree HEAD -- .cargo .github/workflows/windows-look.yml Cargo.lock Cargo.toml \
-            apps crates packaging rust-toolchain.toml scripts/libwebrtc.sha256 third_party | git hash-object --stdin)"
-          name="windows-look-programs-${code:0:16}"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" --jq '.artifacts[]
-            | select(.expired | not)
-            | select(.workflow_run.head_repository_id == .workflow_run.repository_id)
-            | .workflow_run.id')"
-          for run in $runs; do
-            [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .path)" = .github/workflows/windows-look.yml ] || continue
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir target/debug || continue
-            echo "from run $run"
-            echo "here=true" >> "$GITHUB_OUTPUT"
-            break
-          done
+      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
+      # here with +crt-static (GPUI's own home, Zed, does the same).
       - name: libwebrtc download (cached by its tag)
-        if: steps.built.outputs.here != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .libwebrtc/downloads
           key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
       - name: libwebrtc, checked against its SHA-256
-        if: steps.built.outputs.here != 'true'
-        shell: bash
         run: scripts/libwebrtc.sh
       - name: Rust toolchain, and what earlier runs compiled
-        if: steps.built.outputs.here != 'true'
         uses: ./.github/actions/cargo-setup
         with:
-          cache: windows # what ci.yml's Windows tests save
-          save: false # this compiles less, and a key is never saved twice
-      # `--test hand_over` as in windows-test-build.yml, so that the cached dependencies fit.
-      - name: Build
-        if: steps.built.outputs.here != 'true'
-        shell: bash
+          cache: windows
+          save: "false"
+      - name: Tests to run, for a pull request those its changes can break
+        id: tests
         env:
-          YAPP_BUILD_COMMIT: ${{ github.sha }}
-        run: >-
-          cargo build --locked --workspace --bin yapp-gpui --bin yapp-server --bin yapp-cli
-          --bin yapp-term --bin yapp-game --bin yapp-panel --test hand_over
-      - name: Keep the programs, for other steps
-        if: steps.built.outputs.here != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.built.outputs.name }}
-          path: |
-            target/debug/yapp-gpui.exe
-            target/debug/yapp-server.exe
-            target/debug/yapp-cli.exe
-            target/debug/yapp-term.exe
-            target/debug/yapp-game.exe
-            target/debug/yapp-panel.exe
-          if-no-files-found: error
-          retention-days: 3
-      # As in ci.yml.
-      - name: Postgres (preinstalled on the runner)
-        shell: pwsh
-        run: |
-          $data = Join-Path $env:RUNNER_TEMP "postgres"
-          & (Join-Path $env:PGBIN "initdb.exe") -D $data -U yapp -A trust -E UTF8 --locale=C --no-sync
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Add-Content (Join-Path $data "postgresql.conf") "listen_addresses = '127.0.0.1'`nfsync = off"
-          # Not `pg_ctl` in this shell: it would wait for the server's output to end.
-          $start = Start-Process -PassThru -WindowStyle Hidden (Join-Path $env:PGBIN "pg_ctl.exe") `
-            -ArgumentList "-D `"$data`" -l `"$data\log.txt`" -w start"
-          $start.WaitForExit(60000) | Out-Null
-      # All that touches the app is in one step: what it leaves running goes with the machine.
-      - name: Look
-        shell: bash
+          FILES: ""
+          PART: media
+        run: scripts/tests-to-run.sh "$PART"
+      - name: Build the tests
+        if: env.TESTS != ''
+        run: cargo test --workspace $TESTS --no-run
+      # A run without them would pass as well.
+      - name: The app's tests are among them
+        if: true
+        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
+      # They need cargo, so they run where the build is, before the others.
+      - name: Run the tests in the documentation
+        if: false
+        run: cargo test --workspace --doc
+      - name: Which machine runs what
+        id: plan
+        if: env.TESTS != ''
         env:
-          STEPS: ${{ inputs.steps }}
-          YAPP_BUILT: "1"
-          YAPP_PG_PORT: "5432"
-          # What the machine doesn't have, or the app doesn't take from Windows yet (docs/running.md).
-          YAPP_SOUNDS: "off"
-          YAPP_TEST_CAMERA: "1"
-          YAPP_TEST_SCREEN: "1"
+          MACHINES: 3
         run: |
-          export YAPP_PG_BIN="$(cygpath "$PGBIN")"
-          mkdir -p target/look
-          if [ -f "$STEPS" ]; then cp "$STEPS" target/look/steps.txt; else printf '%s\n' "$STEPS" > target/look/steps.txt; fi
-          pwsh -NoProfile -File scripts/windows-look/look.ps1 -Steps target/look/steps.txt -Folder target/look
-      - name: What the app and the server said
-        if: always()
-        shell: bash
-        run: cp target/sandbox/*.log target/look/ || true
+          python scripts/test-shares.py plan shares "$MACHINES" --workspace $TESTS
+          for files in shares/files-*.txt; do
+            who="$(basename "$files" .txt)"
+            tar --use-compress-program "zstd -T0 -3" -cf "shares/${who#files-}.tar.zst" -T "$files"
+          done
+          ls -l shares
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[0]
         with:
-          name: windows-look
-          path: target/look
+          name: programs-windows-media-1
+          path: shares/1.tar.zst
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
+          compression-level: 0
+          overwrite: true # by this job, if it runs again
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[1]
+        with:
+          name: programs-windows-media-2
+          path: shares/2.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[2]
+        with:
+          name: programs-windows-media-3
+          path: shares/3.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[3]
+        with:
+          name: programs-windows-media-4
+          path: shares/4.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != ''
+        with:
+          name: plan-windows-media
+          path: shares/plan.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  tests:
+    name: Tests ${{ matrix.machine }}
+    needs: build
+    if: needs.build.outputs.tests != ''
+    runs-on: windows-2025
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false # one machine's failure doesn't hide another's
+      matrix:
+        machine: ${{ fromJSON(needs.build.outputs.machines) }}
+        ways: [times old long new new new new new, new old new long new new new new]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Postgres
+        uses: ./.github/actions/windows-postgres
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{plan-windows-media,programs-windows-media-${{ matrix.machine }}}"
+          path: shares
+          merge-multiple: true
+      - name: The programs, where they were built
+        run: tar --use-compress-program "zstd -d" -xf "shares/$MACHINE.tar.zst"
+        env:
+          MACHINE: ${{ matrix.machine }}
+      # The app's tests make thousands of small databases there. TEMP is on C:, where they
+      # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
+      # The server's part gains nothing from it.
+      - name: Temporary files on the fast disk
+        if: true
+        shell: pwsh
+        run: '"TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV'
+      # Half of a database test's time went to the migrations
+      # (apps/server/tests/new_databases.rs).
+      - name: New databases start out migrated
+        run: python scripts/test-shares.py program shares yapp-server/test/new_databases --ignored
+      - name: The ways in turn
+        env:
+          MACHINE: ${{ matrix.machine }}
+          WAYS: ${{ matrix.ways }}
+          RUSTC_BOOTSTRAP: "1"
+        run: |
+          bad=0
+          for way in $WAYS; do
+            began=$SECONDS
+            code=0
+            python "scripts/ts-$way.py" run shares "$MACHINE" report.json >"out.txt" 2>&1 || code=$?
+            echo "== $way, machine $MACHINE: $((SECONDS - began)) s, exit $code"
+            tail -n 15 out.txt | grep -E '^ +[0-9]+ s  ' | head -4 | sed 's/^/==    /'
+            if [ "$way" = times ]; then
+              grep -oE '^test .* <[0-9.]+s>' out.txt | sed -E 's/^test (.*) \.\.\. .*<([0-9.]+)s>/\2 \1/' | sort -rn | head -40 | sed 's/^/== took /'
+            fi
+            if [ "$code" != 0 ]; then
+              bad=1
+              grep -E '^test .*FAILED|^==== FAILED|panicked at' out.txt | head -20 | sed 's/^/== red: /'
+              tail -n 60 out.txt
+            fi
+          done
+          exit $bad
