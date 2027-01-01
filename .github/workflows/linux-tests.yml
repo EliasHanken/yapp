@@ -168,7 +168,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The server's and the client's programs need none of them.
       - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
+        if: inputs.part != 'server'
         uses: ./.github/actions/linux-desktop-deps
       - name: LiveKit for the call engine's end-to-end test (loopback only)
         if: inputs.part == 'media'
