@@ -134,13 +134,14 @@ impl Wrote {
             Err(AppError::NotFound) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let ids: Vec<Uuid> = sqlx::query_scalar(
+        let ids: Vec<Uuid> = sqlx::query_scalar(concat!(
             "SELECT d.id FROM workspace_docs d \
              JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
              WHERE d.workspace_id = $1 AND (d.made_by = $2 \
              OR EXISTS (SELECT 1 FROM workspace_doc_authors a \
-             WHERE a.doc_id = d.id AND a.user_id = $2)) ORDER BY lower(v.title), d.id",
-        )
+             WHERE a.doc_id = d.id AND a.user_id = $2))",
+            super::by_title!(),
+        ))
         .bind(place.id)
         .bind(user.as_uuid())
         .fetch_all(&mut *tx)

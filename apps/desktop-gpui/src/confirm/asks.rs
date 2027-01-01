@@ -397,13 +397,25 @@ pub fn let_everyone_use_bot(name: &str, command: &str, workspace: &str) -> Ask {
     }
 }
 
-/// Starting `program` in `folder` for the bot or panel `name`. Another computer that runs it now,
-/// if `ends` names one, is cut off by that. The folder is on a line of its own and in quotes: its
-/// name may be somebody else's words.
-pub fn start_here(name: &str, program: &str, folder: &str, ends: Option<&str>) -> Ask {
+/// What starting a bot or panel cuts off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends<'a> {
+    Nothing,
+    /// The computer of this name.
+    Computer(&'a str),
+    /// Another folder on the computer of this name, which is what this one is called.
+    OtherFolder(&'a str),
+}
+
+/// Starting `program` in `folder` for the bot or panel `name`, which cuts off what it `ends`. The
+/// folder is on a line of its own and in quotes: its name may be somebody else's words.
+pub fn start_here(name: &str, program: &str, folder: &str, ends: Ends<'_>) -> Ask {
     let ends = match ends {
-        Some(computer) => format!(" {computer} was linked to it before. It ends there."),
-        None => String::new(),
+        Ends::Nothing => String::new(),
+        Ends::Computer(name) => format!(" {name} was linked to it before. It ends there."),
+        Ends::OtherFolder(name) => {
+            format!(" It was in another folder on {name} before. That one stops.")
+        }
     };
     // A Mac takes what an app starts for the app itself, and doesn't ask again.
     let yapps = match cfg!(target_os = "macos") {

@@ -667,7 +667,8 @@ impl Shell {
                 self.pop_outs_follow(cx);
                 cx.notify();
             }
-            TileEvent::LetGo => self.pop_out_let_go(target, cx),
+            TileEvent::LetGo => self.pop_out_let_go(target, None, cx),
+            TileEvent::Moved { to, done } => self.pop_out_moved(target, to, done, cx),
             TileEvent::Sized { width, done } => self.pop_out_sized(target, width, done, cx),
             TileEvent::NextCorner => self.pop_out_next_corner(target, cx),
             // Later: the tile's own window is being updated.
@@ -680,9 +681,38 @@ impl Shell {
         }
     }
 
-    /// `target`'s tile was dragged somewhere and let go: it goes to the nearest corner
-    /// of the display it is on now, and that is where tiles open from now on.
-    fn pop_out_let_go(&mut self, target: Target, cx: &mut Context<Self>) {
+    /// `target`'s tile is dragged, where YAPP moves it itself: its top left comes `to` there,
+    /// and once that is `done` it goes to a corner.
+    fn pop_out_moved(
+        &mut self,
+        target: Target,
+        to: Point<Pixels>,
+        done: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(out) = self.pop_outs.find(target) else {
+            return;
+        };
+        let at = Bounds::new(to, shape(out.width));
+        if done {
+            return self.pop_out_let_go(target, Some(at), cx);
+        }
+        if let Some(opened) = &out.opened {
+            let place = opened.floating.place.clone();
+            // Outside of any update: the system tells GPUI of a moved window at once.
+            cx.spawn(async move |_, _| place(at)).detach();
+        }
+    }
+
+    /// `target`'s tile was dragged and let go `at` this place (none: where its window is): it
+    /// goes to the nearest corner of the display it is on now, and that is where tiles open
+    /// from now on.
+    fn pop_out_let_go(
+        &mut self,
+        target: Target,
+        at: Option<Bounds<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ports) = self.pop_outs.ports.clone() else {
             return;
         };
@@ -693,7 +723,7 @@ impl Shell {
         let Some(opened) = out.opened.as_mut() else {
             return;
         };
-        if let Some(at) = (opened.floating.at)() {
+        if let Some(at) = at.or_else(|| (opened.floating.at)()) {
             let rooms: Vec<(&Display, Bounds<Pixels>)> = displays
                 .iter()
                 .map(|display| (display, display.all))

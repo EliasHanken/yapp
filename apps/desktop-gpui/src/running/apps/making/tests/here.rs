@@ -20,6 +20,8 @@ const RUNS: &str = "\"linked\"\n\"running\"\n";
 struct Made<'a> {
     o: Opened<'a>,
     asked: Arc<Mutex<Vec<Confirmation>>>,
+    /// What this computer is called.
+    computer: &'static str,
     _sub: Subscription,
 }
 
@@ -46,7 +48,13 @@ fn made<'a>(cx: &'a mut TestAppContext, server: Server, kind: Kind) -> Made<'a> 
             }
         })
     });
-    let made = Made { o, asked, _sub };
+    let computer = "BOB-PC";
+    let made = Made {
+        o,
+        asked,
+        computer,
+        _sub,
+    };
     let page = made.o.page.clone();
     let known = run_jobs_until(&made.o.rt, made.o.cx, |cx| {
         page.read_with(cx, |page, _| match &page.step {
@@ -62,7 +70,9 @@ fn made<'a>(cx: &'a mut TestAppContext, server: Server, kind: Kind) -> Made<'a> 
 impl Made<'_> {
     /// What the helper finds in any folder.
     fn finds(&self, is_bot: bool, run: &[&str], link: Option<serde_json::Value>) {
-        let found = serde_json::json!({ "Ok": { "is_bot": is_bot, "run": run, "link": link } });
+        let found = serde_json::json!({ "Ok": {
+            "is_bot": is_bot, "run": run, "link": link, "computer": self.computer
+        } });
         std::fs::write(self.o.dir.path().join("looked"), found.to_string()).unwrap();
     }
 
@@ -120,6 +130,19 @@ impl Made<'_> {
         let told = self.wrote("told");
         let lines = told.lines();
         lines.map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// Until the page knows from the server that it's linked so.
+    fn hears(&mut self, so: impl Fn(&AppLinkDto) -> bool) {
+        let page = self.o.page.clone();
+        let heard = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            cx.executor().advance_clock(ASK_EVERY);
+            page.read_with(cx, |page, _| match &page.step {
+                Step::Start(start) => start.link.as_ref().is_some_and(&so),
+                Step::Say(_) => false,
+            })
+        });
+        assert!(heard);
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
@@ -214,7 +237,9 @@ fn the_question_says_which_computer_is_cut_off(cx: &mut TestAppContext) {
     // Who runs it isn't known yet, and so nothing is asked.
     m.picks("/bots/plants");
     let folder = PathBuf::from("/bots/plants");
-    let found = serde_json::from_str(r#"{"is_bot":true,"run":["a"],"link":null}"#).unwrap();
+    let found =
+        serde_json::from_str(r#"{"is_bot":true,"run":["a"],"link":null,"computer":"BOB-PC"}"#)
+            .unwrap();
     m.o.page.update(m.o.cx, |page, cx| {
         if let Step::Start(start) = &mut page.step {
             start.link = None;
@@ -226,6 +251,37 @@ fn the_question_says_which_computer_is_cut_off(cx: &mut TestAppContext) {
     m.starts();
     let (_, question) = m.asked();
     assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+}
+
+/// Cut off by its own new folder, this computer isn't named as if it were another one.
+#[gpui::test]
+fn another_folder_on_this_computer_stops(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    m.o.comes_to_say("Running");
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.o.comes_to_say("Start");
+    m.o.server.link.lock().unwrap().computer = Some(laptop(90, false));
+    m.hears(|link| link.computer.is_some());
+
+    // It's true of another computer of the same name too.
+    let other_folder = "in another folder on ADA-LAPTOP before";
+    for (computer, folder, says) in [
+        ("ADA-LAPTOP", "/bots/other", other_folder),
+        // Another one of the same name may have it, as far as anybody knows.
+        ("ADA-LAPTOP", "/bots/plants", "ADA-LAPTOP was linked"),
+        ("BOB-PC", "/bots/other", "ADA-LAPTOP was linked"),
+    ] {
+        m.computer = computer;
+        m.finds(true, &["python3", "bot.py"], None);
+        m.picks(folder);
+        m.starts();
+        let (_, question) = m.asked();
+        assert!(question.contains(says), "{computer} {folder}: {question}");
+    }
 }
 
 /// A code they made for the line hides which computer is linked, but using it cuts that one off
@@ -252,17 +308,7 @@ fn the_computer_is_named_whatever_code_waits(cx: &mut TestAppContext) {
     m.o.press("Start it here with a button instead");
     for runs_out_at in [Some(RUNS_OUT), None] {
         m.o.server.link.lock().unwrap().code_runs_out_at = runs_out_at;
-        let page = m.o.page.clone();
-        let heard = run_jobs_until(&m.o.rt, m.o.cx, |cx| {
-            cx.executor().advance_clock(ASK_EVERY);
-            page.read_with(cx, |page, _| match &page.step {
-                Step::Start(start) => start.link.as_ref().is_some_and(|link| {
-                    link.computer.is_some() && link.code_runs_out_at == runs_out_at
-                }),
-                Step::Say(_) => false,
-            })
-        });
-        assert!(heard);
+        m.hears(|link| link.computer.is_some() && link.code_runs_out_at == runs_out_at);
         let before = m.asked().0;
         m.starts();
         let (times, question) = m.asked();

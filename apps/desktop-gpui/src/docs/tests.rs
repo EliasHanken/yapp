@@ -11,6 +11,7 @@ mod one_community;
 mod typing_together;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext};
 use serde::Serialize;
@@ -466,6 +467,9 @@ struct Fx<'a> {
 const RULES: &str =
     "# Be kind\n\n- [x] Read this\n- [ ] Say hi\n\nMore on [our site](https://a.example).";
 
+/// Longer than the app waits for more of others' changes to a list.
+const A_MOMENT: Duration = Duration::from_secs(2);
+
 /// Someone in Work and Gamers, which has the doc House rules; they may write docs or not.
 fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
     let kept = Arc::<Mutex<Kept>>::default();
@@ -517,6 +521,14 @@ impl Fx<'_> {
         let done = (self.o.cx).update(|window, cx| shell.update(cx, |s, cx| f(s, window, cx)));
         self.o.cx.run_until_parked();
         done
+    }
+
+    /// The server says that others changed the list of Gamers, and it's asked for.
+    fn others_changed_the_list(&mut self) {
+        let ws = self.ws;
+        self.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+        self.o.cx.executor().advance_clock(A_MOMENT);
+        self.o.cx.run_until_parked();
     }
 
     fn has(&mut self, role: &str, label: &str) -> bool {

@@ -110,18 +110,19 @@ impl Lists {
         }
     }
 
-    /// Ask to be told of `workspace`'s, if its list is shown and there's somebody to ask.
-    fn begin(&self, sh: &Arc<Shared>, workspace: WorkspaceId) {
+    /// Ask to be told of `workspace`'s, if its list is shown and there's somebody to ask: whether
+    /// that is so.
+    fn begin(&self, sh: &Arc<Shared>, workspace: WorkspaceId) -> bool {
         let turn = {
             let mut shown = self.lock();
             let connected = shown.connected;
             let Some(list) = shown.lists.get_mut(&workspace).filter(|_| connected) else {
-                return;
+                return false;
             };
             list.turn += 1;
             list.turn
         };
-        ask(sh.clone(), workspace, Some(turn), a_moment());
+        ask(sh.clone(), workspace, Some(turn), a_moment())
     }
 
     fn is_on(&self, workspace: WorkspaceId, turn: Option<u64>) -> bool {
@@ -147,10 +148,10 @@ impl Lists {
 
 /// Say that `workspace`'s list is shown, or with no `turn` that it isn't, `after` a while, until
 /// it's heard or isn't so any more. What changed before it was heard is told to nobody, so then
-/// the list is fetched once more.
-fn ask(sh: Arc<Shared>, workspace: WorkspaceId, turn: Option<u64>, after: Duration) {
+/// the list is fetched, also if the server won't have it. Answers whether it's asked at all.
+fn ask(sh: Arc<Shared>, workspace: WorkspaceId, turn: Option<u64>, after: Duration) -> bool {
     if sh.offline || tokio::runtime::Handle::try_current().is_err() {
-        return;
+        return false;
     }
     let jobs = sh.live_docs_jobs.clone();
     jobs.spawn(async move {
@@ -167,15 +168,14 @@ fn ask(sh: Arc<Shared>, workspace: WorkspaceId, turn: Option<u64>, after: Durati
                     return true;
                 }
                 let none = serde_json::json!({});
-                match sh.api.send_json(how.clone(), &path, &none).await {
-                    Ok(_) => {
-                        if turn.is_some() {
-                            let _ = sh.events.send(ClientEvent::DocsChanged(workspace));
-                        }
-                        true
-                    }
-                    Err(e) => e.is_refusal() || turn.is_none(),
+                let sent = sh.api.send_json(how.clone(), &path, &none).await;
+                if sent.is_err_and(|e| !e.is_refusal()) {
+                    return turn.is_none();
                 }
+                if turn.is_some() {
+                    let _ = sh.events.send(ClientEvent::DocsChanged(workspace));
+                }
+                true
             };
             let done = tokio::select! {
                 done = asked => done,
@@ -187,6 +187,7 @@ fn ask(sh: Arc<Shared>, workspace: WorkspaceId, turn: Option<u64>, after: Durati
             after = AGAIN;
         }
     });
+    true
 }
 
 impl super::LiveDocs {
@@ -194,10 +195,13 @@ impl super::LiveDocs {
         sh.live_docs.lists.hear(sh, open);
     }
 
-    /// Which docs there are in `workspace`, or who sees them, changed.
+    /// Which docs there are in `workspace`, or who sees them, changed. Whoever shows its list has
+    /// to say so again then, and it's fetched once after that. Fetched before, too, it would be
+    /// fetched twice.
     pub(crate) fn list_changed(sh: &Arc<Shared>, workspace: WorkspaceId) {
-        sh.live_docs.lists.begin(sh, workspace);
-        let _ = sh.events.send(ClientEvent::DocsChanged(workspace));
+        if !sh.live_docs.lists.begin(sh, workspace) {
+            let _ = sh.events.send(ClientEvent::DocsChanged(workspace));
+        }
     }
 }
 

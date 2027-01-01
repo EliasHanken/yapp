@@ -438,6 +438,8 @@ pub fn run() {
             cx.activate(true);
         }
     });
+    #[cfg(windows)]
+    quitting::close_what_is_left();
     drop(rt);
 }
 

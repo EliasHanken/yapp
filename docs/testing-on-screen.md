@@ -113,9 +113,11 @@ so it has to be in view. These are only here:
 | `part Signing out` | The steps from here to the next `part` belong together. If one can't be done, the look goes on with the next part, and fails at its end |
 | `fresh alice` | Ends the app and opens it as somebody who was never here before, but for what the server knows |
 | `kill` | Ends the app by force |
+| `quit clock`, `quit window` | Quits by the menu of its icon by the clock, or by the window's X where that quits. If YAPP crashes on the way, the look fails at its end |
 | `like-a-release` | Ends the app, and takes its console away, which only a debug build has: without one, a program that YAPP starts can flash up a black window. Open it again with `fresh` |
 | `in-a-job` | What's opened from now on is in a job object, as from some editors and terminals |
 | `python none`, `python store`, `python back` | What the app that's opened next finds of Python: nothing, only the `python3` that opens the Store, or the machine's own |
+| `python installed` | After `python none`: Windows has it again, while the app that's open has the PATH from before |
 | `bot ~\my bots\a bot` | Makes that folder, with the bot from `scripts/windows-look/bot`. `~` is the home folder |
 | `folder ~\my bots\a bot` | Chooses that folder in Windows' own dialog, by its keys. It can't choose the same one twice |
 | `programs` | Prints YAPP and the programs it started, each with what started it |

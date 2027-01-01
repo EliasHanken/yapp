@@ -152,8 +152,7 @@ impl DocsPage {
             (false, _) => Icon::File,
         };
         let has_new = is_new || listed.within.is_some_and(|within| within.has_new);
-        let menu = self.menu_in_list(doc);
-        let has_menu = menu.is_some();
+        let has_menu = self.may_change(doc);
         let path = listed.line.is_none().then(|| self.path_of(doc)).flatten();
         let says = self.says(listed, path.as_deref(), &here, now);
         let mut row = ListRow::new(room, role, self.with_marks(&title), says)
@@ -192,7 +191,8 @@ impl DocsPage {
             }
             false => row,
         };
-        let shown = menu.filter(|_| self.menu.target() == Some(&id));
+        let is_asked = self.menu.target() == Some(&id);
+        let shown = is_asked.then(|| self.menu_in_list(doc)).flatten();
         let shown = shown.and_then(|menu| {
             (self.menu).render(menu, |this| &mut this.menu, Self::choose_from_menu, &t, cx)
         });
