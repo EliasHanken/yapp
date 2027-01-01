@@ -3238,8 +3238,15 @@ fn account_deletion() {
         password: "delete-pw-secret".into(),
         username: "Alice".into(),
         delete_messages: true,
+        delete_comments: false,
     };
+    // As older servers know it: they'd refuse a field more.
     check("delete_account_request", &req);
+    let with_comments = DeleteAccountRequest {
+        delete_comments: true,
+        ..req.clone()
+    };
+    check("delete_account_request_comments", &with_comments);
     assert!(!format!("{req:?}").contains("delete-pw-secret"));
     check(
         "delete_account_response",
@@ -3263,7 +3270,7 @@ fn account_deletion() {
     // Off unless asked, and nothing it doesn't know.
     let plain: DeleteAccountRequest =
         serde_json::from_str(r#"{"password":"p","username":"alice"}"#).unwrap();
-    assert!(!plain.delete_messages);
+    assert!(!plain.delete_messages && !plain.delete_comments);
     let extra = r#"{"password":"p","username":"alice","keep_files":true}"#;
     assert!(serde_json::from_str::<DeleteAccountRequest>(extra).is_err());
 }

@@ -256,6 +256,7 @@ pub async fn delete_account(
             &req.password,
             &req.username,
             req.delete_messages,
+            req.delete_comments,
         )
         .await?;
         for id in ended {

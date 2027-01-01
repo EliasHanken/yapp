@@ -20,13 +20,16 @@ use agent_support::{Agents, Linked, ok};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, PW, comes_true};
+use support::{Ctx, PW, comes_true, next_matching};
 use yapp_domain::{DocCommentId, DocEdit, DocEditId, DocId, DocPictureId, UserId, WorkspaceId};
 use yapp_picture_notes::Kind;
 use yapp_picture_notes::samples::plain;
 use yapp_protocol::agents::AgentDocDto;
 use yapp_protocol::docs::{DocDto, DocPictureDto, DocVersionsResponse, picture_address};
-use yapp_protocol::docs_comments::{DocCommentsResponse, DocMentionsResponse, DocThreadDto};
+use yapp_protocol::docs_comments::{
+    DocCommentDto, DocCommentsResponse, DocMentionsResponse, DocThreadDto,
+};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_server::account::export::ExportConfig;
 use yapp_server::app::Config;
 
@@ -237,21 +240,91 @@ impl Fx {
         exported(&self.c, token).await
     }
 
-    /// Delete Bob's account, his messages too, and wait until it's done.
-    async fn delete_bob(&self) {
-        let body = json!({ "password": PW, "username": "bob", "delete_messages": true });
+    /// Bob asks for his account to be deleted, and `with` that.
+    async fn ask_as_bob(&self, with: Value) -> StatusCode {
+        let mut body = json!({ "password": PW, "username": "bob" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(with.as_object().unwrap().clone());
         let ask = self.c.http.post(self.c.url("/v1/account/delete"));
         let ask = ask.bearer_auth(&self.bob);
         let ask = ask.header("yapp-features", "account.v1").json(&body);
-        assert_eq!(ask.send().await.unwrap().status(), StatusCode::OK);
-        let bob = self.c.s.bob;
+        ask.send().await.unwrap().status()
+    }
+
+    /// Delete Bob's account, his messages too, and wait until it's done. The box he ticked said
+    /// nothing of comments.
+    async fn delete_bob(&self) {
+        let asked = self.ask_as_bob(json!({ "delete_messages": true })).await;
+        assert_eq!(asked, StatusCode::OK);
+        self.bob_is_due().await;
+        self.bob_is_done().await;
+    }
+
+    async fn bob_is_due(&self) {
         let long_ago = "UPDATE account_deletions \
                         SET requested_at = now() - interval '8 days' WHERE user_id = $1";
-        self.sql(long_ago, bob.as_uuid()).await;
+        self.sql(long_ago, self.c.s.bob.as_uuid()).await;
+    }
+
+    async fn bob_is_done(&self) {
+        let bob = self.c.s.bob;
         let done = "SELECT (SELECT count(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL) \
                     - (SELECT count(*) FROM account_deletions WHERE user_id = $1)";
         assert!(comes_true(async || self.count(done, bob).await == 1).await);
     }
+
+    /// Who said what about `doc`, a thread after the other, as Alice reads it. Nobody's name if
+    /// it doesn't say who.
+    async fn said(&self, doc: DocId) -> Vec<Vec<(String, String)>> {
+        let name = |c: &DocCommentDto| c.author.as_ref().map(|a| a.display_name.clone());
+        let threads = self.threads(&self.alice, doc).await;
+        let said = threads.iter().map(|thread| {
+            let said = thread.comments.iter();
+            said.map(|c| (name(c).unwrap_or_default(), c.text.clone()))
+                .collect()
+        });
+        said.collect()
+    }
+
+    /// The tables with `word` in a row, whatever the column: as text, or its bytes.
+    async fn tables_with(&self, word: &str) -> Vec<String> {
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT table_name::text FROM information_schema.tables \
+             WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1",
+        )
+        .fetch_all(&self.c.pool)
+        .await
+        .unwrap();
+        let mut found = Vec::new();
+        for table in tables {
+            let sql = format!(
+                "SELECT EXISTS (SELECT 1 FROM \"{table}\" t WHERE t::text ILIKE '%' || $1 || '%' \
+                 OR t::text LIKE '%' || encode(convert_to($1, 'UTF8'), 'hex') || '%')"
+            );
+            let has = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(word);
+            if has.fetch_one(&self.c.pool).await.unwrap() {
+                found.push(table);
+            }
+        }
+        found
+    }
+
+    async fn mentions(&self, token: &str) -> usize {
+        let r = self.c.get(token, "/v1/account/doc-mentions").await;
+        let mentions = r.json::<DocMentionsResponse>().await.unwrap().mentions;
+        mentions.len()
+    }
+}
+
+/// A box that said that comments go too.
+fn with_comments() -> Value {
+    json!({ "delete_messages": true, "delete_comments": true })
+}
+
+/// What somebody said, as [`Fx::said`] has it.
+fn by(name: &str, text: &str) -> (String, String) {
+    (name.into(), text.into())
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -604,6 +677,202 @@ async fn what_somebody_wrote_in_docs_stays_as_from_a_deleted_account(pool: PgPoo
     ] {
         assert_eq!(f.count(sql, bob).await, 0, "{what}");
     }
+}
+
+/// Each of his comments has the word "quokka" in it, and nothing else has.
+#[sqlx::test(migrations = "./migrations")]
+async fn comments_go_with_the_messages_where_the_box_said_so(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let cy = &f.cy.1;
+    let plan = f.page("Plan", "Bring bread and jam").await;
+    f.save(&f.bob, plan, "Bring bread and jam today").await;
+    // Answered by somebody else and himself, only by himself, and his own answer to Alice.
+    let about = f.words(plan, 6, 11).await;
+    let bread = json!({ "text": "Quokka bread, @cy?", "about": about });
+    let bread = f.say(&f.bob, plan, bread).await;
+    let rye = json!({ "text": "Rye", "thread": bread });
+    f.say(cy, plan, rye).await;
+    let more = json!({ "text": "Quokka rye, @cy", "thread": bread });
+    f.say(&f.bob, plan, more).await;
+    let alone = f.say(&f.bob, plan, json!({ "text": "Quokka jam" })).await;
+    let more = json!({ "text": "Quokka honey, @cy", "thread": alone });
+    f.say(&f.bob, plan, more).await;
+    let tea = f.say(&f.alice, plan, json!({ "text": "Tea?" })).await;
+    let me = json!({ "text": "Quokka tea", "thread": tea });
+    f.say(&f.bob, plan, me).await;
+    f.say(cy, plan, json!({ "text": "Thanks", "thread": tea }))
+        .await;
+    // On a page he can't see any more, and on one in the bin.
+    let closed = f.page("Closed", "Not for Bob").await;
+    let binned = f.page("Binned", "Old").await;
+    for doc in [closed, binned] {
+        let his = f.say(&f.bob, doc, json!({ "text": "Quokka here" })).await;
+        f.say(cy, doc, json!({ "text": "Seen", "thread": his }))
+            .await;
+        f.say(&f.bob, doc, json!({ "text": "Quokka there" })).await;
+    }
+    f.set_access(closed, json!({ "everyone": false, "people": [f.cy.0] }))
+        .await;
+    let binning = "UPDATE workspace_docs SET deleted_at = now(), deleted_with = id WHERE id = $1";
+    f.sql(binning, binned.as_uuid()).await;
+    assert_eq!(
+        f.tables_with("quokka").await,
+        ["doc_comments", "doc_mentions"]
+    );
+    assert_eq!(f.mentions(cy).await, 3);
+    // Cy has the page open.
+    let speaks = ["docs.v1", "docs.live.v1", "docs.comments.v1"];
+    let mut cys = f.c.gateway_with(cy, &speaks).await;
+    let open = format!("/v1/docs/{plan}/open");
+    let r = f.c.put_json(cy, &open, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    assert_eq!(f.ask_as_bob(with_comments()).await, StatusCode::OK);
+    f.bob_is_due().await;
+    f.bob_is_done().await;
+
+    // Nobody's answer is lost, and his words are nowhere: not in what Cy was told of either.
+    let expected = [
+        vec![by("", "Deleted"), by("Cy", "Rye")],
+        vec![by("Alice", "Tea?"), by("Cy", "Thanks")],
+    ];
+    assert_eq!(f.said(plan).await, expected);
+    let thread = &f.threads(&f.alice, plan).await[0];
+    assert_eq!(thread.words, "bread", "the page's words, which stay");
+    assert!(thread.at.is_some());
+    f.sql(
+        "UPDATE workspace_docs SET deleted_at = NULL, deleted_with = NULL WHERE id = $1",
+        binned.as_uuid(),
+    )
+    .await;
+    for doc in [closed, binned] {
+        let expected = [vec![by("", "Deleted"), by("Cy", "Seen")]];
+        assert_eq!(f.said(doc).await, expected);
+    }
+    assert_eq!(f.tables_with("quokka").await, Vec::<String>::new());
+    assert_eq!(f.mentions(cy).await, 0);
+    // What he wrote in the page is the page's.
+    let page = f.read(&f.alice, plan).await;
+    assert_eq!(page.text, "Bring bread and jam today");
+    assert_eq!(page.summary.changed_by.unwrap().id, f.c.s.bob);
+    // Open apps read both again.
+    let mentions = |frame| matches!(frame, ServerFrame::DocMentions).then_some(());
+    let comments = |frame| match frame {
+        ServerFrame::DocComments { doc_id } => (doc_id == plan).then_some(()),
+        _ => None,
+    };
+    next_matching(&mut cys, "doc.comments", comments).await;
+    next_matching(&mut cys, "doc.mentions", mentions).await;
+}
+
+/// A request from before an update, as the server then wrote it.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_asked_before_comments_went_along_keeps_them(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let plan = f.page("Plan", "Bring bread").await;
+    f.say(&f.bob, plan, json!({ "text": "Which, @cy?" })).await;
+    let asked = "INSERT INTO account_deletions (user_id, delete_messages, requested_at) \
+                 VALUES ($1, true, now() - interval '8 days')";
+    f.sql(asked, f.c.s.bob.as_uuid()).await;
+    f.bob_is_done().await;
+    let expected = [vec![by("Deleted account", "Which, @cy?")]];
+    assert_eq!(f.said(plan).await, expected);
+    assert_eq!(f.mentions(&f.cy.1).await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn comments_stay_when_the_deletion_is_called_off(pool: PgPool) {
+    let mut f = Fx::new(pool).await;
+    let plan = f.page("Plan", "Bring bread").await;
+    f.say(&f.bob, plan, json!({ "text": "Which, @cy?" })).await;
+    assert_eq!(f.ask_as_bob(with_comments()).await, StatusCode::OK);
+    let nearly = "UPDATE account_deletions SET requested_at = now() - interval '6 days 23 hours' \
+                  WHERE user_id = $1 AND delete_comments";
+    f.sql(nearly, f.c.s.bob.as_uuid()).await;
+    f.bob = f.c.login("bob").await;
+    let asked = "SELECT count(*) FROM account_deletions WHERE user_id = $1";
+    assert_eq!(f.count(asked, f.c.s.bob).await, 0);
+    assert_eq!(f.said(plan).await, [vec![by("Bob", "Which, @cy?")]]);
+    assert_eq!(f.mentions(&f.cy.1).await, 1);
+
+    // Asked for again, with a box that says they stay: what was said the first time is over.
+    f.delete_bob().await;
+    let expected = [vec![by("Deleted account", "Which, @cy?")]];
+    assert_eq!(f.said(plan).await, expected);
+}
+
+/// The server stops between two pages, and in the middle of one.
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_comments_goes_on_after_a_restart(pool: PgPool) {
+    let mut f = Fx::new(pool).await;
+    let (one, two) = (f.page("One", "1").await, f.page("Two", "2").await);
+    for doc in [one, two] {
+        let his = f.say(&f.bob, doc, json!({ "text": "Quokka, @cy" })).await;
+        f.say(&f.cy.1, doc, json!({ "text": "Yes", "thread": his }))
+            .await;
+        f.say(&f.bob, doc, json!({ "text": "Quokka too" })).await;
+    }
+    assert_eq!(f.ask_as_bob(with_comments()).await, StatusCode::OK);
+    let whole = "SELECT 1 FROM workspace_docs WHERE id = ANY($1) FOR UPDATE";
+    let held = f.c.hold(whole, &[two.as_uuid()]).await;
+    f.bob_is_due().await;
+    f.c.someone_waits().await;
+
+    let config = f.c.srv.state().config.clone();
+    let gone = [vec![by("", "Deleted"), by("Cy", "Yes")]];
+    let there = [
+        vec![by("Deleted account", "Quokka, @cy"), by("Cy", "Yes")],
+        vec![by("Deleted account", "Quokka too")],
+    ];
+    let still_asked = "SELECT count(*) FROM account_deletions \
+                       WHERE user_id = $1 AND purged_at IS NOT NULL AND delete_comments";
+    f.c = f.c.restarted_as(Config::clone(&config)).await;
+    // The one that was stopped is cut off where it stood.
+    let cut = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+               WHERE datname = current_database() AND wait_event_type = 'Lock' \
+               AND $1::uuid IS NOT NULL";
+    assert!(f.count(cut, f.c.s.bob).await > 0);
+    assert_eq!(f.said(one).await, gone);
+    assert_eq!(f.said(two).await, there);
+    assert_eq!(f.count(still_asked, f.c.s.bob).await, 1);
+
+    held.commit().await.unwrap();
+    f.bob_is_done().await;
+    assert_eq!(f.said(one).await, gone, "the first is left as it is");
+    assert_eq!(f.said(two).await, gone);
+    assert_eq!(f.tables_with("quokka").await, Vec::<String>::new());
+}
+
+/// More pages than one round takes: whoever asked isn't forgotten before the last.
+#[sqlx::test(migrations = "./migrations")]
+async fn comments_on_many_pages_all_go(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let pages = "WITH docs AS (INSERT INTO workspace_docs (id, workspace_id) \
+                 SELECT gen_random_uuid(), $1 FROM generate_series(1, 230) RETURNING id) \
+                 INSERT INTO doc_comments (id, doc_id, author_id, text) \
+                 SELECT gen_random_uuid(), docs.id, u.id, 'Quokka' FROM docs, users u \
+                 WHERE u.username IN ('bob', 'cy')";
+    f.sql(pages, f.ws.as_uuid()).await;
+    assert_eq!(f.ask_as_bob(with_comments()).await, StatusCode::OK);
+    f.bob_is_due().await;
+    f.bob_is_done().await;
+    let left = "SELECT count(*) FROM doc_comments WHERE author_id = $1";
+    assert_eq!(f.count(left, f.c.s.bob).await, 0);
+    assert_eq!(f.count(left, f.cy.0).await, 230, "only his own go");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn comments_only_go_along_with_the_messages(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let alone = json!({ "delete_comments": true });
+    assert_eq!(f.ask_as_bob(alone).await, StatusCode::BAD_REQUEST);
+    let asked = "SELECT count(*) FROM account_deletions WHERE user_id = $1";
+    assert_eq!(f.count(asked, f.c.s.bob).await, 0);
+    // An app says that they go only where the server lists it, which one without docs doesn't.
+    let features = ["account.v1", "account.comments.v1"];
+    assert_eq!(f.c.server_lists(&f.bob, &features).await, features);
+    let c = f.c.restarted_as(Config::default()).await;
+    assert_eq!(c.server_lists(&f.bob, &features).await, ["account.v1"]);
 }
 
 /// `agent` makes a page in `parent` that shows a picture it added: that one's id.
