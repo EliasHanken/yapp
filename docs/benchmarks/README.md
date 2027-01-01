@@ -208,6 +208,9 @@ its ball in the field and under it and the light going round. On 2027-01-01, a r
 busy Mac (load 13): 0.7 to 0.8 ms a frame in the middle, 1.1 ms at the 95th percentile, and over
 the hour 2.3 % of a core. With the light on and nobody at work nothing is drawn.
 
+`drawing sends <folder> <fixture>` sends a message to people and one to an agent, dark and light:
+pictures of the words on their way to their row, and how long each frame of that takes.
+
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The
 goal is 16 ms. On 2026-12-28, a debug build (`cargo build -p yapp-desktop --example drawing

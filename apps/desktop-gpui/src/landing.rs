@@ -1,0 +1,342 @@
+//! What comes into a list of messages from a place you can see: your own words, out of the field
+//! you wrote them in. It's the thing itself that moves, to where its row is by then, wherever
+//! that goes meanwhile. So it's right for a long message, in a thread, in a group, and when
+//! another message comes at the same moment.
+//!
+//! - [`Landings`]: what left its place, and the rows that came of it.
+//! - [`Landing`]: one on its way.
+//! - [`coming_in`]: the row, which makes room for itself as the words come.
+//! - [`aloft`]: the words, over all else.
+//!
+//! Nobody waits for any of it: the row is there from the first frame, for a click, a key and a
+//! screen reader, and the field is empty for what you write next.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, Bounds, Context, IntoElement, ParentElement as _, Pixels, Point, SharedString,
+    Size, Styled as _, Window, canvas, div, point, px,
+};
+use yapp_client_core::cache::{MessageView, Timeline};
+
+use crate::composer::ComposeTarget;
+use crate::motion::{self, Moving, between};
+use crate::reply_place::Goes;
+use crate::shell::Shell;
+
+mod flight;
+#[cfg(test)]
+mod tests;
+pub(crate) use self::flight::aloft;
+
+/// Words whose row isn't there by then weren't sent, or went where you can't see them.
+const COMES_WITHIN: Duration = Duration::from_secs(2);
+/// With files, as long as those take.
+const WITH_FILES_WITHIN: Duration = Duration::from_secs(600);
+/// As many letters as may be in one line.
+const SHORT: usize = 200;
+/// The most that are kept, on their way or landed.
+const MOST: usize = 8;
+/// The name, the picture and what else is round the words come after them: then, and this softly.
+const ROUND_AFTER: Duration = Duration::from_millis(190);
+
+/// What left its place, and the rows that came of it.
+#[derive(Default)]
+pub(crate) struct Landings {
+    leaving: VecDeque<Leaving>,
+    landed: VecDeque<((ComposeTarget, i64), Landing)>,
+    /// Where the two fields are, as last drawn.
+    fields: [Rc<Cell<Bounds<Pixels>>>; 2],
+}
+
+/// Words that left the field, whose row isn't there yet.
+struct Leaving {
+    to: Timeline,
+    body: String,
+    /// The newest row before them.
+    after: i64,
+    from: Bounds<Pixels>,
+    field: Bounds<Pixels>,
+    lead: Option<SharedString>,
+    until: Instant,
+}
+
+impl Landings {
+    /// Tells where `target`'s field is, whose box this is in.
+    pub(crate) fn field_is_here(&self, target: ComposeTarget) -> impl IntoElement {
+        let field = self.fields[target as usize].clone();
+        let here = canvas(move |at, _, _| field.set(at), |_, _, _, _| {});
+        here.absolute().top_0().left_0().size_full()
+    }
+
+    fn leaves(&mut self, leaving: Leaving) {
+        if self.leaving.len() == MOST {
+            self.leaving.pop_front();
+        }
+        self.leaving.push_back(leaving);
+    }
+
+    fn of(&self, pane: ComposeTarget, row: i64) -> Option<&Landing> {
+        let landed = self.landed.iter().rev();
+        (landed.into_iter()).find_map(|(which, landing)| (*which == (pane, row)).then_some(landing))
+    }
+
+    /// `row` of `timeline` is drawn, and it's yours: if it's what left a field, it lands.
+    fn lands(&mut self, pane: ComposeTarget, timeline: Timeline, row: &MessageView, now: Instant) {
+        self.leaving.retain(|leaving| now < leaving.until);
+        let is_it = |leaving: &Leaving| {
+            leaving.to == timeline
+                && row.local_id > leaving.after
+                && leaving.body == row.body.trim()
+        };
+        let Some(at) = self.leaving.iter().position(is_it) else {
+            return;
+        };
+        let Some(leaving) = self.leaving.remove(at) else {
+            return;
+        };
+        if self.landed.len() == MOST {
+            self.landed.pop_front();
+        }
+        let landing = Landing {
+            from: leaving.from,
+            field: leaving.field,
+            lead: leaving.lead,
+            words: leaving.body.into(),
+            rises: pane == ComposeTarget::Channel,
+            shared: Rc::default(),
+        };
+        (self.landed).push_back(((pane, row.local_id), landing));
+    }
+}
+
+/// Something on its way from one place to another.
+#[derive(Clone)]
+pub(crate) struct Landing {
+    from: Bounds<Pixels>,
+    /// The whole field it leaves.
+    field: Bounds<Pixels>,
+    /// What's put before the words as they're sent: whom they ask. The words themselves set
+    /// out from where they were.
+    lead: Option<SharedString>,
+    words: SharedString,
+    /// The words end at the foot of the list, which goes up as their row makes room.
+    rises: bool,
+    shared: Rc<Cell<Shared>>,
+}
+
+/// What's known once it's drawn.
+#[derive(Clone, Copy, Default)]
+struct Shared {
+    way: Option<Way>,
+    lead_wide: Pixels,
+    /// How wide the words are, unless they're many.
+    words_wide: Option<Pixels>,
+    /// How high its row is.
+    height: Pixels,
+}
+
+/// The ways of the words, of the room for them, and of what's round them.
+#[derive(Clone, Copy)]
+struct Way {
+    flies: Moving,
+    grows: Moving,
+    round: Moving,
+}
+
+impl Way {
+    fn begins(now: Instant) -> Self {
+        let share = |by, at| {
+            let mut way = Moving::share(0.0, at);
+            way.go(1.0, by, at);
+            way
+        };
+        Way {
+            flies: share(motion::FLIGHT, now),
+            grows: share(motion::ROOM, now),
+            round: share(motion::LET_GO, now + ROUND_AFTER),
+        }
+    }
+}
+
+impl Landing {
+    fn share_of(&self, which: impl Fn(Way) -> Moving, now: Instant) -> f32 {
+        self.shared.get().way.map_or(0.0, |way| which(way).at(now))
+    }
+
+    /// How far the words have come, from 0 to 1 and a little past it.
+    fn flown(&self, now: Instant) -> f32 {
+        self.share_of(|way| way.flies, now)
+    }
+
+    fn is_over(&self, now: Instant) -> bool {
+        let way = self.shared.get().way;
+        way.is_some_and(|way| {
+            ![way.flies, way.grows, way.round]
+                .iter()
+                .any(|w| w.moves(now))
+        })
+    }
+
+    /// It sets out, if it hasn't.
+    fn sets_out(&self, now: Instant) {
+        let mut shared = self.shared.get();
+        shared.way.get_or_insert_with(|| Way::begins(now));
+        self.shared.set(shared);
+    }
+
+    /// How wide the lead and the words are, as it sets out.
+    fn measure(&self, window: &Window) {
+        let mut shared = self.shared.get();
+        if shared.way.is_some() {
+            return;
+        }
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let wide = |line: SharedString| {
+            let run = style.to_run(line.len());
+            let line = (window.text_system()).shape_line(line, size, &[run], None);
+            line.width()
+        };
+        shared.lead_wide = self.lead.clone().map_or(px(0.0), wide);
+        // Of a text that fills its column anyway there's nothing to measure.
+        shared.words_wide = (self.words.len() <= SHORT).then(|| {
+            let lines = self.words.lines().map(|line| wide(line.to_owned().into()));
+            lines.fold(px(0.0), Pixels::max)
+        });
+        self.shared.set(shared);
+    }
+
+    /// Where words of this size set out.
+    fn start(&self, words: Size<Pixels>) -> Point<Pixels> {
+        let mut from = self.from.origin;
+        from.x -= self.shared.get().lead_wide;
+        // Of a long text the field showed the end.
+        if words.height > self.from.size.height {
+            from.y = self.from.bottom() - words.height;
+        }
+        from
+    }
+
+    /// Where what will be at `to` is now.
+    fn at(&self, to: Bounds<Pixels>, now: Instant) -> Point<Pixels> {
+        let from = self.start(to.size);
+        let height = self.shared.get().height;
+        let mut lies = to.origin;
+        if self.rises {
+            lies.y -= height * (1.0 - self.share_of(|way| way.grows, now));
+        }
+        let share = self.flown(now);
+        point(
+            px(between(from.x.into(), lies.x.into(), share)),
+            px(between(from.y.into(), lies.y.into(), share)),
+        )
+    }
+}
+
+/// `row`, which makes room for itself as the words that belong in it land. Those aren't faded
+/// with it.
+pub(crate) fn coming_in(row: AnyElement, landing: &Landing, now: Instant) -> AnyElement {
+    let grown = landing.share_of(|way| way.grows, now).clamp(0.0, 1.0);
+    let round = landing.share_of(|way| way.round, now).clamp(0.0, 1.0);
+    let way = landing.clone();
+    div()
+        .relative()
+        .w_full()
+        .h(landing.shared.get().height * grown)
+        .opacity(round)
+        .child(
+            div().absolute().top_0().left_0().w_full().child(row).child(
+                canvas(
+                    move |bounds, window, _| {
+                        // A picture alone has no words that set out.
+                        way.sets_out(now);
+                        let mut shared = way.shared.get();
+                        shared.height = bounds.size.height;
+                        way.shared.set(shared);
+                        window.request_animation_frame();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            ),
+        )
+        .into_any_element()
+}
+
+impl Shell {
+    /// What's in `target`'s field is sent as `body`, where it `goes`: its words leave for their row, and
+    /// you see them land.
+    pub(crate) fn words_leave(
+        &mut self,
+        target: ComposeTarget,
+        goes: Goes,
+        body: &str,
+        files: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(channel) = self.timeline_of(target).map(|timeline| timeline.channel()) else {
+            return;
+        };
+        let to = match goes.thread_root {
+            Some(root) => Timeline::Thread { channel, root },
+            None => Timeline::Channel(channel),
+        };
+        let pane = [ComposeTarget::Channel, ComposeTarget::Thread]
+            .into_iter()
+            .find(|pane| self.timeline_of(*pane) == Some(to));
+        if let Some(list) = pane.and_then(|pane| self.list_of(pane)) {
+            list.state.scroll_to_end();
+            list.state.set_follow_mode(gpui::FollowMode::Tail);
+        }
+        let from = (self.composer(target)).and_then(|c| c.input.read(cx).drawn_at());
+        let Some(from) = from.filter(|_| !cx.reduce_motion()) else {
+            return;
+        };
+        let newest = pane.and_then(|pane| self.list_of(pane));
+        let newest = newest.and_then(|list| list.loaded_rows().map(|row| row.local_id).max());
+        let within = if files {
+            WITH_FILES_WITHIN
+        } else {
+            COMES_WITHIN
+        };
+        self.landings.leaves(Leaving {
+            to,
+            body: body.trim().to_owned(),
+            after: newest.unwrap_or(i64::MIN),
+            from,
+            field: self.landings.fields[target as usize].get(),
+            lead: self.put_before(target, body, cx),
+            until: cx.background_executor().now() + within,
+        });
+    }
+
+    /// How `row` of `pane` lands, while it does.
+    pub(crate) fn landing(
+        &mut self,
+        pane: ComposeTarget,
+        row: &MessageView,
+        cx: &App,
+    ) -> Option<Landing> {
+        let now = cx.background_executor().now();
+        if !self.landings.leaving.is_empty()
+            && row.author.id == self.client.user_id()
+            && let Some(timeline) = self.timeline_of(pane)
+        {
+            self.landings.lands(pane, timeline, row, now);
+        }
+        let landing = self.landings.of(pane, row.local_id)?;
+        (!landing.is_over(now)).then(|| landing.clone())
+    }
+
+    /// Whether `row` of `pane` came in this way, so it doesn't settle as well.
+    pub(crate) fn has_landed(&self, pane: ComposeTarget, row: i64) -> bool {
+        self.landings.of(pane, row).is_some()
+    }
+}

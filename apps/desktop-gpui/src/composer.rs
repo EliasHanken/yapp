@@ -445,7 +445,14 @@ impl Shell {
             return;
         };
         let draft = composer.draft_text(cx);
-        composer.input.update(cx, |c, cx| c.clear(window, cx));
+        self.words_leave(target, goes, &text, false, cx);
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        composer.input.update(cx, |c, cx| {
+            c.clear(window, cx);
+            c.placeholder_comes(cx);
+        });
         let replying_to = composer.take_reply();
         // Undo Send: held as long as this device says, with Undo meanwhile.
         let options = SendOptions {
@@ -521,6 +528,7 @@ impl Shell {
         let sent_text = composer.draft_text(cx);
         let goes = self.goes(target);
         self.sending.insert(timeline);
+        self.words_leave(target, goes, &text, true, cx);
         self.drop_problem_in(target);
         let sent_files = files.clone();
         let client = self.client.clone();
@@ -873,6 +881,7 @@ impl Shell {
                 div()
                     .debug_selector(move || format!("{id}-box"))
                     .relative()
+                    .child(self.landings.field_is_here(target))
                     .children(light)
                     .children(self.render_actions(target, cx))
                     .child(frame),

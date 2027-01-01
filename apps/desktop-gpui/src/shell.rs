@@ -591,6 +591,8 @@ pub struct Shell {
     /// How big the window was at the last draw, in points.
     pub(crate) window_is: Size<f32>,
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
+    /// What you sent, on its way to its row.
+    pub(crate) landings: crate::landing::Landings,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -1003,6 +1005,7 @@ impl Shell {
             thread_was_seen: false,
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
+            landings: Default::default(),
             stepped_in: Default::default(),
             side_panel: Default::default(),
             sidebar: crate::sidebar::Sidebar::new(cx),

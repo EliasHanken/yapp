@@ -21,6 +21,11 @@ fn main() -> Result<(), String> {
             let chat = args.next().ok_or("which fixture?")?;
             yapp_gpui::drawing_bench::ai::run(folder.as_ref(), chat.as_ref())
         }
+        Some("sends") => {
+            let folder = args.next().ok_or("which folder?")?;
+            let chat = args.next().ok_or("which fixture?")?;
+            yapp_gpui::drawing_bench::sends::run(folder.as_ref(), chat.as_ref())
+        }
         _ => yapp_gpui::drawing_bench::run(fixture.as_ref()),
     }
 }
