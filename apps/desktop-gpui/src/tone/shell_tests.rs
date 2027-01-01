@@ -210,3 +210,24 @@ fn the_tone_is_offered_to_those_who_manage_the_workspace(cx: &mut TestAppContext
         assert_eq!(shows(&mut o, "RadioGroup", "Tone"), offered, "{switch:?}");
     }
 }
+
+#[gpui::test]
+fn a_poll_thats_over_says_that_its_options_cant_be_chosen(cx: &mut TestAppContext) {
+    for closed in [false, true] {
+        let mira = person("Mira");
+        let (o, _) = in_a_channel(cx, |ch| MessageDto {
+            poll: Some(PollDto {
+                closed,
+                ..poll([1, 3, 0])
+            }),
+            event: None,
+            ..message(ch, 1, &mira, "Dinner?")
+        });
+        let tree = crate::a11y_tree::tree(o.cx);
+        let options = tree.with_role("RadioButton");
+        assert_eq!(options.len(), 3);
+        for option in options {
+            assert_eq!(option.disabled, closed, "{:?}", option.label);
+        }
+    }
+}

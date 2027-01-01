@@ -216,13 +216,13 @@ The same menu from both. From an icon it acts in that workspace, and you stay wh
 | | Invite people ✅ | who may invite | Opens Invites, where the links are too |
 | | New channel ✅ | admins | Text, voice or forum: the dialog asks |
 | | New section ✅ | admins, with `sections.v1` | In the open workspace |
-| | Put quiet channels away ✅ | everyone | Yours, on this device: what you haven't opened for two weeks gathers under Quiet |
-| | Members ✅ · Welcome page and rules ✅ | everyone | |
+| | Members ✅ | who doesn't help run it | For the others it's People in the settings |
+| | Welcome page and rules ✅ | who can't change them | For the others it's Welcome in the settings |
 | Only for you ✅ | Its colour, for you ✅ · Show its picture ✅ · Show its banner ✅ | everyone | A submenu. Kept on the computer; nobody is told |
-| Settings | Run (its name)… ✅ | who helps run it | The workspace's settings; says how many reports wait |
-| | Change the look… ✅ | who may change the look, with `look.v1` | Opens Look in the window that runs the workspace |
+| | Put quiet channels away ✅ | everyone | What you haven't opened for two weeks gathers under Quiet |
+| Settings | (Its name) settings… ✅ | who helps run it | The first row; says how many reports wait. What has a page there has no row here: Members, the welcome page, the look. ⌘K finds each of them |
 | | Your notification settings here | everyone | |
-| Danger | Report how it looks… ✅ | all but the owner, with `look.v1` | To the server's admins; nobody in the workspace is told |
+| Danger | Report how it looks… ✅ | who can't change the look, with `look.v1` | To the server's admins; nobody in the workspace is told |
 | | Leave workspace ✅ | members | Not the owner, who would have to hand it over first |
 | | Delete the workspace | the owner | Asks twice. Waits for the server to delete workspaces |
 

@@ -393,7 +393,7 @@ fn whoever_runs_a_community_has_that_first_in_the_menu_of_its_name(cx: &mut Test
         click(o, "workspace-name");
         a11y_tree::tree(o.cx).with_role("MenuItem")[0].label.clone()
     };
-    assert!(!buttons(&mut o).iter().any(|b| b.starts_with("Run ")));
+    assert!(!buttons(&mut o).iter().any(|b| b.contains("Home settings")));
     assert!(!drawn(&mut o, "reports-waiting"));
     o.shell(|s, _, cx| {
         let home = s.workspaces[0].id;
@@ -403,16 +403,23 @@ fn whoever_runs_a_community_has_that_first_in_the_menu_of_its_name(cx: &mut Test
     assert!(drawn(&mut o, "reports-waiting"));
     a11y_tree::tree(o.cx).labelled("Home, workspace menu, 2 reports waiting");
     let run = first(&mut o).expect("a name");
-    assert!(run.starts_with("Run Home"), "{run}");
+    assert!(run.starts_with("Home settings…"), "{run}");
     o.press("home");
     o.press("enter");
     assert!(o.shell(|s, _, _| s.has_dialog()));
+    let dialog = a11y_tree::tree(o.cx);
+    let named = |n: &a11y_tree::A11yNode| {
+        let label = n.label.as_deref();
+        label.is_some_and(|l| l.starts_with("Home settings, "))
+    };
+    assert!(dialog.nodes.iter().any(named), "as the row says");
     o.press("escape");
     // In Work you're a member.
     o.press("cmd-2");
     assert_eq!(first(&mut o).as_deref(), Some("Members"));
     let rows = a11y_tree::tree(o.cx);
-    let runs = |n: &&a11y_tree::A11yNode| n.label.as_deref().is_some_and(|l| l.contains("Run "));
+    let runs =
+        |n: &&a11y_tree::A11yNode| n.label.as_deref().is_some_and(|l| l.contains("settings"));
     assert_eq!(
         rows.with_role("MenuItem").into_iter().filter(runs).count(),
         0
