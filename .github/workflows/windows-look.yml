@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: never
+  CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   LIBWEBRTC_TAG: webrtc-a6e4448
@@ -43,7 +43,7 @@ jobs:
           save: "false"
       - name: As it is, with cargo's log
         run: |
-          ls ~/.cargo/registry ~/.cargo/registry/index/* | head -20
+          ls ~/.cargo/registry ~/.cargo/registry/index/* | head -20 || true
           python scripts/before-the-first-crate.py "as restored" --log
       - name: The same in other ways
         run: |
