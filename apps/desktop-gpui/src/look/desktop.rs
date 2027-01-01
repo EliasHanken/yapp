@@ -34,8 +34,10 @@ pub(super) fn install(cx: &mut App) {
             float,
             displays: || vec![display()],
             pointer: || None,
-            drag: |_| {},
+            drag: None,
             held: || false,
+            pointed_at: None,
+            give_keyboard: |_| {},
         },
         cx,
     );

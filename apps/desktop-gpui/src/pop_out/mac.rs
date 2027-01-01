@@ -21,8 +21,12 @@ pub(crate) fn ports() -> Ports {
         float,
         displays,
         pointer,
-        drag: Window::start_window_move,
+        // By the window server: it comes along also while YAPP is busy, and takes part in
+        // what macOS does with spaces and windows being dragged (`NSWindow.h`).
+        drag: Some(Window::start_window_move),
         held,
+        pointed_at: None,
+        give_keyboard: Window::activate_window,
     }
 }
 
@@ -119,6 +123,13 @@ fn to_appkit(bounds: Bounds<Pixels>, main_height: f64) -> NSRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_moves_a_tile_and_says_when_the_pointer_leaves_it() {
+        let ports = ports();
+        assert!(ports.drag.is_some(), "not YAPP, step by step");
+        assert!(ports.pointed_at.is_none(), "GPUI sends an event here");
+    }
 
     #[test]
     fn a_place_counted_from_the_top_goes_to_appkit_and_back() {
