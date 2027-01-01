@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use yapp_bot::{Client, HearsVoice, VoiceNews};
 use yapp_domain::ChannelId;
+use yapp_protocol::bot_voice::{MAX_BOTS_IN_ROOM, MAX_ROOMS_OF_BOT};
 
 use crate::keeping::Keeping;
 use crate::livekit::LiveKit;
@@ -35,9 +36,12 @@ pub enum JoinError {
     /// A bot plays only where somebody is.
     #[error("nobody is in this voice room")]
     NobodyThere,
-    /// Two bots play there already, or this one plays in four rooms.
-    #[error("two bots play in this voice room already, or this one plays in four")]
+    /// As many bots play there as may.
+    #[error("{MAX_BOTS_IN_ROOM} bots play in this voice room already")]
     Full,
+    /// This one plays in as many rooms as it may: it must leave one first.
+    #[error("the bot plays in {MAX_ROOMS_OF_BOT} voice rooms already")]
+    TooManyRooms,
     /// It was told to leave before it was in.
     #[error("the bot left before it was in the voice room")]
     Left,

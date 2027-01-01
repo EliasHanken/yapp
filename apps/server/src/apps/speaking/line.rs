@@ -21,8 +21,18 @@ pub(in crate::apps) struct Line {
     /// Who is in a room, or listens there, may have.
     moved: watch::Receiver<()>,
     ended: broadcast::Receiver<EndedPlace>,
-    /// Each room it may play in: whether anyone is there, and listens to it.
-    told: BTreeMap<ChannelId, (bool, bool)>,
+    /// Each room it may play in.
+    told: BTreeMap<ChannelId, How>,
+}
+
+/// How it is in a room.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct How {
+    anyone: bool,
+    /// Somebody listens to the bot.
+    listened: bool,
+    /// Everybody in the workspace sees the room.
+    everyone: bool,
 }
 
 /// What there may be to tell.
@@ -72,11 +82,14 @@ impl Line {
         bot: &BotPrincipal,
         news: News,
     ) -> Vec<BotServerFrame> {
-        let rooms: Vec<ChannelId> = match news {
+        let rooms: Vec<(ChannelId, bool)> = match news {
             News::Ended(channel_id, why) => {
                 return vec![BotServerFrame::VoiceEnded { channel_id, why }];
             }
-            News::Moved => self.told.keys().copied().collect(),
+            News::Moved => {
+                let told = self.told.iter();
+                told.map(|(room, how)| (*room, how.everyone)).collect()
+            }
             News::Rooms => match plays_in(state, bot).await {
                 Ok(rooms) => rooms,
                 Err(e) => {
@@ -86,8 +99,18 @@ impl Line {
                 }
             },
         };
-        let now = state.hub.heard_in(bot.user.id, &rooms);
-        let now: BTreeMap<_, _> = rooms.into_iter().zip(now).collect();
+        let ids: Vec<ChannelId> = rooms.iter().map(|(room, _)| *room).collect();
+        let now = state.hub.heard_in(bot.user.id, &ids);
+        let now = rooms.into_iter().zip(now);
+        let how = |((room, everyone), (anyone, listened))| {
+            let how = How {
+                anyone,
+                listened,
+                everyone,
+            };
+            (room, how)
+        };
+        let now: BTreeMap<_, _> = now.map(how).collect();
         let over = self.told.keys().filter(|room| !now.contains_key(room));
         let over = over.map(|room| frame(*room, None));
         let new = now
@@ -101,19 +124,28 @@ impl Line {
 }
 
 /// How it is in `room`; `None` if the bot may not play there any more.
-fn frame(room: ChannelId, is: Option<(bool, bool)>) -> BotServerFrame {
-    let (anyone, listened) = is.unwrap_or_default();
+fn frame(room: ChannelId, is: Option<How>) -> BotServerFrame {
+    let How {
+        anyone,
+        listened,
+        everyone,
+    } = is.unwrap_or_default();
     BotServerFrame::VoiceRoom {
         channel_id: room,
         allowed: is.is_some(),
         anyone,
         listened,
+        everyone,
     }
 }
 
-async fn plays_in(state: &AppState, bot: &BotPrincipal) -> Result<Vec<ChannelId>, AppError> {
+/// The rooms `bot` may play in now, and whether everybody in the workspace sees each.
+async fn plays_in(
+    state: &AppState,
+    bot: &BotPrincipal,
+) -> Result<Vec<(ChannelId, bool)>, AppError> {
     let mut conn = state.pool.acquire().await?;
     let rooms = super::rooms_of(&mut conn, bot).await?.into_iter();
     let plays = rooms.filter(|(_, look)| look.plays());
-    Ok(plays.map(|(room, _)| room).collect())
+    Ok(plays.map(|(room, look)| (room, look.everyone)).collect())
 }

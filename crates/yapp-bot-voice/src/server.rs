@@ -14,8 +14,6 @@ pub(crate) trait Server: Send + Sync {
         new_pass: bool,
     ) -> Result<PlaceResponse>;
     async fn leave(&self, room: ChannelId) -> Result<()>;
-    /// Whether somebody is in the room.
-    async fn anyone_in(&self, room: ChannelId) -> Result<bool>;
     async fn who_is_in(&self, room: ChannelId, people: &[UserId]) -> Result<Vec<UserId>>;
 }
 
@@ -32,11 +30,6 @@ impl Server for Client {
 
     async fn leave(&self, room: ChannelId) -> Result<()> {
         self.leave_place(room).await
-    }
-
-    async fn anyone_in(&self, room: ChannelId) -> Result<bool> {
-        let rooms = self.voice_rooms().await?;
-        Ok(rooms.iter().any(|r| r.channel_id == room && r.anyone))
     }
 
     async fn who_is_in(&self, room: ChannelId, people: &[UserId]) -> Result<Vec<UserId>> {
