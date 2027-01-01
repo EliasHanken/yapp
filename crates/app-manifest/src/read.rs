@@ -625,6 +625,13 @@ impl Reader {
             let id = self.parsed(t, &path, "id", bounds::KEY_CHARS, named(check_name));
             self.unique(&mut ids, &path, "id", &id);
             let title = self.text(t, &path, "title", bounds::ACTION_TITLE_CHARS, true);
+            // It goes on the card of each ask, which refuses these: no ask could ever be made.
+            let blank = |c: char| c.is_whitespace() || c == '\u{2800}';
+            if (title.as_ref())
+                .is_some_and(|t| t.chars().all(blank) || yapp_domain::only_whats_drawn(t) != *t)
+            {
+                self.fail(&at(&path, "title"), Problem::ControlCharacters);
+            }
             // Two that read the same couldn't be told apart in the list an admin approves.
             let read_as = title.as_ref().map(|title| title.to_lowercase());
             self.unique(&mut titles, &path, "title", &read_as);

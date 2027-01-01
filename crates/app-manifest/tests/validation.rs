@@ -473,6 +473,9 @@ fn an_action_has_an_id_and_a_title_of_its_own() {
         (action("order", ""), "actions[0].title"),
         (action("order", &"x".repeat(61)), "actions[0].title"),
         (action("order", "a\u{202e}b"), "actions[0].title"),
+        // What a card that asks refuses too, or no ask of this action could be made.
+        (action("order", "Send\u{3164}it"), "actions[0].title"),
+        (action("order", "\u{2800}"), "actions[0].title"),
         (
             action("order", "Send") + "always = true\n",
             "actions[0].always",
@@ -488,8 +491,8 @@ fn an_action_has_an_id_and_a_title_of_its_own() {
     }
 }
 
-/// Without the scope, or with a key that may make it stricter, an action read as stored isn't
-/// one: nobody approved that a bot asks for it like this.
+/// Without the scope, with a key that may make it stricter, or with a title that no card can show,
+/// an action read as stored isn't one: the bot can't ask for it, and the rest of the app goes on.
 #[test]
 fn a_stored_action_it_cant_read_or_isnt_granted_is_left_out() {
     let stored = |scopes: &str| {
@@ -497,9 +500,11 @@ fn a_stored_action_it_cant_read_or_isnt_granted_is_left_out() {
             concat!(
                 r#"{{"manifest":1,"id":"com.example.shop","name":"Shop","version":"1.0.0","#,
                 r#""host_api":"^1","scopes":[{}],"actions":[{{"id":"a","title":"A"}},"#,
-                r#"{{"id":"b","title":"B","two_people":true}}]}}"#
+                r#"{{"id":"b","title":"B","two_people":true}},"#,
+                r#"{{"id":"c","title":"Send{hides}it"}}]}}"#
             ),
-            scopes
+            scopes,
+            hides = "\u{3164}"
         );
         let (m, _) = Manifest::from_stored_json(&json).expect("reads as stored");
         m.actions().iter().map(|a| a.id.clone()).collect::<Vec<_>>()
