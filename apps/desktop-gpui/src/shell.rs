@@ -32,6 +32,7 @@ use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
 use crate::editing::Editing;
 use crate::icons::{Icon, icon};
+use crate::in_sight::from_here;
 use crate::message_list::{MessageList, Refreshed};
 use crate::message_panel;
 use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
@@ -64,6 +65,7 @@ use crate::ui::problem::problem;
 use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _, with_unloaded};
 use crate::ui::section_label::{heading_button, section_label};
+use crate::ui::sheet;
 use crate::ui::shortcut;
 use crate::ui::way_back;
 use crate::unread;
@@ -1331,6 +1333,8 @@ impl Shell {
             Some(ClientEvent::Waved { from, answers }) => self.waved(from, answers, cx),
             // Not drawn yet (docs/plans/2026-12-30-playing.md, slice 2).
             Some(ClientEvent::DoingChanged) => {}
+            // Nor what agents do (#1233).
+            Some(ClientEvent::AgentDoingChanged { .. }) => {}
             // Settings › Account follows the list itself, while it's open; a new one is
             // asked about after any event (`passkey_added.rs`).
             Some(ClientEvent::PasskeysChanged) => {}
@@ -3298,19 +3302,17 @@ impl Shell {
             .w(px(t.layout.sidebar_width))
             .h_full()
             .bg(c.sidebar)
-            .border_r_1()
-            .border_color(c.line)
             .flex()
             .flex_col()
             .child(
                 div()
+                    // Level with the page's header.
+                    .mt(px(sheet::AROUND))
                     .h(px(t.layout.header_height))
                     .flex_none()
                     .flex()
                     .items_center()
                     .px(Theme::space(2))
-                    .border_b_1()
-                    .border_color(c.line)
                     .gap(Theme::space(1))
                     .child(
                         div()
@@ -3552,7 +3554,7 @@ impl Shell {
             row = row.after_label(icon(Icon::PrivateChannel, 12.0, c.muted));
         }
         if in_call {
-            row = row.after_label(icon(Icon::Call, 12.0, c.accent));
+            row = row.after_label(icon(Icon::Call, 12.0, c.success));
         }
         if playing.is_some() {
             row = row.after_label(crate::games::signs::sign(12.0, &t));
@@ -3706,6 +3708,7 @@ impl Shell {
                         .scrollbar("messages-bar", with_unloaded(&state, unloaded), &t)
                         .on_moved(cx, Self::messages_dragged),
                     )
+                    .child(sheet::soft_top(&state, &t))
                     .children(catching_up)
                     .into_any_element()
             }
@@ -3916,11 +3919,15 @@ impl Render for Shell {
             .size_full()
             .relative()
             .flex()
-            .bg(c.bg)
+            .bg(match self.picture_alone() {
+                true => c.bg,
+                false => c.sidebar,
+            })
             .text_color(c.text)
             .font(crate::ui_font::ui_font())
             .text_size(px(t.size.body));
 
+        let root = root.child(from_here(self.window_covered()));
         let root = match &self.load_error {
             Some(e) => {
                 let error = centered(&t, problem(e.clone(), &t).text_color(c.muted));
@@ -4107,7 +4114,12 @@ impl Render for Shell {
                             }))
                             .flex_1()
                             .min_w_0()
-                            .h_full()
+                            .map(|d| match alone {
+                                true => d.h_full(),
+                                false => (sheet::sheet(d, &t))
+                                    .my(px(sheet::AROUND))
+                                    .mr(px(sheet::AROUND)),
+                            })
                             .flex()
                             .flex_col()
                             .child(self.toast_room.is_page())
@@ -4207,7 +4219,8 @@ impl Render for Shell {
                                         .children(chat.map(under_stage))
                                 }
                             })
-                            .children(line_over),
+                            .children(line_over)
+                            .children((!alone).then(|| sheet::corners(&t)).into_iter().flatten()),
                     )
                     // For you, requests and Friends have neither a thread nor details, nor
                     // has a channel that went.
@@ -4223,8 +4236,23 @@ impl Render for Shell {
                         };
                         let open = beside.is_some() || width.is_some();
                         self.side_panel.follow(self.channel, open);
+                        // A thread is a sheet too; the details lie on the ground.
+                        let on_sheet = beside.is_some() || self.thread.is_some();
                         let panel = beside.or_else(|| {
-                            width.map(|width| place(&sections.side, column(width), window))
+                            let width = width? - if on_sheet { sheet::AROUND } else { 0.0 };
+                            Some(place(&sections.side, column(width), window))
+                        });
+                        let panel = panel.map(|panel| match on_sheet {
+                            true => (sheet::sheet(div(), &t))
+                                .h_full()
+                                .child(panel)
+                                .children(sheet::corners(&t)),
+                            false => div().h_full().child(panel),
+                        });
+                        let panel = panel.map(|panel| {
+                            let around = px(sheet::AROUND);
+                            let panel = div().h_full().py(around).child(panel);
+                            panel.when(on_sheet, |d| d.pr(around)).into_any_element()
                         });
                         d.children(panel.map(|p| sliding(p, self.side_panel.just_opened())))
                     })
@@ -4242,6 +4270,7 @@ impl Render for Shell {
         // Under what your call opens from them, and under a call that rings.
         let under_large = (!large.is_empty()).then(|| viewer.take()).flatten();
         let root = root
+            .child(from_here(false))
             .children(under_large)
             .children(large)
             .children(self.render_incoming_calls(cx))

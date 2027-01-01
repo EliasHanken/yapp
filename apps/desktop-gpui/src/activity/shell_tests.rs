@@ -25,6 +25,7 @@ use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::friends::tests::{incoming, lists, person};
 use crate::shell::Shell;
 use crate::shell_fixture::{message as in_channel, seq, workspace};
+use crate::ui::sheet::AROUND;
 
 struct Opened<'a> {
     shell: Entity<Shell>,
@@ -373,8 +374,9 @@ fn done_is_said_in_the_corner_and_over_no_row(cx: &mut TestAppContext) {
         assert!(!toast.intersects(&row), "{toast:?} {row:?}");
     }
     let window = o.cx.update(|window, _| window.viewport_size());
-    assert_eq!(toast.right(), window.width - px(16.0));
-    assert_eq!(toast.bottom(), window.height - px(16.0));
+    let from_edge = px(AROUND + 16.0);
+    assert_eq!(toast.right(), window.width - from_edge);
+    assert_eq!(toast.bottom(), window.height - from_edge);
 }
 
 #[gpui::test]

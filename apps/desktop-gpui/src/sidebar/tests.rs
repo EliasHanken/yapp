@@ -72,7 +72,10 @@ fn the_keys_hide_it_and_the_page_gets_its_room(cx: &mut TestAppContext) {
     o.press(HIDE);
     assert_eq!(sits(&mut o), Sits::Away);
     assert!(at(&mut o, "channel-title").left() < title - px(150.0));
-    assert_eq!(o.shell(|s, _, _| s.room_of_the_channel()), room + 236.0);
+    assert_eq!(
+        o.shell(|s, _, _| s.room_of_the_channel()),
+        room + crate::theme::LAYOUT.sidebar_width
+    );
     assert!(at(&mut o, "ws-1").size.width > px(0.0), "the rail stays");
     assert!(writing(&mut o), "you write on");
     o.press(HIDE);
@@ -537,11 +540,14 @@ fn a_long_name_leaves_the_button_its_place(cx: &mut TestAppContext) {
     let mut o = open(cx, vec![workspace(long, Role::Owner, &[long])], Vec::new());
     wide(&mut o, 1200.0);
     let (button, list) = (at(&mut o, "sidebar-button"), at(&mut o, "channels"));
-    assert_eq!(button.size.width, px(28.0));
+    assert_eq!(button.size.width, px(crate::theme::LAYOUT.icon_button));
     assert!(button.right() <= list.right(), "{button:?}");
     assert!(at(&mut o, "workspace-name").right() <= button.left());
     wide(&mut o, 560.0);
-    assert_eq!(at(&mut o, "sidebar-button").size.width, px(28.0));
+    assert_eq!(
+        at(&mut o, "sidebar-button").size.width,
+        px(crate::theme::LAYOUT.icon_button)
+    );
 }
 
 #[gpui::test]
@@ -551,7 +557,7 @@ fn your_card_opens_in_sight_while_the_sidebar_is_away(cx: &mut TestAppContext) {
     o.shell(|s, window, cx| s.write_status(window, cx));
     let card = at(&mut o, "profile-card");
     assert!(
-        card.left() >= px(56.0) && card.bottom() <= px(700.0),
+        card.left() >= px(crate::theme::LAYOUT.rail_width) && card.bottom() <= px(700.0),
         "{card:?}"
     );
     assert!(card.top() < px(100.0), "at the top left: {card:?}");

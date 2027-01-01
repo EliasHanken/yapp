@@ -158,7 +158,7 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.text_color(c.text).bg(c.hover))
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .child(icon(Icon::Reply, 12.0, c.accent))
+            .child(icon(Icon::Reply, 12.0, c.soft))
             .when_some(author, |d, name| {
                 d.child(div().font_weight(FontWeight::SEMIBOLD).child(name))
             })

@@ -232,8 +232,6 @@ impl Shell {
             .flex()
             .items_center()
             .justify_end()
-            .border_b_1()
-            .border_color(t.colors.line)
             .child(self.close_beside(cx))
             .into_any_element()
     }
@@ -271,8 +269,6 @@ impl Shell {
             .flex()
             .items_center()
             .gap(Theme::space(1))
-            .border_b_1()
-            .border_color(c.line)
             .child(
                 div()
                     .id("beside-title")

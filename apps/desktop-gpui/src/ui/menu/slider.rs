@@ -318,7 +318,7 @@ pub(in crate::ui) fn track(
                 .size_full(),
         )
         .child(line().w_full().bg(c.line))
-        .child(line().w(relative(scale.along(at))).bg(c.accent))
+        .child(line().w(relative(scale.along(at))).bg(c.text))
         .child(
             div()
                 .absolute()

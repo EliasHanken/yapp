@@ -15,12 +15,14 @@ use yapp_domain::ChannelId;
 use yapp_protocol::panels::{PanelDto, PanelState};
 use yapp_protocol::widgets::WidgetNode;
 
+use super::doing::doing;
 use super::jobs::without_its_name;
 use super::looks::{Look, narrowest_page};
 use super::rows::ListOn;
 use super::{ChartAt, ChartOn, closed};
 use crate::app_commands::working_line;
 use crate::app_nodes::Place;
+use crate::ball::{Pattern, ball};
 use crate::icons::{Icon, icon};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
@@ -57,6 +59,8 @@ const BOT_WIDTH: f32 = 66.0;
 const OFFICIAL_WIDTH: f32 = 100.0;
 /// The bot's picture in our line.
 const PICTURE: f32 = 18.0;
+/// An agent's ball in its place.
+const BALL: f32 = 20.0;
 
 /// What ⋯ on an open panel offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +187,7 @@ impl Shell {
             .gap(px(4.0))
             .overflow_x_scroll()
             .track_scroll(&self.panels.tabs_scroll)
-            .child(gliding::pill(gliding::Look::new(c.accent, 0.0)))
+            .child(gliding::pill(gliding::Look::new(c.text, 0.0)))
             .children(tabs);
         let add = (self.channel.is_some_and(|here| self.manages_panels(here)))
             .then(|| self.render_add_panel(cx).mr(Theme::space(2)));
@@ -529,7 +533,18 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let official = self.is_official(&panel.bot, cx);
-        let picture = self.render_avatar(&panel.bot, PICTURE, cx);
+        let picture = match panel.job {
+            Some(_) => {
+                // Of what came before the connection was lost, nobody knows whether it's so.
+                let online = self.connection == ConnectionState::Online;
+                let is_true = online && self.panels.open.as_ref().is_some_and(|open| !open.old);
+                let doing = doing(panel, page.filter(|_| is_true), self.is_your_job(panel));
+                let id = format!("job-ball-{}-{}", panel.installation_id, panel.panel_id);
+                let pattern = Pattern::of(panel.bot.id);
+                ball(SharedString::from(id), pattern, doing, BALL, &c).into_any_element()
+            }
+            None => self.render_avatar(&panel.bot, PICTURE, cx),
+        };
         let name = cards::name(&panel.bot).to_owned();
         let changed = page.map(|page| {
             self.keep_times_fresh(cx);

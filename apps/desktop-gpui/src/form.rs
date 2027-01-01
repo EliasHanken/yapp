@@ -329,7 +329,7 @@ fn drawn_choice(
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
-    let tint = if chosen { c.accent } else { c.muted };
+    let tint = if chosen { c.text } else { c.muted };
     div()
         .id(id)
         .role(Role::RadioButton)
@@ -345,7 +345,7 @@ fn drawn_choice(
         .p(Theme::space(3))
         .rounded(px(t.radius.md))
         .border_1()
-        .border_color(if chosen { c.accent } else { c.line })
+        .border_color(if chosen { c.text } else { c.line })
         .when(chosen, |d| d.bg(c.selected))
         .focus_visible(|s| s.border_color(c.focus_ring))
         .child(div().pt(px(1.0)).child(icon(glyph, 16.0, tint)))

@@ -7,6 +7,7 @@ use yapp_client_core::call::ChatPlace;
 use super::Chat;
 use crate::a11y_tree::tree;
 use crate::shell_fixture::{Opened, message, person};
+use crate::ui::sheet::AROUND;
 use crate::watch_and_talk::tests::{shows, watching};
 
 const EDGE: &str = "stage-edge";
@@ -78,7 +79,11 @@ fn only_the_call_reads_nothing_and_says_so_to_notifications(cx: &mut TestAppCont
         assert_eq!(told, None, "so a message may be told");
         let stage = ["large-stage", "stage"].into_iter();
         let stage = stage.filter_map(|name| o.cx.debug_bounds(name)).next();
-        assert_eq!(stage.expect("the call").bottom(), px(800.0), "all the room");
+        assert_eq!(
+            stage.expect("the call").bottom(),
+            px(800.0 - AROUND),
+            "all the room"
+        );
     });
     // Folded away, the call leaves the chat.
     o.shell(|s, _, cx| s.fold_or_show_call(cx));

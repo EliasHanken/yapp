@@ -13,6 +13,7 @@ use super::{CardAction, OnAction};
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button::button_over;
+use crate::ui::press::ROUND;
 use crate::ui::steady::Steady;
 
 /// A room, as `person`'s card tells `viewer` about it.
@@ -114,13 +115,7 @@ pub fn room_row(room: Room, steady: Steady, on: OnAction, t: &Theme) -> Stateful
             _ => format!("Join {}", room.name),
         };
         steady
-            .watch(button_over(
-                "card-join-voice",
-                words,
-                c.panel,
-                t.radius.sm,
-                t,
-            ))
+            .watch(button_over("card-join-voice", words, c.panel, ROUND, t))
             .aria_label(SharedString::from(said))
             .flex_none()
             .px(px(10.0))

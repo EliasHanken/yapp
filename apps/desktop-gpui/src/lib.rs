@@ -26,6 +26,7 @@ mod ask;
 mod at_once_tests;
 mod attachments;
 mod avatar;
+mod ball;
 mod bench;
 mod blocking;
 mod bridge;
@@ -129,6 +130,7 @@ mod idle;
 mod image_viewer;
 mod image_zoom;
 mod in_browser;
+mod in_sight;
 mod invite_offer;
 mod job;
 mod keeping_out;
@@ -282,6 +284,7 @@ mod voice;
 mod voice_host;
 mod voice_message;
 mod voice_rooms;
+mod wake;
 mod watch_and_talk;
 mod watchers;
 mod watching;
@@ -423,7 +426,7 @@ pub fn run() {
         }
         // Started by Windows, it goes straight to its icon, if it can come back from there.
         let shows = !(startup::by_itself(std::env::args()) && staying::begin_away(cx));
-        let inside = size(px(1200.0), px(800.0));
+        let inside = size(px(1240.0), px(840.0));
         let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
             WindowOptions {

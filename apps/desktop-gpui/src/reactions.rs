@@ -22,6 +22,7 @@ use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::press::pointed_fill;
 
 pub(crate) use quick::{QUICK, QuickReactions};
 
@@ -76,13 +77,17 @@ impl Shell {
                 .gap(px(4.0))
                 .px(Theme::space(2))
                 .py(px(1.0))
-                .rounded(px(t.radius.md))
+                .rounded_full()
                 .border_1()
-                .border_color(if me { c.accent } else { c.line })
-                .when(me, |d| d.bg(c.hover))
+                .bg(c.fill)
+                .border_color(if me {
+                    c.text
+                } else {
+                    gpui::transparent_black()
+                })
                 .text_size(px(t.size.small))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
+                .hover(|s| s.bg(pointed_fill(Some(c.fill), &t)))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.react(channel, message, emoji.clone(), !me, cx)
@@ -98,7 +103,7 @@ impl Shell {
                 )
                 .child(
                     div()
-                        .text_color(if me { c.accent_text } else { c.muted })
+                        .text_color(if me { c.text } else { c.soft })
                         .line_height(px(t.size.small * LINE))
                         .child(
                             match moves.and_then(|m| m.rolled_from(local_id, &r.emoji)) {

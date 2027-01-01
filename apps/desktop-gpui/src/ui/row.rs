@@ -112,7 +112,7 @@ impl Row {
                 d.bg(self.chosen_on.unwrap_or(c.selected))
             })
             .when(self.faded && !self.selected, |d| d.opacity(0.6))
-            .hover(|s| s.bg(c.hover))
+            .when(!self.selected, |d| d.hover(|s| s.bg(c.hover)))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .children(self.lead)

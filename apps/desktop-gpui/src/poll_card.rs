@@ -135,7 +135,7 @@ impl Shell {
                         .flex()
                         .items_start()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Poll, 16.0, c.accent).mt(px(2.0)))
+                        .child(icon(Icon::Poll, 16.0, c.soft).mt(px(2.0)))
                         .child(
                             div()
                                 .flex_1()
@@ -208,7 +208,7 @@ impl Shell {
             n => format!("{n} votes"),
         };
         let mark = match (picked, poll.choice) {
-            (true, _) => icon(Icon::Check, 14.0, c.accent).into_any_element(),
+            (true, _) => icon(Icon::Check, 14.0, c.text).into_any_element(),
             (false, PollChoice::One) => div()
                 .size(px(12.0))
                 .m(px(1.0))
@@ -251,7 +251,7 @@ impl Shell {
                     .overflow_hidden()
                     .rounded(px(t.radius.sm))
                     .border_1()
-                    .border_color(if picked { c.accent } else { c.line })
+                    .border_color(if picked { c.text } else { c.line })
                     .child(
                         div()
                             .absolute()
@@ -289,7 +289,7 @@ impl Shell {
                     )
                     .when(can_vote, |d| {
                         d.cursor_pointer()
-                            .hover(|s| s.border_color(c.accent))
+                            .hover(|s| s.border_color(c.text))
                             .focus_visible(|s| s.border_color(c.focus_ring))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.vote(at, &held, option_id, !picked, cx)

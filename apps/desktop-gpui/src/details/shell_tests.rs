@@ -7,7 +7,7 @@ use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::files_and_links::{Brought, Find, links};
 use yapp_client_core::{ClientEvent, ClientHandle};
-use yapp_domain::{ChannelId, ChannelMedium, Role as WorkspaceRole, Seq, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, Role as WorkspaceRole, Seq, Status, UserId};
 use yapp_protocol::http::{
     DirectDto, ListChannelMembersResponse, ListWorkspacesResponse, MessageDto, OpenDirectResponse,
     UserDto, VoiceStateDto,
@@ -18,6 +18,7 @@ use crate::a11y_tree;
 use crate::form::testing::{Asked, run_jobs_until, serve};
 use crate::room_row::tests::asked;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::ui::cut::testing::fits;
 use crate::watch_and_talk::tests::press;
 
 /// The buttons in the panel, as they're read out.
@@ -167,25 +168,30 @@ fn whats_deleted_goes_at_once(cx: &mut TestAppContext) {
     assert!(shows(&mut o, "Be kind"));
 }
 
+/// `user` in the call in `lounge`.
+fn in_room(lounge: ChannelId, user: UserId) -> VoiceStateDto {
+    VoiceStateDto {
+        user_id: user,
+        channel_id: lounge,
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
+        aside: None,
+        second_share: None,
+        asking: None,
+    }
+}
+
 /// A room fills up while the pointer happens to be where its Join turns up.
 #[gpui::test]
 fn a_room_that_comes_alive_isnt_joined_by_accident(cx: &mut TestAppContext) {
     let (mut o, _) = general(cx);
     let lounge = o.shell(|s, _, _| s.workspaces[0].channels[1].id);
     o.shell(|s, _, cx| {
-        s.client.pretend_voice(vec![VoiceStateDto {
-            user_id: UserId::new(),
-            channel_id: lounge,
-            self_mute: false,
-            self_deaf: false,
-            sharing: None,
-            camera: false,
-            muted_by_staff: false,
-            terminal: None,
-            aside: None,
-            second_share: None,
-            asking: None,
-        }]);
+        s.client.pretend_voice(vec![in_room(lounge, UserId::new())]);
         s.on_event(Some(ClientEvent::VoiceChanged), cx);
     });
     let join = o.cx.debug_bounds("details-join").expect("drawn").center();
@@ -505,4 +511,41 @@ fn the_next_person_doesnt_get_the_button_of_the_one_who_left(cx: &mut TestAppCon
     let (has, on) = keys_on(&mut o);
     assert_eq!(has.as_deref(), Some("People"));
     assert!(on.is_some_and(|on| on.starts_with("Cat ")));
+}
+
+#[gpui::test]
+fn the_marks_and_faces_are_cut_out_of_the_panel(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(900.0)));
+    let (ann, bob) = (person("Ann"), person("Bob"));
+    o.shell(|s, _, _| {
+        let shown = [(ann.id, Status::Idle), (bob.id, Status::Offline)];
+        s.client.pretend_online();
+        s.connection = yapp_client_core::ConnectionState::Online;
+        s.client.pretend_statuses(&shown);
+    });
+    conversation(&mut o, vec![ann, bob]);
+    o.cx.run_until_parked();
+    fits(&mut o, "details-person-ann", 2);
+    fits(&mut o, "details-person-bob", 2);
+}
+
+#[gpui::test]
+fn the_faces_in_a_room_are_cut_out_of_the_panel(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(900.0)));
+    let people = [person("Ann"), person("Bob")];
+    let client = o.shell(|s, _, _| s.client.clone());
+    o.rt.block_on(client.pretend_people(people.to_vec()))
+        .expect("kept");
+    o.shell(|s, _, cx| {
+        let lounge = s.workspaces[0].channels[1].id;
+        let seats = people.map(|person| in_room(lounge, person.id));
+        s.client.pretend_online();
+        s.connection = yapp_client_core::ConnectionState::Online;
+        s.client.pretend_voice(seats.into());
+        s.on_event(Some(ClientEvent::VoiceChanged), cx);
+    });
+    o.cx.run_until_parked();
+    fits(&mut o, "details-room", 2);
 }

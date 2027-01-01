@@ -216,10 +216,10 @@ fn without_room_it_lies_over_the_page_until_you_chose(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, false);
     f.is_wide(1400.0);
     f.reads_in_bosses();
-    // The rail and the sidebar are 292 wide, and it takes 240.
+    // The rail and the sidebar are 308 wide, with 8 at the other side, and it takes 240.
     for wide in (900..1400).step_by(20) {
         f.is_wide(wide as f32);
-        let text = wide as f32 - 292.0 - 240.0 - 48.0;
+        let text = wide as f32 - 316.0 - 240.0 - 48.0;
         assert_eq!(f.has_tree(), text >= 520.0, "{wide}");
     }
     f.is_wide(1400.0);

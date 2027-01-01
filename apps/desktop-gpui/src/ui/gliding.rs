@@ -12,10 +12,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt as _, App, Bounds, BoxShadow, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, Refineable as _,
-    SharedString, Style, StyleRefinement, Styled, Window, bounds, div, point,
-    prelude::FluentBuilder as _, px, quad, size,
+    AnimationExt as _, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, LayoutId, ParentElement as _, Pixels, Refineable as _, SharedString, Style,
+    StyleRefinement, Styled, Window, bounds, div, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::motion::{self, BACK, FRONT, Moving};
@@ -24,32 +23,15 @@ use crate::motion::{self, BACK, FRONT, Moving};
 #[derive(Clone, Debug)]
 pub(crate) struct Look {
     fill: Hsla,
-    /// A hairline round it.
-    line: Option<Hsla>,
     round: Pixels,
-    shadow: Vec<BoxShadow>,
 }
 
 impl Look {
     pub(crate) fn new(fill: Hsla, round: f32) -> Self {
         Look {
             fill,
-            line: None,
             round: px(round),
-            shadow: Vec::new(),
         }
-    }
-
-    /// Lifted off the row: a hairline, and the small shadow.
-    pub(crate) fn raised(mut self, line: Hsla) -> Self {
-        self.line = Some(line);
-        self.shadow = div()
-            .shadow_sm()
-            .style()
-            .box_shadow
-            .clone()
-            .unwrap_or_default();
-        self
     }
 }
 
@@ -271,16 +253,7 @@ impl Look {
             .round
             .min(at.size.width / 2.0)
             .min(at.size.height / 2.0);
-        window.paint_drop_shadows(at, round.into(), &self.shadow);
-        let line = self.line.map_or(px(0.0), |_| px(1.0));
-        window.paint_quad(quad(
-            at,
-            round,
-            self.fill,
-            line,
-            self.line.unwrap_or(gpui::transparent_black()),
-            Default::default(),
-        ));
+        window.paint_quad(gpui::fill(at, self.fill).corner_radii(round));
     }
 }
 

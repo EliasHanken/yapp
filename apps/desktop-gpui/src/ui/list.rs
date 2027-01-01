@@ -21,6 +21,8 @@ use gpui::{
 };
 
 pub(crate) use heights::Heights;
+#[cfg(test)]
+pub(crate) use people::faded;
 pub(crate) use people::{Asked, FACE, People, PeopleKey, Person};
 pub(crate) use row::{AFTER_LEAD, Held, ListRow};
 

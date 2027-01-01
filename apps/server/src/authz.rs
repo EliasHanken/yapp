@@ -130,8 +130,19 @@ pub(crate) async fn readers_of(
     Ok(readers.into_iter().map(UserId::from_uuid).collect())
 }
 
+/// SQL predicate over a `channels c` row: everybody in its workspace may read it now, bots aside.
+/// A conversation is never that, and neither is a channel that somebody is kept out of.
+macro_rules! open_to_all_predicate {
+    () => {
+        "(c.kind = 'public' AND NOT EXISTS (SELECT 1 FROM channel_bans kb \
+         JOIN users u ON u.id = kb.user_id WHERE kb.channel_id = c.id AND u.kind <> 'bot' \
+         AND (kb.until IS NULL OR kb.until > now())))"
+    };
+}
+pub(crate) use open_to_all_predicate;
+
 /// The people, bots aside, who may read `channel` now, and whether it's open to everybody in its
-/// workspace: a conversation never is, and neither is one that somebody is kept out of.
+/// workspace ([`open_to_all_predicate`]).
 pub(crate) async fn people_who_read(
     conn: &mut PgConnection,
     channel: ChannelId,
@@ -139,9 +150,9 @@ pub(crate) async fn people_who_read(
     const SQL: &str = concat!(
         "SELECT ARRAY(SELECT u.id FROM users u WHERE u.kind <> 'bot' AND u.id IN (",
         readers!("$1"),
-        ")), c.kind = 'public' AND NOT EXISTS (SELECT 1 FROM channel_bans kb \
-         JOIN users u ON u.id = kb.user_id WHERE kb.channel_id = c.id AND u.kind <> 'bot' \
-         AND (kb.until IS NULL OR kb.until > now())) FROM channels c WHERE c.id = $1"
+        ")), ",
+        open_to_all_predicate!(),
+        " FROM channels c WHERE c.id = $1"
     );
     let (people, everyone) = sqlx::query_as(SQL)
         .bind(channel.as_uuid())

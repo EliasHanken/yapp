@@ -239,7 +239,7 @@ impl Render for ConfirmDialog {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .rounded(px(t.radius.md))
+            .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
             .bg(c.panel)
