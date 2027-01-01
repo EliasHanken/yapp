@@ -289,7 +289,12 @@ impl Shell {
     }
 
     /// `channel` has these `panels` now. The open one may have gone, or stopped.
-    fn panels_listed(&mut self, channel: ChannelId, panels: Vec<PanelDto>, cx: &mut Context<Self>) {
+    pub(crate) fn panels_listed(
+        &mut self,
+        channel: ChannelId,
+        panels: Vec<PanelDto>,
+        cx: &mut Context<Self>,
+    ) {
         if self.channel == Some(channel)
             && let Some(open) = self.open_panel()
         {

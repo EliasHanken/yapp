@@ -43,6 +43,15 @@ impl ClientHandle {
         self.shared.presence.replace(statuses);
     }
 
+    /// Pretend you wrote that you're at `text`.
+    #[cfg(feature = "testing")]
+    pub fn pretend_my_sentence(&self, text: &str) {
+        self.shared.presence.set_my_sentence(Some(StatusTextDto {
+            text: text.to_owned(),
+            clear_at: None,
+        }));
+    }
+
     /// Pretend the server hasn't said yet who is shown as connected.
     #[cfg(feature = "testing")]
     pub fn pretend_presence_unknown(&self) {
