@@ -268,7 +268,7 @@ kbd{font:inherit;background:var(--raise);border-radius:6px;padding:1px 7px}.keys
   <p style="margin:0;color:var(--s)">The dots are arranged differently, so you know who it is without a colour.</p>
   <div class="kin" id="kin"></div>
   <div id="hard" hidden><h2>How hard is it?</h2><p>What each one needs in our own app, after trying the main ones there. Easy is place, size, colour, see-through and soft shadows. More work is outlines we trace ourselves. Everything on this page keeps to those two.</p><ul id="hardlist"></ul></div>
-  <p class="keys"><kbd>⇧⌘J</kbd> or <kbd>Ctrl J</kbd> opens the AI field. <kbd>Esc</kbd> goes back one step. In the messages: arrows move, <kbd>X</kbd> picks, <kbd>A</kbd> asks AI, <kbd>L</kbd> likes, <kbd>Enter</kbd> goes inside. Hold <kbd>Space</kbd> to delete.<br>People and projects are made up, and the AI's work here is acted out. In the app every step and every number has to be a real one.<br>Most of the ball's movements are adapted from Thinking Orbs by Yogesh, MIT licence.</p>
+  <p class="keys"><kbd>⌘J</kbd> or <kbd>Ctrl J</kbd> opens the AI field. <kbd>Esc</kbd> goes back one step. In the messages: arrows move, <kbd>X</kbd> picks, <kbd>A</kbd> asks AI, <kbd>L</kbd> likes, <kbd>Enter</kbd> goes inside. Hold <kbd>Space</kbd> to delete.<br>People and projects are made up, and the AI's work here is acted out. In the app every step and every number has to be a real one.<br>Most of the ball's movements are adapted from Thinking Orbs by Yogesh, MIT licence.</p>
 </section>
 <script>
 'use strict';
@@ -617,7 +617,7 @@ function size(){const h0=extra,base=S.ai?60:36;text.style.height=base+'px';const
 const samples=()=>Object.values(MODES).map(m=>m[1]),refill=v=>{if(text.value===v)return;text.value=v;if(v||!S.ai)textO.set(0);textO.go(1,{f:.26})};
 let whereKey='';function whereWords(){const p=places(),k=p.on.join()+S.where,typing=document.activeElement===text&&performance.now()-typed<200;
  if(k!==whereKey){whereKey=k;const n=p.on.length>1?'2 computers':WHERE[p.on[0]][0],w=$('#p-where');w.innerHTML=ic(WHERE[p.on[0]][2])+`<span>${n}</span>`+ic('down');w.setAttribute('aria-label','Where it works: '+p.on.map(x=>WHERE[x][0]).join(' and '));if(!typing)mv(w.children[1],{o:1},{from:{o:0},f:.24})}
- const h=S.ai?p.why+(S.mode==='build'?' Nothing goes live without your yes.':S.mode==='plan'?' It waits for you before it starts.':' It changes nothing.'):'AI, or ⇧⌘J, hands something to an agent.',e=$('#hint');if(e.textContent!==h){e.textContent=h;if(!typing)mv(e,{o:1},{from:{o:0},f:.24})}}
+ const h=S.ai?p.why+(S.mode==='build'?' Nothing goes live without your yes.':S.mode==='plan'?' It waits for you before it starts.':' It changes nothing.'):'AI, or ⌘J, hands something to an agent.',e=$('#hint');if(e.textContent!==h){e.textContent=h;if(!typing)mv(e,{o:1},{from:{o:0},f:.24})}}
 const setWord=(e,t,h)=>{if(e._w===t)return;const had=e._w;e._w=t;e.innerHTML=h;if(had)mv(e,{o:1},{from:{o:.1},f:.24})};
 function words(){flip($('#opts').children,()=>{const a=g3(AG,S.agent)[1];setWord($('#p-agent b'),a,a);const fs=$('#fseat'),fe=fecho[S.agent].cv;if(fe.parentNode!==fs){fs.querySelector('.echo')?.remove();fs.append(fe);fecho[S.agent].draw();fecho[S.agent].awake()}const m=g3(MO,S.model)[1];if($('#p-model')._w!==m){$('#p-model')._w=m;$('#p-model').innerHTML=`<span>${m}</span>`+ic('down')}whereWords()});
  const w=g3(WHO,S.who),pw=$('#p-who');if(pw._w!==w[0]){pw._w=w[0];pw.innerHTML=ic(w[3])+(phone()?'':`<span>${w[1]}</span>`);pw.setAttribute('aria-label','Who sees the answer: '+w[1])}

@@ -1,6 +1,7 @@
 //! How a share steps back while people talk, measured: recorded speech (the noise suppression
 //! tests' fixture) and made-up sounds as the voice, and a level so steady as the share that
-//! each sample of it says how far it's turned down.
+//! each sample of it says how far it's turned down. The same for the room's voices, while
+//! someone talks aside to you.
 
 use std::sync::atomic::AtomicU8;
 
@@ -463,7 +464,7 @@ fn a_share_that_comes_back_isnt_turned_down_for_what_was_said_meanwhile() {
 #[test]
 fn nothing_listens_for_a_voice_while_no_share_is_heard() {
     let mut you = Listener::of("ada", 100);
-    let mut talk = you.voices.quieter().talk("bo");
+    let mut talk = you.voices.quieter().talk("bo", false);
     assert!(!talk.is_wanted(), "none has come since he's here");
     you.hears(&mut [], 1);
     assert!(talk.is_wanted());
@@ -471,4 +472,164 @@ fn nothing_listens_for_a_voice_while_no_share_is_heard() {
     assert!(goes_on <= SECOND, "the share is closed: {goes_on} frames");
     you.hears(&mut [], 1);
     assert!(talk.is_wanted(), "and open again");
+}
+
+/// The level of a voice turned down by [`ROOM_BACK`].
+const ROOM_DOWN_TO: f64 = 5_012.0;
+
+/// You in a call where ada talks aside to you, while bo speaks to the room.
+struct Leaned {
+    voices: EvenVoices,
+    bo: Voice,
+    /// Ada's track to the room, which goes on beside the other.
+    usual: Voice,
+    aside: Voice,
+    now: Instant,
+}
+
+impl Leaned {
+    /// You hear ada at `percent`.
+    fn over(percent: u8) -> Leaned {
+        let voices = EvenVoices::default();
+        let at = |percent| Arc::new(AtomicU8::new(percent));
+        Leaned {
+            bo: voices.voice("bo", at(100)),
+            usual: voices.voice("ada", at(percent)),
+            aside: voices.aside("ada", at(percent)),
+            voices,
+            now: Instant::now(),
+        }
+    }
+
+    /// What's played of bo, who's as steady as a share, and of what ada says aside.
+    fn hears(&mut self, said: &[i16]) -> (Vec<i16>, Vec<i16>) {
+        let (mut room, mut aside) = (Vec::new(), said.to_vec());
+        for said in aside.chunks_mut(FRAME) {
+            self.now += FRAME_TIME;
+            let mut silence = vec![0; FRAME];
+            (self.usual).play(self.now, RATE as i32, 1, &mut silence);
+            self.aside.play(self.now, RATE as i32, 1, said);
+            room.extend(self.room_hears(&[LEVEL; FRAME]));
+        }
+        (room, aside)
+    }
+
+    fn room_hears(&mut self, said: &[i16]) -> Vec<i16> {
+        let mut said = said.to_vec();
+        self.bo.play(self.now, RATE as i32, 1, &mut said);
+        said
+    }
+}
+
+#[test]
+fn the_room_is_half_as_loud_while_someone_talks_aside_to_you_and_their_word_is_as_it_was() {
+    for dbfs in [-40.0, -22.0] {
+        let mut you = Leaned::over(100);
+        let said = [quiet(SECOND), speech(5, dbfs, 1.0), quiet(4 * SECOND)].concat();
+        let (first, last) = talks(&said);
+        let (room, aside) = you.hears(&said);
+        assert!(aside == said, "the word said aside is touched");
+
+        let is_down = |s: &i16| f64::from(*s) < ROOM_DOWN_TO * 1.03;
+        let down = room.iter().position(is_down).expect("all the way down");
+        let down = seconds(down) - seconds(first);
+        let back = room.iter().rposition(|s| *s < LEVEL).unwrap() + 1;
+        let back = seconds(back) - seconds(last);
+        println!("aside at {dbfs} dBFS: down after {down:.2} s, back after {back:.2} s");
+        assert!(down <= 0.3, "down only after {down:.2} s");
+        assert!((1.8..=2.4).contains(&back), "back after {back:.2} s");
+        let least = f64::from(*room.iter().min().unwrap());
+        assert!((least / ROOM_DOWN_TO - 1.0).abs() < 0.02, "{least}");
+        let steps = room.windows(2).map(|w| w[0].abs_diff(w[1]));
+        assert!(steps.max().unwrap() <= 3, "a click");
+    }
+}
+
+/// Evened out they're as loud as anyone, and the room still steps back from there.
+#[test]
+fn the_room_steps_back_with_everyone_equally_loud_too() {
+    let mut you = Leaned::over(100);
+    you.voices.set_on(true);
+    let (room, _) = you.hears(&[quiet(SECOND), speech(5, -30.0, 1.0)].concat());
+    let least = f64::from(*room.iter().min().unwrap());
+    assert!((least / ROOM_DOWN_TO - 1.0).abs() < 0.02, "{least}");
+}
+
+#[test]
+fn what_someone_shares_steps_back_for_what_is_said_aside_as_far_as_ever() {
+    let mut you = Listener::of("cy", 100);
+    let mut ada = you.voices.aside("ada", Arc::new(AtomicU8::new(100)));
+    let said = [quiet(SECOND), speech(4, -22.0, 1.0)].concat();
+    let played = you.hears(&mut [(&mut ada, &said)], 5 * SECOND);
+    let least = f64::from(*played.iter().min().unwrap());
+    assert!((least / DOWN_TO - 1.0).abs() < 0.02, "{least}");
+}
+
+#[test]
+fn the_room_stays_as_it_is_for_what_is_said_to_the_room() {
+    let mut you = Listener::of("ada", 100);
+    let (mut bo, mut cy) = (you.voice("bo", 100), you.voice("cy", 100));
+    let (mut said, before) = (speech(5, -22.0, 1.0), speech(5, -22.0, 1.1));
+    let mut heard = before.clone();
+    for (bos, cys) in said.chunks_mut(FRAME).zip(heard.chunks_mut(FRAME)) {
+        // With a share too, for which it's listened to.
+        you.hears(&mut [], 1);
+        bo.process(RATE as i32, 1, bos);
+        cy.process(RATE as i32, 1, cys);
+    }
+    assert!(heard == before);
+}
+
+#[test]
+fn typing_aside_or_someone_you_muted_doesnt_turn_the_room_down() {
+    for (what, percent, sound) in [
+        ("typing", 100, typing(5)),
+        ("a fan", 100, noise(5, -30.0)),
+        ("muted", 0, speech(5, -20.0, 1.0)),
+    ] {
+        let (room, _) = Leaned::over(percent).hears(&sound);
+        assert!(room.iter().all(|s| *s == LEVEL), "{what}");
+    }
+}
+
+/// Also with "Quieter while people talk" off, as it is here: that's about shares.
+#[test]
+fn faint_music_in_the_microphone_of_who_talks_aside_doesnt_turn_the_room_down() {
+    let song = speech(8, -16.0, 1.0);
+    let leaks = from_the_loudspeakers(&song, 20.0, 5);
+    let mut you = Leaned::over(100);
+    let mut share = Playing::new(
+        Arc::new(AtomicU8::new(100)),
+        you.voices.quieter().step_back("ada"),
+    );
+    let mut room = Vec::new();
+    for (song, leak) in song.chunks(FRAME).zip(leaks.chunks(FRAME)) {
+        share.play(you.now, 1, &mut song.to_vec());
+        room.extend(you.hears(leak).0);
+    }
+    assert!(room.iter().all(|s| *s == LEVEL));
+}
+
+#[test]
+fn whoever_goes_in_the_middle_of_a_word_aside_keeps_the_room_down_no_longer() {
+    let mut you = Leaned::over(100);
+    let (room, _) = you.hears(&[quiet(20), vowel(130.0, SECOND / 2, -20.0)].concat());
+    assert!(f64::from(*room.last().unwrap()) < ROOM_DOWN_TO * 1.03);
+    let mut last = 0;
+    for _ in 0..3 * SECOND {
+        you.now += FRAME_TIME;
+        last = *you.room_hears(&[LEVEL; FRAME]).last().unwrap();
+    }
+    assert_eq!(last, LEVEL);
+}
+
+/// One whose sound wasn't there meanwhile, as you had muted them.
+#[test]
+fn a_voice_that_comes_back_isnt_turned_down_for_what_was_said_aside_meanwhile() {
+    let mut you = Leaned::over(100);
+    you.hears(&[quiet(20), vowel(130.0, SECOND / 2, -20.0)].concat());
+    you.now += Duration::from_secs(8);
+    // Past the first frame, which goes there evenly.
+    you.room_hears(&[LEVEL; FRAME]);
+    assert!(you.room_hears(&[LEVEL; FRAME]).iter().all(|s| *s == LEVEL));
 }

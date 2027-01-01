@@ -39,7 +39,7 @@ fn settles(o: &mut Opened<'_>) {
 }
 
 fn asks(o: &mut Opened<'_>) -> Option<String> {
-    o.shell(|s, _, _| s.asks_agent().map(|agent| agent.bot.display_name.clone()))
+    o.shell(|s, _, _| s.asks_agent().map(|agent| agent.display_name.clone()))
 }
 
 fn text(o: &mut Opened<'_>) -> String {
@@ -197,8 +197,9 @@ fn it_says_who_sees_it_and_whether_the_agent_is_there(cx: &mut TestAppContext) {
     assert!(says(&mut o, "Everyone in #general sees it"));
     assert!(o.cx.debug_bounds("send-options").is_none(), "never later");
     o.shell(|s, _, cx| {
-        let me = s.client.user_id();
-        s.pretend_agents(vec![agent("Atlas", me, false)], cx);
+        let mut atlas = s.agents_to_ask()[0].clone();
+        atlas.connected = false;
+        s.pretend_agents(vec![atlas], cx);
     });
     o.cx.run_until_parked();
     assert!(says(&mut o, "Atlas isn't connected"));
@@ -283,7 +284,7 @@ fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
     assert_eq!(drawn(&mut o, 5), 0, "lit and at rest");
     let works = |o: &mut Opened<'_>, does: bool| {
         o.shell(|s, _, cx| {
-            let atlas = s.asks_agent().expect("asked").bot.id;
+            let atlas = s.asks_agent().expect("asked").id;
             s.client.pretend_typing(general, atlas, does);
             cx.notify();
         });
@@ -412,3 +413,5 @@ fn it_says_what_an_agent_does(cx: &mut TestAppContext) {
     }
     assert_eq!(says(None), (None, false));
 }
+
+mod whom;

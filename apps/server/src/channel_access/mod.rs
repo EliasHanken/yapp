@@ -87,6 +87,7 @@ impl Done {
         // And those who can't write there any more.
         let seated: Vec<UserId> = seated.chain(state.hub.agents_doing_in(channel)).collect();
         state.recheck_seats(&seated).await;
+        crate::apps::speaking::seen_by_others(state, channel).await;
     }
 }
 

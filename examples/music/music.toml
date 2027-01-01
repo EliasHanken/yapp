@@ -3,9 +3,8 @@
 # A folder with MP3 and WAV files. Folders in it are albums or moods: `/play calm` plays "Calm".
 folder = "songs"
 
-# The voice room that the page beside a chat shows. Everybody who can read that chat then sees the
-# room's name and what plays there, also if they can't see the room. Without this line the page
-# shows no room.
+# The voice room that the page beside a chat shows. Without this line it shows none, and never one
+# that is private or that somebody is kept out of: not everybody who reads that chat may know of it.
 # room = "Lounge"
 
 # Radio, with the addresses you write here. Nobody can type one in the chat. MP3 only.

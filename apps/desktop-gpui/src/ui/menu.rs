@@ -24,6 +24,7 @@ mod beside;
 mod context;
 mod fit;
 mod hands;
+mod likeness;
 mod lit;
 mod model;
 mod owner;
@@ -50,13 +51,14 @@ pub use state::MenuState;
 use crate::icons::Icon;
 use crate::motion::{SMALL, in_turn};
 use crate::theme::Theme;
-use crate::ui::grows::{Begins, Grows, Opening, grows};
+use crate::ui::grows::{Begins, Grows, Opening, Shown, grows};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::shortcut;
 use crate::ui::way_back::GoBack;
 use aim::MARGIN;
 use beside::{Beside, highest};
 use hands::Hands;
+use likeness::Likeness;
 use lit::Rows;
 use owner::{Action, Reach, reach};
 use row::Look;
@@ -343,7 +345,7 @@ impl Menu<Action> {
         // From the last to the first, each beside its row in the one before.
         let mut beside = None;
         for (nth, &i) in drawn.iter().enumerate().rev() {
-            let menu = menus.remove(i).draw(i, beside.take(), state, &hands, t);
+            let (menu, likeness) = menus.remove(i).draw(i, beside.take(), state, &hands, t);
             // The menu the keys are in has focus: a screen reader follows what's lit only
             // inside that, and a submenu isn't inside the menu it's beside.
             let menu = menu.when(i == keyed, |menu| menu.track_focus(state.focus()));
@@ -353,6 +355,7 @@ impl Menu<Action> {
                     what: with_keys(menu, &hands),
                     scroll: Some(state.levels[i].scroll.clone()),
                     opening: None,
+                    likeness: Some(Rc::new(likeness)),
                 };
             };
             // It's where the submenu of the menu before is, if not that one itself.
@@ -410,7 +413,7 @@ impl Menu<Action> {
         state: &MenuState,
         hands: &Rc<Hands>,
         t: &Theme,
-    ) -> Stateful<Div> {
+    ) -> (Stateful<Div>, Likeness) {
         let c = t.colors;
         let (level, rows) = (&state.levels[depth], &hands.levels[depth]);
         let open = hands.open_row(depth);
@@ -426,6 +429,8 @@ impl Menu<Action> {
             .collect();
         let name = self.name.clone();
         let many = self.entries.len();
+        let opens = rows.opens.iter().map(Option::is_some).collect();
+        let likeness = Likeness::of(&self.entries, opens, lit, level.scroll.clone(), t);
         let entries = self.entries.into_iter().zip(ids).zip(rooms).enumerate();
         let drawn = entries.map(|(i, ((entry, id), room))| {
             let look = Look {
@@ -439,14 +444,9 @@ impl Menu<Action> {
                 Entry::Note(text, color) => {
                     // The menu's own name is said already.
                     let says_more = text != name;
-                    let words = div()
+                    let words = note_words(text.clone(), color, t)
                         .id(SharedString::from(format!("{id}-note")))
-                        .when(says_more, |d| d.role(Role::Label).aria_value(text.clone()))
-                        .px(Theme::space(2))
-                        .py(px(4.0))
-                        .text_size(px(t.size.caption))
-                        .text_color(color)
-                        .child(text);
+                        .when(says_more, |d| d.role(Role::Label).aria_value(text));
                     return room.child(words).into_any_element();
                 }
                 Entry::Title(text, keys) => {
@@ -483,17 +483,18 @@ impl Menu<Action> {
             let beside = beside.map(|b| deferred(b).with_priority(depth + 2));
             under_pointer(area, (depth, i), hands)
                 .when(can, |area| pressable(area, (depth, i), hands))
-                // It follows the box: only how it shows, so a click finds it at once.
-                .child(row.children(beside).with_spring(
+                // It follows the box: only how it shows, so a click finds it at once. Around the
+                // row, which may be dimmed itself.
+                .child(div().child(row.children(beside)).with_spring(
                     ("follows", i),
                     SMALL.once(),
-                    move |row, at| row.opacity(in_turn(at.0, i, many)),
+                    move |follows, at| follows.opacity(in_turn(at.0, i, many)),
                 ))
                 .into_any_element()
         });
         let drawn: Vec<_> = drawn.collect();
         let pressed = hands.clone();
-        div()
+        let menu = div()
             .debug_selector({
                 let id = self.id.clone();
                 move || id.to_string()
@@ -518,8 +519,19 @@ impl Menu<Action> {
             .shadow_lg()
             .flex()
             .flex_col()
-            .children(drawn)
+            .children(drawn);
+        (menu, likeness)
     }
+}
+
+/// A line of words in a menu.
+fn note_words(text: SharedString, color: Hsla, t: &Theme) -> Div {
+    div()
+        .px(Theme::space(2))
+        .py(px(4.0))
+        .text_size(px(t.size.caption))
+        .text_color(color)
+        .child(text)
 }
 
 /// The line over a menu that says what its button does.
@@ -532,10 +544,17 @@ fn title(text: SharedString, keys: Option<SharedString>, id: SharedString, t: &T
         })
         .role(Role::Label)
         .aria_value(text.clone())
+        .child(text);
+    title_row(words, keys, t)
+}
+
+/// The same to look at, with `words` in it.
+fn title_row(words: impl IntoElement, keys: Option<SharedString>, t: &Theme) -> Div {
+    let words = div()
         .flex_1()
         .min_w_0()
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text);
+        .child(words);
     div()
         .flex()
         .items_baseline()
@@ -662,6 +681,8 @@ pub struct Floats {
     what: Stateful<Div>,
     scroll: Option<ScrollHandle>,
     opening: Option<Opening>,
+    /// What of it goes along as it leaves.
+    likeness: Option<Rc<dyn Shown>>,
 }
 
 impl Floats {
@@ -679,6 +700,7 @@ impl Floats {
             self.what.max_h(most),
             from,
             self.opening,
+            self.likeness,
             window,
             |what| match &scroll {
                 Some(scroll) => what.scrolls_with(scroll, &t),
@@ -694,6 +716,7 @@ impl From<Stateful<Div>> for Floats {
             what,
             scroll: None,
             opening: None,
+            likeness: None,
         }
     }
 }
