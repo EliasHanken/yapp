@@ -6,6 +6,7 @@
 //! How a share is encoded, and why: [`encoding`].
 
 mod encoding;
+pub(crate) mod open_shares;
 mod own_sound;
 mod repairs;
 pub(crate) mod sound;
@@ -36,6 +37,7 @@ use crate::capture::{
 use crate::sent::Sent;
 pub(crate) use encoding::CODEC;
 use encoding::{ScreenEncoding, screen_encoding};
+use open_shares::ShareKey;
 pub(crate) use own_sound::OwnSound;
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
@@ -233,7 +235,9 @@ impl Sharer {
                 return Err(CallError::ShareCancelled);
             }
             let what = (slot, target, hide_app);
-            let into = (&room, &sent, &*entering);
+            // Another than the last, for whoever had that one open.
+            let key = ShareKey::random();
+            let into = (&room, &sent, &*entering, &key);
             let (published, started, sound) =
                 publish(into, screens, what, preview, events, wanted.clone()).await?;
             {
@@ -243,7 +247,7 @@ impl Sharer {
                 // Under the lock: whoever calls it off from here on finds it there.
                 if wanted() {
                     published.turns.is_up();
-                    _before = sent.sound.as_ref().map(|own| own.offer(sound));
+                    _before = sent.sound.as_ref().map(|own| own.offer_of(key, sound));
                     *now = Some(published);
                     return Ok(started);
                 }
@@ -531,11 +535,11 @@ async fn open(
     }
 }
 
-/// Find `target`, publish its track, then start capturing into it, each frame offered
-/// to `preview` too. What happens to it is said to `events`. `entering` is held while it goes
-/// into the room.
+/// Find `target`, publish its track as the share `key`, then start capturing into it, each
+/// frame offered to `preview` too. What happens to it is said to `events`. `entering` is
+/// held while it goes into the room.
 async fn publish(
-    (room, sent, entering): (&Arc<Room>, &SentShare, &Mutex<()>),
+    (room, sent, entering, key): (&Arc<Room>, &SentShare, &Mutex<()>, &ShareKey),
     screens: Arc<dyn ScreenSource>,
     (slot, target, hide_app): (ShareSlot, ShareTarget, bool),
     preview: Preview,
@@ -551,11 +555,11 @@ async fn publish(
     };
     // `true`: screen content, which libwebrtc encodes for sharpness over motion.
     let source = NativeVideoSource::new(resolution, true);
-    let name = match slot {
+    let name = key.track(match slot {
         ShareSlot::First => "screen",
         ShareSlot::Second => "screen-2",
-    };
-    let track = LocalVideoTrack::create_video_track(name, RtcVideoSource::Native(source.clone()));
+    });
+    let track = LocalVideoTrack::create_video_track(&name, RtcVideoSource::Native(source.clone()));
     {
         let _entering = entering.lock().await;
         let track = LocalTrack::Video(track);

@@ -33,15 +33,15 @@ struct Two {
 
 /// Pictures that came, counted.
 #[derive(Clone, Default)]
-struct Came(Arc<Mutex<u32>>);
+pub(super) struct Came(Arc<Mutex<u32>>);
 
 impl Came {
-    fn frames(&self) -> ShareFrames {
+    pub(super) fn frames(&self) -> ShareFrames {
         let came = self.clone();
         ShareFrames::new(move |_| *came.0.lock().unwrap() += 1)
     }
 
-    fn so_far(&self) -> u32 {
+    pub(super) fn so_far(&self) -> u32 {
         *self.0.lock().unwrap()
     }
 }

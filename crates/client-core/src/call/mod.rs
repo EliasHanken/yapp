@@ -1169,9 +1169,15 @@ impl Calls {
     pub(crate) fn share_seen_since(&self, slot: ShareSlot, since: OffsetDateTime) {
         let mut inner = self.lock();
         let yours = inner.yours_mut(slot);
-        if yours.share.target().is_some() {
+        // Others may still see the last one, while the next is on here already.
+        if yours.share.target().is_some() && yours.over != Some(since) {
             yours.since = Some(since);
         }
+    }
+
+    /// Your share in `slot` that others see on since then has stopped.
+    pub(crate) fn share_is_over(&self, slot: ShareSlot, since: OffsetDateTime) {
+        self.lock().yours_mut(slot).over = Some(since);
     }
 
     /// Your share in `slot` as others saw it last, if it's still the same one: switching to another
@@ -1433,7 +1439,9 @@ impl ClientHandle {
 
     /// Stop sharing, or take back asking for it, wherever that got to; fine if you did
     /// neither. No share starts any more from when this is called. The future returned is
-    /// done once capture has stopped, and the server, if it can be reached, was told so.
+    /// done once capture has stopped and the server took the share back. It waits at most
+    /// 5 seconds for the server, and not at all while that's known to be out of reach: the
+    /// server then hears of the stop as soon as it can, before any other share of yours.
     pub fn stop_screen_share(&self) -> impl Future<Output = ()> + Send + use<> {
         self.stop_share(ShareSlot::First)
     }
