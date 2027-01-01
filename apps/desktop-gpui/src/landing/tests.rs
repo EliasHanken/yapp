@@ -10,6 +10,7 @@ use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 mod ends;
+mod threads;
 
 /// #general with `n` messages of Ann in it, and the keys in its field.
 fn chat(cx: &mut TestAppContext, n: i64) -> (Opened<'_>, ChannelId, UserDto) {
@@ -218,4 +219,32 @@ fn the_empty_field_says_what_its_for_after_that(cx: &mut TestAppContext) {
     assert_eq!(comes(&mut o), 0.0);
     rests(&mut o);
     assert_eq!(comes(&mut o), 1.0);
+}
+
+#[gpui::test]
+fn the_first_of_a_channel_lands_too(cx: &mut TestAppContext) {
+    let (mut o, ..) = chat(cx, 0);
+    o.cx.simulate_input("Anyone here?");
+    frame(o.cx);
+    let from = field(&mut o);
+    o.press("enter");
+    assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 1)));
+    o.cx.run_until_parked();
+    assert!((words(&mut o, 0).top() - from.top()).abs() < px(3.0));
+    assert!(lands(&mut o, 0).bottom() < from.top());
+}
+
+/// From the first frame on, and once.
+#[gpui::test]
+fn a_screen_reader_has_it_at_once_and_once(cx: &mut TestAppContext) {
+    let (mut o, ..) = chat(cx, 40);
+    o.cx.simulate_input("On my way");
+    frame(o.cx);
+    o.press("enter");
+    assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 41)));
+    for nth in 0..40 {
+        let tree = crate::a11y_tree::tree(o.cx);
+        assert_eq!(tree.times_said("On my way"), 1, "frame {nth}");
+        frame(o.cx);
+    }
 }
