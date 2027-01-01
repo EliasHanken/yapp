@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui::{Context, EntityInputHandler as _, Window};
+use gpui::{Context, EntityInputHandler as _, MouseMoveEvent, PlatformInput, Window, point, px};
 use yapp_client_core::Appearance;
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::commands::PickedCommand;
@@ -20,10 +20,14 @@ use crate::shell::Shell;
 /// As narrow as the app's window can be drawn with the sidebar beside the chat.
 const NARROW: f32 = 640.0;
 
+/// Where the + and the arrow are in the wide ones, for the hints they have.
+const ADD: (f32, f32) = (350.0, 754.0);
+const ARROW: (f32, f32) = (882.0, 754.0);
+
 type Does = fn(&mut Shell, ChannelId, &mut Window, &mut Context<Shell>);
 
 /// What's done to the channel's empty field for each picture.
-const PLACES: [(&str, Does); 6] = [
+const PLACES: [(&str, Does); 8] = [
     ("channel", |shell, _, _, cx| {
         write(
             shell,
@@ -31,6 +35,19 @@ const PLACES: [(&str, Does); 6] = [
             "Shall we show it?\nTomorrow would do",
             cx,
         )
+    }),
+    ("tip-arrow", |shell, _, window, cx| {
+        write(
+            shell,
+            ComposeTarget::Channel,
+            "Shall we show it?\nTomorrow would do",
+            cx,
+        );
+        rests_at(ARROW, window, cx)
+    }),
+    ("tip-adds", |shell, _, window, cx| {
+        shell.open_add_menu(window, cx);
+        rests_at(ADD, window, cx);
     }),
     ("command", command),
     ("code", |shell, _, window, cx| {
@@ -54,7 +71,20 @@ fn write(shell: &mut Shell, target: ComposeTarget, words: &str, cx: &mut Context
     input.update(cx, |input, cx| input.set_text(words, cx));
 }
 
-fn command(shell: &mut Shell, channel: ChannelId, _: &mut Window, cx: &mut Context<Shell>) {
+/// The pointer comes to rest there.
+fn rests_at((x, y): (f32, f32), window: &mut Window, cx: &mut Context<Shell>) {
+    let there = MouseMoveEvent {
+        position: point(px(x), px(y)),
+        ..Default::default()
+    };
+    window.defer(cx, move |window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(there), cx);
+    });
+}
+
+fn command(shell: &mut Shell, channel: ChannelId, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.close_add_menu(window, cx);
+    rests_at((0.0, 0.0), window, cx);
     let weather = agent("Weather", shell.client.user_id(), true);
     let app = weather.installation_id;
     let tides = CommandDto {
@@ -117,6 +147,9 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
                 shell.focus_composer(window, cx);
             })?;
             for (name, does) in PLACES {
+                if name.starts_with("tip") && wide != super::WIDE {
+                    continue;
+                }
                 chat.frames(1, move |_, shell, window, cx| {
                     shell.composer.drop_command(cx);
                     write(shell, ComposeTarget::Channel, "", cx);

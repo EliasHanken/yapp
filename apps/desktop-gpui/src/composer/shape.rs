@@ -40,6 +40,8 @@ const AI_TEXT: f32 = 76.0;
 const NARROW: f32 = 440.0;
 /// The same where there's no Chat and AI beside it, as in a thread.
 const NARROW_ALONE: f32 = 300.0;
+/// In less than this the microphone beside Chat and AI is in the + menu alone.
+const NARROWEST: f32 = 260.0;
 
 /// And GIFs and stickers have buttons of their own from here on.
 const WIDE: f32 = 560.0;
@@ -285,7 +287,10 @@ impl Shell {
         }
         // It's at the left of emoji, so that stays where it is as this one goes.
         let speaks = composer.is_blank(cx);
-        if let Some(microphone) = self.render_record_button(target, cx) {
+        let offers_ai = target == ComposeTarget::Channel && self.offers_ai();
+        let has_room = !(offers_ai && composer.drawn.is_narrower(NARROWEST));
+        let microphone = self.render_record_button(target, cx);
+        if let Some(microphone) = microphone.filter(|_| has_room) {
             let how = if speaks {
                 motion::SMALL
             } else {
@@ -303,7 +308,6 @@ impl Shell {
             );
             tools.push(microphone.into_any_element());
         }
-        let offers_ai = target == ComposeTarget::Channel && self.offers_ai();
         if !composer.drawn.is_crowded(offers_ai) {
             tools.push(self.render_emoji_button(target, cx));
         }
