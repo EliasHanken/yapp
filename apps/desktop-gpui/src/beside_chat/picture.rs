@@ -8,8 +8,8 @@ use gpui::{
     AnyElement, Bounds, Context, IntoElement as _, ParentElement as _, Pixels, Styled as _,
     StyledImage as _, div, img, px,
 };
-use yapp_domain::AttachmentId;
 
+use super::BesideChat;
 use super::cards::Card;
 use super::growing::{Growing, Inside};
 use super::way::Way;
@@ -43,11 +43,22 @@ pub(crate) struct ViewerIs {
     pub picture: Option<AnyElement>,
 }
 
+impl BesideChat {
+    /// The open viewer has this picture, there. One that grows into another, or to where it was
+    /// before you zoomed, goes no further.
+    pub(crate) fn viewer_shows(&mut self, shown: Option<(Card, Bounds<Pixels>)>) {
+        let grows_there = |p: &Picture| {
+            Some((&p.way.card, p.place)) == shown.as_ref().map(|(card, at)| (card, *at))
+        };
+        self.picture.take_if(|p| !p.goes_back && !grows_there(p));
+    }
+}
+
 impl Shell {
-    /// The viewer has just opened on the picture `id`, and has it at `place`.
+    /// The viewer has just opened on the picture `card`, and has it at `place`.
     pub(crate) fn picture_opens(
         &mut self,
-        id: AttachmentId,
+        card: Card,
         path: PathBuf,
         place: Bounds<Pixels>,
         cx: &mut Context<Self>,
@@ -56,7 +67,6 @@ impl Shell {
             return;
         }
         let now = cx.background_executor().now();
-        let card = Card::Picture(id);
         let back = self.beside.picture.take();
         let mut way = match back {
             // It's still on its way back.
@@ -72,10 +82,10 @@ impl Shell {
         });
     }
 
-    /// The viewer has just closed on the picture `id`, which it had at `place`.
+    /// The viewer has just closed on the picture `card`, which it had at `place`.
     pub(crate) fn picture_goes_back(
         &mut self,
-        id: AttachmentId,
+        card: Card,
         path: PathBuf,
         place: Bounds<Pixels>,
         cx: &mut Context<Self>,
@@ -85,7 +95,6 @@ impl Shell {
             return;
         }
         let now = cx.background_executor().now();
-        let card = Card::Picture(id);
         let mut way = match opening {
             Some(opening) if opening.is_of(&card) => opening.way,
             _ => {

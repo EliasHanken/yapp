@@ -695,7 +695,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The row under it would take the keys back for the list.
                         cx.stop_propagation();
-                        this.open_image_viewer(opened.clone(), window, cx)
+                        this.open_image_viewer_from(opened.clone(), pane, window, cx)
                     }))
                     .child(picture);
                 // Beside the frame, not in it: a button in a button can't be told apart.
@@ -706,12 +706,12 @@ impl Shell {
                     draws: None,
                 };
                 let cards = &self.beside.cards;
-                let lies = cards.lies(pane, Card::Picture(id), face);
+                let lies = cards.lies(pane, Card::Picture(id, pane), face);
                 div()
                     .relative()
                     .w(px(w))
                     // It's in the viewer, or on its way: its place is kept.
-                    .when(self.beside.has_picture(id), |d| d.opacity(0.0))
+                    .when(self.beside.has_picture(id, pane), |d| d.opacity(0.0))
                     .child(frame)
                     .child(lies)
                     .children(play)

@@ -26,7 +26,8 @@ pub(crate) enum Card {
     Doc(DocId, i64),
     /// The line under a message that has a thread, by the message's row.
     Thread(i64),
-    Picture(AttachmentId),
+    /// A picture in these messages: the open thread may have it too.
+    Picture(AttachmentId, ComposeTarget),
 }
 
 /// Draws what's on a card once more, for the way. None of it can be pressed.

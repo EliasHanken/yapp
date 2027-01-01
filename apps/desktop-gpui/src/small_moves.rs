@@ -217,6 +217,12 @@ impl SidePanel {
         self.last = now;
     }
 
+    /// What's open in `channel` came its own way (`beside_chat.rs`).
+    pub(crate) fn is_there(&mut self, channel: Option<ChannelId>) {
+        self.last = channel.map(|channel| (channel, true));
+        self.opened = None;
+    }
+
     pub(crate) fn just_opened(&self) -> bool {
         self.opened.is_some_and(just_now)
     }

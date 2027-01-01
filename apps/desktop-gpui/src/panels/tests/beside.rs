@@ -179,3 +179,187 @@ fn in_a_narrow_window_it_has_the_chats_place(cx: &mut TestAppContext) {
     until_still(&mut o);
     assert!(is_over(SEEN.get().unwrap(), card(&mut o)));
 }
+
+/// You write a reply with a GIF, have the page open, and the keys are on it.
+fn writes_a_reply(o: &mut Opened<'_>) {
+    o.shell(|s, window, cx| {
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("a row");
+        s.start_reply(ComposeTarget::Channel, &row, window, cx);
+        let gif = crate::edit_gif::tests::gif("wave");
+        s.put_gif_in_draft(ComposeTarget::Channel, gif, None, cx);
+    });
+    o.cx.run_until_parked();
+    press_card(o);
+    until_still(o);
+    assert!(page_is_open(o));
+    assert!(o.shell(|s, window, _| s.panels.page.is_focused(window)));
+}
+
+/// Whether the reply and the GIF are still there.
+fn holds(o: &mut Opened<'_>) -> (bool, bool) {
+    o.shell(|s, _, _| {
+        let gif = s.draft_gif(ComposeTarget::Channel).is_some();
+        (s.composer.replying_to().is_some(), gif)
+    })
+}
+
+#[gpui::test]
+fn escape_on_the_page_closes_it_and_leaves_what_you_write_be(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    writes_a_reply(&mut o);
+    o.press("escape");
+    assert!(!page_is_open(&mut o));
+    assert_eq!(holds(&mut o), (true, true));
+}
+
+#[gpui::test]
+fn escape_on_the_page_leaves_the_field_with_its_agent(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    o.shell(|s, window, cx| {
+        let me = s.client.user_id();
+        s.pretend_agents(vec![crate::ai_field::made_up::agent("Atlas", me, true)], cx);
+        s.turn_to_ai(true, window, cx);
+    });
+    press_card(&mut o);
+    until_still(&mut o);
+    let asks = |o: &mut Opened<'_>| o.shell(|s, _, _| s.asks_agent().is_some());
+    assert!(page_is_open(&mut o) && asks(&mut o));
+    o.press("escape");
+    assert!(!page_is_open(&mut o));
+    assert!(asks(&mut o));
+}
+
+#[gpui::test]
+fn escape_on_the_page_leaves_an_edit_be(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    o.shell(|s, window, cx| {
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("a row");
+        s.start_edit(ComposeTarget::Channel, &row, window, cx);
+    });
+    o.cx.run_until_parked();
+    press_card(&mut o);
+    until_still(&mut o);
+    let edits = |o: &mut Opened<'_>| o.shell(|s, _, _| s.editing.is_some());
+    assert!(page_is_open(&mut o) && edits(&mut o));
+    o.press("escape");
+    assert!(!page_is_open(&mut o));
+    assert!(edits(&mut o));
+}
+
+#[gpui::test]
+fn escape_in_the_message_box_is_for_what_you_write_first(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    writes_a_reply(&mut o);
+    o.shell(|s, window, cx| window.focus(&s.composer.input.focus_handle(cx), cx));
+    for left in [(true, false), (false, false)] {
+        o.press("escape");
+        assert_eq!(holds(&mut o), left);
+        assert!(page_is_open(&mut o));
+    }
+    o.press("escape");
+    assert!(!page_is_open(&mut o));
+}
+
+#[gpui::test]
+fn a_page_over_the_chat_closes_before_what_you_write_under_it(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    resize(&mut o, NARROW);
+    until_still(&mut o);
+    writes_a_reply(&mut o);
+    // Wherever the keys are.
+    o.shell(|s, window, cx| window.focus(&s.composer.input.focus_handle(cx), cx));
+    o.shell(|s, window, cx| s.escape(window, cx));
+    assert!(!page_is_open(&mut o));
+    assert_eq!(holds(&mut o), (true, true));
+}
+
+/// Closes the page that's over the chat, after `more` messages came there. Whether the card's in
+/// sight then.
+fn closes_after(o: &mut Opened<'_>, more: i64) -> bool {
+    resize(o, (NARROW.0, WIDE.1));
+    until_still(o);
+    press_card(o);
+    until_still(o);
+    assert!(o.cx.debug_bounds("open-job-tab").is_none(), "over the chat");
+    let channel = o.shell(|s, _, _| s.channel.unwrap());
+    for n in 3..3 + more {
+        arrives(o, message(channel, n, &person("Mira"), "More and more"));
+    }
+    o.press("escape");
+    until_still(o);
+    assert!(!page_is_open(o));
+    o.cx.debug_bounds("open-job-tab").is_some()
+}
+
+#[gpui::test]
+fn the_keys_go_to_the_message_box_if_the_card_was_pushed_away_meanwhile(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    assert!(!closes_after(&mut o, 60));
+    assert!(writing(&mut o), "not on {:?}", focused(&mut o));
+}
+
+#[gpui::test]
+fn the_keys_go_to_the_card_if_what_came_meanwhile_left_it_in_sight(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    assert!(closes_after(&mut o, 1));
+    let label = focused(&mut o);
+    assert_eq!(label.as_deref(), Some("Open Dark theme beside the chat"));
+    // Pushed away later, by itself, it doesn't put you into the message box.
+    let channel = o.shell(|s, _, _| s.channel.unwrap());
+    for n in 4..64 {
+        arrives(
+            &mut o,
+            message(channel, n, &person("Mira"), "More and more"),
+        );
+    }
+    until_still(&mut o);
+    assert!(o.cx.debug_bounds("open-job-tab").is_none());
+    assert!(!writing(&mut o));
+}
+
+#[gpui::test]
+fn the_keys_go_to_the_message_box_if_the_cards_message_was_deleted(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    resize(&mut o, NARROW);
+    until_still(&mut o);
+    press_card(&mut o);
+    until_still(&mut o);
+    let (channel, id) = o.shell(|s, _, _| {
+        let row = s.list.as_mut().and_then(|l| l.row(1)).expect("the answer");
+        (s.channel.unwrap(), row.id.expect("sent"))
+    });
+    let gone = MessageDto {
+        id,
+        body: String::new(),
+        deleted: true,
+        rev: 2,
+        ..message(channel, 2, &person("Forge"), "")
+    };
+    arrives(&mut o, gone);
+    o.press("escape");
+    until_still(&mut o);
+    assert!(o.cx.debug_bounds("open-job-tab").is_none());
+    assert!(writing(&mut o), "not on {:?}", focused(&mut o));
+}
+
+#[gpui::test]
+fn without_its_tab_nothing_else_is_drawn_in_what_goes_back(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    press_card(&mut o);
+    until_still(&mut o);
+    assert!(o.cx.debug_bounds("section-Side").is_some());
+    o.shell(|s, _, cx| s.panels_listed(s.channel.unwrap(), vec![], cx));
+    o.cx.run_until_parked();
+    assert!(!page_is_open(&mut o));
+    let mut frames = 0;
+    while o.shell(|s, _, _| s.beside.moves()) {
+        let side = o.cx.debug_bounds("section-Side");
+        assert!(
+            side.is_none(),
+            "the details after {frames} frames: {side:?}"
+        );
+        frame(o.cx);
+        frames += 1;
+    }
+    assert!(frames > 5, "it goes back");
+}

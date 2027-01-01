@@ -1,6 +1,6 @@
 //! What has the place beside the chat, how wide that is, and the way back from it.
 
-use gpui::{AnyElement, Context, IntoElement as _, Window};
+use gpui::{AnyElement, App, Context, FocusHandle, IntoElement as _, Window};
 
 use super::cards::Card;
 use crate::shell::Shell;
@@ -31,10 +31,21 @@ impl Shell {
         self.panel_beside_the_chat().is_some() || self.doc_beside_the_chat().is_some()
     }
 
+    /// Whether Escape is for the page before what you write in the chat: that's under it, or
+    /// doesn't have the keys.
+    pub(crate) fn page_goes_first(&self, window: &Window, cx: &App) -> bool {
+        let in_the_box = self.composer_focus.contains_focused(window, cx);
+        self.page_is_beside_the_chat()
+            && (self.side_covers_the_chat() || !(in_the_box || self.writing_somewhere(window, cx)))
+    }
+
     /// Whether the page that goes back into `card` is still there to be drawn.
     pub(super) fn has_page_of(&self, card: &Card) -> bool {
         match card {
-            Card::Job(..) => self.panel_that_leaves().as_ref() == Some(card),
+            // Without its tab there's nothing to draw.
+            Card::Job(key, _) => {
+                self.panel_that_leaves().as_ref() == Some(card) && self.panel_here(key).is_some()
+            }
             Card::Doc(..) => self.doc_that_leaves().as_ref() == Some(card),
             Card::Thread(id) => {
                 let root = self
@@ -43,7 +54,7 @@ impl Shell {
                     .and_then(|t| t.root_row.as_ref());
                 root.is_some_and(|root| root.local_id == *id)
             }
-            Card::Picture(_) => false,
+            Card::Picture(..) => false,
         }
     }
 
@@ -57,7 +68,7 @@ impl Shell {
             Card::Job(..) => self.render_leaving_panel(window, cx),
             Card::Doc(..) => Some(self.doc_to_draw_beside()?.into_any_element()),
             Card::Thread(_) => self.render_leaving_thread(window, cx),
-            Card::Picture(_) => None,
+            Card::Picture(..) => None,
         }
     }
 
@@ -104,9 +115,16 @@ impl Shell {
         };
         // With a call in view nothing goes its way here.
         let open = open.filter(|_| self.chat_is().is_none());
-        let (now, still) = (cx.background_executor().now(), cx.reduce_motion());
+        // As a call comes into view or goes, what's open stays as it is.
+        let call = self.chat_is().is_some();
+        let turned = std::mem::replace(&mut self.beside.call_in_view, call) != call;
+        let still = turned || cx.reduce_motion();
+        let now = cx.background_executor().now();
         let channel = self.channel.filter(|_| in_sight);
         self.beside.follow(channel, open, room, still, now);
+        if self.beside.card_keys.is_rendered(window) {
+            self.beside.looks_for_card = false;
+        }
         if self.beside.leaves.is_none() {
             self.thread_leaves = None;
             self.forget_leaving_panel();
@@ -123,13 +141,24 @@ impl Shell {
     /// message box if that isn't in sight.
     pub(crate) fn close_page_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let card = self.what_is_beside();
+        // What came over a covered chat may have pushed the card away. That's known once the chat
+        // is drawn (`card_is_gone`).
+        let covered = self.side_covers_the_chat();
+        self.beside.looks_for_card = covered;
         self.leave_panel(cx);
         self.doc_beside_leaves(cx);
-        match card.is_some_and(|card| self.beside.cards.is_seen(&card)) {
+        match covered || card.is_some_and(|card| self.beside.cards.is_seen(&card)) {
             true => window.focus(&self.beside.card_keys, cx),
             false => self.focus_composer(window, cx),
         }
         cx.notify();
+    }
+
+    /// Whether what `had_the_keys` is the card of a page you just closed, and the chat that was
+    /// under it is drawn without that card.
+    pub(crate) fn card_is_gone(&mut self, had_the_keys: Option<&FocusHandle>) -> bool {
+        had_the_keys == Some(&self.beside.card_keys)
+            && std::mem::take(&mut self.beside.looks_for_card)
     }
 }
 

@@ -28,7 +28,8 @@ use yapp_domain::AttachmentId;
 use yapp_protocol::http::AttachmentDto;
 
 use crate::attachments::{DAMAGED, LocalFile, damaged_in_place};
-use crate::beside_chat::ViewerIs;
+use crate::beside_chat::{Card, ViewerIs};
+use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::file_menu::{self, FileAction};
 use crate::form::{self, step_focus_within, trap_focus};
@@ -58,6 +59,8 @@ pub(crate) const KEY_CONTEXT: &str = "ImageViewer";
 /// An open image viewer.
 pub(crate) struct ImageViewer {
     gallery: Gallery,
+    /// The picture it was opened with, and where that was pressed.
+    pressed: (AttachmentId, ComposeTarget),
     focus: FocusHandle,
     /// What had focus before it opened, to go back to.
     restore: Option<FocusHandle>,
@@ -141,11 +144,23 @@ fn zoom_buttons(frame: Frame, zoom: Zoom) -> [(IconButton, f32); 2] {
 }
 
 impl Shell {
-    /// Open `file` in the viewer, with the other images of the list it's in to step to:
-    /// the channel's, or the open thread's.
+    /// Open `file` in the viewer, pressed in the channel's messages.
+    #[cfg(any(test, feature = "drawing-bench"))]
     pub(crate) fn open_image_viewer(
         &mut self,
         file: AttachmentDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_image_viewer_from(file, ComposeTarget::Channel, window, cx)
+    }
+
+    /// Open `file`, pressed in `pane`, in the viewer, with the other images of the list it's in
+    /// to step to: the channel's, or the open thread's.
+    pub(crate) fn open_image_viewer_from(
+        &mut self,
+        file: AttachmentDto,
+        pane: ComposeTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -161,11 +176,13 @@ impl Shell {
             Some(gallery) => (gallery, beyond),
             None => (Gallery::single(file), Beyond::nothing()),
         };
+        let pressed = (gallery.current().id, pane);
         let focus = cx.focus_handle();
         let restore = self.keys_to_give_back(window, cx);
         window.focus(&focus, cx);
         self.image_viewer = Some(ImageViewer {
             gallery,
+            pressed,
             focus,
             restore,
             note: None,
@@ -174,17 +191,15 @@ impl Shell {
             beyond,
         });
         self.look_further(window, cx);
-        if let Some((id, path, place)) = self.picture_in_viewer(window) {
-            self.picture_opens(id, path, place, cx);
+        if let Some((card, path, place)) = self.picture_in_viewer(window) {
+            self.picture_opens(card, path, place, cx);
         }
         cx.notify();
     }
 
-    /// The shown picture, and where it is in the window; nothing while it isn't there yet.
-    fn picture_in_viewer(
-        &self,
-        window: &Window,
-    ) -> Option<(AttachmentId, PathBuf, Bounds<Pixels>)> {
+    /// The shown picture, as it lies in the messages, and where it is in the window; nothing
+    /// while it isn't there yet.
+    fn picture_in_viewer(&self, window: &Window) -> Option<(Card, PathBuf, Bounds<Pixels>)> {
         let frame = self.viewer_frame(window)?;
         let viewer = self.image_viewer.as_ref()?;
         let id = viewer.gallery.current().id;
@@ -193,7 +208,14 @@ impl Shell {
         };
         let (left, top, w, h) = frame.placed(viewer.zoom);
         let at = point(px(SIDE_ROOM + left), px(TOP_ROOM + top));
-        Some((id, path.clone(), Bounds::new(at, size(px(w), px(h)))))
+        let pane = match (viewer.pressed, viewer.beyond.timeline()) {
+            ((pressed, pane), _) if pressed == id => pane,
+            // One you stepped to is in the list they're all from.
+            (_, Some(Timeline::Thread { .. })) => ComposeTarget::Thread,
+            _ => ComposeTarget::Channel,
+        };
+        let place = Bounds::new(at, size(px(w), px(h)));
+        Some((Card::Picture(id, pane), path.clone(), place))
     }
 
     /// The message on screen that `file` is in, and the list it's in: the channel's, or
@@ -214,8 +236,8 @@ impl Shell {
         let Some(viewer) = self.image_viewer.take() else {
             return;
         };
-        if let Some((id, path, place)) = picture {
-            self.picture_goes_back(id, path, place, cx);
+        if let Some((card, path, place)) = picture {
+            self.picture_goes_back(card, path, place, cx);
         }
         if let Some(focus) = &viewer.restore {
             window.focus(focus, cx);
@@ -478,6 +500,9 @@ impl Shell {
         let Some(viewer) = self.image_viewer.as_ref() else {
             return self.render_closed_viewer();
         };
+        let shown = self.picture_in_viewer(window);
+        let shown = shown.map(|(card, _, place)| (card, place));
+        self.beside.viewer_shows(shown);
         let ViewerIs {
             shows,
             picture: on_its_way,

@@ -4272,6 +4272,7 @@ impl Render for Shell {
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
                         if let Some(beside) = self.render_side(window) {
+                            self.side_panel.is_there(self.channel);
                             return d.child(beside);
                         }
                         // What's opened takes the details panel's place meanwhile.

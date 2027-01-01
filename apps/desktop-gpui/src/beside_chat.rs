@@ -32,6 +32,7 @@ pub(crate) use self::cards::{Card, Cards, Face, Left, Line};
 use self::growing::{Growing, Inside, page_shows};
 pub(crate) use self::picture::ViewerIs;
 use self::way::Way;
+use crate::composer::ComposeTarget;
 use crate::motion::{GOES_BACK, MAKES_ROOM, Moving};
 use crate::sections::place;
 use crate::shell::Shell;
@@ -44,6 +45,10 @@ pub(crate) struct BesideChat {
     pub(crate) card_keys: FocusHandle,
     /// The card that was opened last: it has `card_keys`.
     last: Option<Card>,
+    /// The keys went to it, and the chat isn't drawn yet: it may be gone from there.
+    looks_for_card: bool,
+    /// Whether a call was in view at the last draw.
+    call_in_view: bool,
     landing: Landing,
     channel: Option<ChannelId>,
     open: Option<Way>,
@@ -70,6 +75,8 @@ impl BesideChat {
             card_keys,
             cards: Cards::default(),
             last: None,
+            looks_for_card: false,
+            call_in_view: false,
             landing,
             channel: None,
             open: None,
@@ -161,9 +168,9 @@ impl BesideChat {
         card.face.picture.map(|picture| picture.id)
     }
 
-    /// Whether the picture `id` has left the chat for the viewer, or isn't back yet.
-    pub(crate) fn has_picture(&self, id: AttachmentId) -> bool {
-        let card = Card::Picture(id);
+    /// Whether the picture `id` has left `pane` for the viewer, or isn't back yet.
+    pub(crate) fn has_picture(&self, id: AttachmentId, pane: ComposeTarget) -> bool {
+        let card = Card::Picture(id, pane);
         self.picture.iter().any(|picture| picture.is_of(&card))
     }
 
