@@ -195,6 +195,28 @@ fn writes_a_reply(o: &mut Opened<'_>) {
     assert!(o.shell(|s, window, _| s.panels.page.is_focused(window)));
 }
 
+/// The chat is in sight beside the page, so what's written for it goes there. Under a page that covers
+/// it the keys stay on that.
+#[gpui::test]
+fn a_reply_begun_beside_the_page_has_the_keys(cx: &mut TestAppContext) {
+    let mut o = with_a_result(cx);
+    press_card(&mut o);
+    until_still(&mut o);
+    let replies = |o: &mut Opened<'_>| {
+        o.shell(|s, window, cx| {
+            let row = s.list.as_mut().and_then(|l| l.row(0)).expect("a row");
+            s.start_reply(ComposeTarget::Channel, &row, window, cx);
+            s.composer.input.focus_handle(cx).is_focused(window)
+        })
+    };
+    assert!(page_is_open(&mut o) && replies(&mut o));
+    resize(&mut o, NARROW);
+    while o.shell(|s, _, _| s.beside.moves()) {
+        frame(o.cx);
+    }
+    assert!(page_is_open(&mut o) && !replies(&mut o));
+}
+
 /// Whether the reply and the GIF are still there.
 fn holds(o: &mut Opened<'_>) -> (bool, bool) {
     o.shell(|s, _, _| {
