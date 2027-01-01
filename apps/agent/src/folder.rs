@@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, bail};
 use panel_helper::terminal_safe;
 use serde::{Deserialize, Serialize};
 
-use self::marks::{Link, Mark, Name, of_a_git};
+use self::marks::{Link, Mark, Name, Until, of_a_git};
 use crate::settings::{NO_FILES, NO_FOLDERS, NOTES};
 
 /// What a project brings along for Claude Code in `.claude` that can start programs outside the
@@ -457,28 +457,58 @@ impl Gits {
             .map(|link| &link.path)
     }
 
-    /// Of what would stop an agent, that which was the same in `left`.
+    /// Of what would stop an agent, that which was new in `left` already, as `before` hasn't got it. It goes by
+    /// the path or the number, as something else may be in there by now.
     #[must_use]
-    pub fn that_was_in(&self, left: &Gits) -> Gits {
-        fn both<T: Clone + PartialEq>(now: &[T], left: &[T]) -> Vec<T> {
-            now.iter()
-                .filter(|one| left.contains(one))
-                .cloned()
+    pub fn that_stays(&self, left: &Gits, before: &Gits) -> Gits {
+        fn new<'a, T: PartialEq>(left: Option<&'a Vec<T>>, before: Option<&Vec<T>>) -> Vec<&'a T> {
+            let is_known = |one: &&T| before.is_some_and(|before| before.contains(one));
+            left.into_iter()
+                .flatten()
+                .filter(|one| !is_known(one))
                 .collect()
         }
-        let of = |now: &Option<Vec<Bare>>, left: &Option<Vec<Bare>>| {
-            Some(both(now.as_deref()?, left.as_deref()?))
+        let found = new(Some(&left.found), Some(&before.found));
+        let bares = new(left.bares.as_ref(), before.bares.as_ref());
+        let closed = new(Some(&left.closed), Some(&before.closed));
+        let links = new(left.links.as_ref(), before.links.as_ref());
+        let links: Vec<_> = links
+            .into_iter()
+            .filter(|link| link.git.is_some())
+            .collect();
+        // A folder can be one of these after the other.
+        let known = found
+            .into_iter()
+            .chain(bares.iter().map(|bare| &bare.folder));
+        let known: Vec<_> = known
+            .chain(closed.iter().map(|closed| &closed.folder))
+            .collect();
+        let was = |now: &Known| {
+            let mut known = known.iter();
+            known.any(|left| left.path == now.path || left.on.is_some() && left.on == now.on)
         };
+        let of = |bares: &Vec<Bare>| {
+            bares
+                .iter()
+                .filter(|bare| was(&bare.folder))
+                .cloned()
+                .collect()
+        };
+        let link_was = |link: &&Link| links.iter().any(|left| left.is_about(link));
         Gits {
-            found: both(&self.found, &left.found),
-            bares: of(&self.bares, &left.bares),
-            closed: both(&self.closed, &left.closed),
+            found: self.found.iter().filter(|git| was(git)).cloned().collect(),
+            bares: self.bares.as_ref().map(of),
+            closed: self
+                .closed
+                .iter()
+                .filter(|one| was(&one.folder))
+                .cloned()
+                .collect(),
             names: None,
             links: self
                 .links
-                .as_deref()
-                .zip(left.links.as_deref())
-                .map(|(now, left)| both(now, left)),
+                .as_ref()
+                .map(|links| links.iter().filter(link_was).cloned().collect()),
         }
     }
 
@@ -601,14 +631,17 @@ pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<
         ..Gits::default()
     };
     let mut links = Vec::new();
-    let mut to_read = vec![folder.to_owned()];
+    let until = Until(until);
+    // And whether it's in one of the other names.
+    let mut to_read = vec![(folder.to_owned(), false)];
     let mut read = BTreeMap::<OsString, usize>::new();
-    while let Some(inside) = to_read.pop() {
-        if until.is_some_and(|until| Instant::now() >= until) {
-            let most = read.into_iter().max_by_key(|(_, folders)| *folders);
-            let most = most.map(|(name, _)| folder.join(name));
-            return Err(TooLong { most }.into());
-        }
+    let too_long = |read: &BTreeMap<OsString, usize>| {
+        let most = read.iter().max_by_key(|(_, folders)| **folders);
+        let most = most.map(|(name, _)| folder.join(name));
+        TooLong { most }
+    };
+    while let Some((inside, within)) = to_read.pop() {
+        until.goes_on().map_err(|_| too_long(&read))?;
         let top = inside.strip_prefix(folder).ok();
         if let Some(Component::Normal(top)) = top.and_then(|inside| inside.components().next()) {
             match read.get_mut(top) {
@@ -629,29 +662,32 @@ pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<
         let mut has_a_head = false;
         for entry in entries {
             let entry = entry.with_context(|| format!("Can't read {}", inside.display()))?;
+            until.goes_on().map_err(|_| too_long(&read))?;
             has_a_head |= is_called(&entry.file_name(), "HEAD");
             if is_called(&entry.file_name(), ".git") {
                 if inside != folder {
                     gits.found.extend(known(entry.path())?.map(|(git, _)| git));
                     // It can be moved out, get other settings there and come back as the same folder.
-                    bares.extend(bare(&entry.path())?);
+                    bares.extend(bare(&entry.path(), until)?);
                 }
                 continue;
             }
-            if let Some(names) = &mut gits.names
-                && inside != folder
-                && never(&entry.file_name())
-            {
-                names.extend(Name::at(entry.path()));
+            let is_a_name = inside != folder && never(&entry.file_name());
+            if let Some(names) = gits.names.as_mut().filter(|_| is_a_name) {
+                let name = Name::at(entry.path(), within, until);
+                names.extend(name.map_err(|_| too_long(&read))?);
             }
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => to_read.push(entry.path()),
-                Ok(kind) if kind.is_symlink() => links.extend(Link::out_of(folder, entry.path())),
+                Ok(kind) if kind.is_dir() => to_read.push((entry.path(), within || is_a_name)),
+                Ok(kind) if kind.is_symlink() => {
+                    let link = Link::out_of(folder, entry.path(), until);
+                    links.extend(link.map_err(|_| too_long(&read))?);
+                }
                 _ => {}
             }
         }
         if has_a_head && looks_like_git(&inside) {
-            bares.extend(bare(&inside)?);
+            bares.extend(bare(&inside, until)?);
         }
     }
     gits.bares = Some(bares);
@@ -737,11 +773,11 @@ pub fn looks_like_git(folder: &Path) -> bool {
 }
 
 /// The one at `path`, if it's still there.
-fn bare(path: &Path) -> Result<Option<Bare>> {
+fn bare(path: &Path, until: Until) -> Result<Option<Bare>> {
     let Some((folder, _)) = known(path.to_owned())? else {
         return Ok(None);
     };
-    let steers = of_a_git(path);
+    let steers = of_a_git(path, until)?;
     Ok(Some(Bare { folder, steers }))
 }
 

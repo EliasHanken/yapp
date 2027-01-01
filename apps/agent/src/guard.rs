@@ -63,12 +63,19 @@ pub struct Guard {
 /// What was there when the last job was over. What came since is its person's, and what's in here and isn't
 /// in [`Guard::gits`] is the agent's.
 #[derive(Debug, Clone, Default)]
-pub struct Rests(Option<Gits>);
+pub struct Rests {
+    left: Option<Gits>,
+    /// A command ran that nobody ended, and what it started may go on for long.
+    may_go_on: bool,
+}
 
 impl Rests {
     /// Nothing ran yet.
     pub fn with(gits: &Gits) -> Rests {
-        Rests(Some(gits.clone()))
+        Rests {
+            left: Some(gits.clone()),
+            may_go_on: false,
+        }
     }
 }
 
@@ -390,7 +397,7 @@ impl Guard {
     /// A job is over: why nothing runs from now on, if that's so, and what came that only steers other
     /// tools, each once.
     pub fn ends(&mut self) -> (Option<Shut>, Vec<PathBuf>) {
-        self.rests = Rests(None);
+        self.rests.left = None;
         let now = match self.picture(Instant::now() + LOOKS) {
             Ok(Some(now)) => now,
             Ok(None) => return (self.another_top_git(), Vec::new()),
@@ -400,7 +407,7 @@ impl Guard {
         let came = self.gits.as_ref().into_iter();
         let came = came.flat_map(|before| now.came_since(before)).cloned();
         let came = came.collect();
-        self.rests = Rests(Some(now.clone()));
+        self.rests.left = (!self.rests.may_go_on).then(|| now.clone());
         if let Some(before) = &mut self.gits {
             before.knows_what_came(now);
         }
@@ -427,28 +434,35 @@ impl Guard {
         let Some(now) = self.picture(Instant::now() + may_take)? else {
             return Ok(None);
         };
-        let Some(left) = &self.rests.0 else {
+        let Some(left) = &self.rests.left else {
             // Nobody knows who did what.
             return self.is_new(&now).map_or(Ok(None), Err);
         };
         let shut = self.starts_programs(&now);
-        if let Some(shut) = shut.or_else(|| self.is_new(&now.that_was_in(left))) {
+        if let Some(shut) = shut.or_else(|| self.is_new(&now.that_stays(left, self.gits.as_ref()?)))
+        {
             return Err(shut);
         }
         let came = folder::all_new(&now, left, &self.folder, "order");
         self.apart.below = now.notes();
-        self.rests = Rests(Some(now.clone()));
+        self.rests.left = Some(now.clone());
         self.gits = Some(now);
         Ok(came)
     }
 
     /// Something runs, so from now on what comes may be the agent's.
     pub fn works(&mut self) {
-        self.rests = Rests(None);
+        self.rests.left = None;
+    }
+
+    /// A command runs, in a console: what it starts can outlive it there, and we end nothing. So from now on
+    /// nobody can tell whose doing it is what comes between two turns.
+    pub fn runs_a_command(&mut self) {
+        self.rests.may_go_on = true;
     }
 
     pub fn is_at_rest(&self) -> bool {
-        self.rests.0.is_some()
+        self.rests.left.is_some()
     }
 
     /// Why a Builder does nothing once its project's own `.git` is another one than at the start, or one
@@ -532,7 +546,7 @@ impl Guard {
                 let why = format!(
                     "{} is new since this {runs} was started. Git takes the programs it starts \
                      from there. Tell your person: don't run git in this folder, look what's in \
-                     it, and take it away.",
+                     it, and take it away. If it's yours, start the {runs} again.",
                     git.display()
                 );
                 (why, NEW_GIT)
@@ -541,7 +555,8 @@ impl Guard {
                 let why = format!(
                     "{} holds what git takes for a folder of its own, and that's new since this {runs} \
                      was started, or changed. Git takes the programs it starts from there. Tell your \
-                     person: don't run git in there or go into it, look what's in it, and take it away.",
+                     person: don't run git in there or go into it, look what's in it, and take it away. If \
+                     it's yours, start the {runs} again.",
                     folder.display()
                 );
                 (why, NEW_GIT)
@@ -551,7 +566,7 @@ impl Guard {
                     "{} leads out of this folder to where git finds a repo, and that's new since this \
                      {runs} was started, or what's there changed. Git takes the programs it starts from \
                      there. Tell your person: don't go into it or run git there, look where it leads, and \
-                     take it away.",
+                     take it away. If it's yours, start the {runs} again.",
                     link.display()
                 );
                 (why, NEW_GIT)
@@ -1087,6 +1102,73 @@ mod tests {
             assert!(guard.begins().is_err());
             for made in ["theirs", "beside"] {
                 std::fs::remove_dir_all(folder.join(made)).unwrap();
+            }
+        }
+    }
+
+    /// A program that it left running could go on with it, or its person looks at it and saves it once more.
+    #[test]
+    fn what_it_left_stays_in_its_way_also_if_it_changed_again() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let (home, guard) = guard();
+        let (folder, out) = (guard.folder.clone(), home.path().join("out"));
+        let put = |file: &Path, text: &str| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let may = |mode: u32| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(folder.join("shut"), mode).unwrap();
+        };
+        std::fs::create_dir(folder.join("shut")).unwrap();
+        put(&folder.join("lib/.git/config"), "");
+        let gits = bans_below(&folder, None, true).unwrap();
+        for what in ["known", "bare", "link", "shut"] {
+            let mut guard = Guard {
+                rests: Rests::with(&gits),
+                gits: Some(gits.clone()),
+                ..guard.clone()
+            };
+            let change = |n: usize| match what {
+                "known" => put(&folder.join("lib/.git/config"), &format!("[core]\nx = {n}")),
+                "bare" => {
+                    put(&folder.join("planted/HEAD"), "x");
+                    put(&folder.join("planted/refs/x"), "x");
+                    put(&folder.join("planted/hooks/x"), &n.to_string());
+                }
+                "link" => {
+                    put(&out.join(".git/config"), &format!("[core]\nx = {n}"));
+                    let _ = symlink(&out, folder.join("vendor"));
+                }
+                _ => {
+                    may(0o700);
+                    put(&folder.join("shut/x"), &n.to_string());
+                    may(0o000);
+                }
+            };
+            guard.works();
+            change(1);
+            assert!(guard.ends().0.is_some(), "{what}");
+            for n in 2..4 {
+                change(n);
+                assert!(guard.begins().is_err(), "{what} {n}");
+            }
+            if what == "bare" {
+                // At another place, and then another one at that place.
+                let (here, there) = (folder.join("planted"), folder.join("moved"));
+                std::fs::rename(&here, &there).unwrap();
+                assert!(guard.begins().is_err(), "moved");
+                change(4);
+                std::fs::remove_dir_all(&there).unwrap();
+                assert!(guard.begins().is_err(), "another");
+            }
+            // Gone, and then it's over.
+            may(0o700);
+            put(&folder.join("lib/.git/config"), "");
+            let _ = std::fs::remove_dir_all(folder.join("planted"));
+            let _ = std::fs::remove_file(folder.join("vendor"));
+            if what != "shut" {
+                assert!(guard.begins().is_ok(), "{what}");
             }
         }
     }

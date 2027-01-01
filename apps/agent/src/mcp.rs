@@ -77,15 +77,16 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         Ok(_) => Ok(folder),
         Err(why) => Err(format!("{why:#}")),
     });
+    // If another `yapp-agent` was in this console before us, a command may have run under that one.
+    let rests = match &gits {
+        Ok(Some(gits)) if !own.read_up_to().exists() => Rests::with(gits),
+        _ => Rests::default(),
+    };
     let guard = Guard {
         builds: false,
         top_git: folder::TopGit::Nothing,
         apart: Apart::default(),
-        rests: gits
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .map_or_else(Rests::default, Rests::with),
+        rests,
         secret: secret.trim().to_owned(),
         gits: gits.unwrap_or_default(),
         home: around.home,
@@ -607,6 +608,9 @@ impl Console {
             return (verdict, Vec::new());
         }
         self.guard.works();
+        if word("tool") == "Bash" {
+            self.guard.runs_a_command();
+        }
         match &mut self.channel {
             Some(channel) if verdict == Verdict::GoesOn || channel.is_stopped() => {
                 let (may, then) = channel.wants_to(word("id"), word("tool"), now);

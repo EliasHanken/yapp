@@ -615,6 +615,13 @@ async fn between_two_turns_the_folder_is_its_persons(pool: PgPool) {
         let said = answer["systemMessage"].as_str().unwrap_or_default();
         assert!(said.contains(part), "{part}: {answer}");
     };
+    // Up to now no command ran, so this is its person's.
+    fs::create_dir_all(shop.join("lib")).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(shop.join("lib"))
+        .status();
+    assert!(init.unwrap().success());
     let order = "@atlas make the docs";
     team.first_order(order).await;
     let docs = shop.join("docs");
@@ -630,12 +637,32 @@ async fn between_two_turns_the_folder_is_its_persons(pool: PgPool) {
     let told = team.last(&pool, order).await.1;
     assert!(told.contains("can steer your tools"), "{told}");
 
-    fs::create_dir_all(shop.join("lib/.git")).unwrap();
-    // Its person types there.
-    let said = team.with(move |console| {
-        let said = console.tells("UserPromptSubmit", "");
-        console.step("Read", "default").unwrap();
-        said
-    });
-    shows(&said.await, "lib/.git");
+    // Its person commits in a repo of theirs, and begins a branch there.
+    let git = |args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .args(["-c", "user.name=x", "-c", "user.email=x@example.com"])
+            .args(args)
+            .current_dir(shop.join("lib"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{args:?}: {run:?}");
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&["branch", "-q", "one"]);
+    git(&["checkout", "-q", "--track", "-b", "two", "one"]);
+    let types = |console: &mut Console| {
+        console.tells("UserPromptSubmit", "");
+        let may = console.step("Read", "default");
+        console.tells("Stop", "");
+        may
+    };
+    team.with(move |console| types(console)).await.unwrap();
+
+    // A command of before could still run, and nobody can tell whose this is.
+    fs::create_dir_all(shop.join("new/.git")).unwrap();
+    let why = team.with(move |console| types(console)).await.unwrap_err();
+    assert!(
+        why.contains("new/.git is new") && why.contains("If it's yours, start the console again"),
+        "{why}"
+    );
 }

@@ -161,10 +161,17 @@ impl GoesBy {
             .flatten()
             .map(Path::to_owned)
             .collect();
+        let in_temp: Vec<_> = raw_words(command).filter_map(in_temp).collect();
+        let in_temp = in_temp.iter().flat_map(|name| {
+            let others = writes.others.iter();
+            others.map(move |place| place.join(name))
+        });
+        let in_temp: Vec<_> = in_temp.collect();
         // It can go into one of these first.
-        let further = words
-            .iter()
-            .filter_map(|word| folder.join(word).canonicalize().ok());
+        let further = words.iter().map(|word| folder.join(word));
+        let further = further
+            .chain(in_temp.iter().cloned())
+            .filter_map(|place| place.canonicalize().ok());
         let further = further.filter(|place| place.is_dir() && may_be_its(place));
         let further: BTreeSet<_> = further.collect();
         let too_many_folders = further.len() > FILES;
@@ -175,12 +182,10 @@ impl GoesBy {
             .collect();
         let elsewhere = GO_BY_ELSEWHERE.iter().filter(|(names, _)| starts(names));
         let elsewhere = elsewhere.flat_map(|(_, files)| files.iter().copied());
-        // And by the variable that leads there.
-        let elsewhere =
-            elsewhere.chain(words.iter().filter_map(|word| word.strip_prefix("TMPDIR/")));
         all.extend(
             elsewhere.flat_map(|file| writes.others.iter().map(move |place| place.join(file))),
         );
+        all.extend(in_temp);
         let mut is_unclear = is_unclear(command, &programs);
         if starts(&FINDERS) {
             let whole = words.iter().flat_map(|word| {
@@ -248,18 +253,27 @@ impl GoesBy {
     }
 }
 
+/// The words of `command` with the signs that the shell makes something else of.
+fn raw_words(command: &str) -> impl Iterator<Item = &str> {
+    let ends = |c: char| c.is_whitespace() || "'\"`;|&()<>=,".contains(c);
+    command.split(ends)
+}
+
+/// What `word` names in the folder for temporary files, if it begins with the variable for that. It's the one
+/// variable that we know.
+fn in_temp(word: &str) -> Option<&str> {
+    let mut begins = ["$TMPDIR/", "${TMPDIR}/"].into_iter();
+    begins.find_map(|begins| word.strip_prefix(begins))
+}
+
 /// Whether the shell makes other names of what stands in `command`, or is in a folder by then that we don't
 /// follow it to. `programs` are its words without their folders.
 fn is_unclear(command: &str, programs: &[String]) -> bool {
-    let ends = |c: char| c.is_whitespace() || "'\"`;|&()<>=,".contains(c);
-    let mut words = command.split(ends).map(|word| {
-        // This one we know.
-        let temp = ["$TMPDIR/", "${TMPDIR}/"];
-        let rest = temp.iter().find_map(|temp| word.strip_prefix(temp));
-        rest.unwrap_or(word)
-    });
+    let mut words = raw_words(command).map(|word| in_temp(word).unwrap_or(word));
     let becomes_another = |word: &str| {
         word.starts_with('~')
+            // It leads elsewhere by then.
+            || word == "TMPDIR"
             || word.contains(['$', '*', '?', '[', '{'])
             // A line that goes on in the next is no name.
             || word.contains('\\') && word != "\\"
@@ -420,6 +434,22 @@ mod tests {
             in_words(&script)
         );
         assert_eq!(named("sh \"$TMPDIR/x/go.sh\""), in_words(&script));
+        for variable in ["$TMPDIR", "${TMPDIR}"] {
+            for command in [
+                format!("sh {variable}/x/go.sh"),
+                format!("sh \"{variable}/x/go.sh\""),
+                format!("cd {variable}/x && sh go.sh"),
+            ] {
+                fs::write(&script, "before").unwrap();
+                let asked = GoesBy::look(&command, &writes, None);
+                assert_eq!(asked.elsewhere(), in_words(&script), "{command}");
+                assert!(!asked.told().is_unclear && asked.is_still_so(), "{command}");
+                fs::write(&script, "after").unwrap();
+                assert!(!asked.is_still_so(), "{command}");
+            }
+        }
+        let another = GoesBy::look("TMPDIR=cache sh $TMPDIR/x/go.sh", &writes, None);
+        assert!(another.told().is_unclear);
         let goes_in = format!("cd {} && sh go.sh", temp.join("x").display());
         assert_eq!(named(&goes_in), in_words(&script));
         assert!(named(&format!("sh {}", top.join("mine.sh").display())).is_empty());
