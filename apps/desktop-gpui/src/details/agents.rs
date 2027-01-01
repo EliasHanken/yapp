@@ -1,6 +1,6 @@
-//! "Agents" in the details panel, over the people: those that read the open channel, each as its
-//! ball, its name, and in a word what it does there now. Pressing one opens its card, as an app
-//! does, and one at work on a job with a tab has a way there.
+//! "Agents" in the details panel, right under what the channel is for: those that read the open
+//! channel, each as its ball, its name, and in a word what it does there now. Pressing one
+//! opens its card, as an app does, and one at work on a job with a tab has a way there.
 //!
 //! **Only what's known is said.** What an agent does is what the server tells live. Whether it's
 //! ready is only as new as the last answer ([`crate::agents_here`]), and nothing is said of it without

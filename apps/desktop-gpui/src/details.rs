@@ -268,7 +268,7 @@ impl Shell {
     }
 
     /// The panel's title for `ch`, and what's going on there: who's in voice, what it's
-    /// for, what's pinned, what came lately, what its apps show, which panels it has and
+    /// for, the agents and what they do, what's pinned, what came lately, what its apps show, which panels it has and
     /// which agents may add some if you say so, and then its people.
     fn channel_details(
         &mut self,
@@ -295,6 +295,7 @@ impl Shell {
         let topic = (!ch.topic.is_empty())
             .then(|| (note(ch.topic.clone(), &t).text_color(c.soft)).into_any_element());
         let people_known = members.value().is_some();
+        let mut agents = None;
         let people = match members {
             Known::Unknown => section_label("People", &t).into_any_element(),
             Known::Failed(why) => div()
@@ -304,7 +305,11 @@ impl Shell {
                 .child(section_label("People", &t))
                 .child(problem(why, &t))
                 .into_any_element(),
-            Known::Seen(list) | Known::Here(list) => self.render_people(list, window, cx),
+            Known::Seen(list) | Known::Here(list) => {
+                let (theirs, others) = self.render_people(list, window, cx);
+                agents = theirs;
+                others
+            }
         };
         let private = (ch.kind != ChannelKind::Public).then(|| {
             let says = match people_known {
@@ -323,6 +328,7 @@ impl Shell {
         });
         let mut sections: Vec<AnyElement> = self.render_rooms_alive(cx).into_iter().collect();
         sections.extend(topic);
+        sections.extend(agents);
         sections.extend(self.render_pinned(cx));
         sections.extend(self.render_found(cx));
         sections.extend(self.render_widgets(cx));
@@ -354,7 +360,9 @@ impl Shell {
         );
         let mut people = direct.others.clone();
         people.push(self.client.user());
-        sections.push(self.render_people(people, window, cx));
+        let (agents, others) = self.render_people(people, window, cx);
+        sections.extend(agents);
+        sections.push(others);
         (title(None, conversation_name(&direct.others), &t), sections)
     }
 
@@ -391,21 +399,22 @@ impl Shell {
         div().flex_none().flex().children(faces).into_any_element()
     }
 
-    /// Everyone who can read the open channel or conversation: the agents, the people, then the
-    /// apps. A group makes room when one before it grows, or closes up.
+    /// Everyone who can read the open channel or conversation: the agents, if some are there, and
+    /// the people with the apps under them. The apps make room when the people before them grow in
+    /// number, or close up.
     fn render_people(
         &mut self,
         list: Vec<UserDto>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (Option<AnyElement>, AnyElement) {
         let (people, bots) = people_and_bots(list);
         let split = self.agents_and_apps(bots, cx);
         // Another channel's groups, and those that were known only now, stand where they are.
         let (here, known) = (self.channel, split.is_some());
         let (agents, apps) = split.unwrap_or_default();
+        let agents = (known.then(|| self.render_agents(agents, window, cx))).flatten();
         let groups = [
-            (known.then(|| self.render_agents(agents, window, cx))).flatten(),
             Some(self.render_persons(people, window, cx)),
             self.render_apps(apps, window, cx),
         ];
@@ -414,14 +423,14 @@ impl Shell {
             let id = format!("details-group-{nth}-{known}-{here:?}");
             Some(gliding.pushed(SharedString::from(id).into(), nth, group?))
         };
-        div()
+        let others = div()
             .relative()
             .flex()
             .flex_col()
             .gap(px(18.0))
             .child(gliding.top_mark())
-            .children(groups.into_iter().enumerate().filter_map(group))
-            .into_any_element()
+            .children(groups.into_iter().enumerate().filter_map(group));
+        (agents, others.into_any_element())
     }
 
     /// The people, those here first, with their status on their picture.
