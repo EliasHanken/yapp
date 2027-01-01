@@ -1,6 +1,6 @@
 //! The Send ▾ menu (#165): send silently, send later (the quick times or "Pick a
 //! time…"), and your scheduled messages, to change or cancel. The chevron beside Send opens
-//! it with the times and the list as submenus; ⌘J's "Send later" opens the times by
+//! it with the times and the list as submenus; ⇧⌘J's "Send later" opens the times by
 //! themselves, and the composer's "Scheduled (n)" the list. Which items each has is
 //! [`entries`] (plain data, tested); this view draws them with the menu kit and does
 //! what's chosen (`scheduling`).

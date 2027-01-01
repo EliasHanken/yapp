@@ -75,6 +75,29 @@ fn you_can_write_while_you_watch(cx: &mut TestAppContext) {
     assert!(o.shell(|s, _, _| s.watching_large()), "still large");
 }
 
+/// Escape is for what has the keys: on the picture it makes that small, and what you write to
+/// an agent beside it stays so.
+#[gpui::test]
+fn escape_on_the_picture_leaves_the_field_with_its_agent(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    o.shell(|s, window, cx| {
+        let me = s.client.user_id();
+        let atlas = crate::ai_field::made_up::agent("Atlas", me, true);
+        s.pretend_agents(vec![atlas], cx);
+        s.turn_to_ai(true, window, cx);
+        window.focus(&s.focus, cx);
+    });
+    let now =
+        |o: &mut Opened<'_>| o.shell(|s, _, _| (s.watching_large(), s.asks_agent().is_some()));
+    assert_eq!(now(&mut o), (true, true));
+    o.press("escape");
+    assert_eq!(now(&mut o), (false, true));
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    o.press("escape");
+    assert_eq!(now(&mut o), (false, false));
+}
+
 #[gpui::test]
 fn blocking_whose_share_you_watch_closes_it_and_offers_no_other_look(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);

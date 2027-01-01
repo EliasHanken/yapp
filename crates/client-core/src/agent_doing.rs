@@ -89,6 +89,12 @@ impl ClientHandle {
         self.shared.agent_doings.server.load(Ordering::Relaxed)
     }
 
+    /// The server says what an agent does.
+    #[cfg(feature = "testing")]
+    pub fn pretend_agent_doing(&self, now: agent_doing::AgentDoing) {
+        received(&self.shared, now);
+    }
+
     /// What `agent` does in `channel` now: one for each of its jobs there, the one that was asked for
     /// first first. Nothing for an agent you've blocked, while disconnected, and from an older server.
     /// [`ClientEvent::AgentDoingChanged`] says when to ask again.

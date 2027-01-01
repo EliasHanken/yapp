@@ -327,9 +327,14 @@ a community's icon only what's for you is a number, where the rest is a dot.
   silent. A test finds one that isn't.
 - Going to a channel leaves the keys in the message box, from a page too. Enter on its row
   keeps them on the row: a second Enter must never send what was already written.
+- `⌘J` / `Ctrl+J` has the channel's message field ask an agent, and again, or `Esc`, has it be for
+  the chat (`ai_field.rs`). It's one field that grows from one into the other, with a light round
+  its edge while it asks; what you wrote is the same in both. It's offered where an agent of yours
+  reads the channel, and nothing is that doesn't work yet. Under the field your agents say what
+  they do, each with its ball; only people are typing.
 - `⌘K` / `Ctrl+K` finds everything the app can do, by its name or the other words people
   use for it. Before you type it shows where you were last and what fits right now.
-  `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
+  `⇧⌘J` / `Ctrl+Shift+J` is the same list over the composer, starting at the composer's part.
   `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
 - A game inside YAPP (not in a release yet, #804) and its chat are one surface: a hairline
@@ -347,7 +352,7 @@ a community's icon only what's for you is a number, where the rest is a dot.
 - `⇧⌘F` / `Ctrl+Shift+F` leaves only the share, camera or game you made large; again, or
   `Esc`, brings the rest back. A small sign on it still says whether your microphone is on.
 - A row says less where there's less room, by its own width and not the window's
-  (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
+  (`ui::fitting`): under the message box the key hint goes first, then the words on `⇧⌘J`,
   then the word on Send, and last `@`, emoji and Aa move into the + menu. Send and its
   arrow are always whole.
 - The message you're brought to (a reply's quote, search, a pin, a mention, For you) has a wash

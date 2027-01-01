@@ -538,7 +538,9 @@ impl Shell {
                 // Of what came before the connection was lost, nobody knows whether it's so.
                 let online = self.connection == ConnectionState::Online;
                 let is_true = online && self.panels.open.as_ref().is_some_and(|open| !open.old);
-                let doing = doing(panel, page.filter(|_| is_true), self.is_your_job(panel));
+                let yours = self.is_your_job(panel);
+                let now = time::OffsetDateTime::now_utc();
+                let doing = doing(panel, page.filter(|_| is_true), yours, now);
                 let id = format!("job-ball-{}-{}", panel.installation_id, panel.panel_id);
                 let pattern = Pattern::of(panel.bot.id);
                 ball(SharedString::from(id), pattern, doing, BALL, &c).into_any_element()

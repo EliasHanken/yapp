@@ -214,7 +214,7 @@ fn a_form_fits_in_a_thread(cx: &mut TestAppContext) {
     });
 }
 
-/// What doesn't fit goes in an order: the key hint, the words on ⌘J, the word on Send;
+/// What doesn't fit goes in an order: the key hint, the words on ⇧⌘J, the word on Send;
 /// and it all comes back with the room.
 #[gpui::test]
 fn what_goes_first_is_what_you_need_least(cx: &mut TestAppContext) {

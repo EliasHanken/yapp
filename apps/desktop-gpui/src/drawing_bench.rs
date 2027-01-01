@@ -5,6 +5,7 @@
 //! there a frame waits for the display, so a slower one looks the same until it's late.
 //! This tells what they can't: `docs/benchmarks/README.md`, "Drawing without a window".
 
+pub mod ai;
 pub mod ball;
 pub mod lines;
 pub mod page;
@@ -31,9 +32,13 @@ const WARM_UP: usize = 60;
 const SWITCHES: usize = 200;
 const PICTURES: usize = 50;
 
-/// The chat over `fixture`, offline. Its jobs run as long as the runtime is kept.
+/// As wide as the window is here.
+const WIDE: f32 = 1200.0;
+
+/// The chat over `fixture`, offline, in a window so `wide`. Its jobs run as long as the runtime is kept.
 fn open(
     fixture: &Path,
+    wide: f32,
     with: impl FnOnce() -> HeadlessAppContext,
 ) -> Result<(Chat, ClientHandle, tokio::runtime::Runtime), String> {
     let said = |e: &dyn std::fmt::Display| e.to_string();
@@ -55,7 +60,7 @@ fn open(
     });
     let (jobs, theirs) = (Jobs::on(rt.handle()), client.clone());
     let window = cx
-        .open_window(size(px(1200.0), px(800.0)), |window, cx| {
+        .open_window(size(px(wide), px(800.0)), |window, cx| {
             cx.new(|cx| Shell::new(jobs, theirs, true, None, Rc::default(), window, cx))
         })
         .map_err(|e| said(&e))?;
@@ -66,7 +71,7 @@ fn open(
 /// slow and the slowest frame.
 pub fn run(fixture: &Path) -> Result<(), String> {
     let said = |e: &dyn std::fmt::Display| e.to_string();
-    let (mut chat, client, _rt) = open(fixture, || {
+    let (mut chat, client, _rt) = open(fixture, WIDE, || {
         let text = gpui_platform::current_platform(true).text_system();
         HeadlessAppContext::with_asset_source(text, Arc::new(crate::icons::Assets))
     })?;
