@@ -5,6 +5,9 @@
   scripts/licences.py --check  changes nothing, and fails if they aren't what's built in, or
                                if something is built in without the text of its licence
   scripts/licences.py --count  says how often each licence occurs
+  scripts/licences.py --file server-linux
+                               prints the file that goes along with the server, as it's listed
+                               now. So for agent-linux, agent-macos and agent-windows
 
 The crates are what cargo builds into each program of PROGRAMS, for each system it's released
 for; their texts come from the crates themselves. What isn't a crate, and what a crate leaves
@@ -510,14 +513,49 @@ def look_at_files(by_hand, rows):
             problem(f"{path}: a licence nobody gets to read. Name it in crates/licences/by-hand.toml")
         if path.startswith(HOME + "/by-hand/") and path not in texts:
             problem(f"{path}: nothing in by-hand.toml uses it")
-    released = set()
     for path in RELEASES:
-        for line in read_text(path).split("\n"):
-            if "cargo build" in line and not line.strip().startswith("#"):
-                released |= set(re.findall(r"-p (yapp-[a-z-]+)", line))
-    told = {package for builds in PROGRAMS.values() for packages, _ in builds for package in packages}
-    for package in sorted(released - told):
+        look_at_release(path, read_text(path))
+
+
+def look_at_release(path, text):
+    """Every program released there is in PROGRAMS. The app shows its licences in its settings;
+    beside the others goes a file."""
+    lines = [line for line in text.split("\n") if not line.strip().startswith("#")]
+    released = {package for line in lines if "cargo build" in line for package in re.findall(r"-p (yapp-[a-z-]+)", line)}
+    for program, builds in PROGRAMS.items():
+        here = released & {package for packages, _ in builds for package in packages}
+        released -= here
+        if here and program != "app" and not any(f"licences.py --file {program}-" in line for line in lines):
+            problem(f"{path} releases the {program} without its licences: put what scripts/licences.py --file prints beside it")
+    for package in sorted(released):
         problem(f"{package} is released, and isn't in PROGRAMS in scripts/licences.py")
+
+
+def beside(where, rows):
+    """The file for a program that can't show its licences itself, such as `server-linux`."""
+    places = {
+        f"{program}-{system}"
+        for program, builds in PROGRAMS.items() if program != "app"
+        for _, systems in builds for system, _ in systems
+    }
+    if where not in places:
+        sys.exit(f"{where or 'nothing'}: it's one of {', '.join(sorted(places))}")
+    numbers = {}
+    listed = []
+    for row in rows:
+        if where not in row.where.split():
+            continue
+        of_it = [str(numbers.setdefault(text, len(numbers) + 1)) for text in row.texts.split()]
+        listed += ["", f"{row.name} {row.version}".strip()]
+        listed += [f"  by {row.by}"] if row.by else []
+        listed += [f"  {row.licence}: text{'s' if len(of_it) > 1 else ''} {', '.join(of_it)}"]
+        listed += [f"  {more}" for more in (row.source, row.note) if more]
+    out = [f"What YAPP's {where.split('-')[0]} is built with, by whom and under which licence. The texts are below."] + listed
+    for ref, number in numbers.items():
+        kept = TEXTS / f"{ref}.txt"
+        text = tidy((kept if kept.is_file() else ROOT / ref).read_bytes())
+        out += ["", "", f"==== Text {number} ====", "", text.strip("\n")]
+    return "\n".join(out) + "\n"
 
 
 def look_at_webrtc(by_hand):
@@ -602,6 +640,9 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
     ask = sys.argv[1:]
+    if len(ask) == 2 and ask[0] == "--file":
+        sys.stdout.write(beside(ask[1], read_list()))
+        return
     if ask not in ([], ["--check"], ["--count"]):
         sys.exit(__doc__)
     rows, listed, texts = put_together()

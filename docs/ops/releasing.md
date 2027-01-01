@@ -308,6 +308,10 @@ packed to about 110 kB for each system.
   what's built in, when something has no text for its licence, when a font, sound, picture, model or
   script isn't named, when a crate has a stricter licence in it than it says, and when a program is
   released that the script doesn't know. `--count` says how often each licence occurs.
+- The app shows its own in its settings. **The server and `yapp-agent` get a file beside them**:
+  `scripts/licences.py --file server-linux > LICENCES.txt`, as `server-release.yml` does. `yapp-agent`
+  is in no release yet: the one that adds it writes `agent-linux`, `agent-macos` and `agent-windows`
+  in the same way, and the check is red until it does.
 - **When a crate has no text**: look in its repository, at the commit in its `.cargo_vcs_info.json`.
   Put the text in `by-hand/`, and say in `by-hand.toml` where it's from. If there is none there
   either, take `standard-MIT.txt` or its like, and say so in `note`. Never write a copyright line
