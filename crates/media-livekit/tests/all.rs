@@ -18,6 +18,7 @@ mod meter_cost;
 mod multi_user;
 mod mute_cost;
 mod opus_codec;
+mod own_webrtc;
 mod person_volume;
 mod share_bench;
 mod share_grant;
