@@ -1,0 +1,140 @@
+//! One call at a time over all servers and accounts that are open in this app, and the
+//! microphone, speakers, camera and screen with it (#1248, slice 3). Every client of the app
+//! has the same [`OneCall`] ([`crate::ClientConfig::one_call`]); one without it has its own,
+//! and is alone with its calls as before.
+//!
+//! **Only your press gives a client the call**: joining a room, starting a call, answering one.
+//! Nothing a server says does, so a ring, a move, a seat given late or taken back after a
+//! restart, or a pass can't get a call going beside yours, or end it. Who has the call is told
+//! by which client it is, never by an id, as those are the servers' to choose.
+//!
+//! **The other call ends first, as if you'd left it.** Its client hangs up and tells its own
+//! server that you left, and only then is the next server asked for a seat. So neither sees
+//! more than someone leaving, or joining. What the next server answers, and when, doesn't
+//! matter to the call you had: it's over by your press.
+
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use tokio::sync::OwnedMutexGuard;
+
+use super::quiet::Quiet;
+use crate::client::ConnectionState;
+use crate::engine::Shared;
+use crate::error::ClientError;
+use crate::voice;
+
+/// How long the next join waits for the last call to hang up. It gives up by itself before that;
+/// past it the join goes on, and its call still doesn't begin while the line is taken.
+const HUNG_UP_WITHIN: Duration = Duration::from_secs(3);
+
+/// See the [module](self).
+#[derive(Clone, Default)]
+pub struct OneCall(Arc<Inner>);
+
+#[derive(Default)]
+struct Inner {
+    /// The client you last joined a call with. It stays so once that's over: another client only
+    /// gets its turn by a press of its own.
+    latest: Mutex<Weak<Shared>>,
+    /// Held by a call from before it opens anything until it has hung up.
+    line: Arc<tokio::sync::Mutex<()>>,
+    /// How quiet the app keeps the call, whichever client has it.
+    quiet: Quiet,
+}
+
+/// The line, for as long as this is kept.
+pub(super) struct Line(#[allow(dead_code)] OwnedMutexGuard<()>);
+
+impl fmt::Debug for OneCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OneCall")
+    }
+}
+
+impl OneCall {
+    fn latest(&self) -> MutexGuard<'_, Weak<Shared>> {
+        // Each change is a single store: nothing a panic could leave halfway.
+        self.0.latest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `sh` is the client you last joined a call with.
+    pub(crate) fn is_with(&self, sh: &Shared) -> bool {
+        // A client that's gone keeps its address until nobody points to it.
+        std::ptr::eq(self.latest().as_ptr(), sh)
+    }
+
+    /// The client you last joined a call with, if it's still there.
+    pub(super) fn whose(&self) -> Option<Arc<Shared>> {
+        self.latest().upgrade()
+    }
+
+    pub(crate) fn quiet(&self) -> &Quiet {
+        &self.0.quiet
+    }
+
+    /// You pressed Join in `sh`: a call in another client ends, and has let go of the microphone
+    /// once this is done. Returns whether you were muted or deafened there: then you are here
+    /// too, as no press should open your microphone but one that says so.
+    ///
+    /// Refused, with nothing ended, while `sh` is offline: it couldn't join.
+    pub(crate) async fn take(&self, sh: &Arc<Shared>) -> Result<bool, ClientError> {
+        let before = {
+            let mut latest = self.latest();
+            if std::ptr::eq(latest.as_ptr(), Arc::as_ptr(sh)) {
+                return Ok(false);
+            }
+            let before = latest.upgrade();
+            let online = *sh.state.borrow() == ConnectionState::Online;
+            if !online && before.as_deref().is_some_and(in_a_call) {
+                return Err(ClientError::Network("not connected".into()));
+            }
+            *latest = Arc::downgrade(sh);
+            before
+        };
+        let muted = before.is_some_and(|before| leave(&before));
+        // Also a client that's gone may still be hanging up.
+        if tokio::time::timeout(HUNG_UP_WITHIN, self.0.line.lock())
+            .await
+            .is_err()
+        {
+            tracing::warn!("the call before is still hanging up");
+        }
+        Ok(muted)
+    }
+
+    /// The line, for a call of `sh`, once the last one is off it. `None` unless it's the client you
+    /// last joined with.
+    pub(super) async fn line(&self, sh: &Shared) -> Option<Line> {
+        if !self.is_with(sh) {
+            return None;
+        }
+        let line = self.0.line.clone().lock_owned().await;
+        self.is_with(sh).then_some(Line(line))
+    }
+}
+
+/// In a room, or on the way into one.
+fn in_a_call(sh: &Shared) -> bool {
+    sh.voice.here().or(sh.voice.joining()).is_some()
+}
+
+/// Leaves `sh`'s call, if it has one, as [`crate::ClientHandle::leave_voice`] does: its own server
+/// is told by itself, however long that takes. Returns whether you were muted or deafened.
+fn leave(sh: &Arc<Shared>) -> bool {
+    if !in_a_call(sh) {
+        return false;
+    }
+    let choice = sh.voice.choice();
+    // Its key goes to the call you're joining from now on, so letting go of it isn't heard here.
+    sh.calls.aside_key.let_go();
+    voice::leave_here(sh);
+    let sh = sh.clone();
+    crate::spawning::spawn(async move {
+        if let Err(e) = voice::tell_left(&sh).await {
+            tracing::warn!(error = %e, "couldn't tell the server that you left for another call");
+        }
+    });
+    choice.self_mute || choice.self_deaf
+}

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use url::Url;
-use yapp_client_core::call::CallEngine;
+use yapp_client_core::call::{CallEngine, OneCall};
 use yapp_client_core::known_servers::{KnownServer, KnownServers};
 use yapp_client_core::speech::Speech;
 use yapp_client_core::{
@@ -23,6 +23,8 @@ pub struct Servers {
     app_settings: AppSettings,
     token_store: TokenStore,
     call_engine: Option<Arc<dyn CallEngine>>,
+    /// One for all servers too.
+    one_call: OneCall,
     speech: Option<Speech>,
     alone: AloneTimes,
     /// Calls may go straight to the other, though that's switched off (`dev_direct.rs`).
@@ -41,6 +43,7 @@ impl Servers {
             data_dir,
             token_store: TokenStore::File,
             call_engine: None,
+            one_call: OneCall::default(),
             speech: None,
             alone: AloneTimes::default(),
             #[cfg(debug_assertions)]
@@ -91,6 +94,7 @@ impl Servers {
             token_store: self.token_store.clone(),
             client_name: "YAPP desktop".into(),
             call_engine: self.call_engine.clone(),
+            one_call: Some(self.one_call.clone()),
             speech: self.speech.clone(),
             alone: self.alone,
             #[cfg(debug_assertions)]

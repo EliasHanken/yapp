@@ -65,6 +65,25 @@ impl Env {
         }
     }
 
+    /// Another server with the same database: every person, channel and account there has the
+    /// same id as here, and neither server hears what's said on the other.
+    #[allow(dead_code)]
+    pub async fn with_the_same_ids(&self, config: Config) -> Env {
+        let state = AppState::with_config(self.pool.clone(), config);
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let srv = spawn(state.clone(), addr).await.unwrap();
+        Env {
+            hub: state.hub.clone(),
+            state,
+            addr: srv.addr,
+            origin: Url::parse(&format!("http://{}", srv.addr)).unwrap(),
+            srv: Some(srv),
+            pool: self.pool.clone(),
+            s: self.s,
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
     /// Only those who manage the workspace change `doc`.
     #[allow(dead_code)]
     pub async fn for_managers(&self, doc: yapp_domain::DocId) {
@@ -112,6 +131,7 @@ impl Env {
             client_name: "YAPP test".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            one_call: None,
             speech: None,
             features: yapp_protocol::version::app_features(),
             alone: Default::default(),

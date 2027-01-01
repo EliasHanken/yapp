@@ -47,6 +47,7 @@ mod in_view;
 mod listening;
 mod microphone;
 mod noise;
+pub(crate) mod one_call;
 mod only_sound;
 mod own_pictures;
 mod own_share_sound;
@@ -111,6 +112,7 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+pub use one_call::OneCall;
 use only_sound::OnlySoundAsk;
 pub use only_sound::{OnlySound, OnlySoundNews, OnlySoundSupport, ProgramSound, Unheard};
 pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
@@ -763,8 +765,8 @@ pub(crate) struct Calls {
     pub(crate) company: company::Company,
     /// Terminals shared in the call.
     pub(crate) terminals: terminals::Terminals,
-    /// Whether the app keeps the call quiet on this device for now.
-    pub(crate) quiet: quiet::Quiet,
+    /// What all clients of the app share, so that one of them has a call; set once at start.
+    one_call: OnceLock<OneCall>,
     /// What direct connections wait for.
     calling_off: direct::CallingOff,
     /// How many offers of a direct connection came by the gateway. Held while the driver is
@@ -1064,6 +1066,14 @@ impl Calls {
         let (tx, rx) = mpsc::unbounded_channel();
         let _ = self.commands.set(tx);
         rx
+    }
+
+    pub(crate) fn share_one_call(&self, one_call: OneCall) {
+        let _ = self.one_call.set(one_call);
+    }
+
+    pub(crate) fn one_call(&self) -> &OneCall {
+        self.one_call.get_or_init(OneCall::default)
     }
 
     /// Have the call that is up play `sound`, by `latest`; without one, nothing plays.

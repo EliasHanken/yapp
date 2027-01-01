@@ -33,7 +33,7 @@ use crate::app_settings::AppSettings;
 use crate::cache::{
     Cache, DirectView, MessageView, Mute, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
-use crate::call::CallEngine;
+use crate::call::{CallEngine, OneCall};
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
@@ -72,6 +72,9 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// What all clients of an app share, so that one of them at a time has a call. Without it,
+    /// this one's calls go on beside any others.
+    pub one_call: Option<OneCall>,
     /// Makes text of speech on this computer ([`crate::speech`]). Without one, asking a bot aloud
     /// says that it isn't there.
     pub speech: Option<crate::speech::Speech>,
@@ -94,6 +97,7 @@ impl ClientConfig {
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            one_call: None,
             speech: None,
             features: app_features(),
             alone: AloneTimes::default(),
@@ -1005,6 +1009,9 @@ impl ClientHandle {
         if let Some(speech) = config.speech.clone() {
             let language = crate::ask::language(&shared.cache);
             shared.calls.asks.set_speech(speech, language.as_deref());
+        }
+        if let Some(one_call) = config.one_call.clone() {
+            shared.calls.share_one_call(one_call);
         }
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
