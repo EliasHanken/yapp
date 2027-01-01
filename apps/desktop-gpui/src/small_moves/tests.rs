@@ -1,10 +1,11 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Render, TestAppContext, Window};
-use yapp_domain::Role;
+use yapp_domain::{ReactionEmoji, Role};
 use yapp_protocol::http::{MessageDto, ReactionDto};
 
 use super::*;
+use crate::motion::NUMBER;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 #[test]
@@ -154,7 +155,8 @@ impl Said<'_> {
             let id = |row: &MessageView| row.local_id;
             (rows.iter())
                 .map(|row| {
-                    let rolled = moves.rolled_from(id(row), &thumbs());
+                    let rolls = moves.reactions.roll(id(row), &thumbs(), time());
+                    let rolled = rolls.map(|roll| roll.from());
                     (moves.settles(id(row)), rolled)
                 })
                 .collect()

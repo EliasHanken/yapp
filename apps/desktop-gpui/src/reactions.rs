@@ -7,9 +7,9 @@ mod keyboard_tests;
 mod quick;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnimationExt as _, AnyElement, Context, Div, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
@@ -17,9 +17,13 @@ use yapp_protocol::http::ReactionDto;
 
 use crate::composer::ComposeTarget;
 use crate::flags;
+use crate::motion::{self, COLOUR};
 use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
-use crate::small_moves;
+use crate::small_moves::{
+    self,
+    reacted::{Roll, Strip},
+};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::press::pointed_fill;
@@ -47,83 +51,92 @@ impl Shell {
         row.id.is_some() && row.state == yapp_client_core::cache::DeliveryState::Sent
     }
 
-    /// The reactions under `row`, if it has any.
+    /// The reactions under `row`, if it has any, or had until just now, and the quick emoji
+    /// while they're open there. Of a `collapsed` one only those.
     pub(crate) fn render_reactions(
         &self,
         pane: ComposeTarget,
         row: &MessageView,
+        collapsed: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (channel, message) = (self.channel?, row.id?);
-        if row.reactions.is_empty() {
-            return None;
-        }
-        let t = self.theme;
-        let c = t.colors;
-        let local_id = row.local_id;
-        let moves = self.moves_in(pane);
-        let custom_image = |name: &str| self.emoji_here().and_then(|set| set.image(name));
-        let chips = row.reactions.iter().enumerate().map(|(i, r)| {
+        let (channel, message, local_id) = (self.channel?, row.id?, row.local_id);
+        let now = small_moves::time();
+        let moves = (self.moves_in(pane).filter(|_| !collapsed)).map(|moves| &moves.reactions);
+        let reactions = if collapsed {
+            &[][..]
+        } else {
+            &row.reactions[..]
+        };
+        let (t, c) = (self.theme, self.theme.colors);
+        let mut strip = Strip::new(format!("reactions-{local_id}"), Theme::space(1));
+        for (i, r) in reactions.iter().enumerate() {
             let (emoji, me) = (r.emoji.clone(), r.me);
-            div()
-                .id(SharedString::from(format!("reaction-{local_id}-{i}")))
+            let roll = moves.and_then(|m| m.roll(local_id, &emoji, now));
+            let chip = self
+                .reaction_face(r, roll)
+                .id(SharedString::from(format!("reaction-{local_id}-{emoji}")))
                 .debug_selector(move || format!("reaction-{i}"))
                 .role(Role::Button)
                 .aria_label(SharedString::from(describe(r)))
                 .aria_selected(me)
                 .map(reachable)
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .px(Theme::space(2))
-                .py(px(1.0))
-                .rounded_full()
-                .border_1()
-                .bg(c.fill)
-                .border_color(if me {
-                    c.text
-                } else {
-                    gpui::transparent_black()
-                })
-                .text_size(px(t.size.small))
                 .cursor_pointer()
                 .hover(|s| s.bg(pointed_fill(Some(c.fill), &t)))
                 .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.react(channel, message, emoji.clone(), !me, cx)
+                .on_click(cx.listener({
+                    let emoji = emoji.clone();
+                    move |this, _, _, cx| this.react(channel, message, emoji.clone(), !me, cx)
                 }))
-                .child(
-                    match r.emoji.custom_name().and_then(|n| custom_image(n.as_str())) {
-                        Some(path) => {
-                            moving_picture("reaction-img", path, |picture| picture.size(px(16.0)))
-                                .into_any_element()
-                        }
-                        None => flags::word(&r.emoji.to_string()).into_any_element(),
-                    },
-                )
-                .child(
-                    div()
-                        .text_color(if me { c.text } else { c.soft })
-                        .line_height(px(t.size.small * LINE))
-                        .child(
-                            match moves.and_then(|m| m.rolled_from(local_id, &r.emoji)) {
-                                Some(was) => {
-                                    small_moves::rolling(was, r.count, px(t.size.small * LINE))
-                                }
-                                None => r.count.to_string().into_any_element(),
-                            },
-                        ),
-                )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(Theme::space(1))
-                .pt(Theme::space(1))
-                .children(chips)
+                .with_spring("yours", COLOUR.to(me), move |chip, at| {
+                    let none = gpui::transparent_black();
+                    chip.border_color(motion::mix(none, c.text, at.0))
+                        .text_color(motion::mix(c.soft, c.text, at.0))
+                });
+            let is_new = moves.is_some_and(|m| m.came(local_id, &emoji, now));
+            strip.chip(emoji, chip.into_any_element(), is_new);
+        }
+        for r in moves.into_iter().flat_map(|m| m.gone(local_id, now)) {
+            let ink = if r.me { c.text } else { c.soft };
+            let chip = self.reaction_face(r, None).text_color(ink);
+            let chip = chip.when(r.me, |chip| chip.border_color(c.text));
+            strip.gone(r.emoji.clone(), chip.into_any_element());
+        }
+        let quick = self.render_quick_reactions(pane, row, window, cx);
+        strip.under = quick.map(|quick| quick.into_any_element());
+        let closes = self.quick_reactions.just_closed(pane, local_id);
+        (closes || !strip.is_empty()).then(|| strip.into_any_element())
+    }
+
+    /// The emoji and how many, without what shows whether it's yours.
+    fn reaction_face(&self, r: &ReactionDto, roll: Option<Roll>) -> Div {
+        let (t, c) = (self.theme, self.theme.colors);
+        let line = px(t.size.small * LINE);
+        let custom = (r.emoji.custom_name())
+            .and_then(|name| self.emoji_here().and_then(|set| set.image(name.as_str())));
+        let emoji = match custom {
+            Some(path) => moving_picture("reaction-img", path, |picture| picture.size(px(16.0)))
                 .into_any_element(),
-        )
+            None => flags::word(&r.emoji.to_string()).into_any_element(),
+        };
+        let count = match roll {
+            Some(roll) => roll.render(line),
+            None => r.count.to_string().into_any_element(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .px(Theme::space(2))
+            .py(px(1.0))
+            .rounded_full()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(c.fill)
+            .text_size(px(t.size.small))
+            .child(emoji)
+            .child(div().line_height(line).child(count))
     }
 
     /// `.` on `row`: your last reaction, or taken back if it has that from you. The quick
