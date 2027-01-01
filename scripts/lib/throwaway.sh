@@ -122,7 +122,7 @@ build() {
     [[ -x "target/debug/$program" ]] || missing=1
   done
   [[ -z "${YAPP_BUILT:-}" || "$missing" == 1 ]] || return 0
-  [[ "$missing" == 0 ]] || doing "building $*, which takes a few minutes the first time"
+  doing "building $*, which takes a few minutes the first time"
   cargo build -q "${packages[@]}"
 }
 
@@ -144,8 +144,11 @@ start_postgres() {
     postgres pg_isready -q || fail "no Postgres answers on port ${YAPP_PG_PORT:-55532}"
     return
   fi
-  docker info >/dev/null 2>&1 ||
-    fail "Docker isn't running. Start it, wait until it says it runs, and try again."
+  local why
+  why="$(docker info 2>&1 >/dev/null)" || case "$why" in
+    *"permission denied"*) fail "Docker doesn't let you in: see Linux in docs/development.md." ;;
+    *) fail "Docker isn't running. Start it, wait until it says it runs, and try again." ;;
+  esac
   case "$(docker container inspect -f '{{.State.Running}}' "$pg" 2>/dev/null)" in
     true) ;;
     false)
