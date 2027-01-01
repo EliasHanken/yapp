@@ -6,13 +6,14 @@ work together is in [CONTRIBUTING.md](../CONTRIBUTING.md), and what's where in t
 [architecture.md](architecture.md#where-to-look).
 
 **How well tried is this?** The commands are the ones our scripts and CI use. On Linux the page
-was followed once from an empty computer, in a container. Nobody has done that on macOS or
-Windows yet. If you do, please open an issue with whatever didn't match.
+was followed once from an empty computer, in a container. On Windows it was followed on a PC that
+had Git, Rust and Visual Studio already, and without Docker. Nobody has followed it on macOS, or on
+an empty Windows PC. If you do, please open an issue with whatever didn't match.
 
 | | What we know |
 |---|---|
 | **macOS**, Apple silicon | Built and used every day |
-| **Windows 11**, x86-64 | Set up once from new on one PC ([notes](benchmarks/raw/win-markus/results.md)), and used there; CI builds and tests it too |
+| **Windows 11**, x86-64 | Set up once from new on one PC ([notes](benchmarks/raw/win-markus/results.md)), and used there; followed on a second one, with Windows 11 Home and [without Docker](#windows-without-docker), up to the open app (2027-01-01); CI builds and tests it too |
 | **Linux**, Ubuntu 24.04 | Followed from an empty 24.04 in a container, up to the open app on a drawn screen (2027-01-01); CI builds and tests it and opens the app's window; nobody has used it on a real desktop yet |
 
 Windows on ARM can't build the app: there's no libwebrtc for it.
@@ -20,7 +21,9 @@ Windows on ARM can't build the app: there's no libwebrtc for it.
 **Room and time.** Keep at least 25 GB free, which is what one CI run needs; build folders
 grow from there. The first build is the slow one: about 14 minutes for the tests and a release
 build on a fast Windows PC (Ryzen 7 9800X3D). On Linux with 4 cores, the build in step 2 took 7
-minutes and 8 GB. After that, only what you changed is built.
+minutes and 8 GB. On a laptop with Windows (Ryzen 5 4500U, 8 GB of memory), three things at a
+time, it took 19 minutes, and the disk had 13 GB less once the app was open. After that, only what
+you changed is built.
 
 ## 1. Install the tools
 
@@ -44,15 +47,22 @@ winget install Docker.DockerDesktop
 winget install Microsoft.VisualStudio.2022.BuildTools
 ```
 
-- In the **Visual Studio Installer**, tick **Desktop development with C++**.
+- The last line installs no compiler yet. Open the **Visual Studio Installer** from the Start menu,
+  press **Modify** and tick **Desktop development with C++**. Visual Studio 2022 Community with the
+  same box ticked works too.
 - If rustup asks, choose the **MSVC** toolchain.
-- Start Docker Desktop.
+- Docker Desktop needs WSL 2. If `wsl --status` says it isn't installed, run
+  `wsl --install --no-distribution` as administrator and restart the PC. Docker asks for
+  [8 GB of memory](https://docs.docker.com/desktop/setup/install/windows-install/). You can also do
+  [without Docker](#windows-without-docker).
+- Start Docker Desktop, and wait until it says it runs.
+- With 8 GB of memory, build fewer things at a time: `export CARGO_BUILD_JOBS=3` in Git Bash.
 - Clone to a short path such as `C:\dev\yapp`. Some of libwebrtc's paths are long, and
   Windows stops at 260 characters unless long paths are turned on.
 
-**From here on, use Git Bash**, which came with Git: open it from the Start menu. Our scripts
-are bash scripts, and in Git Bash every command below is the same as on macOS and Linux. Not
-WSL: it would build the Linux app.
+**From here on, use Git Bash**, which came with Git: open it from the Start menu once
+everything is installed, or it won't find the new programs. Our scripts are bash scripts, and in Git
+Bash every command below is the same as on macOS and Linux. Not WSL: it would build the Linux app.
 
 If you prefer PowerShell, `cargo` and `docker` work there as they are. Two things differ:
 
@@ -60,6 +70,25 @@ If you prefer PowerShell, `cargo` and `docker` work there as they are. Two thing
 |---|---|
 | `export NAME=value` | `$env:NAME = "value"` |
 | `scripts/x.sh` | `& "C:\Program Files\Git\bin\bash.exe" scripts/x.sh` |
+
+#### Windows without Docker
+
+The sandbox can use a PostgreSQL that runs without Docker. Get the **zip archive** of version 18 for
+Windows x86-64, which PostgreSQL's [download page](https://www.postgresql.org/download/windows/)
+links to, and unpack it in `C:\dev`, so that you have `C:\dev\pgsql\bin`. It installs nothing. Then,
+in Git Bash:
+
+```sh
+export YAPP_PG_BIN=/c/dev/pgsql/bin      # in every terminal you run the sandbox from
+cd /c/dev
+echo yapp-dev-only > pg-password.txt
+"$YAPP_PG_BIN/initdb" -D pgdata -U yapp --pwfile=pg-password.txt -A scram-sha-256 -E UTF8 --locale=C
+"$YAPP_PG_BIN/pg_ctl" -D pgdata -l pg.log -o "-p 55532 -h 127.0.0.1" start
+```
+
+In step 2, leave out the `docker compose` line. After a restart of the PC, run the
+`export`, `cd` and `pg_ctl` lines again. To stop it, run `"$YAPP_PG_BIN/pg_ctl" -D pgdata stop` in
+`C:\dev`. `scripts/test-postgres.sh` still needs Docker.
 
 ### Linux (Ubuntu 24.04)
 
@@ -119,6 +148,7 @@ Want somebody to talk to? `scripts/sandbox.sh app bob` opens a second window as 
 |---|---|
 | `There's no libwebrtc in …` | Run `scripts/libwebrtc.sh`. |
 | `Cannot connect to the Docker daemon`, or `No such container: yapp-dev-postgres-1` | Start Docker, then run the `docker compose` line again. |
+| Windows: `docker: command not found` | Docker isn't installed, or this Git Bash was open before it was: open a new one. |
 | Windows: an error about `link.exe` | The C++ tools are missing or too old. Install Build Tools 2022 and tick **Desktop development with C++**. |
 | Linux: `permission denied while trying to connect to the docker API` | You aren't in the `docker` group yet, or didn't sign out and in again: see [Linux](#linux-ubuntu-2404). |
 | Linux: `clang++ is required …`, or `… is clang 18, but …` | Install clang 21 and set `CXX=clang++-21`. |
@@ -138,8 +168,9 @@ scripts/sandbox.sh up         # the same, and the server too
 scripts/sandbox.sh down       # stop everything
 ```
 
-The first `scripts/sandbox.sh app` takes minutes too (4 on Linux with 4 cores): for the app alone,
-cargo builds most libraries once more. The same goes for the first test and the first `cargo check`.
+The first `scripts/sandbox.sh app` takes minutes too (4 on Linux with 4 cores, 13 on the laptop
+with Windows): for the app alone, cargo builds most libraries once more. The same goes for the first
+test and the first `cargo check`.
 
 ### Run one test
 
