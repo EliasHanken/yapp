@@ -370,7 +370,7 @@ pub(crate) fn is_hidden_char(c: char) -> bool {
 }
 
 /// Is the character at `i` one that Unicode says to draw nothing for, without being in the
-/// categories of [`is_hidden_char`]: a variation selector, the grapheme joiner, a filler? One
+/// categories of [`is_hidden_char`]: a variation selector, the grapheme joiner, a filler, a place kept for more of them? One
 /// selector right after a character that takes it ([`takes_selector`]) is that character's
 /// spelling, and isn't counted.
 fn draws_nothing(chars: &[char], i: usize) -> bool {
@@ -382,6 +382,7 @@ fn draws_nothing(chars: &[char], i: usize) -> bool {
         '\u{034F}'
         | '\u{115F}'..='\u{1160}'
         | '\u{17B4}'..='\u{17B5}'
+        | '\u{2065}'
         | '\u{3164}'
         | '\u{FFA0}'
         | '\u{FFF0}'..='\u{FFF8}'

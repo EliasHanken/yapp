@@ -853,7 +853,8 @@ async fn after_a_no_it_never_says_done(pool: PgPool) {
     }
     let no = "You said no to a command, so that part isn't done.";
     let over = |answers: &[String]| {
-        answers.iter().any(|one| one == no) && answers.iter().any(|one| one.contains("Not made."))
+        answers.iter().any(|one| one.ends_with(no))
+            && answers.iter().any(|one| one.contains("Not made."))
     };
     let told = work.until(&pool, &order, over).await;
     assert!(!told.iter().any(|one| one.contains("Done")), "{told:?}");

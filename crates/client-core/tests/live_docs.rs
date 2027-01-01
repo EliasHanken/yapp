@@ -329,6 +329,48 @@ async fn a_list_thats_shown_ends_up_right_when_changes_come_close_together(pool:
     t.alice.shutdown().await;
 }
 
+/// Each time the app fetches the whole list.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_change_to_a_list_thats_shown_is_told_once(pool: PgPool) {
+    let t = Two::new(pool, "").await;
+    let ws = t.env.s.ws_a;
+    let bob = t.env.client("bob").await;
+    back_online(&[&bob]).await;
+    let mut told = t.alice.events();
+    let list = t.alice.watch_docs(ws);
+    // That it's shown is heard, and so it's fetched.
+    let mut times = async |least: usize| {
+        let mut heard = 0;
+        let (from, quiet) = (Instant::now(), Duration::from_secs(2));
+        loop {
+            match tokio::time::timeout(quiet, told.recv()).await {
+                Ok(event) => heard += usize::from(event.unwrap() == ClientEvent::DocsChanged(ws)),
+                Err(_) if heard >= least || from.elapsed() > T => return heard,
+                Err(_) => {}
+            }
+        }
+    };
+    assert_eq!(times(1).await, 1);
+    let new = bob.new_doc(ws, None, "New", "").await.unwrap();
+    assert_eq!(times(1).await, 1, "a new page");
+    bob.delete_doc(new.summary.id, 0).await.unwrap();
+    assert_eq!(times(1).await, 1, "and one that's gone");
+
+    // Who may no longer see it isn't told more, and hears of that all the same.
+    let mut told = bob.events();
+    let bobs = bob.watch_docs(ws);
+    let changed = async || while told.recv().await.unwrap() != ClientEvent::DocsChanged(ws) {};
+    let mut changed = changed;
+    tokio::time::timeout(T, changed())
+        .await
+        .expect("it's shown");
+    t.alice.remove_member(ws, t.env.s.bob).await.unwrap();
+    tokio::time::timeout(T, changed()).await.expect("he's out");
+    drop((list, bobs));
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn what_you_write_offline_waits_through_a_restart_and_joins(pool: PgPool) {
     let t = Two::new(pool, "one\ntwo").await;

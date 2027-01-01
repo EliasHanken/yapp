@@ -30,7 +30,7 @@ use yapp_bot::{Client, Error};
 use yapp_domain::{MessageId, has_hidden_characters, without_hidden_characters};
 
 use crate::changed::{Changed, First, Found, Is, Look, Looker, Most};
-use crate::job::{How, Job, Theirs, shown};
+use crate::job::{Ended, How, Job, Theirs, shown};
 use crate::tokens;
 use crate::yapp::passes;
 pub use yes::{Yes, may};
@@ -209,11 +209,16 @@ impl Tabs {
         self.now.as_ref()?.called.get()
     }
 
-    /// The job is over, `how` it ended after `took`. The tab says so by itself. `no` is as in
+    /// The job is over, `ended` after `took`. The tab says so by itself. `no` is as in
     /// [`shown::begins_with`].
-    pub fn ends(&mut self, job: &Job, how: JobHow, no: Option<&str>, took: Duration) {
-        let mut page = page(how);
-        page.sentence = whats_open(job, how, no);
+    pub fn ends(&mut self, job: &Job, ended: Ended, no: Option<&str>, took: Duration) {
+        let mut page = page(match ended {
+            Ended::Done => JobHow::Done,
+            Ended::NeedsYou | Ended::NotFinished => JobHow::Unfinished,
+            Ended::Stopped => JobHow::Stopped,
+            Ended::CutOff => JobHow::CutOff,
+        });
+        page.sentence = whats_open(job, page.how, no);
         page.took_s = u32::try_from(took.as_secs()).ok();
         self.tell(job, page);
         if let Some(one) = self.now.take() {

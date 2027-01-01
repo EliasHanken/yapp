@@ -34,7 +34,7 @@ pub const REMINDERS: PanelKind = PanelKind {
     from_a_message: true,
     removable: true,
     remove_label: "Done",
-    still_there: crate::message_panel::never,
+    still_there: |client, row| (row.message).is_some_and(|m| client.reminder_on(m).is_some()),
 };
 
 /// The listed form of `reminder`: its message, and when it reminds (or that it's due).
@@ -201,10 +201,7 @@ impl Shell {
         message: MessageId,
         cx: &mut Context<Self>,
     ) {
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.clear_reminder(channel, message).await });
+        let job = (self.rt).spawn(self.client.clear_reminder(channel, message));
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {

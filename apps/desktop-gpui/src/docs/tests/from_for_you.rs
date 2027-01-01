@@ -6,6 +6,7 @@ use yapp_client_core::live_docs::WhyCopied;
 use yapp_domain::{DocId, DocKind};
 
 use super::{Fx, RULES, gamers, with_raids};
+use crate::a11y_tree;
 
 impl Fx<'_> {
     /// The page at `at` of those the server has, opened by its row in For you.
@@ -22,6 +23,10 @@ impl Fx<'_> {
 
     fn drawn(&mut self, what: &'static str) -> bool {
         self.o.cx.debug_bounds(what).is_some()
+    }
+
+    fn roles(&mut self, role: &str) -> usize {
+        a11y_tree::tree(self.o.cx).with_role(role).len()
     }
 
     fn backs(&mut self) -> Vec<String> {
@@ -112,6 +117,78 @@ fn from_a_folder_on_its_path_back_leads_there_too(cx: &mut TestAppContext) {
     f.click("doc-way-1");
     f.keys("cmd-[");
     assert!(f.is_in_for_you(), "by the key too");
+}
+
+/// Escape in the list: whatever is open there first, then For you.
+#[gpui::test]
+fn escape_leads_there_from_the_list_too(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.comes_from_for_you(2);
+    f.sees("Link", "Raids");
+    f.click("doc-way-1");
+    f.sees("TreeItem", "Bosses. Ada, just now, 1 inside");
+    assert_eq!(f.way(), ["For you"]);
+    let in_list = |f: &mut Fx<'_>, closed: &str| {
+        assert!(f.shell(|s, _, _| s.docs_open()), "{closed}");
+        assert_eq!(f.way(), ["For you"], "{closed}");
+    };
+
+    // Its row's menu, then New's.
+    f.keys("home shift-f10");
+    assert_eq!(f.roles("Menu"), 1);
+    f.keys("escape");
+    assert_eq!(f.roles("Menu"), 0);
+    in_list(&mut f, "the row's menu");
+    f.click("docs-new");
+    assert_eq!(f.roles("Menu"), 1);
+    f.keys("escape");
+    assert_eq!(f.roles("Menu"), 0);
+    in_list(&mut f, "New's menu");
+    // The field with something in it, and empty.
+    f.keys("cmd-f");
+    f.types("bos");
+    f.sees("Group", "1 page");
+    f.keys("escape");
+    f.gone("Group", "1 page");
+    in_list(&mut f, "what was found");
+    f.keys("cmd-f escape");
+    in_list(&mut f, "the empty field");
+    // A new name being typed.
+    f.keys("home f2");
+    assert!(f.shell(|s, _, _| s.has_modal()));
+    f.keys("escape");
+    assert!(!f.shell(|s, _, _| s.has_modal()));
+    in_list(&mut f, "the new name");
+    f.click("docs-bin");
+    f.sees("Heading", "Bin");
+    f.keys("escape");
+    in_list(&mut f, "the bin");
+
+    f.keys("escape");
+    assert!(f.is_in_for_you());
+}
+
+/// What waits in the channel under it isn't seen, so it's left as it is.
+#[gpui::test]
+fn escape_in_the_list_closes_nothing_in_the_channel_under_it(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    f.comes_from_for_you(2);
+    f.sees("Link", "Raids");
+    f.click("doc-way-1");
+    f.sees("TreeItem", "Bosses. Ada, just now, 1 inside");
+    f.shell(|s, _, cx| s.mark_found(1, cx));
+    f.keys("escape");
+    assert!(f.is_in_for_you());
+    assert!(f.shell(|s, _, _| s.found.is_some()));
+}
+
+/// The list you came to by yourself has nothing before it.
+#[gpui::test]
+fn escape_stays_in_the_list_you_opened_yourself(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    f.at_docs();
+    f.keys("escape");
+    assert!(f.shell(|s, _, _| s.docs_open() && !s.activity_open()));
 }
 
 #[gpui::test]
