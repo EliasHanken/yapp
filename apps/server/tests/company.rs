@@ -302,6 +302,29 @@ async fn everyone_in_the_call_sees_who_watches_and_nobody_outside_it(pool: PgPoo
     hears_nothing(&mut elsewhere, "bob's other device isn't in it").await;
 }
 
+/// One picture goes to everybody, so only the most that one of them can use is said. Bob's app
+/// names it, and kim's is from before that.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_sharer_hears_the_most_that_one_of_them_can_use(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.shares_screen(&call.alice).await;
+    let large = async |who: &Person, up_to: u32| {
+        let body = json!({ "channel_id": call.room, "user_id": call.alice.id, "up_to": up_to });
+        call.does(who, Method::PUT, WATCHING, body).await;
+    };
+    let up_to = || call.now().shares[0].up_to;
+    call.watches(&call.kim, &call.alice).await;
+    assert_eq!(up_to(), None, "1080, as before");
+    large(&call.bob, 2160).await;
+    assert_eq!(up_to(), Some(2160));
+    large(&call.kim, 1440).await;
+    large(&call.bob, 1080).await;
+    assert_eq!(up_to(), Some(1440), "bob's window got small");
+    call.unwatches(&call.kim, &call.alice).await;
+    assert_eq!(up_to(), None);
+    assert_eq!(watchers(&call.now(), call.alice.id), [call.bob.id], "still");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn watching_takes_a_seat_and_a_share_there(pool: PgPool) {
     let mut call = Call::start(pool).await;
@@ -862,7 +885,7 @@ async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
     let first_of_hers = (alice, ShareSlot::First);
     let (first, later) = (hub.request_turn(), hub.request_turn());
     hub.unwatch_share(kim, session, call.room, later, first_of_hers);
-    let late = hub.watch_share(kim, session, call.room, first, first_of_hers);
+    let late = hub.watch_share(kim, session, call.room, first, first_of_hers, None);
     assert_eq!(late, Err(CompanyRefused::Overtaken));
     hub.stop_listening(kim, session, call.room, later);
     let late = hub.listen(kim, session, call.room, first, bob);
@@ -871,7 +894,7 @@ async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
     assert_eq!(listeners(&call.now(), bob), Some(vec![]));
 
     let (first, later) = (hub.request_turn(), hub.request_turn());
-    hub.watch_share(kim, session, call.room, later, first_of_hers)
+    hub.watch_share(kim, session, call.room, later, first_of_hers, None)
         .unwrap();
     hub.unwatch_share(kim, session, call.room, first, first_of_hers);
     hub.listen(kim, session, call.room, later, bob).unwrap();

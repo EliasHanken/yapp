@@ -91,6 +91,10 @@ impl VoiceCompanyDto {
 pub struct WatchedShareDto {
     pub user_id: UserId,
     pub watchers: Vec<UserId>,
+    /// The most lines somebody among them can use ([`WatchRequest::up_to`]), never whose that
+    /// is: the app that shares sends no more. Left out while nobody can use more than 1080.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to: Option<u32>,
 }
 
 /// `user_id` shares the sound of a program, without a picture.
@@ -141,6 +145,11 @@ pub struct WatchRequest {
     /// Their second screen (`share.second.v1`), not their first.
     #[serde(default, skip_serializing_if = "crate::http::is_false")]
     pub second: bool,
+    /// How many lines of it you can use where you show it: 1440 or 2160. Left out for 1080,
+    /// which an app from before this always means. Changed, it's the same request again. An
+    /// older server passes none of it on, and everybody gets 1080.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to: Option<u32>,
 }
 
 /// `PUT /v1/voice/listening`: whose sound you listen to.
