@@ -3,6 +3,9 @@
 //! decoder, or a YAPP that is killed.
 //!
 //! On Windows the system's own decoder plays the two made-up videos as well.
+//!
+//! It answers `--list` and `--exact` and counts at the end as Rust's own harness does:
+//! scripts/test-shares.py goes by that.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{self, BufRead as _, BufReader, Write as _};
@@ -66,14 +69,31 @@ fn tests() {
             windows::it_says_what_it_has_no_decoder_for,
         ),
     ];
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        all.iter().for_each(|(name, _)| println!("{name}: test"));
+        println!("\n{} tests, 0 benchmarks", all.len());
+        return;
+    }
+    let only = args.first().is_some_and(|arg| arg == "--exact");
+    let run: Vec<_> = (all.iter())
+        .filter(|(name, _)| !only || args.iter().any(|arg| arg == name))
+        .collect();
     // All of them, whatever becomes of one: on Windows nobody can try again at once.
-    let failed: Vec<&str> = (all.iter())
+    let failed: Vec<&str> = (run.iter())
         .filter_map(|(name, test)| {
             let passed = std::panic::catch_unwind(test).is_ok();
             println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
             (!passed).then_some(*name)
         })
         .collect();
+    println!(
+        "test result: {}. {} passed; {} failed; 0 ignored; 0 measured; {} filtered out",
+        if failed.is_empty() { "ok" } else { "FAILED" },
+        run.len() - failed.len(),
+        failed.len(),
+        all.len() - run.len(),
+    );
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
