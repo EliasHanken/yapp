@@ -51,10 +51,6 @@ use pulse::{Pulse, Turn, beats};
 use sdp::Addresses;
 use switch::{Want, Way};
 
-/// A connection that hasn't worked by then won't: two devices on one network find each
-/// other within a second or two.
-const CONNECTING: Duration = Duration::from_secs(20);
-
 /// How long a connection that ends still brings your voice, so they can change to the
 /// media server's copy first.
 const LEAVING: Duration = Duration::from_millis(100);
@@ -519,11 +515,9 @@ impl Direct {
 
     /// Says this side is there, and listens whether the other is, until it's over.
     async fn beat(&self, the_try: DirectTry, path: &Path, route: &Route) {
-        let started = Instant::now();
-        let mut worked = false;
-        let mut pulse = Pulse::default();
+        let mut pulse = Pulse::new(Instant::now());
         let mut beats = beats();
-        while !path.is_over() && (worked || started.elapsed() < CONNECTING) {
+        while !path.is_over() {
             let look_by = pulse.look_by(path.last_beat());
             let quiet = async {
                 match look_by {
@@ -542,11 +536,12 @@ impl Direct {
             // Read before the clock: a beat that comes in between isn't in the future.
             let last = path.last_beat();
             let turn = pulse.look(Instant::now(), last);
-            if took_over || turn == Some(Turn::Quiet) {
-                self.turned(the_try, false);
-            } else if turn == Some(Turn::Works) {
-                worked = true;
-                self.turned(the_try, true);
+            match turn {
+                Some(Turn::Unreached) => return,
+                Some(Turn::Works) => self.turned(the_try, true),
+                Some(Turn::Quiet) => self.turned(the_try, false),
+                None if took_over => self.turned(the_try, false),
+                None => {}
             }
         }
     }

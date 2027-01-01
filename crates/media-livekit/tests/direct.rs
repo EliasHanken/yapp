@@ -145,6 +145,18 @@ impl Person {
         tokio::time::timeout(T, news).await.unwrap()
     }
 
+    /// Waits until their direct connection works. On a busy machine it may be said to be quiet
+    /// first.
+    async fn works(&mut self) {
+        loop {
+            match self.news().await {
+                DirectNews::Works => return,
+                DirectNews::Quiet => {}
+                DirectNews::Over => panic!("it was given up"),
+            }
+        }
+    }
+
     /// Waits for the end of their direct connection. On a busy machine it may go quiet first.
     async fn over(&mut self) {
         while self.news().await != DirectNews::Over {}
@@ -220,8 +232,8 @@ impl Two {
             answer = self.wire.plug(1, &answer);
         }
         self.ada.direct.accept(TRY, answer).await.unwrap();
-        assert_eq!(self.ada.news().await, DirectNews::Works);
-        assert_eq!(self.bob.news().await, DirectNews::Works);
+        self.ada.works().await;
+        self.bob.works().await;
     }
 
     fn listen(&self, directly: bool) {

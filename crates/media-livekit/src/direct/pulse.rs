@@ -4,6 +4,9 @@
 //! between two packets. ICE takes seconds to notice. So each side sends a beat over the
 //! connection every [`BEAT`], with or without sound, and a connection that brought none for
 //! [`QUIET`] is taken for gone. What it brings otherwise doesn't matter.
+//!
+//! Only one that never brought any is given up ([`CONNECTING`]). On a busy computer or a poor
+//! network the beats may come for a long time before they come steadily, and they still may.
 
 use std::time::{Duration, Instant};
 
@@ -20,6 +23,10 @@ const QUIET: Duration = Duration::from_millis(80);
 /// buffer has filled by then, too.
 const STEADY: Duration = Duration::from_millis(500);
 
+/// Without a single beat by then none will come: two devices on one network find each other
+/// within a second or two.
+const CONNECTING: Duration = Duration::from_secs(20);
+
 /// When to say it. Windows' timers are up to 16 ms late: counted from the last one instead,
 /// beats would come every 31 ms there, and one that is lost would nearly be a break. None is
 /// made up for after a stall.
@@ -32,34 +39,69 @@ pub(super) fn beats() -> Interval {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Turn {
     Works,
+    /// It doesn't work now: it went quiet, or beats came in time and were never steady.
     Quiet,
+    /// The two don't reach each other.
+    Unreached,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Pulse {
+    begun: Instant,
+    /// It was said how it stands, at least once.
+    told: bool,
     steady_since: Option<Instant>,
     works: bool,
 }
 
 impl Pulse {
+    pub(super) fn new(begun: Instant) -> Pulse {
+        Pulse {
+            begun,
+            told: false,
+            steady_since: None,
+            works: false,
+        }
+    }
+
     /// How it stands `now`, if that changed; `last` is when the last beat came.
     pub(super) fn look(&mut self, now: Instant, last: Option<Instant>) -> Option<Turn> {
         let alive = last.is_some_and(|last| now.saturating_duration_since(last) < QUIET);
         if !alive {
             self.steady_since = None;
-            return std::mem::take(&mut self.works).then_some(Turn::Quiet);
+            return match std::mem::take(&mut self.works) {
+                true => Some(Turn::Quiet),
+                false => self.overdue(now, last),
+            };
         }
         let since = *self.steady_since.get_or_insert(now);
-        if self.works || now.saturating_duration_since(since) < STEADY {
+        if self.works {
             return None;
         }
+        if now.saturating_duration_since(since) < STEADY {
+            return self.overdue(now, last);
+        }
         self.works = true;
+        self.told = true;
         Some(Turn::Works)
+    }
+
+    /// What to say, once, of a connection that should have worked by `now`.
+    fn overdue(&mut self, now: Instant, last: Option<Instant>) -> Option<Turn> {
+        if self.told || now.saturating_duration_since(self.begun) < CONNECTING {
+            return None;
+        }
+        self.told = true;
+        Some(match last {
+            Some(_) => Turn::Quiet,
+            None => Turn::Unreached,
+        })
     }
 
     /// Something else than the beats says it's no good: it has to be steady anew.
     pub(super) fn distrust(&mut self) {
-        *self = Pulse::default();
+        self.steady_since = None;
+        self.works = false;
     }
 
     /// When to look again, at the latest, to notice in time that it went quiet.
@@ -77,7 +119,7 @@ mod tests {
     /// What it says, and when in ms, looked at each ms for `ms`, with beats at `beats`.
     fn says(ms: u32, beats: impl Fn(u32) -> bool) -> Vec<(u32, Turn)> {
         let start = Instant::now();
-        let (mut pulse, mut last, mut said) = (Pulse::default(), None, Vec::new());
+        let (mut pulse, mut last, mut said) = (Pulse::new(start), None, Vec::new());
         for at in 0..ms {
             let now = start + MS * at;
             if beats(at) {
@@ -129,6 +171,19 @@ mod tests {
     }
 
     #[test]
+    fn only_one_that_never_brought_a_beat_is_given_up() {
+        assert_eq!(says(60_000, |_| false), [(20_000, Turn::Unreached)]);
+        // Two in three are too late, as on a computer that is very busy: it goes on, and
+        // works once they're steady.
+        let busy = |ms| ms < 30_000 && ms % 300 >= 100;
+        let said = says(60_000, |ms| ms % 20 == 0 && !busy(ms));
+        assert_eq!(said, [(20_000, Turn::Quiet), (30_500, Turn::Works)]);
+        // One that worked is never late.
+        let said = says(60_000, |ms| ms % 20 == 0 && ms <= 1000);
+        assert_eq!(said, [(500, Turn::Works), (1080, Turn::Quiet)]);
+    }
+
+    #[test]
     fn three_beats_lost_in_a_row_are_fine() {
         let lost = |ms| (1020..=1060).contains(&ms);
         let said = says(2000, |ms| ms % 20 == 0 && !lost(ms));
@@ -148,7 +203,7 @@ mod tests {
     #[test]
     fn it_says_when_to_look_only_while_it_works() {
         let now = Instant::now();
-        let mut pulse = Pulse::default();
+        let mut pulse = Pulse::new(now);
         assert_eq!(pulse.look_by(Some(now)), None);
         pulse.works = true;
         assert_eq!(pulse.look_by(Some(now)), Some(now + QUIET));
