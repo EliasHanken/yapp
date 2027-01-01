@@ -11,6 +11,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_client_core::format::{self, Destination};
 
 use crate::confirm::{Confirmation, asks};
+use crate::custom_emoji::in_text::{Words, as_read};
 use crate::message_row::RowMenu;
 use crate::selectable_text::links_in;
 use crate::shell::Shell;
@@ -85,8 +86,12 @@ impl Shell {
         if let Some(numbers) = self.numbers_in(row) {
             shown.link_numbers(&numbers.repository);
         }
-        match links_in(&shown.segments).as_slice() {
-            [link] => Some(link.said(shown.text[link.range.clone()].to_owned())),
+        // As it's drawn, so that its words are those a right-click on it gives.
+        let own = self.emoji_here();
+        let image = |name: &str| own.and_then(|set| set.image(name));
+        let words = Words::new(&shown.text, shown.segments, image);
+        match links_in(&words.segments).as_slice() {
+            [link] => Some(link.said(as_read(&words.text, &words.emoji, link.range.clone()))),
             _ => None,
         }
     }
