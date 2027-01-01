@@ -139,7 +139,7 @@ tokio = { version = "1", features = ["full", "test-util"] }
 
 # tests/capture_mac.rs opens a window of its own to capture.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSColor", "NSGraphics", "NSView", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSColor", "NSControl", "NSGraphics", "NSTextField", "NSView", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSRunLoop", "NSString"] }
 
 # By hand, on a real Mac (scripts/program-sound-trial.sh).
