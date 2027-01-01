@@ -47,7 +47,8 @@ pub async fn connections(pool: &PgPool, user: UserId) -> Result<DirectConnection
 }
 
 /// `user` chooses who their calls may connect to directly. A call going on that may not
-/// be direct any more stops being; one that may be now is offered it at the next join.
+/// be direct any more stops being; one that may be now is offered it at the next join, or as
+/// a device in it connects again.
 pub async fn set_connections(
     state: &AppState,
     user: UserId,
@@ -284,11 +285,12 @@ pub(crate) async fn offer(
 }
 
 /// `user`'s device `session` just connected. It's told how the offer stands that it had
-/// ([`Hub::tell_direct_again`]). In a call without one it may have had no connection when
-/// the other took their seat, which offers nothing: a restart of the server brings both back
-/// at once, each at their own pace. So the rule is asked now. An offer that comes of it is new
-/// to both, and this device is told so too: it may still have the connection of a seat before,
-/// which the other has given up.
+/// ([`Hub::tell_direct_again`]). In a call without one, or with one that's over, it may have
+/// had no connection when the other took their seat, which offers nothing: they joined again
+/// meanwhile, or a restart of the server brings both back at once, each at their own pace. So
+/// the rule is asked now, within the limit of any other offer ([`offer`]). An offer that comes
+/// of it is new to both, and this device is told so too: it may still have the connection of a
+/// seat before, which the other has given up.
 pub(crate) fn connected(state: &AppState, user: UserId, session: SessionId) {
     let Some(channel) = state.hub.tell_direct_again(user, session) else {
         return;
