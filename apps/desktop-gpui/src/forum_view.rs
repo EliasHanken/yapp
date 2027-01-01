@@ -477,6 +477,7 @@ mod tests {
                 body: "since the update".into(),
                 created_at_ms: 0,
                 state,
+                held_until_ms: None,
                 edited: false,
                 attachments: Vec::new(),
                 reactions: Vec::new(),

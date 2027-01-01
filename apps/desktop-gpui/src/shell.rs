@@ -608,6 +608,7 @@ pub struct Shell {
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
     /// What you sent, on its way to its row.
     pub(crate) landings: crate::landing::Landings,
+    pub(crate) still_sending: crate::still_sending::StillSending,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -1026,6 +1027,7 @@ impl Shell {
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             landings: Default::default(),
+            still_sending: Default::default(),
             stepped_in: Default::default(),
             side_panel: Default::default(),
             beside: crate::beside_chat::BesideChat::new(cx),
@@ -1778,6 +1780,7 @@ impl Shell {
         }
         self.channel = Some(channel);
         self.landings.cut_short();
+        self.still_sending.forget();
         self.ai_field_elsewhere(cx);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
