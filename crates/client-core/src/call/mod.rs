@@ -864,6 +864,8 @@ struct CallsInner {
     /// How many lines of others' shares you can use as you show them, where that's more than
     /// 1080.
     shown_up_to: HashMap<ShareId, u32>,
+    /// The same of those in windows of their own.
+    apart_up_to: HashMap<ShareId, u32>,
     /// How loud each person's shares play, once read or set.
     share_volumes: HashMap<UserId, ShareVolume>,
     /// What of yours you hid from the stage, by its preference, once read or set.
@@ -1224,7 +1226,9 @@ impl Calls {
 
     /// How many lines of the share `of` you can use, if more than 1080.
     pub(crate) fn shown_up_to(&self, of: ShareId) -> Option<u32> {
-        self.lock().shown_up_to.get(&of).copied()
+        let state = self.lock();
+        let (here, apart) = (state.shown_up_to.get(&of), state.apart_up_to.get(&of));
+        here.max(apart).copied()
     }
 
     /// Returns whether it changed.
@@ -1548,13 +1552,26 @@ impl ClientHandle {
     /// in sight. Whoever shares sends a picture as large as somebody can use, so this is told
     /// to the server with the shares you watch.
     pub fn show_their_shares(&self, shown: impl IntoIterator<Item = (ShareId, TileSize)>) {
+        self.show_shares_in(|state| &mut state.shown_up_to, shown);
+    }
+
+    /// The same of shares in windows of their own, whatever [`Self::show_their_shares`] says.
+    pub fn show_their_shares_apart(&self, shown: impl IntoIterator<Item = (ShareId, TileSize)>) {
+        self.show_shares_in(|state| &mut state.apart_up_to, shown);
+    }
+
+    fn show_shares_in(
+        &self,
+        place: fn(&mut CallsInner) -> &mut HashMap<ShareId, u32>,
+        shown: impl IntoIterator<Item = (ShareId, TileSize)>,
+    ) {
         let up_to = |(of, size)| Some((of, share::lines_of_use(size)?));
         let shown: HashMap<_, _> = shown.into_iter().filter_map(up_to).collect();
         let calls = &self.shared.calls;
         let changed = {
             let mut state = calls.lock();
-            let before = std::mem::replace(&mut state.shown_up_to, shown);
-            before != state.shown_up_to
+            let before = std::mem::replace(place(&mut state), shown.clone());
+            before != shown
         };
         if changed {
             calls.command(CallCommand::Follow);
