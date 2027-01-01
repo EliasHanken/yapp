@@ -10,18 +10,25 @@
 //! Each returns the button for the caller to add `.on_click`.
 
 use gpui::{
-    Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
+    Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::Theme;
 use crate::ui::focus::{reachable, says_disabled};
+use crate::ui::press::{Fill, face};
 
-/// Which of the four looks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which of the looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Primary,
     Secondary,
+    /// A secondary one over something else.
+    Over {
+        fill: Hsla,
+        round: f32,
+    },
     Ghost,
     Danger,
     Ink,
@@ -50,7 +57,7 @@ pub fn primary_button(
     enabled: bool,
     t: &Theme,
 ) -> Stateful<Div> {
-    button(id, label, Kind::Primary, t).when(!enabled, |d| dimmed(says_disabled(d)))
+    button_that(enabled, id, label, Kind::Primary, t).when(!enabled, |d| dimmed(says_disabled(d)))
 }
 
 /// The main action where a press that comes too early still gets an answer, such as what's
@@ -124,7 +131,30 @@ pub fn ink_button(
     button(id, label, Kind::Ink, t)
 }
 
+/// An action that lies over what it's about (New lines), so it's filled with `fill`. `round` is
+/// its corner.
+pub(crate) fn button_over(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    fill: Hsla,
+    round: f32,
+    t: &Theme,
+) -> Stateful<Div> {
+    button(id, label, Kind::Over { fill, round }, t)
+}
+
 fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: Kind,
+    t: &Theme,
+) -> Stateful<Div> {
+    button_that(true, id, label, kind, t)
+}
+
+/// A button that gives as it's pressed, or doesn't.
+fn button_that(
+    gives: bool,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     kind: Kind,
@@ -132,13 +162,27 @@ fn button(
 ) -> Stateful<Div> {
     let c = t.colors;
     let label = label.into();
-    let (fill, words, frame) = match kind {
-        Kind::Primary => (Some(c.accent_strong), c.on_strong, c.accent_strong),
-        Kind::Danger => (Some(c.danger_strong), c.on_strong, c.danger_strong),
-        Kind::Ink => (Some(c.text), c.bg, c.text),
-        Kind::Secondary => (None, c.text, c.line),
-        Kind::Ghost => (None, c.soft, gpui::transparent_black()),
+    let (color, words, line) = match kind {
+        Kind::Primary => (Some(c.accent_strong), c.on_strong, None),
+        Kind::Danger => (Some(c.danger_strong), c.on_strong, None),
+        Kind::Ink => (Some(c.text), c.bg, None),
+        Kind::Secondary => (None, c.text, Some(c.line)),
+        Kind::Over { fill, .. } => (Some(fill), c.text, Some(c.line)),
+        Kind::Ghost => (None, c.soft, None),
     };
+    let round = match kind {
+        Kind::Over { round, .. } => round,
+        _ => t.radius.sm,
+    };
+    // A filled button pales a touch when it's pointed at; a frame or nothing fills in.
+    let strong = matches!(kind, Kind::Primary | Kind::Danger | Kind::Ink);
+    let pointed_at = if strong { color } else { Some(c.hover) };
+    let face = face(Fill { color, line }, round)
+        .pointed_at(Fill {
+            color: pointed_at,
+            line,
+        })
+        .gives(gives);
     div()
         .id(id)
         .role(Role::Button)
@@ -147,17 +191,17 @@ fn button(
         .flex()
         .justify_center()
         .map(|d| sized(d, t))
-        .rounded(px(t.radius.sm))
-        .border_color(frame)
-        .when_some(fill, |d, fill| d.bg(fill))
+        .rounded(px(round))
+        // Its place alone, for the keyboard's ring: the rest is the face's.
+        .border_color(gpui::transparent_black())
         .text_color(words)
         .cursor_pointer()
-        .map(|d| match fill {
-            // A filled button darkens a touch; a frame or nothing fills in.
-            Some(_) => d.hover(|s| s.opacity(0.9)),
-            None => d.hover(|s| s.bg(c.hover).text_color(c.text)),
+        .map(|d| match strong {
+            true => d.hover(|s| s.opacity(0.9)),
+            false => d.hover(|s| s.text_color(c.text)),
         })
         .focus_visible(|s| s.border_color(c.focus_ring))
+        .map(|d| face.of(d))
         .child(label)
 }
 

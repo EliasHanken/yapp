@@ -19,7 +19,7 @@ use crate::new_item::NewItem;
 use crate::shell::{CloseTopmost, Shell};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::named;
@@ -215,14 +215,15 @@ impl Shell {
             .children(icons)
             .when(!self.fixture, |d| {
                 d.child(
-                    icon_button("new-workspace", Icon::Add, "New workspace", &t)
+                    IconButton::new("new-workspace", Icon::Add, "New workspace")
+                        .round(corner(t.layout.rail_tile))
+                        .framed(c.line)
+                        .build(&t)
                         .debug_selector(|| "new-workspace".into())
                         .track_focus(&self.rail.keys[self.workspaces.len()])
                         .flex_none()
                         .my(px(AROUND))
                         .size(px(t.layout.rail_tile))
-                        .rounded(px(corner(t.layout.rail_tile)))
-                        .border_color(c.line)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_new_item(NewItem::Workspace, window, cx)
                         })),

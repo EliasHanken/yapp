@@ -28,7 +28,7 @@ use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::note::note;
 
 /// The largest an inline image is drawn; smaller images keep their size.
@@ -566,9 +566,10 @@ impl Shell {
                     .child(item)
                     .child(
                         div().absolute().top(px(6.0)).left(px(6.0)).child(
-                            icon_button(("remove-file", i), Icon::Delete, "Remove file", &t)
-                                .bg(c.bg)
-                                .border_color(c.line)
+                            IconButton::new(("remove-file", i), Icon::Delete, "Remove file")
+                                .over(c.bg)
+                                .framed(c.line)
+                                .build(&t)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
                                 ),

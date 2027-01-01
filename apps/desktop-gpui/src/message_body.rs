@@ -173,9 +173,9 @@ pub(crate) fn code_box(
         Icon::Copy,
         "Copy code",
     )
+    .over(c.panel)
     .build(t)
     .debug_selector(|| "Copy code".into())
-    .bg(c.panel)
     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.clone())));
     div()
         .debug_selector(|| CODE_GROUP.into())

@@ -28,6 +28,7 @@ use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{drawn_empty_state, moves_row};
 use crate::ui::focus::keeps_focus;
+use crate::ui::gliding::{self, here_under, words};
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
@@ -153,12 +154,9 @@ impl Shell {
                     .hover(|s| s.text_color(c.text))
                     // Not everyone sees it.
                     .when(trying, |d| d.child(icon(Icon::Hide, 14.0, c.muted)))
-                    .child(div().w(width).truncate().child(name))
+                    .child(div().w(width).child(words(name, chosen, [c.muted, c.text])))
                     .children(badge)
-                    .when(chosen, |d| {
-                        let under = div().absolute().bottom_0().left(px(9.0)).right(px(9.0));
-                        d.child(under.h(px(2.0)).bg(c.accent))
-                    })
+                    .when(chosen, |d| d.child(here_under(px(9.0))))
                     .on_click(cx.listener(move |this, _, window, cx| this.go_to_tab(i, window, cx)))
                     .into_any_element()
             })
@@ -180,6 +178,7 @@ impl Shell {
             .gap(px(4.0))
             .overflow_x_scroll()
             .track_scroll(&self.panels.tabs_scroll)
+            .child(gliding::pill(gliding::Look::new(c.accent, 0.0)))
             .children(tabs);
         let add = (self.channel.is_some_and(|here| self.manages_panels(here)))
             .then(|| self.render_add_panel(cx).mr(Theme::space(2)));
