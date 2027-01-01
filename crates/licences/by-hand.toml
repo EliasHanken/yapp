@@ -1,0 +1,763 @@
+# What the script can't find by itself (scripts/licences.py): licences of crates that bring none,
+# and everything built in that isn't a crate. Each text was taken from the address beside it; no
+# copyright line here was made up.
+#
+# Only this much of TOML is read: tables in lists, "texts" without \ and lists of them.
+#
+# The places: app-macos, app-windows, app-linux (the app and the programs beside it),
+# server-linux, and agent-macos, agent-windows, agent-linux (yapp-agent).
+
+# ── Crates that bring no text ───────────────────────────────────────────────────────────────
+#
+# `names` is a crate, or a crate and its version. The text is the one in the crate's repository,
+# at the commit the crate was made from (its .cargo_vcs_info.json) unless a line here says else.
+# Where there's a choice of licences, it's the first of them that the repository has.
+
+[[crate]]
+names = [
+    "accesskit",
+    "accesskit_atspi_common",
+    "accesskit_consumer",
+    "accesskit_macos",
+    "accesskit_unix",
+    "accesskit_windows",
+]
+texts = [
+    "crates/licences/by-hand/accesskit-MIT.txt",
+    "crates/licences/by-hand/accesskit-chromium.txt",
+]
+# https://github.com/AccessKit/accesskit LICENSE-MIT, and LICENSE.chromium for what it took from there
+
+[[crate]]
+names = ["bmrng"]
+texts = ["crates/licences/by-hand/bmrng-MIT.txt"]
+# https://github.com/oguzbilgener/bmrng LICENSE-MIT
+
+[[crate]]
+names = ["cozy-chess", "cozy-chess-types"]
+texts = ["crates/licences/by-hand/cozy-chess-MIT.txt"]
+# https://github.com/analog-hors/cozy-chess LICENSE
+
+[[crate]]
+names = ["anymap3"]
+texts = ["crates/licences/by-hand/standard-MIT.txt"]
+# Its own COPYING has the copyright line and names the licences, without their texts.
+note = "Its notice gives a choice of three licences without their texts. This is the usual text of one of them, MIT."
+
+[[crate]]
+names = ["dasp_sample"]
+texts = ["crates/licences/by-hand/dasp-MIT.txt"]
+# https://github.com/rustaudio/sample LICENSE-MIT
+
+[[crate]]
+names = [
+    "device-info",
+    "livekit-common",
+    "livekit-data-stream",
+    "livekit-datatrack",
+    "livekit-net",
+    "livekit-region",
+    "livekit-rpc",
+    "livekit-signaling",
+]
+texts = [
+    "crates/licences/by-hand/livekit-LICENSE.txt",
+    "crates/licences/by-hand/livekit-NOTICE.txt",
+]
+# https://github.com/livekit/rust-sdks LICENSE and NOTICE
+
+[[crate]]
+names = ["harfrust 0.5.2"]
+texts = ["crates/licences/by-hand/harfrust-MIT.txt"]
+# https://github.com/harfbuzz/harfrust LICENSE
+
+[[crate]]
+names = ["lyon_geom", "lyon_path"]
+texts = ["crates/licences/by-hand/lyon-MIT.txt"]
+# https://github.com/nical/lyon LICENSE-MIT
+
+[[crate]]
+names = ["nom-language"]
+texts = ["crates/licences/by-hand/nom-MIT.txt"]
+# https://github.com/rust-bakery/nom LICENSE
+
+[[crate]]
+names = [
+    "block2 0.5.1",
+    "objc-sys",
+    "objc2 0.5.3",
+    "objc2-app-kit 0.2.2",
+    "objc2-foundation 0.2.2",
+]
+texts = ["crates/licences/by-hand/objc2-before-0.6-MIT.txt"]
+# https://github.com/madsmtm/objc2 LICENSE.txt
+
+[[crate]]
+names = [
+    "block2",
+    "dispatch2",
+    "objc2",
+    "objc2-encode",
+    "objc2-foundation",
+    "objc2-app-kit",
+    "objc2-audio-toolbox",
+    "objc2-av-foundation",
+    "objc2-avf-audio",
+    "objc2-core-audio",
+    "objc2-core-audio-types",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-core-media",
+    "objc2-core-text",
+    "objc2-core-video",
+    "objc2-exception-helper",
+    "objc2-metal",
+    "objc2-quartz-core",
+    "objc2-screen-capture-kit",
+    "objc2-security",
+    "objc2-system-configuration",
+    "objc2-uniform-type-identifiers",
+    "objc2-user-notifications",
+    "objc2-web-kit",
+]
+texts = [
+    "crates/licences/by-hand/standard-MIT.txt",
+    "crates/licences/by-hand/objc2-LICENSE.txt",
+]
+# https://github.com/madsmtm/objc2 LICENSE.md, which names the licences and holds none of them
+note = "Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line."
+
+[[crate]]
+names = ["pathfinder_simd"]
+texts = ["crates/licences/by-hand/pathfinder-MIT.txt"]
+# https://github.com/servo/pathfinder LICENSE-MIT
+
+[[crate]]
+names = ["pathfinder_geometry"]
+texts = ["crates/licences/by-hand/pathfinder-MIT.txt"]
+# https://github.com/servo/pathfinder LICENSE-MIT: not there yet at the commit this was made from, so a later one (c1baff34)
+
+[[crate]]
+names = ["pbjson", "pbjson-types"]
+texts = ["crates/licences/by-hand/pbjson-MIT.txt"]
+# https://github.com/influxdata/pbjson LICENSE
+
+[[crate]]
+names = ["profiling"]
+texts = ["crates/licences/by-hand/profiling-MIT.txt"]
+# https://github.com/aclysma/profiling LICENSE-MIT
+
+[[crate]]
+names = ["spirv"]
+texts = ["crates/licences/by-hand/spirv-Apache-2.0.txt"]
+# https://github.com/gfx-rs/rspirv LICENSE
+
+[[crate]]
+names = ["svg_fmt"]
+texts = ["crates/licences/by-hand/svg_fmt-MIT.txt"]
+# https://github.com/nical/rust_debug LICENSE
+
+[[crate]]
+names = ["taffy"]
+texts = ["crates/licences/by-hand/taffy-MIT.txt"]
+# https://github.com/DioxusLabs/taffy LICENSE
+
+[[crate]]
+names = ["webauthn-attestation-ca", "webauthn-rs", "webauthn-rs-core", "webauthn-rs-proto"]
+texts = ["crates/licences/by-hand/webauthn-rs-MPL-2.0.txt"]
+# https://github.com/kanidm/webauthn-rs LICENSE.md
+
+[[crate]]
+names = ["webview2-com", "webview2-com-sys"]
+texts = ["crates/licences/by-hand/webview2-rs-MIT.txt"]
+# https://github.com/wravery/webview2-rs LICENSE
+
+[[crate]]
+names = ["zed-xim-ctext", "zed-xim-parser"]
+texts = ["crates/licences/by-hand/xim-MIT.txt"]
+# https://github.com/Riey/xim-rs LICENSE
+
+[[crate]]
+names = ["zune-inflate"]
+source = "https://github.com/etemesi254/zune-image"
+texts = [
+    "crates/licences/by-hand/zune-inflate-Zlib.txt",
+    "crates/licences/by-hand/zune-inflate-LICENSE.txt",
+]
+# https://github.com/etemesi254/zune-image LICENSE-ZLIB and LICENSE.md, at commit 69502ce8
+
+# These have no text in their repositories either. They get the usual text of the licence their
+# Cargo.toml names, and the note says so to whoever reads it.
+
+[[crate]]
+names = ["dispatch", "from_variants", "kbkdf", "seahash"]
+texts = ["crates/licences/by-hand/standard-MIT.txt"]
+# https://github.com/SSheldon/rust-dispatch, https://github.com/TedDriggs/from_variants,
+# https://github.com/RustCrypto/KDFs, https://gitlab.redox-os.org/redox-os/seahash
+note = "Neither the crate nor its repository holds a licence text or says whose copyright it is: its Cargo.toml only names the licence. This is that licence's usual text, without that line."
+
+[[crate]]
+names = ["crypto-glue"]
+texts = ["crates/licences/by-hand/webauthn-rs-MPL-2.0.txt"]
+# https://github.com/kanidm/crypto-glue. The text is MPL-2.0's own, which names nobody
+note = "Neither the crate nor its repository holds a licence text or says whose copyright it is: its Cargo.toml only names the licence. This is that licence's usual text, without that line."
+
+# ── Crates with more to say than their Cargo.toml ───────────────────────────────────────────
+
+# The crate says MIT, and makes its code from KDE's descriptions of protocols, 17 of which are
+# LGPL-2.1-or-later. Of those we use one, src/protocols/blur.xml, through GPUI.
+[[crate]]
+names = ["wayland-protocols-plasma"]
+note = "Made from KDE's descriptions of its protocols. The one YAPP uses is a line of its own here: Plasma Wayland Protocols."
+
+# ── What isn't a crate ──────────────────────────────────────────────────────────────────────
+#
+# `files` are the files in the repository it covers; `version_in` is the file that says which
+# version we build with, and `comes_with` the crate that brings it: when that changes, the check
+# goes red until somebody has looked at the new one. A `LicenseRef-` is somebody's own terms.
+#
+# `part_of` is the version of what it's a part of, when that's what `version_in` names. The LGPL
+# asks that people can use the program with a library they changed: `steps` say how, one by one.
+# A step may end in an address, which is shown as a link.
+
+[[thing]]
+name = "YAPP"
+by = "The YAPP contributors"
+licence = "AGPL-3.0-only"
+where = ["app-macos", "app-windows", "app-linux", "server-linux", "agent-macos", "agent-windows", "agent-linux"]
+source = "https://github.com/EliasHanken/yapp"
+texts = [
+    "LICENSE",
+    "LICENSES/MIT.txt",
+    "LICENSES/Apache-2.0.txt",
+]
+note = "Parts that others build on, such as the kit for bots, are under Apache-2.0 or MIT instead: each part says so."
+
+[[thing]]
+name = "Lucide"
+by = "Lucide Icons and Contributors, Cole Bemis"
+licence = "ISC AND MIT"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://lucide.dev"
+texts = ["apps/desktop-gpui/assets/icons/LICENSE"]
+files = ["apps/desktop-gpui/assets/icons/*.svg"]
+note = "The icons. Some are our own, drawn in the same style: assets/icons/README.md says which."
+
+[[thing]]
+name = "Twemoji"
+version = "14.0.1"
+by = "Twitter, Inc and other contributors, Mozilla Foundation"
+licence = "CC-BY-4.0"
+where = ["app-windows"]
+source = "https://github.com/mozilla/twemoji-colr"
+texts = [
+    "apps/desktop-gpui/assets/fonts/LICENSE.md",
+    "LICENSES/CC-BY-4.0.txt",
+]
+files = ["apps/desktop-gpui/assets/fonts/TwemojiFlags.ttf"]
+note = "The flags on Windows. We cut Mozilla's font down to the flags and changed how three of them are looked up: assets/fonts/README.md has every step."
+
+[[thing]]
+name = "Thinking Orbs"
+by = "Yogesh"
+licence = "MIT"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://github.com/yogesharc/thinking-orbs"
+texts = ["apps/desktop-gpui/src/ball/LICENSE-thinking-orbs"]
+note = "How the ball moves while the AI thinks, written again in Rust."
+
+[[thing]]
+name = "DeepFilterNet3"
+version = "0.5.6"
+by = "Hendrik Schröter and others"
+licence = "MIT OR Apache-2.0"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://github.com/Rikorose/DeepFilterNet"
+texts = [
+    "third_party/deep_filter/LICENSE-MIT",
+    "third_party/deep_filter/LICENSE-APACHE",
+]
+files = ["crates/media-livekit/models/DeepFilterNet3_onnx.tar.gz"]
+note = "The model that takes noise out of the microphone. The same licences cover code and model."
+
+[[thing]]
+name = "MediaPipe Selfie Segmenter"
+by = "Google"
+licence = "Apache-2.0"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Landscape"
+texts = ["LICENSES/Apache-2.0.txt"]
+files = ["crates/media-livekit/models/selfie_segmenter_landscape.tflite"]
+note = "The model that finds the person in the camera's picture. Its model card names the licence and brings no text: this is the licence's usual one."
+
+# The words at the head of sqlite3.c.
+[[thing]]
+name = "SQLite"
+version = "3.54.1"
+comes_with = "libsqlite3-sys 0.40.0"
+by = "D. Richard Hipp and others"
+licence = "LicenseRef-public-domain"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://sqlite.org/copyright.html"
+texts = ["crates/licences/by-hand/sqlite.txt"]
+
+# freetype2/docs/FTL.TXT in the crate. It may be used under the GPL instead; we take this one, which
+# asks for the line in `note`.
+[[thing]]
+name = "FreeType"
+comes_with = "freetype-sys 0.20.1"
+by = "David Turner, Robert Wilhelm and Werner Lemberg"
+licence = "FTL"
+where = ["app-linux"]
+source = "https://freetype.org"
+texts = ["crates/licences/by-hand/freetype-FTL.txt"]
+note = "Portions of this software are copyright © The FreeType Project (https://freetype.org). All rights reserved."
+
+# LICENSE.txt in Microsoft's package 1.0.3650.58, the last one the crate's list of changes names.
+[[thing]]
+name = "WebView2 loader"
+comes_with = "webview2-com-sys 0.39.1"
+by = "Microsoft"
+licence = "BSD-3-Clause"
+where = ["app-windows"]
+source = "https://www.nuget.org/packages/Microsoft.Web.WebView2"
+texts = ["crates/licences/by-hand/webview2-loader.txt"]
+note = "Microsoft's own part that finds the web view a game is shown in."
+
+# license.txt of 6.7.1, which GitHub's machine has (desktop-release.yml takes what it finds there).
+[[thing]]
+name = "Inno Setup"
+by = "Jordan Russell, Martijn Laan"
+licence = "LicenseRef-Inno-Setup"
+where = ["app-windows"]
+source = "https://jrsoftware.org/isinfo.php"
+texts = ["crates/licences/by-hand/inno-setup.txt"]
+note = "The installer."
+
+# What's linked into it is in its LICENSE and src/runtime/Makefile, and which versions in
+# scripts/common/install-dependencies.sh and the Dockerfile (Alpine 3.21).
+[[thing]]
+name = "AppImage runtime"
+version = "20251108"
+version_in = ".github/workflows/desktop-release.yml"
+by = "probonopd and others"
+licence = "LicenseRef-AppImage-runtime"
+where = ["app-linux"]
+source = "https://github.com/AppImage/type2-runtime"
+texts = [
+    "crates/licences/by-hand/appimage-runtime.txt",
+    "crates/licences/by-hand/musl.txt",
+    "crates/licences/by-hand/squashfuse.txt",
+    "crates/licences/by-hand/zstd.txt",
+    "crates/licences/by-hand/zlib.txt",
+    "crates/licences/by-hand/mimalloc.txt",
+]
+note = "Opens the AppImage; not in the .tar.gz. It is MIT, and has musl (MIT), squashfuse (BSD-2-Clause), Zstandard (BSD-3-Clause), zlib (Zlib) and mimalloc (MIT) in it, and libfuse, which is a line of its own here."
+
+# https://github.com/libfuse/libfuse LICENSE and LGPL2.txt, at fuse-3.15.0
+[[thing]]
+name = "libfuse"
+version = "3.15.0"
+part_of = "20251108"
+version_in = ".github/workflows/desktop-release.yml"
+by = "Miklos Szeredi, Nikolaus Rath and others"
+licence = "LGPL-2.1-only"
+where = ["app-linux"]
+source = "https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0"
+texts = [
+    "crates/licences/by-hand/libfuse-LICENSE.txt",
+    "crates/licences/by-hand/libfuse-LGPL-2.1.txt",
+]
+steps = [
+    "It's in the AppImage runtime, which changes one file of it, in patches/libfuse. Get the runtime's source at 20251108: https://github.com/AppImage/type2-runtime/tree/20251108",
+    "Put a patch of your own beside that one, and have scripts/common/install-dependencies.sh use it too.",
+    "Run env ARCH=x86_64 scripts/docker/build-with-docker.sh, which needs Docker. You get a file called runtime-x86_64.",
+    "Start YAPP's AppImage with --appimage-extract. It puts what's in it into a folder called squashfs-root.",
+    "Run ARCH=x86_64 appimagetool --no-appstream --runtime-file runtime-x86_64 squashfs-root YAPP.AppImage. We use this appimagetool: https://github.com/AppImage/appimagetool/releases/tag/1.9.1",
+]
+note = "In the AppImage runtime; not in the .tar.gz. It lets YAPP start from the one file."
+
+# At the commit the crate has it from. The text is its LICENSES/LGPL-2.1-or-later.txt.
+[[thing]]
+name = "Plasma Wayland Protocols"
+version = "1.16.0"
+comes_with = "wayland-protocols-plasma 0.3.12"
+by = "Martin Gräßlin, Marco Martin"
+licence = "LGPL-2.1-or-later"
+where = ["app-linux"]
+source = "https://github.com/KDE/plasma-wayland-protocols/blob/3d8327f5c8727702c5b14730c32d70b30e2ae106/src/protocols/blur.xml"
+texts = ["crates/licences/by-hand/plasma-LGPL-2.1.txt"]
+steps = [
+    "YAPP has it from the crate wayland-protocols-plasma, which makes code from it. Get that: https://crates.io/crates/wayland-protocols-plasma/0.3.12",
+    "Change plasma-wayland-protocols/src/protocols/blur.xml in it.",
+    "Get YAPP's source at the tag of your version, which is desktop-v and its number, and what it takes to build it: https://github.com/EliasHanken/yapp/blob/main/docs/development.md",
+    "In its Cargo.toml, under [patch.crates-io], add wayland-protocols-plasma with your folder as its path, like the lines there, and run cargo build -p yapp-gpui.",
+]
+note = "Only blur.xml of it, for the blur behind a window on KDE."
+
+# Rust's notices for its library (the script takes those from the toolchain) leave these out. The
+# versions are in library/Cargo.lock at Rust's tag, and the texts are the crates' own LICENSE-MIT.
+[[thing]]
+name = "addr2line, adler2, miniz_oxide and object"
+version = "1.100.0"
+version_in = "rust-toolchain.toml"
+by = "The gimli developers, Frommi and others"
+licence = "MIT"
+where = ["app-macos", "app-linux", "server-linux", "agent-macos", "agent-linux"]
+source = "https://github.com/rust-lang/rust/blob/1.100.0/library/Cargo.lock"
+texts = [
+    "crates/licences/by-hand/rust-addr2line-MIT.txt",
+    "crates/licences/by-hand/rust-adler2-MIT.txt",
+    "crates/licences/by-hand/rust-miniz_oxide-MIT.txt",
+    "crates/licences/by-hand/rust-object-MIT.txt",
+]
+note = "In Rust's standard library, which says with them where a program went wrong."
+
+# ── What's in WebRTC ────────────────────────────────────────────────────────────────────────
+#
+# LiveKit's build of it (scripts/libwebrtc.sh) has a LICENSE.md that says what's in it on that
+# system; each text is a file in by-hand/webrtc/ named as it's named there. The script holds the
+# two against each other on each system. The licence names are ours, read from the texts.
+
+[[thing]]
+name = "WebRTC"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The WebRTC project authors"
+licence = "BSD-3-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://webrtc.org"
+texts = ["crates/licences/by-hand/webrtc/webrtc.txt"]
+note = "Calls, cameras and shares, as built by LiveKit."
+
+[[thing]]
+name = "Abseil"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Google"
+licence = "Apache-2.0"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://abseil.io"
+texts = ["crates/licences/by-hand/webrtc/abseil-cpp.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "BoringSSL"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Google and the OpenSSL contributors"
+licence = "Apache-2.0"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://boringssl.googlesource.com/boringssl"
+texts = ["crates/licences/by-hand/webrtc/boringssl.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "compiler-rt"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The LLVM Project"
+licence = "Apache-2.0 WITH LLVM-exception"
+where = ["app-windows"]
+source = "https://compiler-rt.llvm.org"
+texts = ["crates/licences/by-hand/webrtc/compiler-rt.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "dav1d"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "VideoLAN and dav1d authors"
+licence = "BSD-2-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://code.videolan.org/videolan/dav1d"
+texts = ["crates/licences/by-hand/webrtc/dav1d.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "FFmpeg"
+version = "8.0.git (ad41607c6189)"
+part_of = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The FFmpeg developers"
+licence = "LGPL-2.1-or-later"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://chromium.googlesource.com/chromium/third_party/ffmpeg.git/+/ad41607c61898cf7150e0fb20fe4bbabd44922a3"
+texts = ["crates/licences/by-hand/webrtc/ffmpeg.txt"]
+steps = [
+    "YAPP has WebRTC as LiveKit builds it, at the tag webrtc-a6e4448. Get the scripts for it: https://github.com/livekit/rust-sdks/tree/webrtc-a6e4448/webrtc-sys/libwebrtc",
+    "In .gclient there, write a6e44487fb2a1bf9d6e741fe25cb21d21d478215 in place of m150_release. That was the newest of it when LiveKit built ours: https://github.com/webrtc-sdk/webrtc/tree/a6e44487fb2a1bf9d6e741fe25cb21d21d478215",
+    "Run build_macos.sh, build_linux.sh or build_windows.cmd with --arch arm64 or --arch x64. It fetches WebRTC, with this FFmpeg in src/third_party/ffmpeg, and builds it.",
+    "Change FFmpeg there and run the script again.",
+    "Get YAPP's source at the tag of your version, which is desktop-v and its number, and what it takes to build it: https://github.com/EliasHanken/yapp/blob/main/docs/development.md",
+    "Set LK_CUSTOM_WEBRTC to the whole path of the folder you built, such as mac-arm64-release, and YAPP_OWN_WEBRTC to 1. That says you built it yourself: otherwise YAPP is only built with LiveKit's.",
+    "Run cargo build -p yapp-gpui. If you change FFmpeg again later, run cargo clean -p webrtc-sys before it: cargo doesn't see that the library in the folder is another one.",
+]
+note = "In WebRTC, for H.264 video. It's Chromium's copy. Its notice brings the texts of the GPL too, for parts of FFmpeg that aren't in this build: FFmpeg itself says in it that it's under LGPL version 2.1 or later."
+
+[[thing]]
+name = "fft"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Mark Olesen"
+licence = "LicenseRef-fft"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://webrtc.googlesource.com/src/+/refs/heads/main/common_audio/third_party/"
+texts = ["crates/licences/by-hand/webrtc/fft.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "Fiat Cryptography"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The fiat-crypto authors"
+licence = "LicenseRef-Apache-2.0-notice"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://github.com/mit-plv/fiat-crypto"
+texts = ["crates/licences/by-hand/webrtc/fiat.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "G.711"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Steve Underwood"
+licence = "LicenseRef-public-domain"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://webrtc.googlesource.com/src/+/refs/heads/main/modules/third_party/g711/"
+texts = ["crates/licences/by-hand/webrtc/g711.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "G.722"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Steve Underwood, Carnegie Mellon University"
+licence = "LicenseRef-public-domain"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://webrtc.googlesource.com/src/+/refs/heads/main/modules/third_party/g722/"
+texts = ["crates/licences/by-hand/webrtc/g722.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "libaom"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Alliance for Open Media"
+licence = "BSD-2-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://aomedia.googlesource.com/aom"
+texts = ["crates/licences/by-hand/webrtc/libaom.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "libc++"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The LLVM Project"
+licence = "Apache-2.0 WITH LLVM-exception"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://libcxx.llvm.org"
+texts = ["crates/licences/by-hand/webrtc/libcpp.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "libc++abi"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The LLVM Project"
+licence = "Apache-2.0 WITH LLVM-exception"
+where = ["app-linux"]
+source = "https://libcxxabi.llvm.org"
+texts = ["crates/licences/by-hand/webrtc/libcppabi.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "libjpeg-turbo"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "D. R. Commander, the Independent JPEG Group and others"
+licence = "LicenseRef-libjpeg-turbo"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://libjpeg-turbo.org"
+texts = ["crates/licences/by-hand/webrtc/libjpeg_turbo.txt"]
+note = "In WebRTC. This software is based in part on the work of the Independent JPEG Group."
+
+[[thing]]
+name = "libSRTP"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Cisco Systems"
+licence = "BSD-3-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://github.com/cisco/libsrtp"
+texts = ["crates/licences/by-hand/webrtc/libsrtp.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "libvpx"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The WebM Project authors"
+licence = "BSD-3-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://www.webmproject.org"
+texts = ["crates/licences/by-hand/webrtc/libvpx.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "libyuv"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The LibYuv Project authors"
+licence = "BSD-3-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://chromium.googlesource.com/libyuv/libyuv"
+texts = ["crates/licences/by-hand/webrtc/libyuv.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "LLVM libc"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The LLVM Project"
+licence = "Apache-2.0 WITH LLVM-exception"
+where = ["app-linux"]
+source = "https://libc.llvm.org"
+texts = ["crates/licences/by-hand/webrtc/llvm-libc.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "NASM"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "The NASM authors"
+licence = "BSD-2-Clause"
+where = ["app-linux", "app-windows"]
+source = "https://www.nasm.us"
+texts = ["crates/licences/by-hand/webrtc/nasm.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "Ooura FFT"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Takuya Ooura"
+licence = "LicenseRef-ooura"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html"
+texts = ["crates/licences/by-hand/webrtc/ooura.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "OpenH264"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Cisco Systems"
+licence = "BSD-2-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://www.openh264.org"
+texts = ["crates/licences/by-hand/webrtc/openh264.txt"]
+note = "In WebRTC. Writes H.264 video."
+
+[[thing]]
+name = "Opus"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Xiph.Org, Skype Limited, Octasic and others"
+licence = "BSD-3-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://opus-codec.org"
+texts = ["crates/licences/by-hand/webrtc/opus.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "Perfetto"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Google"
+licence = "Apache-2.0"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://perfetto.dev"
+texts = ["crates/licences/by-hand/webrtc/perfetto.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "PFFFT"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Julien Pommier, University Corporation for Atmospheric Research"
+licence = "LicenseRef-FFTPACK"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://bitbucket.org/jpommier/pffft"
+texts = ["crates/licences/by-hand/webrtc/pffft.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "PortAudio"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Ross Bencina and Phil Burk"
+licence = "LicenseRef-PortAudio"
+where = ["app-macos"]
+source = "https://www.portaudio.com"
+texts = ["crates/licences/by-hand/webrtc/portaudio.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "Protocol Buffers"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Google"
+licence = "BSD-3-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://protobuf.dev"
+texts = ["crates/licences/by-hand/webrtc/protobuf.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "RNNoise"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Mozilla, Jean-Marc Valin, Xiph.Org Foundation and others"
+licence = "BSD-3-Clause"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://github.com/xiph/rnnoise"
+texts = ["crates/licences/by-hand/webrtc/rnnoise.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "spl_sqrt_floor"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Wilco Dijkstra"
+licence = "LicenseRef-public-domain"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://webrtc.googlesource.com/src/+/refs/heads/main/common_audio/third_party/"
+texts = ["crates/licences/by-hand/webrtc/spl_sqrt_floor.txt"]
+note = "In WebRTC."
+
+[[thing]]
+name = "zlib"
+version = "webrtc-a6e4448"
+version_in = "scripts/libwebrtc.sh"
+by = "Jean-loup Gailly and Mark Adler"
+licence = "Zlib"
+where = ["app-macos", "app-windows", "app-linux"]
+source = "https://zlib.net"
+texts = ["crates/licences/by-hand/webrtc/zlib.txt"]
+note = "In WebRTC."
+
+# ── Our own ─────────────────────────────────────────────────────────────────────────────────
+
+# Made by tools/sounds.
+[[ours]]
+files = ["apps/desktop-gpui/assets/sounds/*.wav"]
+
+# The chess board and its pieces, and the pages our programs show.
+[[ours]]
+files = ["games/chess/*", "apps/game-window/src/yapp.js", "apps/game-window/pages/*", "apps/server/src/passkeys/page.js"]
+
+# Made-up sounds and pictures for tests and the test lab; not in what we release.
+[[ours]]
+files = ["crates/lab/stories/*", "crates/picture-notes/samples/*", "crates/media-livekit/src/soundboard/samples/*"]

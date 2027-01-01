@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use time::OffsetDateTime;
 use url::Url;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, Tone, UserId};
 use yapp_protocol::http::UserDto;
 
 use super::*;
@@ -17,8 +17,8 @@ use crate::emoji::SkinTone;
 use crate::known_servers::KnownServers;
 use crate::session::SavedSession;
 use crate::{
-    Appearance, InputSensitivity, NotificationPrefs, QuickCapturePrefs, SayMessages, SoundPrefs,
-    StayPrefs, UndoSend, VoiceInput, VoiceSpeed,
+    Appearance, Corner, InputSensitivity, NotificationPrefs, PopOutPrefs, QuickCapturePrefs,
+    SayMessages, SoundPrefs, StayPrefs, UndoSend, VoiceInput, VoiceSpeed,
 };
 
 // Nobody listens there.
@@ -188,6 +188,22 @@ async fn change_all_of_the_app(client: &ClientHandle) {
     };
     client.set_stay_prefs(stay).await.unwrap();
     client.set_undo_send(UndoSend::Seconds10).await.unwrap();
+    client.set_leaves_when_alone(false).await.unwrap();
+    client.set_keeps_call_in_view(false);
+    client.keep_stage_share(0.25);
+    client.keep_chat_place(ChatPlace::Beside);
+    client.set_pop_out_prefs(&PopOutPrefs {
+        corner: Corner::TopLeft,
+        width: 400,
+        share_width: 800,
+        display: Some("Desk display".into()),
+    });
+    client.choose_speech_language("nb-NO").await.unwrap();
+    client.set_voice_speed(VoiceSpeed::Double).unwrap();
+    client.set_skin_tone(SkinTone::Dark).await.unwrap();
+    client.keep_games_out(true);
+    client.let_games_inside(false);
+    client.keep_docs_tree_hidden(true).unwrap();
 }
 
 /// Some of what's the account's: with people and channels in it, and a few that could be
@@ -203,9 +219,10 @@ async fn change_some_of_the_accounts(client: &ClientHandle, room: ChannelId, mo:
             prefs.muted.insert(mo);
         })
         .unwrap();
-    client.keep_chat_place(ChatPlace::ALL[1]);
-    client.set_voice_speed(VoiceSpeed::Double).unwrap();
-    client.set_skin_tone(SkinTone::Dark).await.unwrap();
+    client.set_hides_app_in_shares(false);
+    client.hide_your_share(true);
+    client.hide_your_terminal(true);
+    client.set_own_tone(Some(Tone::Focus)).await.unwrap();
     client.pretend_previewed();
     // Written in order, so the queued ones are in as well.
     client.shared.cache.set_pref("after", "it").await.unwrap();
@@ -229,9 +246,16 @@ async fn nothing_else_gets_into_the_file() {
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     let expected = serde_json::json!({ "settings": {
         "appearance": r#""dark""#,
+        "docs.tree_hidden": "true",
+        "emoji.skin_tone": "dark",
+        "games.own_window": "true",
+        "games.try_inside": "false",
         "notifications": r#"{"on":false,"previews":false,"calls":false,"say_messages":"never"}"#,
+        "pop_out": r#"{"corner":"top_left","width":400,"share_width":800,"display":"Desk display"}"#,
         "quick_capture": r#"{"asked":true,"shortcut":true,"keys":"ctrl-f16","offered":true}"#,
         "sounds": r#"{"on":false,"volume":10,"calls":false,"people":false,"yours":false,"messages":false}"#,
+        "stage.chat_place": "beside",
+        "stage.share_of_window": "0.25",
         "stay": r#"{"on":false,"said":true}"#,
         "undo_send": "10",
         "video.camera_effect": "light_blur",
@@ -239,14 +263,18 @@ async fn nothing_else_gets_into_the_file() {
         "video.effect_settings": r#"{"blur":15,"better_light":true,"keep_in_middle":true}"#,
         "voice.aside_key": "f14",
         "voice.ask_key": "f15",
+        "voice.ask_language": "nb-NO",
         "voice.even_voices": "off",
         "voice.input": "push_to_talk",
         "voice.input_device": r#"{"id":"mic-1","name":"Desk mic"}"#,
         "voice.input_sensitivity": r#"{"automatic":false,"threshold_db":-30}"#,
+        "voice.keep_call_in_view": "off",
+        "voice.leave_when_alone": "off",
         "voice.noise_suppression": "off",
         "voice.output_device": r#"{"id":"ears-1","name":"Headphones"}"#,
         "voice.push_to_talk_key": "f13",
         "voice.quieter_shares": "off",
+        "voice_speed": "2",
     }});
     assert_eq!(file, expected);
     let names = file["settings"].as_object().unwrap().keys();
@@ -337,13 +365,73 @@ async fn an_older_yapp_finds_what_was_changed_and_what_was_there() {
     b.shutdown().await;
 }
 
+/// Somebody hides YAPP, their share and their terminal in one account, and the one used last
+/// shows them. Nothing of that changes without a word.
+#[tokio::test]
+async fn what_hides_something_of_yours_stays_the_accounts() {
+    let computer = Computer::new();
+    let hides = |client: &ClientHandle| {
+        (
+            client.hides_app_in_shares(),
+            client.your_share_hidden(),
+            client.your_terminal_hidden(),
+        )
+    };
+    for (server, hidden) in [(B, true), (A, false)] {
+        let older = computer.uses(server, None).await;
+        older.set_hides_app_in_shares(hidden);
+        older.hide_your_share(hidden);
+        older.hide_your_terminal(hidden);
+        older
+            .set_own_tone(hidden.then_some(Tone::Focus))
+            .await
+            .unwrap();
+        older.shutdown().await;
+    }
+    let app = computer.starts();
+    let a = computer.uses(A, Some(&app)).await;
+    let b = computer.opens(B, Some(&app)).await;
+    assert_eq!(hides(&a), (false, false, false));
+    assert_eq!(hides(&b), (true, true, true));
+    assert_eq!((a.own_tone(), b.own_tone()), (None, Some(Tone::Focus)));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// The file is there from before some settings became the app's.
+#[tokio::test]
+async fn what_became_the_apps_later_is_copied_from_the_server_used_last() {
+    let computer = Computer::new();
+    for (server, tone) in [(B, SkinTone::Light), (A, SkinTone::Dark)] {
+        let older = computer.uses(server, None).await;
+        older.set_skin_tone(tone).await.unwrap();
+        older.keep_games_out(server == A);
+        older.shutdown().await;
+    }
+    std::fs::write(
+        computer.file(),
+        r#"{"settings":{"appearance":"\"light\""}}"#,
+    )
+    .unwrap();
+    let app = computer.starts();
+    let a = computer.uses(A, Some(&app)).await;
+    let b = computer.opens(B, Some(&app)).await;
+    for client in [&a, &b] {
+        assert_eq!(client.appearance(), Appearance::Light);
+        assert_eq!(client.skin_tone(), SkinTone::Dark);
+        assert!(client.games_go_out());
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[tokio::test]
 async fn signing_out_leaves_the_apps_settings_and_takes_the_accounts() {
     let computer = Computer::new();
     let app = computer.starts();
     let a = computer.uses(A, Some(&app)).await;
     a.set_push_to_talk_key(Some("f13")).await.unwrap();
-    a.set_skin_tone(SkinTone::Dark).await.unwrap();
+    a.hide_your_share(true);
     a.logout().await.unwrap();
     // At once, as somebody else, and after a start.
     let b = computer.uses(B, Some(&app)).await;
@@ -351,7 +439,7 @@ async fn signing_out_leaves_the_apps_settings_and_takes_the_accounts() {
     b.logout().await.unwrap();
     let a = computer.uses(A, Some(&computer.starts())).await;
     assert_eq!(a.push_to_talk_key().as_deref(), Some("f13"));
-    assert_eq!(a.skin_tone(), SkinTone::Default);
+    assert!(!a.your_share_hidden());
     a.shutdown().await;
 }
 

@@ -6,6 +6,7 @@
 //! on Linux.
 
 use gpui::{App, SharedString, SystemNotification, SystemNotificationAction};
+use yapp_client_core::AccountKey;
 
 pub(crate) mod hooks;
 pub mod room_bells;
@@ -15,7 +16,7 @@ mod shell_tests;
 pub mod text;
 
 pub use rules::Notices;
-use rules::{ANSWER, DECLINE, Post, Tag, join_button};
+use rules::{ANSWER, Click, DECLINE, Post, Tag, join_button};
 
 /// The Windows AppUserModelID and the name the system shows for the app.
 pub const APP_ID: &str = "YAPP.Desktop";
@@ -43,19 +44,36 @@ impl Notifier for App {
     }
 }
 
-/// Carry out what the rules decided.
-pub fn deliver(posts: Vec<Post>, out: &mut impl Notifier) {
+/// `tag` as the system gets it: with whose it is, or a server that hands out the same ids
+/// would replace another's notification, take it away or have its click.
+fn system_tag(whose: AccountKey, tag: Tag) -> String {
+    format!("{whose}/{}", tag.encode())
+}
+
+/// Whose notification was pressed (an [`AccountKey`], written), and what that asks for.
+/// Nothing for one that a YAPP before 0.0.16 left behind: it doesn't say whose it is.
+pub fn pressed<'a>(system_tag: &'a str, action: Option<&str>) -> Option<(&'a str, Click)> {
+    let (whose, tag) = system_tag.split_once('/')?;
+    Some((whose, rules::clicked(tag, action)?))
+}
+
+/// Carry out what the rules decided for the account `whose`.
+pub fn deliver(whose: AccountKey, posts: Vec<Post>, out: &mut impl Notifier) {
     for post in posts {
         match post {
-            Post::Show(notice) => out.show(system_notification(notice, READS_MARKUP)),
-            Post::Dismiss(tag) => out.dismiss(&tag.encode()),
+            Post::Show(notice) => out.show(system_notification(whose, notice, READS_MARKUP)),
+            Post::Dismiss(tag) => out.dismiss(&system_tag(whose, tag)),
         }
     }
 }
 
 /// The notice as GPUI posts it, with its buttons: a call's, and what joins an event's voice
 /// channel or a room you have a bell on.
-fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotification {
+fn system_notification(
+    whose: AccountKey,
+    notice: rules::Notice,
+    reads_markup: bool,
+) -> SystemNotification {
     let buttons = match notice.tag {
         Tag::Call(_) => vec![(ANSWER, "Answer"), (DECLINE, "Decline")],
         Tag::Event { .. } | Tag::Room(_) => {
@@ -81,7 +99,7 @@ fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotif
         false => notice.body,
     };
     SystemNotification {
-        tag: notice.tag.encode().into(),
+        tag: system_tag(whose, notice.tag).into(),
         title: notice.title.into(),
         body: body.into(),
         actions,
@@ -110,6 +128,10 @@ mod tests {
         }
     }
 
+    fn ida() -> AccountKey {
+        crate::equal_ids_tests::keys()[0]
+    }
+
     fn notice(tag: Tag, body: &str) -> Notice {
         Notice {
             tag,
@@ -123,11 +145,12 @@ mod tests {
     fn a_message_shows_without_buttons_under_its_conversations_tag() {
         let ch = ChannelId::new();
         let mut out = Fake::default();
-        deliver(vec![Post::Show(notice(Tag::Message(ch), "hi"))], &mut out);
+        let posts = vec![Post::Show(notice(Tag::Message(ch), "hi"))];
+        deliver(ida(), posts, &mut out);
         assert_eq!(
             out.shown,
             [SystemNotification {
-                tag: Tag::Message(ch).encode().into(),
+                tag: system_tag(ida(), Tag::Message(ch)).into(),
                 title: "Bob".into(),
                 body: "hi".into(),
                 actions: vec![],
@@ -140,6 +163,7 @@ mod tests {
         let ch = ChannelId::new();
         let mut out = Fake::default();
         deliver(
+            ida(),
             vec![Post::Show(notice(
                 Tag::Call(RingId {
                     channel: ch,
@@ -169,7 +193,7 @@ mod tests {
                 joins,
                 ..notice(tag, "Fri 8 January")
             };
-            deliver(vec![Post::Show(notice)], &mut out);
+            deliver(ida(), vec![Post::Show(notice)], &mut out);
         }
         let labels = |n: &SystemNotification| -> Vec<String> {
             n.actions.iter().map(|a| a.label.to_string()).collect()
@@ -191,7 +215,7 @@ mod tests {
                 joins,
                 ..notice(Tag::Room(ChannelId::new()), "Home")
             };
-            deliver(vec![Post::Show(notice)], &mut out);
+            deliver(ida(), vec![Post::Show(notice)], &mut out);
         }
         assert_eq!(out.shown[0].actions[0].label.as_ref(), "Switch");
         assert!(out.shown[1].actions.is_empty());
@@ -202,6 +226,7 @@ mod tests {
         let ch = ChannelId::new();
         let mut out = Fake::default();
         deliver(
+            ida(),
             vec![Post::Dismiss(Tag::Call(RingId {
                 channel: ch,
                 since_ms: 1,
@@ -210,11 +235,13 @@ mod tests {
         );
         assert_eq!(
             out.dismissed,
-            [Tag::Call(RingId {
-                channel: ch,
-                since_ms: 1
-            })
-            .encode()]
+            [system_tag(
+                ida(),
+                Tag::Call(RingId {
+                    channel: ch,
+                    since_ms: 1
+                })
+            )]
         );
         assert!(out.shown.is_empty());
     }
@@ -230,7 +257,7 @@ mod tests {
 
     #[test]
     fn for_a_server_that_reads_markup_message_text_stays_text() {
-        let n = system_notification(crafted(), true);
+        let n = system_notification(ida(), crafted(), true);
         // The freedesktop summary is plain text already: escaping it would show `&amp;`.
         assert_eq!(n.title.as_ref(), r#"<image src="x"/>Bob & co"#);
         assert_eq!(
@@ -243,7 +270,7 @@ mod tests {
     fn elsewhere_text_goes_out_as_is() {
         // macOS takes plain strings, and GPUI builds Windows' toast XML node by node
         // (`SetInnerText`), so escaping there would show `&amp;` on screen.
-        let n = system_notification(crafted(), false);
+        let n = system_notification(ida(), crafted(), false);
         assert_eq!(n.title.as_ref(), r#"<image src="x"/>Bob & co"#);
         assert_eq!(n.body.as_ref(), "</text><action content='x'/>");
     }

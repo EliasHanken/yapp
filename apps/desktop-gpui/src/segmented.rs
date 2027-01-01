@@ -14,7 +14,7 @@ use crate::theme::contrast::over;
 use crate::ui::focus::ring_around;
 use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::press::ROUND;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// The strip, named `name` for assistive technology. Add the segments as children.
 pub fn segmented(
@@ -88,7 +88,7 @@ pub fn shape_segment(
     let ink = [t.colors.soft, t.colors.text];
     choice(id, label, (chosen, ink[1]), t)
         .aria_description(hint)
-        .tooltip(Tooltip::builder(format!("{label}: {hint}"), *t))
+        .tip(Tooltip::builder(format!("{label}: {hint}"), *t))
         .flex()
         .items_center()
         .gap(px(6.0))

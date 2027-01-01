@@ -52,6 +52,17 @@ pub(crate) const BACK: Movement = Movement::new(340.0, LIVELY);
 pub(crate) const NUMBER: Movement = Movement::new(300.0, CALM);
 /// A field, a call or a page that changes its shape.
 pub(crate) const PAGE: Movement = Movement::new(440.0, LIVELY);
+/// A card that grows into its page.
+pub(crate) const OPENS: Movement = Movement::new(480.0, LIVELY);
+/// What makes room for a page: it never goes past its goal.
+pub(crate) const MAKES_ROOM: Movement = Movement::new(440.0, CALM);
+/// A page on its way back into the card it came from.
+pub(crate) const GOES_BACK: Movement = Movement::new(400.0, CALM);
+/// Words that come in place of others.
+pub(crate) const WORDS: Movement = Movement::new(260.0, CALM);
+/// What you wrote, on its way from the field to its row, and the row that makes room for it.
+pub(crate) const FLIGHT: Movement = Movement::new(420.0, LIVELY);
+pub(crate) const ROOM: Movement = Movement::new(340.0, CALM);
 /// The light that runs round the message field as it comes.
 pub(crate) const LIGHT: Movement = Movement::new(900.0, CALM);
 /// Whatever goes away: always quicker than it came.
@@ -60,6 +71,17 @@ pub(crate) const LEAVING: Movement = Movement::new(150.0, CALM);
 /// A way of this many points: the further, the longer, up to 0.6 s.
 pub(crate) fn trip(far: f32) -> Movement {
     Movement::new((240.0 + 0.5 * far.abs()).min(600.0), CALM)
+}
+
+/// For an agent at work (`at_work.rs`), whose many parts each have a time of their own: straight to
+/// its goal, in `ms`.
+pub(crate) const fn plain(ms: f32) -> Movement {
+    Movement::new(ms, CALM)
+}
+
+/// The same, a little past its goal and back.
+pub(crate) const fn lively(ms: f32) -> Movement {
+    Movement::new(ms, LIVELY)
 }
 
 /// How near is there, for what goes from 0 to 1.
