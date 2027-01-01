@@ -59,6 +59,8 @@ pub(crate) enum Layer {
     /// goes first.
     EnlargedBesideChat,
     Thread,
+    /// A page beside the chat (`beside_chat.rs`): back into its card.
+    PageBeside,
     Selection,
     Highlight,
     /// An answer only you see, above an empty composer: the newest goes.
@@ -70,7 +72,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 32] = [
+    const TOP_FIRST: [Layer; 33] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -98,6 +100,7 @@ impl Layer {
         Layer::AiField,
         Layer::EnlargedBesideChat,
         Layer::Thread,
+        Layer::PageBeside,
         Layer::Selection,
         Layer::Highlight,
         Layer::AnswerCard,
@@ -322,6 +325,10 @@ impl Shell {
             let in_the_box = topmost(|l| l.in_composer() && self.closes(l, window, cx));
             layer = in_the_box.unwrap_or(layer);
         }
+        // What's written in the chat stays while you're on the page beside it, or it's under that.
+        if (layer == Layer::Edit || layer.in_composer()) && self.page_goes_first(window, cx) {
+            layer = Layer::PageBeside;
+        }
         self.close(layer, window, cx);
         true
     }
@@ -368,6 +375,7 @@ impl Shell {
                 self.cancel_reply(self.writing_in(), cx);
             }
             Layer::Thread => self.close_thread(window, cx),
+            Layer::PageBeside => self.close_page_beside(window, cx),
             Layer::Selection => self.clear_text_selection(),
             Layer::Highlight => self.clear_highlight(),
             Layer::AnswerCard => {

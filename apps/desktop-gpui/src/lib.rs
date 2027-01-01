@@ -31,6 +31,7 @@ mod attachments;
 mod avatar;
 mod ball;
 mod bench;
+mod beside_chat;
 mod blocking;
 mod bridge;
 mod call_bar;
