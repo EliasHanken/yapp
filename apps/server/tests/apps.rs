@@ -1039,6 +1039,38 @@ async fn an_update_between_the_look_and_the_press_isnt_approved(pool: PgPool) {
     assert_eq!(now.pending_upgrade.unwrap().version, "1.1.1");
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_admins_at_once_one_approves(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let installed = c.bot_app(&alice, SHOP, &ASKS, ORDER).await;
+    let (app, id) = (installed.installation.app_id, installed.installation.id);
+    let both = manifest_for(SHOP, "1.1.0", &ASKS, &format!("{ORDER}{RESTART}"));
+    c.offers(&alice, app, &both).await;
+    let seen = names_all(&both);
+
+    // The bot itself can't, with its own token.
+    let r = c.approve_as(&installed.token, id, &seen).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (one, other) = tokio::join!(
+        c.approve_as(&alice, id, &seen),
+        c.approve_as(&bob, id, &seen)
+    );
+    let mut said = [one.status(), other.status()];
+    said.sort();
+    assert_eq!(said, [StatusCode::OK, StatusCode::BAD_REQUEST]);
+    let log = c.audit(&alice, c.s.ws_a).await;
+    let approved = log
+        .iter()
+        .filter(|l| l.0 == AuditAction::AppUpgradeApproved);
+    assert_eq!(approved.count(), 1);
+}
+
 /// Nobody can be shown an action that this server can't read, so nobody can approve it.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_waiting_version_says_that_it_needs_a_newer_server(pool: PgPool) {

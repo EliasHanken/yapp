@@ -416,6 +416,12 @@ pub(super) async fn managed(
 
 /// Lock `installation`, whoever asks.
 async fn locked(db: &mut PgConnection, installation: InstallationId) -> Result<Managed, AppError> {
+    // By itself: whoever waits for the row while it moves to another version would find none, as
+    // the one query would still look for it on the version before.
+    sqlx::query("SELECT 1 FROM app_installations WHERE id = $1 FOR UPDATE")
+        .bind(installation.as_uuid())
+        .execute(&mut *db)
+        .await?;
     let row: Option<Managed> = sqlx::query_as(concat!(
         "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, v.scopes, \
                 u.display_name AS bot_name, a.official, a.agent, i.trying, a.developer_id, ",
@@ -423,7 +429,7 @@ async fn locked(db: &mut PgConnection, installation: InstallationId) -> Result<M
         " AS live \
          FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id JOIN apps a ON a.id = i.app_id \
-         WHERE i.id = $1 FOR UPDATE OF i",
+         WHERE i.id = $1",
     ))
     .bind(installation.as_uuid())
     .fetch_optional(db)
