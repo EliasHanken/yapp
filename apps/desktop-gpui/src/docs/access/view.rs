@@ -35,6 +35,7 @@ const SHOWN_CHOICES: usize = 8;
 
 impl Render for DocAccess {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let (t, c) = (self.theme, self.theme.colors);
         let title = format!("Who can see and change {}", self.target.doc.title);
         let title = SharedString::from(title);

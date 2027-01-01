@@ -4,6 +4,7 @@
 use gpui::{
     Entity, Focusable, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window,
 };
+use yapp_client_core::Appearance;
 use yapp_client_core::cache::DeliveryState;
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelMedium, MessageId, Presence, RecoveryBatchId, Role};
@@ -11,6 +12,7 @@ use yapp_protocol::profile::StatusTextDto;
 use yapp_protocol::welcome::{SuggestedChannelDto, WelcomeDto};
 
 use crate::a11y_tree::{self, A11yNode, A11yTree};
+use crate::appearance;
 use crate::codes_step::{CodesStep, CodesStepDone};
 use crate::form::testing::offline_client;
 use crate::gallery::testing::image;
@@ -23,7 +25,7 @@ use crate::running::RunPage;
 use crate::search::Target;
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
-use crate::theme::Theme;
+use crate::theme::{Theme, Token};
 use crate::thread_follows::THREADS;
 
 /// The most Tabs any of them needs to come round.
@@ -784,6 +786,45 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Every dialog that's open when it goes from dark to light is drawn in light at once: the
+/// system does that by itself in the morning and the evening, with anything open.
+#[gpui::test]
+fn every_open_dialog_takes_the_new_theme(cx: &mut TestAppContext) {
+    let (dark, light) = (Theme::load(true).colors, Theme::load(false).colors);
+    // What's seen only in the dark one.
+    let only_dark: Vec<_> = (Token::ALL.iter())
+        .filter(|&&token| Token::ALL.iter().all(|&t| light.get(t) != dark.get(token)))
+        .collect();
+    let mut wrong = Vec::new();
+    for &(name, kind) in KINDS {
+        let mut o = at_home(cx);
+        o.shell(|_, _, cx| appearance::choose(Appearance::Dark, cx));
+        o.shell(opening(kind));
+        o.run_jobs();
+        o.shell(|s, _, cx| fill(s, cx));
+        let left = |o: &mut Opened<'_>| {
+            let quads = o.cx.update(|window, _| window.painted_quads());
+            let painted = |color| {
+                (quads.iter()).any(|quad| {
+                    let bordered = quad.border_widths.any(|width| width.0 > 0.0);
+                    quad.background.as_solid() == Some(color)
+                        || (bordered && quad.border_color == color)
+                })
+            };
+            let tokens = only_dark.iter().filter(|&&&token| painted(dark.get(token)));
+            tokens.copied().collect::<Vec<_>>()
+        };
+        assert!(!left(&mut o).is_empty(), "{name} isn't dark to begin with");
+        o.shell(|_, _, cx| appearance::choose(Appearance::Light, cx));
+        assert!(o.shell(|s, _, _| s.modal_is(kind)), "{name} is still open");
+        let left = left(&mut o);
+        if !left.is_empty() {
+            wrong.push(format!("{name}: {left:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "still dark: {wrong:#?}");
 }
 
 /// Whether the keys are in #general's message box.

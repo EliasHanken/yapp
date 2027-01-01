@@ -2226,9 +2226,8 @@ impl Shell {
     }
 
     /// Take the theme again: the system's appearance or the one chosen here changed.
-    /// The open Settings follow at once (a choice there is made with it open), and so does
-    /// the page that runs a workspace, where much may be typed and not saved; other
-    /// dialogs take the new theme when they next open.
+    /// Settings and the page that runs a workspace are told, with the pages in them; other
+    /// dialogs take it as they're drawn.
     fn retheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let theme = crate::appearance::theme(window, cx);
         self.theme = theme;

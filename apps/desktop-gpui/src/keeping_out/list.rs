@@ -162,7 +162,8 @@ impl Focusable for KeptOutList {
 }
 
 impl Render for KeptOutList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = format!("Kept out of {}", self.place).into();

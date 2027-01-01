@@ -61,6 +61,7 @@ use crate::text_layout::{
 use crate::text_model::{
     BULLET, Mask, line_for_offset, line_starts, normalize_pasted, whole, word_range,
 };
+use crate::theme::Theme;
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
@@ -154,7 +155,7 @@ pub struct EmptyUp;
 /// same height, so the icons and the first line of text share a centre line.
 pub const MESSAGE_ROW: f32 = 22.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct InputColors {
     pub text: Hsla,
     pub placeholder: Hsla,
@@ -1002,6 +1003,19 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Take the dark or the light theme's colours, if it has the other's: the appearance
+    /// changed, and not everyone who holds an input hears of it.
+    fn follow_theme(&mut self, dark: bool) {
+        use crate::shell::{input_colors, rich_colors};
+        let (other, now) = (Theme::load(!dark), Theme::load(dark));
+        if self.colors == input_colors(&other) {
+            self.colors = input_colors(&now);
+        }
+        if self.formatting == Some(rich_colors(&other)) {
+            self.formatting = Some(rich_colors(&now));
+        }
+    }
+
     /// Whether a list is open over it, so ↑ ↓ Home End and Enter go to the list.
     pub fn set_list_open(&mut self, open: bool) {
         self.list_open = open;
@@ -1628,6 +1642,7 @@ impl TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_theme(crate::appearance::is_dark(window, cx));
         let element = div()
             // An id makes the input its own node in the accessibility tree (see `a11y.rs`).
             .id("text-input")
@@ -1982,6 +1997,33 @@ mod tests {
         });
         cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
         (input, cx)
+    }
+
+    /// Whoever holds it needn't tell it, so none is forgotten: dark letters in a field that
+    /// has turned dark can't be read.
+    #[gpui::test]
+    fn what_you_write_takes_the_new_theme(cx: &mut TestAppContext) {
+        use yapp_client_core::Appearance;
+        cx.update(|cx| crate::appearance::choose(Appearance::Light, cx));
+        let theme = |dark| crate::theme::Theme::load(dark);
+        let (input, cx) = show(cx, move |cx| {
+            TextInput::new("Title", crate::shell::input_colors(&theme(false)), cx)
+                .formatted(crate::shell::rich_colors(&theme(false)))
+                .with_text("Hello")
+        });
+        for (choice, dark) in [(Appearance::Dark, true), (Appearance::Light, false)] {
+            cx.update(|window, cx| {
+                crate::appearance::choose(choice, cx);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let (text, rich) = input.read_with(cx, |i, _| i.drawn_in());
+            assert_eq!(text, theme(dark).colors.text, "{choice:?}");
+            assert!(
+                rich == Some(crate::shell::rich_colors(&theme(dark))),
+                "{choice:?}"
+            );
+        }
     }
 
     /// While it's written code has its fill, and a block its box, as in the message.

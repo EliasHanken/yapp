@@ -612,6 +612,7 @@ fn you(t: &Theme) -> Div {
 
 impl Render for EffectsPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let choices = self.choices();
         self.grid.holds(choices.len());
