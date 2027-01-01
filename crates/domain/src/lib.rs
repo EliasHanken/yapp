@@ -50,7 +50,9 @@ mod welcome;
 pub mod when;
 
 pub use address::address_spans;
-pub use as_it_is::{MAX_ACTION_TITLE_CHARS, NotAsItIs, line_as_it_is, lines_as_they_are};
+pub use as_it_is::{
+    MAX_ACTION_TITLE_CHARS, NotAsItIs, line_as_it_is, lines_as_they_are, with_plain_gaps,
+};
 pub use channel_event::{
     EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
     MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,

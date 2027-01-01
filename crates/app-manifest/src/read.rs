@@ -8,7 +8,7 @@ use toml::{Table, Value};
 use crate::developer::skeleton;
 use crate::names::{check_key, check_name, one_line};
 use yapp_domain::command_option::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_HINT_CHARS, MAX_OPTIONS};
-use yapp_domain::{NotAsItIs, line_as_it_is};
+use yapp_domain::{NotAsItIs, line_as_it_is, with_plain_gaps};
 
 use crate::{
     Action, Command, CommandOption, ConfigField, ConfigType, EventType, FORMAT, FieldError,
@@ -637,7 +637,7 @@ impl Reader {
                 self.fail(&at(&path, "title"), problem);
             }
             // Two that read the same couldn't be told apart in the list an admin approves.
-            let read_as = title.as_ref().map(|title| title.to_lowercase());
+            let read_as = (title.as_ref()).map(|title| with_plain_gaps(title).to_lowercase());
             self.unique(&mut titles, &path, "title", &read_as);
             if self.skip_unread(mark) {
                 continue;

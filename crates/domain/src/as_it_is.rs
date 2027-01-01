@@ -46,6 +46,16 @@ fn as_it_is<'a>(
     Ok(())
 }
 
+/// `text` as people read it, whatever its gaps are made of and however wide they are: a space each,
+/// and none at the ends. To compare two, not to change one.
+pub fn with_plain_gaps(text: &str) -> String {
+    let words: Vec<&str> = text
+        .split(is_blank)
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ")
+}
+
 /// White space, or the Braille sign without a dot, which is drawn as one.
 fn is_blank(c: char) -> bool {
     c.is_whitespace() || c == '\u{2800}'

@@ -469,6 +469,19 @@ fn an_action_has_an_id_and_a_title_of_its_own() {
             action("a", "Send it") + &action("b", "send it"),
             "actions[1].title",
         ),
+        // However wide a gap is, or whatever it's made of, people read a space.
+        (
+            action("a", "Send it") + &action("b", "Send\u{a0}it"),
+            "actions[1].title",
+        ),
+        (
+            action("a", "Send it") + &action("b", "Send  it"),
+            "actions[1].title",
+        ),
+        (
+            action("a", "Send it") + &action("b", "Send \u{2800}it"),
+            "actions[1].title",
+        ),
         (action("Order", "Send"), "actions[0].id"),
         (action("order", ""), "actions[0].title"),
         (action("order", &"x".repeat(61)), "actions[0].title"),
