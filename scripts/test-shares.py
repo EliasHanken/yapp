@@ -67,6 +67,8 @@ READY = "yapp-server/test/new_databases"
 # They measure, one call at a time, on a machine of their own.
 BAD_NETWORK = {f"yapp-media-livekit/test/{name}" for name in ("impaired", "share_impaired", "mouth_to_ear")}
 
+READS_BACKTRACES = {"yapp-crash"}
+
 # Windows takes no longer command.
 LONGEST = 24_000 if WINDOWS else 100_000
 
@@ -187,9 +189,12 @@ def plan(folder, machines, arguments):
         names &= programs.keys()
         files = {programs[name]["path"] for name in names}
         files |= {file for name in names for file in helpers[programs[name]["crate"]]}
-        # On Windows the functions' names in a backtrace are in a file beside the program.
-        beside = {pathlib.Path(f).with_suffix(".pdb").as_posix() for f in files if f.endswith(".exe")}
-        files |= {f for f in beside if (ROOT / f).is_file()}
+        # On Windows the functions' names in a backtrace are in a file beside the program. They'd
+        # be two thirds of all there is to send, so only the tests that read backtraces get them.
+        for name in names:
+            beside = pathlib.Path(programs[name]["path"]).with_suffix(".pdb")
+            if programs[name]["crate"] in READS_BACKTRACES and (ROOT / beside).is_file():
+                files.add(beside.as_posix())
         (folder / f"files-{who}.txt").write_bytes("".join(f + "\n" for f in sorted(files)).encode())
         size += sum((ROOT / f).stat().st_size for f in files) / 1e6
     if out := os.environ.get("GITHUB_OUTPUT"):
