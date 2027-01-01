@@ -517,21 +517,24 @@ impl DocsPage {
             true => ("Restoring…", format!("Restoring {title}")),
             false => ("Restore", format!("Restore {title}")),
         };
-        let restore =
-            button::secondary_button(SharedString::from(format!("bin-restore-{id}")), words, &t)
-                .aria_label(SharedString::from(label))
-                .debug_selector({
-                    let title = title.clone();
-                    move || format!("bin-restore-{title}")
-                })
-                .flex_none()
-                // Enter does it on the row the keys are on.
-                .tab_stop(false)
-                .when(restoring, |d| d.opacity(0.6).cursor_default())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.take_from_bin(id, cx)
-                }));
+        let restore = button::secondary_button_if(
+            !restoring,
+            SharedString::from(format!("bin-restore-{id}")),
+            words,
+            &t,
+        )
+        .aria_label(SharedString::from(label))
+        .debug_selector({
+            let title = title.clone();
+            move || format!("bin-restore-{title}")
+        })
+        .flex_none()
+        // Enter does it on the row the keys are on.
+        .tab_stop(false)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.take_from_bin(id, cx)
+        }));
         let (below, beside) = match narrow {
             true => (Some(restore.mt(Theme::space(1)).self_start()), None),
             false => (None, Some(restore)),

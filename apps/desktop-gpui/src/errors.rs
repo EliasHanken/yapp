@@ -25,7 +25,7 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
             "Couldn't verify the certificate of {server}, so YAPP didn't connect. If you run \
              this server, check its certificate is valid for this address."
         ),
-        ClientError::Network(_) => format!("Can't reach {server}. Is the server running?"),
+        ClientError::Network(_) => format!("Can't reach {server}."),
         ClientError::UnsupportedOrigin(why) => {
             sentence(&format!("This server address can't be used: {why}"))
         }
@@ -160,7 +160,7 @@ mod tests {
             ),
             (
                 ClientError::Network("error sending request".into()),
-                "Can't reach http://127.0.0.1:7171. Is the server running?",
+                "Can't reach http://127.0.0.1:7171.",
             ),
             (
                 ClientError::Network(

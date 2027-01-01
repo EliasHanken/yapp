@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, RenderImage};
 use image::{Frame, RgbaImage};
-use yapp_client_core::ClientHandle;
+use yapp_client_core::{AccountKey, ClientHandle};
 use yapp_domain::ProfileImageId;
 use yapp_rendition::RenditionError;
 
@@ -171,7 +171,8 @@ impl ProfileImages {
         if let Some(made) = self.banners.get(&key) {
             return made.shown().unwrap_or_else(Banner::coming);
         }
-        if let Some(made) = shared_banner(&key) {
+        let whose = client.account_key();
+        if let Some(made) = shared_banner(&(whose, key.clone())) {
             self.banners.keep(key, Made::Ready(made.clone()));
             return made;
         }
@@ -185,7 +186,7 @@ impl ProfileImages {
             let _ = this.update(cx, |view, cx| {
                 let made = match banner {
                     Some(banner) => {
-                        share_banner(&key, &banner);
+                        share_banner((whose, key.clone()), &banner);
                         Made::Ready(banner)
                     }
                     None => Made::Failed(cx.background_executor().now()),
@@ -202,13 +203,14 @@ impl ProfileImages {
     }
 }
 
-type Shared = HashMap<Key, (Weak<RenderImage>, Fit)>;
+/// By whose client they were fetched with, and which banner.
+type Shared = HashMap<(AccountKey, Key), (Weak<RenderImage>, Fit)>;
 
 /// The banners any part of the app has made, as `shared` has the pictures: held by whoever
 /// made them.
 static MADE: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
 
-fn shared_banner(key: &Key) -> Option<Banner> {
+fn shared_banner(key: &(AccountKey, Key)) -> Option<Banner> {
     let all = MADE.lock().unwrap_or_else(|p| p.into_inner());
     let (picture, fit) = all.get(key)?;
     Some(Banner {
@@ -217,13 +219,13 @@ fn shared_banner(key: &Key) -> Option<Banner> {
     })
 }
 
-fn share_banner(key: &Key, banner: &Banner) {
+fn share_banner(key: (AccountKey, Key), banner: &Banner) {
     // A picked file may be another picture the next time.
-    if matches!(key.0, BannerFile::Saved(_)) {
+    if matches!(key.1.0, BannerFile::Saved(_)) {
         let mut all = MADE.lock().unwrap_or_else(|p| p.into_inner());
         all.retain(|_, (picture, _)| picture.strong_count() > 0);
         let made = (Arc::downgrade(&banner.picture), banner.fit);
-        all.insert(key.clone(), made);
+        all.insert(key, made);
     }
 }
 

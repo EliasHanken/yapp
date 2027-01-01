@@ -486,7 +486,7 @@ impl AddPanel {
         let button = can.then(|| {
             let id = SharedString::from(format!("add-panel-{app}-{at}"));
             let label = if adding { "Adding…" } else { "Try it" };
-            secondary_button(id.clone(), label, &t)
+            secondary_button_if(self.doing.is_none(), id.clone(), label, &t)
                 .debug_selector(move || id.to_string())
                 .aria_label(SharedString::from(format!(
                     "{} {} from {bot}",
@@ -494,7 +494,6 @@ impl AddPanel {
                     panel.title
                 )))
                 .when_some(keys, |d, keys| d.track_focus(&keys.clone().tab_stop(true)))
-                .when(self.doing.is_some(), |d| d.opacity(0.6).cursor_default())
                 .on_click(cx.listener(move |this, _, _, cx| this.try_it(key.clone(), cx)))
         });
         let said = match can {
@@ -558,12 +557,12 @@ impl AddPanel {
                  moderator can let them back in."
             ),
         };
+        // One thing at a time: the answer closes what's open then.
+        let free = self.doing.is_none();
         let button = |label: String| {
             let id = SharedString::from(format!("add-panel-way-in-{installation}"));
-            secondary_button(id, label, &t).track_focus(&keys.clone().tab_stop(true))
+            secondary_button_if(free, id, label, &t).track_focus(&keys.clone().tab_stop(true))
         };
-        // One thing at a time: the answer closes what's open then.
-        let waits = self.doing.is_some();
         let button = match self.place.way_in {
             WayIn::Add if reads.is_none() => None,
             WayIn::Add => {
@@ -572,21 +571,17 @@ impl AddPanel {
                     true => "Letting it in…".to_owned(),
                     false => format!("Let {name} in"),
                 };
-                let button = button(label)
-                    .when(waits, |d| d.opacity(0.6).cursor_default())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.let_in(installation, bot, cx)),
-                    );
+                let button = button(label).on_click(
+                    cx.listener(move |this, _, _, cx| this.let_in(installation, bot, cx)),
+                );
                 Some(button)
             }
             WayIn::KeptOut => Some(
-                button("See who's kept out".to_owned())
-                    .when(waits, |d| d.opacity(0.6).cursor_default())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.doing.is_none() {
-                            cx.emit(AddPanelEvent::KeptOut)
-                        }
-                    })),
+                button("See who's kept out".to_owned()).on_click(cx.listener(|this, _, _, cx| {
+                    if this.doing.is_none() {
+                        cx.emit(AddPanelEvent::KeptOut)
+                    }
+                })),
             ),
             WayIn::Ask => None,
         };

@@ -539,3 +539,25 @@ fn without_statuses_in_words_your_card_has_no_line_for_one(cx: &mut TestAppConte
     o.shell(|s, window, cx| s.write_status(window, cx));
     assert_eq!(is_open(&mut o, &status), (true, false));
 }
+
+#[gpui::test]
+fn how_youre_shown_cant_be_chosen_while_youre_offline(cx: &mut TestAppContext) {
+    let (mut o, _) = card(cx, None, None);
+    for online in [true, false] {
+        o.shell(|s, _, cx| {
+            s.connection = match online {
+                true => yapp_client_core::ConnectionState::Online,
+                false => yapp_client_core::ConnectionState::Offline {
+                    retry_in_ms: 60_000,
+                },
+            };
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(o.cx);
+        let ways = tree.children_of(tree.labelled("Show me as"));
+        assert!(!ways.is_empty());
+        for way in ways {
+            assert_eq!(way.disabled, !online, "{:?}", way.label);
+        }
+    }
+}

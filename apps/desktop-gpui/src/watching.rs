@@ -48,6 +48,8 @@ pub(crate) struct ShareTile {
     pub blocked: bool,
     /// Your own, which you're still picking in the system's picker.
     pub picking: bool,
+    /// Someone else's, which they say has sound now.
+    pub with_sound: bool,
 }
 
 /// Others' shares on your call's stage: of everyone in it who shares but you (yours are
@@ -72,6 +74,7 @@ pub(crate) fn share_tiles(
             yours: false,
             blocked: blocked(id.user),
             picking: false,
+            with_sound: share.sound,
         })
         .collect()
 }
@@ -109,6 +112,7 @@ pub(crate) fn your_tile(
         yours: true,
         blocked: false,
         picking: false,
+        with_sound: false,
     })
 }
 
@@ -249,6 +253,7 @@ impl Shell {
                 yours: true,
                 blocked: false,
                 picking: true,
+                with_sound: false,
             });
         }
         let share = self.client.your_share(slot);
@@ -603,6 +608,7 @@ mod tests {
             sharing: sharing.map(|kind| ShareDto {
                 kind,
                 since: time::OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -650,6 +656,7 @@ mod tests {
                 yours: true,
                 blocked: false,
                 picking: false,
+                with_sound: false,
             })
         );
         let hidden =
@@ -760,6 +767,7 @@ mod tests {
                     yours: false,
                     blocked: false,
                     picking: false,
+                    with_sound: false,
                 },
                 ShareTile {
                     id: cy.into(),
@@ -768,6 +776,7 @@ mod tests {
                     yours: false,
                     blocked: false,
                     picking: false,
+                    with_sound: false,
                 },
             ],
             "your own share's tile is drawn from what you capture; bob shares nothing"
@@ -784,6 +793,7 @@ mod tests {
             yours: false,
             blocked: false,
             picking: false,
+            with_sound: false,
         };
         let tiles = [tile(ada, true), tile(bob, false)];
         assert_eq!(enlarged(Some(ada), &tiles), Some(ada));

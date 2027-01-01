@@ -204,6 +204,10 @@ impl Shell {
     pub(crate) fn render_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (text, undoable) = self.toasts.showing()?;
         let id = self.toasts.id()?;
+        let (seen, comes) = (self.landings).note_seen(id, cx.background_executor().now());
+        if seen == 0.0 && !comes {
+            return None;
+        }
         let shell = cx.entity();
         let (carried, theme) = (cx.has_active_drag(), self.theme);
         let room = self.toast_room.clone();
@@ -216,6 +220,9 @@ impl Shell {
         let over_settings = self.open_dialogs().any(|dialog| dialog.is_large());
         let placed = canvas(
             move |window_is, window, cx| {
+                if comes {
+                    window.request_animation_frame();
+                }
                 let placed = room.0.borrow();
                 let page = placed.page.filter(|_| !over_settings);
                 let mut page = page.unwrap_or(window_is);
@@ -231,7 +238,8 @@ impl Shell {
                     let on_undo = undoable.then_some(undo);
                     let (text, with_keys) = (text.clone(), widest >= KEYS_FROM);
                     let toast = toast::toast(id, text, carried, on_undo, with_keys, rows, &theme);
-                    let mut toast = div().flex().max_w(widest).child(toast).into_any_element();
+                    let toast = div().flex().max_w(widest).opacity(seen).child(toast);
+                    let mut toast = toast.into_any_element();
                     let room = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
                     let its = toast.layout_as_root(room, window, cx);
                     let at = match over_settings {

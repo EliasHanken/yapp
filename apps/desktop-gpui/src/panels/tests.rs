@@ -331,7 +331,9 @@ fn an_old_page_stays_and_says_what_it_is(cx: &mut TestAppContext) {
     });
     assert!(says(&mut o, "You're offline"));
     assert!(says(&mut o, "Ada leads"));
-    assert!(says(&mut o, "Press again, not while you're offline"));
+    let tree = a11y_tree::tree(o.cx);
+    let button = tree.labelled("Press again, not while you're offline");
+    assert!(button.disabled);
 }
 
 /// The frames of `panels.v1`, made up.
@@ -1215,16 +1217,19 @@ fn an_older_list_doesnt_win(cx: &mut TestAppContext) {
 fn a_told_list_is_asked_for_after_a_moment_unless_you_did_it(cx: &mut TestAppContext) {
     let (mut o, channel_id) = games(cx, &["Scores"]);
     let panel = open_nth(&mut o, 0);
-    let told = |o: &mut Opened<'_>| {
+    // Within one update: the moment may be none at all, and is over by the next.
+    let told = |o: &mut Opened<'_>, times: usize| {
         o.shell(|s, _, cx| {
             let before = s.panels.lists_asked;
-            let went = Vec::new();
-            s.on_event(Some(ClientEvent::PanelsChanged { channel_id, went }), cx);
+            for _ in 0..times {
+                let went = Vec::new();
+                s.on_event(Some(ClientEvent::PanelsChanged { channel_id, went }), cx);
+            }
             s.panels.lists_asked - before
         })
     };
     let before = o.shell(|s, _, _| s.panels.lists_asked);
-    assert_eq!((told(&mut o), told(&mut o)), (0, 0));
+    assert_eq!(told(&mut o, 2), 0);
     o.cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     o.cx.run_until_parked();
@@ -1240,7 +1245,7 @@ fn a_told_list_is_asked_for_after_a_moment_unless_you_did_it(cx: &mut TestAppCon
         };
         s.press_bot_button(press(button), cx);
     });
-    assert_eq!(told(&mut o), 1, "at once after your own press");
+    assert_eq!(told(&mut o, 1), 1, "at once after your own press");
 }
 
 /// Run alone with `YAPP_MEASURE_PANELS=1` and `--nocapture`.

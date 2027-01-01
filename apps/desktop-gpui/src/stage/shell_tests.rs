@@ -84,6 +84,7 @@ fn in_the_lounge(
             sharing: (i == 0).then_some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since,
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -307,6 +308,7 @@ fn what_comes_stands_last_and_the_gap_of_who_went_closes(cx: &mut TestAppContext
     seats[1].sharing = Some(ShareDto {
         kind: Some(ShareKind::Screen),
         since: OffsetDateTime::UNIX_EPOCH,
+        sound: false,
     });
     o.shell(|s, _, cx| {
         s.client.pretend_in_voice(lounge, seats.clone());

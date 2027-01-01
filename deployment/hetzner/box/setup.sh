@@ -174,6 +174,8 @@ YAPP_MEDIA_API_SECRET=$secret
 # only in workspaces an instance admin allows with yapp-server admin allow-sign-up.
 # Remove this line, or set it to 0, and restart to stop every such link at once.
 YAPP_WORKSPACE_SIGN_UP=1
+# The most accounts this server takes; 0 is no limit. Whoever has one keeps it.
+YAPP_MAX_ACCOUNTS=500
 ENV
     )
 fi

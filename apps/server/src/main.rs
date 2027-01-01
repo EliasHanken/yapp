@@ -165,6 +165,11 @@ enum Command {
             default_value_t = 10
         )]
         max_sign_ups_per_workspace_per_hour: usize,
+        /// The most accounts this server takes, by any invite; 0 is no limit. Bots, agents and
+        /// deleted accounts don't count. Whoever has an account keeps it if there are more
+        /// already, and `admin create-user` makes one all the same.
+        #[arg(long, env = "YAPP_MAX_ACCOUNTS", default_value_t = invites::MOST_ACCOUNTS)]
+        max_accounts: u32,
         /// The most crash reports one account sends in an hour (beta slice 8).
         #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_HOUR", default_value_t = 10)]
         max_crash_reports_per_hour: usize,
@@ -500,6 +505,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             workspace_sign_up,
             max_sign_ups_per_hour,
             max_sign_ups_per_workspace_per_hour,
+            max_accounts,
             max_crash_reports_per_hour,
             max_crash_reports_per_day,
             max_games_kb_per_second,
@@ -621,6 +627,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
                 game_tables_send: max_games_kb_per_second as usize * 1024,
                 sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,
+                most_accounts: max_accounts,
                 crash_reports_per_user: (
                     max_crash_reports_per_hour,
                     std::time::Duration::from_secs(60 * 60),
@@ -1143,6 +1150,16 @@ mod tests {
             assert!(!takes(refused), "{refused}");
         }
         assert!(!takes("--allow Owls --rename Owls --to Workspace"));
+    }
+
+    #[test]
+    fn a_server_takes_500_accounts_unless_told_otherwise() {
+        let command = Cli::command();
+        let serve = command.find_subcommand("serve").unwrap();
+        let most = serve.get_arguments().find(|a| a.get_id() == "max_accounts");
+        let most = most.unwrap();
+        assert_eq!(most.get_default_values(), ["500"]);
+        assert_eq!(most.get_env().unwrap(), "YAPP_MAX_ACCOUNTS");
     }
 
     /// Every switch that can be set in the environment takes `1`, as the documents say.

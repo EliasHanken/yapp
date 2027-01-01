@@ -13,6 +13,7 @@ use super::{CardAction, OnAction};
 use crate::segmented::{segmented_shapes, shape_ground, shape_segment};
 use crate::status;
 use crate::theme::Theme;
+use crate::ui::focus::says_disabled;
 
 /// The status shapes' size.
 const SHAPE: f32 = 10.0;
@@ -60,10 +61,11 @@ fn show_me_as(own: &Own, on: OnAction, t: &Theme) -> impl gpui::IntoElement + us
         let hint = status::choice_hint(presence);
         shape_segment(label, shape, label, hint, chosen, t)
             .debug_selector(move || format!("show-me-{presence:?}"))
-            .when(connected, |d| {
-                d.on_click(move |click, window, cx| {
+            .map(|d| match connected {
+                true => d.on_click(move |click, window, cx| {
                     on(CardAction::ShowAs(presence), click, window, cx)
-                })
+                }),
+                false => says_disabled(d),
             })
     });
     segmented_shapes("show-me-as", "Show me as", t)

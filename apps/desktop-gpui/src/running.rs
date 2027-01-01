@@ -1346,9 +1346,8 @@ impl Render for RunPanel {
             let below = div().flex().flex_col().gap(Theme::space(2)).children(below);
             below.into_any_element()
         });
-        let name = format!("Run {}", self.target.workspace_name);
         let name = match pages::helps_run(self.target.standing, &self.client) {
-            true => name,
+            true => pages::settings_of(&self.target.workspace_name),
             false => self.target.workspace_name.clone(),
         };
         let shown = Shown {

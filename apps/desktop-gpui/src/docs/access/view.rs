@@ -21,6 +21,7 @@ use crate::settings::ai_tools::notice_line;
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
+use crate::ui::focus::says_disabled;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
@@ -251,7 +252,7 @@ impl DocAccess {
                 true => chip.on_click(
                     cx.listener(move |this, _, _, cx| this.change(|d| d.flip(what, id), cx)),
                 ),
-                false => chip.opacity(0.5).cursor_default(),
+                false => says_disabled(chip).opacity(0.5).cursor_default(),
             }
         });
         let chips: Vec<_> = chips.collect();

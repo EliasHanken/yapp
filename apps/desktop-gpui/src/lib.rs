@@ -105,6 +105,8 @@ mod editing;
 mod effects_picker;
 mod emoji_picker;
 mod ended_unseen;
+#[cfg(test)]
+mod equal_ids_tests;
 mod errors;
 mod escape;
 mod file_dialog;
@@ -137,6 +139,7 @@ mod invite_offer;
 mod job;
 mod keeping_out;
 mod keys;
+mod landing;
 mod leaving;
 mod lifecycle;
 mod link_card;

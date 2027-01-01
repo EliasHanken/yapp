@@ -493,9 +493,9 @@ mod tests {
         right_click(&mut o, "ws-1");
         assert_eq!(
             rows(&mut o)[..3],
-            ["Run Work…", "Invite people", "New channel"]
+            ["Work settings…", "What's going on", "Invite people"]
         );
-        o.cx.simulate_keystrokes("home down down enter");
+        o.cx.simulate_keystrokes("home down down down enter");
         let dialog = o.shell(|s, _, _| s.modal_view::<NewItemDialog>(ModalKind::NewItem));
         let item = dialog
             .expect("open")

@@ -12,8 +12,10 @@ use crate::theme::{LAYOUT, Theme};
 pub enum AvatarSize {
     /// In a sidebar row: 18 px.
     Row,
-    /// In the Details panel's people: 24 px.
+    /// In a list of people: 24 px.
     List,
+    /// In the lists beside a channel: 26 px.
+    Beside,
     /// Beside a message, in the profile bar and in the Members dialog: 28 px.
     Message,
 }
@@ -24,6 +26,7 @@ impl AvatarSize {
         match self {
             AvatarSize::Row => 18.0,
             AvatarSize::List => 24.0,
+            AvatarSize::Beside => 26.0,
             AvatarSize::Message => LAYOUT.avatar_size,
         }
     }
@@ -64,7 +67,12 @@ mod tests {
 
     #[test]
     fn sizes_grow_in_order() {
-        let sizes = [AvatarSize::Row, AvatarSize::List, AvatarSize::Message];
+        let sizes = [
+            AvatarSize::Row,
+            AvatarSize::List,
+            AvatarSize::Beside,
+            AvatarSize::Message,
+        ];
         assert!(sizes.windows(2).all(|w| w[0].px() < w[1].px()));
     }
 

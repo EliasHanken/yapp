@@ -58,6 +58,11 @@ pub(crate) const OPENS: Movement = Movement::new(480.0, LIVELY);
 pub(crate) const MAKES_ROOM: Movement = Movement::new(440.0, CALM);
 /// A page on its way back into the card it came from.
 pub(crate) const GOES_BACK: Movement = Movement::new(400.0, CALM);
+/// Words that come in place of others.
+pub(crate) const WORDS: Movement = Movement::new(260.0, CALM);
+/// What you wrote, on its way from the field to its row, and the row that makes room for it.
+pub(crate) const FLIGHT: Movement = Movement::new(420.0, LIVELY);
+pub(crate) const ROOM: Movement = Movement::new(340.0, CALM);
 /// The light that runs round the message field as it comes.
 pub(crate) const LIGHT: Movement = Movement::new(900.0, CALM);
 /// Whatever goes away: always quicker than it came.
