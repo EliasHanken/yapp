@@ -15,10 +15,10 @@ use yapp_domain::ChannelId;
 use yapp_protocol::panels::{PanelDto, PanelState};
 use yapp_protocol::widgets::WidgetNode;
 
-use super::closed;
 use super::jobs::without_its_name;
 use super::looks::{Look, narrowest_page};
 use super::rows::ListOn;
+use super::{ChartAt, ChartOn, closed};
 use crate::app_commands::working_line;
 use crate::app_nodes::Place;
 use crate::icons::{Icon, icon};
@@ -778,7 +778,13 @@ impl Shell {
                 continue;
             }
             if let [WidgetNode::Chart(chart)] = run {
-                let chart = self.render_chart(channel, charts, chart, window, cx);
+                let on = ChartOn {
+                    at: ChartAt::Page(charts),
+                    room: self.page_room(),
+                    ground: t.colors.bg,
+                    reachable: true,
+                };
+                let chart = self.render_chart(channel, on, chart, window, cx);
                 parts.push(in_view(("panel-chart-part", charts), chart).into_any_element());
                 charts += 1;
                 continue;

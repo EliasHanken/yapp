@@ -1,5 +1,5 @@
-//! What apps add to the channel (M3 slice 5): the card, the buttons and the select on a
-//! bot's message, the last two of which send what you pick to its bot and show while it
+//! What apps add to the channel (M3 slice 5): the card (`message_card.rs`), the buttons and the
+//! select on a bot's message, the last two of which send what you pick to its bot and show while it
 //! answers or that it didn't; and the bot's answers only you see, above the composer until
 //! dismissed or a minute has passed. All drawn by us from plain values the server checked:
 //! labels are text, nothing more.
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
@@ -16,18 +16,14 @@ use yapp_client_core::interactions::{InteractionState, InteractionTarget};
 use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDto};
-use yapp_protocol::widgets::WidgetNode;
 
-use crate::app_nodes::{CARD_HEIGHT, Place, cut_off};
+use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
+use crate::message_card::CardAt;
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
-use crate::ui::button::ghost_button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
-
-/// The widest a card gets, as a poll's.
-const CARD_WIDTH: f32 = 420.0;
 
 /// What you did with a component, and what it said (for the answer's card).
 enum Pick {
@@ -47,7 +43,9 @@ impl Shell {
     /// The card, note, buttons and select on `row`, a bot's message, under its text.
     pub(crate) fn render_components(
         &mut self,
+        pane: ComposeTarget,
         row: &MessageView,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if row.components.is_empty() {
@@ -73,7 +71,11 @@ impl Shell {
                 ComponentDto::Select(s) => selects.push(self.render_select(&on, i, s, cx)),
                 ComponentDto::Note(n) => note = Some(self.render_note(&n.text)),
                 ComponentDto::Card(shown) => {
-                    card = Some(self.render_card(&on, &shown.content, cx));
+                    let at = CardAt {
+                        pane,
+                        message: on.local_id,
+                    };
+                    card = Some(self.render_card(at, on.channel, &shown.content, window, cx));
                 }
                 // Kinds this build doesn't know: left out.
                 ComponentDto::Unknown(_) => {}
@@ -96,79 +98,6 @@ impl Shell {
                 .children(selects)
                 .into_any_element(),
         )
-    }
-
-    /// A bot's card under its text: one group to a screen reader, which says all of it. One
-    /// that's too high is cut off, with a button to see the rest.
-    fn render_card(
-        &mut self,
-        on: &On,
-        content: &[WidgetNode],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let place = Place::Card {
-            message: on.local_id,
-        };
-        let nodes = self.render_nodes(on.channel, place, &mut 0, content, cx);
-        let said = self.node_reader(on.channel).spoken(content);
-        let message = on.local_id;
-        let tall = self.nodes.tall.contains(&message);
-        let whole = self.nodes.whole.contains(&message);
-        let shell = cx.weak_entity();
-        let nodes = cut_off(nodes, whole, move |height, cx| {
-            if (height > px(CARD_HEIGHT)) == tall {
-                return;
-            }
-            // The next frame draws the button, or no longer does.
-            let shell = shell.clone();
-            cx.defer(move |cx| {
-                let _ = shell.update(cx, |s, cx| {
-                    match tall {
-                        true => s.nodes.tall.remove(&message),
-                        false => s.nodes.tall.insert(message),
-                    };
-                    cx.notify();
-                });
-            });
-        });
-        let more = tall.then(|| {
-            let label = if whole { "Show less" } else { "Show all" };
-            let id = SharedString::from(format!("{}-more", place.key()));
-            div()
-                .flex()
-                .child(
-                    ghost_button(id, label, &t)
-                        .aria_expanded(whole)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            // Not the row's own click.
-                            cx.stop_propagation();
-                            if !this.nodes.whole.remove(&message) {
-                                this.nodes.whole.insert(message);
-                            }
-                            cx.notify();
-                        })),
-                )
-        });
-        div()
-            .id(SharedString::from(place.key()))
-            .role(Role::Group)
-            .aria_label(SharedString::from(said))
-            .w_full()
-            .max_w(px(CARD_WIDTH))
-            .p(Theme::space(3))
-            .flex()
-            .flex_col()
-            .gap(Theme::space(2))
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.panel)
-            .text_size(px(t.size.small))
-            .child(nodes)
-            .children(more)
-            .into_any_element()
     }
 
     /// A bot's quiet line above its buttons: what changed, say, when it updated the

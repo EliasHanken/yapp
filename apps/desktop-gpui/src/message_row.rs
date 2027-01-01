@@ -138,7 +138,7 @@ impl Shell {
             .flatten();
         let quick_reactions = self.render_quick_reactions(pane, &row, window, cx);
         let components = (!collapsed && !being_edited)
-            .then(|| self.render_components(&row, cx))
+            .then(|| self.render_components(pane, &row, window, cx))
             .flatten();
         let job_tab = (!collapsed && in_channel && !being_edited)
             .then(|| self.render_job_tab(&row, cx))

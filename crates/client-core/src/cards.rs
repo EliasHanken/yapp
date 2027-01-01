@@ -190,7 +190,7 @@ impl<'a> Reader<'a> {
     /// All of `nodes` as a screen reader says it: "Starts: Today 21:00, in 2 hours.
     /// Players: 3 of 5. In: Ada, Bo and Cy."
     pub fn spoken(&self, nodes: &[WidgetNode]) -> String {
-        let parts: Vec<String> = nodes.iter().filter_map(|n| self.say(n)).collect();
+        let parts: Vec<String> = drawn(nodes).filter_map(|n| self.say(n)).collect();
         let mut said = String::new();
         for part in parts {
             if !said.is_empty() {
@@ -207,7 +207,7 @@ impl<'a> Reader<'a> {
     /// All of `nodes` as plain text to paste elsewhere: a line for each thing.
     pub fn written(&self, nodes: &[WidgetNode]) -> String {
         let mut lines: Vec<String> = Vec::new();
-        for node in nodes {
+        for node in drawn(nodes) {
             match node {
                 WidgetNode::Text { text, .. } => lines.push(text.clone()),
                 WidgetNode::List { items } => {
@@ -299,6 +299,11 @@ impl<'a> Reader<'a> {
             }
         })
     }
+}
+
+/// `nodes` without the words for an app that can't draw what they stand for.
+fn drawn(nodes: &[WidgetNode]) -> impl Iterator<Item = &WidgetNode> {
+    nodes.iter().filter(|node| !node.stands_in())
 }
 
 /// What `person` goes by: their username until they set a name.
@@ -671,6 +676,19 @@ mod tests {
         ] {
             assert_eq!(distance(seconds, 0).as_deref(), Some(said), "{seconds}");
         }
+    }
+
+    #[test]
+    fn the_words_for_an_older_app_are_neither_said_nor_copied() {
+        let text = |text: &str, stands_in| WidgetNode::Text {
+            text: text.to_owned(),
+            small: false,
+            stands_in,
+        };
+        let nodes = [text("The shop.", false), text("Mug · 3 left", true)];
+        let reader = reader(None, &UTC);
+        assert_eq!(reader.spoken(&nodes), "The shop.");
+        assert_eq!(reader.written(&nodes), "The shop.");
     }
 
     #[test]

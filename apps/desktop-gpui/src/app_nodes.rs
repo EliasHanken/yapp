@@ -4,12 +4,12 @@
 //! what's drawn for them is only what this app already holds for its reader
 //! ([`yapp_client_core::cards::Reader`]).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, App, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use time::OffsetDateTime;
@@ -23,6 +23,7 @@ use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 
 use crate::app_widgets::{BotButton, Reach};
 use crate::icons::icon;
+use crate::message_card::{CardAt, CardState};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -31,7 +32,8 @@ use crate::ui::focus::reachable;
 const PICTURE: f32 = 18.0;
 /// The longest a name gets there before it's cut.
 const NAME_WIDTH: f32 = 140.0;
-/// The highest a card gets before the rest waits behind "Show all".
+/// The highest a card gets before the rest waits behind "Show all": about half of a window's
+/// height.
 pub(crate) const CARD_HEIGHT: f32 = 400.0;
 /// How wide the labels before a time or people are at least, so they line up.
 const LABEL_WIDTH: f32 = 48.0;
@@ -61,10 +63,7 @@ impl Place<'_> {
 /// What drawing nodes keeps between frames.
 #[derive(Default)]
 pub(crate) struct NodeState {
-    /// Messages, by local id, whose card is higher than [`CARD_HEIGHT`] as last drawn.
-    pub(crate) tall: HashSet<i64>,
-    /// Those whose card the reader wants to see whole.
-    pub(crate) whole: HashSet<i64>,
+    pub(crate) cards: HashMap<CardAt, CardState>,
     /// A `time` was drawn since the clock last ticked.
     time_drawn: bool,
     clock_runs: bool,
@@ -185,8 +184,8 @@ impl Shell {
                     labelled(label.as_deref(), people, &t)
                 }
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
-                // Only a panel's page has them, which draws them itself (`panels/rows.rs`),
-                // whatever a newer server lets by elsewhere.
+                // A page and a card draw their own (`panels/rows.rs`, `message_card.rs`).
+                // Elsewhere there are none, whatever a newer server lets by.
                 WidgetNode::Rows { .. } | WidgetNode::Lines { .. } | WidgetNode::Chart(_) => {
                     continue;
                 }
@@ -354,17 +353,17 @@ fn key_value(rows: &[KeyValueRow], t: &Theme) -> AnyElement {
 }
 
 /// `nodes` one under another, cut off at [`CARD_HEIGHT`] unless `whole`. `measured` hears
-/// how high they are altogether each time they're laid out.
+/// where they are altogether, each time they're laid out.
 pub(crate) fn cut_off(
     nodes: Vec<AnyElement>,
     whole: bool,
-    measured: impl Fn(Pixels, &mut App) + 'static,
+    measured: impl Fn(Bounds<Pixels>, &mut App) + 'static,
 ) -> gpui::Div {
     div()
         .when(!whole, |d| d.max_h(px(CARD_HEIGHT)).overflow_hidden())
         .on_children_prepainted(move |bounds, _, cx| {
             if let Some(all) = bounds.first() {
-                measured(all.size.height, cx);
+                measured(*all, cx);
             }
         })
         .child(div().flex().flex_col().gap(Theme::space(2)).children(nodes))
@@ -530,7 +529,10 @@ mod tests {
                 Box::new(move |t| {
                     let all = all.clone();
                     let nodes = vec![key_value(&longest_rows(40), t)];
-                    cut_off(nodes, whole, move |h, _| all.set(f32::from(h))).into_any_element()
+                    cut_off(nodes, whole, move |at, _| {
+                        all.set(f32::from(at.size.height))
+                    })
+                    .into_any_element()
                 })
             };
             let (cut, _) = lay_out(cx, width, None, card(false));

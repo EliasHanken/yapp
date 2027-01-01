@@ -21,20 +21,34 @@ pub(crate) fn on_screen(state: &ListState, ix: usize) -> bool {
     let Some(newest) = at_its_end(state) else {
         return is_there();
     };
-    // There it counts from under its newest row, so every row is "above". Have it count from
-    // its first row in view for a moment, which scrolling down to the newest does.
+    // There it counts from under its newest row, so every row is "above".
     let follows = state.is_following_tail();
-    state.scroll_to(ListOffset {
-        item_ix: 0,
-        offset_in_item: px(0.),
-    });
-    state.scroll_to_reveal_item(newest);
+    count_from_first_in_view(state, newest);
     let is_there = is_there();
     state.scroll_to_end();
     if follows {
         state.set_follow_mode(FollowMode::Tail);
     }
     is_there
+}
+
+/// A row of `state` is about to get higher or lower: what's at the top of the view stays there.
+/// A list at its end would show its end again.
+pub(crate) fn hold_place(state: &ListState) {
+    if let Some(newest) = at_its_end(state) {
+        state.pause_following_tail();
+        count_from_first_in_view(state, newest);
+    }
+}
+
+/// Have a list at its end, under its `newest` row, count from its first row in view: scrolling
+/// down to the newest does that.
+fn count_from_first_in_view(state: &ListState, newest: usize) {
+    state.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: px(0.),
+    });
+    state.scroll_to_reveal_item(newest);
 }
 
 /// The newest row of `state`, if it's scrolled to its end.

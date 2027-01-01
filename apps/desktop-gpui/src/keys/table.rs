@@ -976,7 +976,7 @@ const fn in_docs(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, docs::LIST_CONTEXT, action)
 }
 
-/// A chart on a panel.
+/// A chart on a panel or in a message.
 const fn in_chart(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, panels::CHART_CONTEXT, action)
 }
