@@ -110,6 +110,7 @@ fn source() -> Result<Source, String> {
     let servers = crate::servers::Servers::new(Some(server), told("YAPP_DATA_DIR")?.into())
         .keeping_sessions_in(TokenStore::File)
         .calling_with(Arc::new(engine));
+    let servers = crate::bridge::as_tried(servers, |name| std::env::var(name).ok())?;
     Ok(Source::Live { servers })
 }
 

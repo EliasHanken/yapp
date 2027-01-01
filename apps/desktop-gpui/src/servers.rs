@@ -21,6 +21,9 @@ pub struct Servers {
     call_engine: Option<Arc<dyn CallEngine>>,
     speech: Option<Speech>,
     alone: AloneTimes,
+    /// Calls may go straight to the other, though that's switched off (`dev_direct.rs`).
+    #[cfg(debug_assertions)]
+    direct: bool,
 }
 
 impl Servers {
@@ -35,6 +38,8 @@ impl Servers {
             call_engine: None,
             speech: None,
             alone: AloneTimes::default(),
+            #[cfg(debug_assertions)]
+            direct: false,
         }
     }
 
@@ -63,6 +68,13 @@ impl Servers {
         Servers { alone, ..self }
     }
 
+    /// With `direct`, tell a server that this app speaks direct calls, to try them while
+    /// they're switched off.
+    #[cfg(debug_assertions)]
+    pub(crate) fn trying_direct(self, direct: bool) -> Servers {
+        Servers { direct, ..self }
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -75,6 +87,8 @@ impl Servers {
             call_engine: self.call_engine.clone(),
             speech: self.speech.clone(),
             alone: self.alone,
+            #[cfg(debug_assertions)]
+            features: crate::dev_direct::features(self.direct),
             ..ClientConfig::new(server, self.data_dir.clone())
         }
     }

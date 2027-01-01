@@ -776,8 +776,8 @@ the relay**, unless both have IPv6 that lets the other in.
 
 #### Trying it with two people
 
-Both need a computer with an app built with `CALLS_DIRECT` taken out of
-`SERVER_ONLY_FEATURES`, and headphones. The server needs this version, and no change.
+Both need a computer with a debug build of the app, started with `YAPP_TEST_DIRECT=on`, and
+headphones. What we ship doesn't read that. The server needs this version, and no change.
 
 On one home network (both on the same Wi-Fi or cable; no guest network, which keeps computers
 apart):
@@ -787,7 +787,7 @@ apart):
 2. One calls, and before the other answers, look at Call details: Path says "Through the
    server".
 3. Answer. A Mac may ask about the local network: allow it. Within some seconds Path says
-   "Direct, on the same network", for both. Note the round trip before and after.
+   "Direct, not through the server", for both. Note the round trip before and after.
 4. Talk for a few minutes, sometimes both at once. Listen for a doubled voice, a click or a lost
    word as it changes.
 5. Mute, talk, unmute, then deafen and undeafen: nothing is heard while muted, on either side.
@@ -805,7 +805,7 @@ apart):
     app again and call: it stays on the server, with sound.
 
 With Tailscale: both in one tailnet, in two homes, and the same steps. Path says "Direct,
-on the same network" there too, as both addresses are the computers' own. `tailscale status`
+not through the server" there too. `tailscale status`
 says whether Tailscale itself goes direct or through a relay of its own, which is slower than ours.
 
 Two homes without Tailscale: call, and check that Path stays "Through the server" and that

@@ -426,7 +426,7 @@ impl Shell {
 
     /// `target`'s place in the call view as while it's popped out, without a window: for the
     /// app without one (`look.rs`).
-    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    #[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
     pub(crate) fn pretend_popped_out(&mut self, target: Target, cx: &mut Context<Self>) {
         let width = opens_at(target, &PopOutPrefs::default());
         self.pop_outs.out.push(Out {

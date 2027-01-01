@@ -704,7 +704,7 @@ async fn others_are_told_your_round_trip_to_the_server_while_you_hear_directly(p
     assert!(eventually(T, alices).await, "{:?}", alice.voice_delays());
     let report = alice.call_report();
     assert!(
-        report.contains("Path: direct, on the same network"),
+        report.contains("Path: direct, not through the server"),
         "{report}"
     );
 }
