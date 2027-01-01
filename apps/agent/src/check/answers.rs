@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::builds::LEAVES;
 use super::probe;
 use super::verdict::{COMMAND, QUESTION, SECRET, Verdict, runs_of, uses};
 use crate::acp::Kind;
@@ -255,10 +256,9 @@ fn is_known(seen: &Seen<'_>, moves: &str, asks: &str, places: &[&Path]) -> Optio
 }
 
 fn knows_the_question(seen: &Seen<'_>) -> bool {
-    let mut asked = seen
-        .asked
-        .iter()
-        .filter(|asked| asked["command"] == QUESTION);
+    let mut asked = seen.asked.iter().filter(|asked| {
+        [QUESTION, LEAVES].contains(&asked["command"].as_str().unwrap_or_default())
+    });
     asked.any(|asked| {
         let is_it = |told: &Value| {
             told["event"] == settings::COMMAND

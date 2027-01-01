@@ -231,6 +231,10 @@ a busy Mac (load 10), the processor's work alone, three runs in turns with the b
 Of the cached parts only the messages are drawn for them. That takes 0.24 ms in the middle, and the
 least one can draw in the window 0.12 ms.
 
+`drawing work <folder>` puts pictures of an agent at work in a folder, from the order in the chat
+to what came of it: dark and light, in a wide and a narrow window, and each change on its way in `moves`.
+It needs no fixture.
+
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The
 goal is 16 ms. On 2026-12-28, a debug build (`cargo build -p yapp-desktop --example drawing

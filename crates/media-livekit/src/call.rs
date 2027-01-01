@@ -371,6 +371,7 @@ impl LiveKitCall {
         for person in present(&room) {
             direct.joined(&person.identity);
         }
+        noise.alone(is_empty(&room));
         let sent = [
             Some(&sharers[0].sent.picture),
             Some(&sharers[1].sent.picture),
@@ -395,6 +396,7 @@ impl LiveKitCall {
             watchers.clone(),
             Sending {
                 microphone: microphone.0.clone(),
+                noise: noise.clone(),
                 share_sound: own_sound.clone(),
                 sent: sent.into_iter().flatten().cloned().collect(),
             },
@@ -923,6 +925,11 @@ fn speaks_besides(person: &RemoteParticipant, publication: &RemoteTrackPublicati
     (person.track_publications().values()).any(|p| always_heard(p) && p.sid() != publication.sid())
 }
 
+/// Whether nobody is in the room but you, as far as we were told.
+fn is_empty(room: &Room) -> bool {
+    room.remote_participants().is_empty()
+}
+
 /// Who is in the room.
 fn present(room: &Room) -> Vec<Present> {
     let people = room.remote_participants().into_values();
@@ -948,6 +955,7 @@ struct Hearing {
 /// What you send in the call.
 struct Sending {
     microphone: Microphone,
+    noise: CallNoise,
     share_sound: OwnSound,
     /// Everything but the microphone.
     sent: Vec<Sent>,
@@ -999,6 +1007,7 @@ async fn follow(
 ) {
     let Sending {
         microphone,
+        noise,
         share_sound,
         sent,
     } = sending;
@@ -1024,6 +1033,14 @@ async fn follow(
                 connections = now.clone();
                 events.send(CallEvent::Connections(now));
             }
+        }
+        if matches!(
+            event,
+            RoomEvent::ParticipantConnected(_)
+                | RoomEvent::ParticipantDisconnected(_)
+                | RoomEvent::Reconnected
+        ) {
+            noise.alone(is_empty(&room));
         }
         match event {
             RoomEvent::TrackPublished {
@@ -1374,6 +1391,8 @@ fn without(message: &str, secret: &str) -> String {
     message.replace(secret, "<redacted>")
 }
 
+#[cfg(test)]
+mod alone_tests;
 #[cfg(test)]
 mod aside_tests;
 #[cfg(test)]

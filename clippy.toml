@@ -5,4 +5,5 @@ allow-dbg-in-tests = true
 disallowed-methods = [
     { path = "gpui::App::prompt_for_paths", reason = "use file_dialog::one or several" },
     { path = "gpui::App::prompt_for_new_path", reason = "use file_dialog::save_as" },
+    { path = "gpui::StatefulInteractiveElement::tooltip", reason = "use ui::tooltip::Tips, which knows how long to wait" },
 ]

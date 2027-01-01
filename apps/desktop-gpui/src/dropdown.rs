@@ -16,8 +16,8 @@ use std::time::Instant;
 
 use gpui::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, deferred, div,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, actions, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -61,6 +61,8 @@ pub struct Dropdown {
     focus: FocusHandle,
     /// The open list's.
     list_focus: FocusHandle,
+    /// Where the open list is scrolled to.
+    scroll: ScrollHandle,
     theme: Theme,
 }
 
@@ -85,6 +87,7 @@ impl Dropdown {
             model: DropdownModel::default(),
             focus: cx.focus_handle().tab_stop(true),
             list_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             theme,
         }
     }
@@ -108,10 +111,14 @@ impl Dropdown {
         }
     }
 
-    /// After a key or a click: say what was picked, and keep focus where the list is.
+    /// After a key or a click: say what was picked, keep focus where the list is, and what's lit
+    /// in sight.
     fn after(&mut self, picked: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = picked {
             cx.emit(Picked(index));
+        }
+        if let Some(lit) = self.model.highlighted() {
+            self.scroll.scroll_to_item(lit);
         }
         if self.model.is_open() {
             if !self.list_focus.is_focused(window) {
@@ -148,6 +155,7 @@ impl Dropdown {
             let picked = selected == Some(i);
             div()
                 .id(SharedString::from(format!("{}-option-{i}", self.id)))
+                .debug_selector(|| format!("option-{i}"))
                 .role(Role::ListBoxOption)
                 .aria_label(option.label.clone())
                 .aria_selected(picked)
@@ -205,6 +213,7 @@ impl Dropdown {
                 deferred(
                     div()
                         .id(SharedString::from(format!("{}-list", self.id)))
+                        .debug_selector(|| "options".into())
                         .role(Role::ListBox)
                         .aria_label(self.name.clone())
                         .track_focus(&self.list_focus)
@@ -227,7 +236,7 @@ impl Dropdown {
                             },
                         ))
                         .children(rows)
-                        .scrolls(&t),
+                        .scrolls_with(&self.scroll, &t),
                 )
                 .with_priority(1),
             )
@@ -337,7 +346,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, size};
 
     use super::*;
     use crate::a11y_tree;
@@ -422,6 +431,50 @@ mod tests {
         cx.simulate_keystrokes("down enter");
         assert_eq!(*picked.borrow(), [1]);
         cx.update(|_, cx| assert!(!dropdown.read(cx).model.is_open()));
+    }
+
+    /// Whether option `i` is seen in the open list, all of it.
+    fn sees(cx: &mut VisualTestContext, i: usize) -> bool {
+        cx.run_until_parked();
+        let list = cx.debug_bounds("options").unwrap();
+        let option = cx.debug_bounds(format!("option-{i}").leak()).unwrap();
+        option.top() >= list.top() && option.bottom() <= list.bottom()
+    }
+
+    #[gpui::test]
+    fn a_long_list_scrolls_along_with_the_keys(cx: &mut TestAppContext) {
+        let (dropdown, cx, _) = mics(cx);
+        cx.simulate_resize(size(px(400.0), px(800.0)));
+        let many = |picked, cx: &mut VisualTestContext| {
+            let named = |i| DropdownOption::new(format!("{i}"));
+            cx.update(|_, cx| {
+                dropdown.update(cx, |d, cx| {
+                    d.set_options((0..40).map(named).collect(), Some(picked), cx)
+                })
+            });
+        };
+        many(0, cx);
+        cx.simulate_keystrokes("down");
+        assert!(sees(cx, 0) && !sees(cx, 20), "the test needs too many");
+        // The pointer lies on it meanwhile, which changes nothing.
+        let on_it = cx.debug_bounds("option-3").unwrap().center();
+        cx.simulate_mouse_move(on_it, None, Modifiers::default());
+        for i in 4..40 {
+            cx.simulate_keystrokes("down");
+            assert!(sees(cx, i), "{i}, going down");
+        }
+        cx.simulate_keystrokes("home");
+        assert!(sees(cx, 0));
+        cx.simulate_keystrokes("end");
+        assert!(sees(cx, 39));
+        cx.simulate_keystrokes("2 5");
+        assert!(sees(cx, 25), "typed");
+        cx.simulate_keystrokes("escape");
+
+        // It opens where the picked one is.
+        many(30, cx);
+        cx.simulate_keystrokes("down");
+        assert!(sees(cx, 30));
     }
 
     #[gpui::test]
