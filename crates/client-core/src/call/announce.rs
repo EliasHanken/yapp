@@ -10,6 +10,9 @@
 //! that word. Failures are tried again later, waiting longer each time; a refusal to let
 //! you share ends the share.
 //!
+//! A share that stopped is always taken back before the next is told ([`Claimed::TAKES_BACK`]):
+//! whoever watched it would see the next one as the same.
+//!
 //! The same keeps your camera in step (`PUT`/`DELETE /v1/voice/camera`), with one
 //! difference the driver makes: a camera is said to be on *before* it is published,
 //! since the server counts the room's cameras then, so this only follows it once it is
@@ -39,11 +42,17 @@ pub(crate) enum Claim {
 /// Something the server is told about you: a share, or whether your camera is on
 /// (`bool`).
 pub(crate) trait Claimed: Copy + Eq {
+    /// What takes it back, if the next one is another to whoever sees it: nothing new is
+    /// told before the server took the last back.
+    const TAKES_BACK: Option<Self> = None;
+
     /// Whether it says something is on (as opposed to withdrawing it).
     fn is_on(self) -> bool;
 }
 
 impl Claimed for Claim {
+    const TAKES_BACK: Option<Self> = Some(Claim::NotSharing);
+
     fn is_on(self) -> bool {
         matches!(self, Claim::Sharing(_))
     }
@@ -100,6 +109,8 @@ pub(crate) struct Announcer<C> {
     retry_at: Option<Instant>,
     /// Failures in a row.
     failures: u32,
+    /// One is over that the server hasn't taken back yet ([`Claimed::TAKES_BACK`]).
+    owed: bool,
 }
 
 impl<C> Default for Announcer<C> {
@@ -110,6 +121,7 @@ impl<C> Default for Announcer<C> {
             sending: None,
             retry_at: None,
             failures: 0,
+            owed: false,
         }
     }
 }
@@ -127,11 +139,13 @@ impl<C: Claimed> Announcer<C> {
         if self.retry_at.is_some_and(|at| at <= now) {
             self.retry_at = None;
         }
+        let want = self.settle_first(want, server);
         if self.sending.is_some() {
             return None;
         }
+        let last = self.owed || want.is_on() && self.shows_the_last();
         match server {
-            Some(seen) if seen == want => {
+            Some(seen) if seen == want && !last => {
                 self.told = Some(want);
                 self.told_at = None;
                 self.failures = 0;
@@ -139,9 +153,14 @@ impl<C: Claimed> Announcer<C> {
             }
             // Its word on what it accepted may still be on the way.
             Some(_) if self.told == Some(want) && self.told_at.is_some() => return None,
+            // Or its word on taking back the last one, which it shows until then.
+            Some(seen) if seen.is_on() && !self.owed && last && self.told_at.is_some() => {
+                return None;
+            }
             Some(_) => {}
             None => {
-                let withdraw = !want.is_on() && self.told.is_some_and(Claimed::is_on);
+                let told = self.told.is_some_and(Claimed::is_on);
+                let withdraw = !want.is_on() && (told || self.owed);
                 if !withdraw {
                     return None;
                 }
@@ -154,13 +173,35 @@ impl<C: Claimed> Announcer<C> {
         Some(want)
     }
 
+    /// What to tell first: that the last one is over while that's owed, or else `want`.
+    fn settle_first(&mut self, want: C, server: Option<C>) -> C {
+        let Some(off) = C::TAKES_BACK else {
+            return want;
+        };
+        if !want.is_on() {
+            // Took it back, and its word on that is on the way.
+            let taken = self.told == Some(off) && self.told_at.is_some();
+            let shown = !taken && server.is_some_and(Claimed::is_on);
+            self.owed |= shown || self.was_told();
+        }
+        if self.owed { off } else { want }
+    }
+
     /// The server answered the claim sent last.
     pub(crate) fn answered(&mut self, answer: Answer, now: Instant) -> Outcome {
         let Some(sent) = self.sending.take() else {
             return Outcome::Fine;
         };
+        let answer = match answer {
+            // It's over all the same: said again later.
+            Answer::Refused(_) if self.owed && !sent.is_on() => {
+                Answer::Failed { retry_after: None }
+            }
+            answer => answer,
+        };
         match answer {
             Answer::Done => {
+                self.owed &= sent.is_on();
                 self.told = Some(sent);
                 self.told_at = Some(now);
                 self.failures = 0;
@@ -181,6 +222,11 @@ impl<C: Claimed> Announcer<C> {
                 let wait = doubled.min(RETRY_CAP).max(retry_after.unwrap_or_default());
                 self.failures += 1;
                 self.retry_at = Some(now + wait);
+                // It may have heard it all the same.
+                if C::TAKES_BACK.is_some() && sent.is_on() {
+                    self.told = Some(sent);
+                    self.told_at = None;
+                }
                 Outcome::Fine
             }
         }
@@ -195,8 +241,21 @@ impl<C: Claimed> Announcer<C> {
         self.retry_at = None;
     }
 
-    /// Whether the server may show something of ours: it was told so, or is being told.
+    /// Whether the server may show something of ours: it was told so, or is being told, and
+    /// hasn't taken it back.
     pub(crate) fn may_be_shown(&self) -> bool {
+        self.owed || self.was_told()
+    }
+
+    /// Whether a share the server shows is one that is over, not the one that's on now: it
+    /// hasn't been told of that yet.
+    pub(crate) fn shows_the_last(&self) -> bool {
+        let telling = self.sending.is_some_and(Claimed::is_on);
+        let off = C::TAKES_BACK.is_some() && self.told == C::TAKES_BACK;
+        self.owed || off && !telling
+    }
+
+    fn was_told(&self) -> bool {
         let said = [self.told, self.sending];
         said.into_iter().flatten().any(Claimed::is_on)
     }
@@ -293,6 +352,136 @@ mod tests {
         a.next(OFF, Some(WINDOW), t0 + s(2));
         a.answered(Answer::Done, t0 + s(2));
         assert!(!a.may_be_shown());
+    }
+
+    /// A window is shared and shown, as of `t0`.
+    fn shown(t0: Instant) -> Announcer<Claim> {
+        let mut a = Announcer::default();
+        a.next(WINDOW, Some(OFF), t0);
+        a.answered(Answer::Done, t0);
+        assert_eq!(a.next(WINDOW, Some(WINDOW), t0), None);
+        a
+    }
+
+    const FAILED: Answer = Answer::Failed { retry_after: None };
+
+    /// The server would take it for the one before, and so would whoever watches that.
+    #[test]
+    fn the_next_share_isnt_told_before_the_last_is_taken_back() {
+        let t0 = Instant::now();
+        let screen = Claim::Sharing(Some(ShareKind::Screen));
+        for next in [WINDOW, screen] {
+            let mut a = shown(t0);
+            assert_eq!(a.next(OFF, Some(WINDOW), t0), Some(OFF));
+            a.answered(FAILED, t0);
+            assert_eq!(a.next(next, Some(WINDOW), t0), None, "not yet again");
+            assert!(a.may_be_shown(), "the last one");
+            let again = a.wake_at().expect("a retry is due");
+            assert_eq!(a.next(next, Some(WINDOW), again), Some(OFF), "{next:?}");
+            a.answered(Answer::Done, again);
+            let later = again + s(1);
+            assert_eq!(a.next(next, Some(OFF), later), Some(next), "a new one");
+        }
+    }
+
+    #[test]
+    fn a_stop_is_owed_through_an_outage_too() {
+        let t0 = Instant::now();
+        let mut a = shown(t0);
+        assert_eq!(a.next(OFF, None, t0), Some(OFF));
+        a.answered(FAILED, t0);
+        // Another is on by now.
+        let again = a.wake_at().expect("a retry is due");
+        assert_eq!(a.next(WINDOW, None, again), Some(OFF));
+        a.answered(Answer::Done, again);
+        assert_eq!(a.next(WINDOW, None, again + s(1)), None, "offline: unknown");
+        let back = again + s(2);
+        assert_eq!(a.next(WINDOW, Some(OFF), back), Some(WINDOW));
+    }
+
+    /// Its word on the share is on its way still, and shows it a moment later.
+    #[test]
+    fn a_share_stopped_before_it_was_seen_is_taken_back() {
+        let (mut a, t0) = (Announcer::default(), Instant::now());
+        a.next(WINDOW, Some(OFF), t0);
+        a.answered(Answer::Done, t0);
+        assert_eq!(a.next(OFF, Some(OFF), t0), Some(OFF));
+        assert!(a.may_be_shown());
+        a.answered(Answer::Done, t0);
+        assert!(!a.may_be_shown());
+    }
+
+    /// It may have heard of the share, though no answer came.
+    #[test]
+    fn a_share_whose_answer_was_lost_is_taken_back() {
+        let (mut a, t0) = (Announcer::default(), Instant::now());
+        a.next(WINDOW, Some(OFF), t0);
+        a.answered(FAILED, t0);
+        assert_eq!(a.next(OFF, Some(OFF), t0), None, "not yet");
+        assert!(a.may_be_shown());
+        let again = a.wake_at().expect("a retry is due");
+        assert_eq!(a.next(OFF, Some(OFF), again), Some(OFF));
+    }
+
+    #[test]
+    fn a_share_stopped_while_it_was_being_told_is_taken_back_before_the_next() {
+        let (mut a, t0) = (Announcer::default(), Instant::now());
+        a.next(WINDOW, Some(OFF), t0);
+        assert_eq!(a.next(OFF, Some(OFF), t0), None, "one at a time");
+        // The next one is on before the answer comes.
+        assert_eq!(a.next(WINDOW, Some(OFF), t0), None);
+        a.answered(Answer::Done, t0);
+        assert_eq!(a.next(WINDOW, Some(WINDOW), t0), Some(OFF));
+    }
+
+    /// What it shows until its word on the stop is here isn't the next one.
+    #[test]
+    fn the_next_share_is_told_once_the_last_is_gone_from_view() {
+        let t0 = Instant::now();
+        for shows in [OFF, WINDOW] {
+            let mut a = shown(t0);
+            a.next(OFF, Some(WINDOW), t0);
+            a.answered(Answer::Done, t0);
+            assert_eq!(a.next(WINDOW, Some(WINDOW), t0), None, "its word is coming");
+            assert!(a.shows_the_last());
+            // That never comes: it's told all the same.
+            let then = match shows {
+                OFF => t0 + s(1),
+                _ => a.wake_at().expect("the wait ends"),
+            };
+            assert_eq!(a.next(WINDOW, Some(shows), then), Some(WINDOW));
+            assert!(
+                !a.shows_the_last(),
+                "its word may be here before its answer"
+            );
+            a.answered(Answer::Done, then);
+            assert_eq!(a.next(WINDOW, Some(WINDOW), then), None);
+            assert!(!a.shows_the_last());
+        }
+    }
+
+    #[test]
+    fn a_stop_the_server_refuses_is_owed_still() {
+        let t0 = Instant::now();
+        let mut a = shown(t0);
+        a.next(OFF, Some(WINDOW), t0);
+        let refused = Answer::Refused(Refusal::NotAllowed);
+        assert_eq!(a.answered(refused, t0), Outcome::Fine);
+        assert!(a.may_be_shown());
+        let again = a.wake_at().expect("not at once");
+        assert_eq!(a.next(WINDOW, Some(WINDOW), again), Some(OFF));
+    }
+
+    /// Whoever sees your camera sees the next one too: nothing of it is opened.
+    #[test]
+    fn a_camera_on_again_needs_no_stop_first() {
+        let (mut a, t0) = (Announcer::<bool>::default(), Instant::now());
+        a.accepted(true, t0);
+        assert_eq!(a.next(true, Some(true), t0), None);
+        assert_eq!(a.next(false, Some(true), t0), Some(false));
+        a.answered(FAILED, t0);
+        let again = a.wake_at().expect("a retry is due");
+        assert_eq!(a.next(true, Some(true), again), None);
     }
 
     #[test]
