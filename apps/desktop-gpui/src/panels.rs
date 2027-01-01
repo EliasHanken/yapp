@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
+use gpui::{AnyElement, Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
 use time::OffsetDateTime;
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
@@ -44,6 +44,7 @@ use self::moving::Tick;
 use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
 use self::rows::RowList;
+use crate::beside_chat::Card;
 use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::search::PanelEntry;
@@ -81,6 +82,8 @@ pub(crate) struct Panels {
     held: HashMap<PanelKey, PanelShows>,
     /// The open channel's panel that's in its chat's place.
     open: Option<OpenPanel>,
+    /// The one that was beside the chat, until it's back in its card.
+    leaves: Option<OpenPanel>,
     /// Counts the times a page was asked for, so only the newest answer counts.
     asked: u64,
     tabs: Tabs,
@@ -100,6 +103,8 @@ pub(crate) struct Panels {
 
 struct OpenPanel {
     key: PanelKey,
+    /// Opened from a card in the chat, in this row, it's beside the chat and not in its place.
+    beside: Option<i64>,
     scroll: ScrollHandle,
     kept_in_view: KeptInView,
     /// Its lists of rows, first to last.
@@ -150,6 +155,7 @@ impl Panels {
             show: cx.focus_handle(),
             held: HashMap::new(),
             open: None,
+            leaves: None,
             asked: 0,
             tabs: Tabs::new(cx),
             tabs_scroll: ScrollHandle::new(),
@@ -198,6 +204,12 @@ fn went(panel: &PanelDto, why: PanelGone) -> String {
     }
 }
 
+impl OpenPanel {
+    fn card(&self) -> Option<Card> {
+        Some(Card::Job(self.key.clone(), self.beside?))
+    }
+}
+
 impl Shell {
     /// The open channel's panels, in the order of their tabs.
     pub(crate) fn panels_here(&self) -> &[PanelDto] {
@@ -227,15 +239,67 @@ impl Shell {
         here.find(|panel| PanelKey::from(*panel) == *key)
     }
 
-    /// The panel that's open, in the chat's place.
+    /// The panel that's open, in the chat's place or beside it.
     pub(crate) fn open_panel(&self) -> Option<&PanelDto> {
         self.panel_here(&self.panels.open.as_ref()?.key)
+    }
+
+    /// Whether a panel is in the chat's place, by its tab.
+    pub(crate) fn panel_over_the_chat(&self) -> bool {
+        self.open_panel().is_some() && self.panel_beside_the_chat().is_none()
+    }
+
+    /// The panel that's open beside the chat.
+    pub(crate) fn panel_beside_the_chat(&self) -> Option<&PanelDto> {
+        let is_beside = self
+            .panels
+            .open
+            .as_ref()
+            .is_some_and(|open| open.beside.is_some());
+        self.open_panel().filter(|_| is_beside)
+    }
+
+    /// Draws the panel that was beside the chat and goes back into its card, as it was.
+    pub(crate) fn render_leaving_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.panels.open.is_some() {
+            return None;
+        }
+        self.panels.open = Some(self.panels.leaves.take()?);
+        let drawn = self.render_panel(window, cx);
+        self.panels.leaves = self.panels.open.take();
+        drawn
+    }
+
+    /// The panel that goes back into its card.
+    pub(crate) fn panel_that_leaves(&self) -> Option<Card> {
+        self.panels.leaves.as_ref()?.card()
+    }
+
+    /// What the panel beside the chat was opened from.
+    pub(crate) fn panel_card(&self) -> Option<Card> {
+        self.panel_beside_the_chat()?;
+        self.panels.open.as_ref()?.card()
+    }
+
+    pub(crate) fn forget_leaving_panel(&mut self) {
+        self.panels.leaves = None;
+    }
+
+    /// The panel beside the chat goes to where its tab opens it.
+    pub(crate) fn panel_takes_the_chats_place(&mut self) {
+        if let Some(open) = &mut self.panels.open {
+            open.beside = None;
+        }
     }
 
     /// Whether something is where the chat would be, a page or a panel, or you want only the
     /// call.
     pub(crate) fn chat_put_away(&self) -> bool {
-        self.page_open() || self.open_panel().is_some() || self.only_the_call()
+        self.page_open() || self.panel_over_the_chat() || self.only_the_call()
     }
 
     /// Fetch which panels `channel` has. The last fetched show meanwhile.
@@ -397,12 +461,34 @@ impl Shell {
 
     /// Have panel `key` of the open channel in its chat's place.
     pub(crate) fn show_panel(&mut self, key: PanelKey, cx: &mut Context<Self>) {
+        self.put_panel(key, None, cx);
+    }
+
+    /// Have panel `key` of the open channel beside its chat, from its card in `row`, with the keys on its page. With a
+    /// call in view there's no room for that, and it's in the chat's place.
+    pub(crate) fn open_panel_beside(
+        &mut self,
+        key: PanelKey,
+        row: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let beside = self.chat_is().is_none().then_some(row);
+        self.put_panel(key, beside, cx);
+        self.focus_panel(window, cx);
+    }
+
+    fn put_panel(&mut self, key: PanelKey, beside: Option<i64>, cx: &mut Context<Self>) {
         self.close_pages(cx);
+        if let Some(open) = self.panels.open.as_mut().filter(|open| open.key == key) {
+            open.beside = beside;
+        }
         let open_now = self.panels.open.as_ref().map(|open| &open.key);
         if self.panel_here(&key).is_none() || open_now == Some(&key) {
             return cx.notify();
         }
         self.leave_thread(cx);
+        self.doc_beside_leaves(cx);
         self.let_boxes_rest();
         self.close_menus();
         self.panels.menu.dismiss();
@@ -431,6 +517,7 @@ impl Shell {
         });
         self.panels.open = Some(OpenPanel {
             key,
+            beside,
             scroll: ScrollHandle::new(),
             kept_in_view: KeptInView::default(),
             rows: Vec::new(),
@@ -458,7 +545,7 @@ impl Shell {
     /// Back to the chat, if a panel is over it.
     pub(crate) fn leave_panel(&mut self, cx: &mut Context<Self>) {
         let was_open = self.open_panel().is_some();
-        self.panels.open = None;
+        self.panels.leaves = self.panels.open.take().filter(|open| open.beside.is_some());
         self.panels.menu.dismiss();
         if was_open {
             self.show_what_came_meanwhile(cx);
@@ -538,7 +625,8 @@ impl Shell {
 
     /// Which tab is chosen: 0 is Chat.
     fn tab_at(&self) -> usize {
-        let open = self.open_panel().map(PanelKey::from);
+        let over = self.open_panel().filter(|_| self.panel_over_the_chat());
+        let open = over.map(PanelKey::from);
         let mut here = self.panels_here().iter();
         let at = open.and_then(|open| here.position(|panel| PanelKey::from(panel) == open));
         at.map_or(0, |at| at + 1)

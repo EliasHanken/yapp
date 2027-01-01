@@ -388,6 +388,8 @@ pub struct Shell {
     pub(crate) composer: crate::composer::ComposerState,
     /// The thread open beside the channel, in place of the details panel.
     pub(crate) thread: Option<crate::thread_panel::ThreadPanel>,
+    /// The thread that was open, until it's back in its card.
+    pub(crate) thread_leaves: Option<crate::thread_panel::ThreadPanel>,
     /// The open channel's posts, when it's a forum (forum slice 1b).
     pub(crate) forum: Option<crate::forum_view::ForumView>,
     /// The channel you were in went (`channel_gone.rs`): none is open until you choose.
@@ -603,6 +605,7 @@ pub struct Shell {
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
+    pub(crate) beside: crate::beside_chat::BesideChat,
     /// The sidebar beside the page, away or over it (`sidebar.rs`).
     pub(crate) sidebar: crate::sidebar::Sidebar,
     /// The box of your call (`live_call.rs`) has no picture of a share now, and when that was
@@ -898,6 +901,7 @@ impl Shell {
             composer: crate::composer::ComposerState::new(composer),
             writing_in: ComposeTarget::Channel,
             thread: None,
+            thread_leaves: None,
             forum: None,
             gone: None,
             last_call: Default::default(),
@@ -1014,6 +1018,7 @@ impl Shell {
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             stepped_in: Default::default(),
             side_panel: Default::default(),
+            beside: crate::beside_chat::BesideChat::new(cx),
             sidebar: crate::sidebar::Sidebar::new(cx),
             call_card_folded: false,
             call_share_fold: None,
@@ -1828,6 +1833,7 @@ impl Shell {
         self.panels.leave();
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
+        self.doc_beside_leaves(cx);
         self.let_boxes_rest();
         self.drop_problem();
         self.writing_in = ComposeTarget::Channel;
@@ -2040,7 +2046,7 @@ impl Shell {
                 self.carries_someone()
                     || self.carries_from_list()
                     || self.stage_look.carries_tile()
-                    || self.docs_page().is_some_and(|p| p.read(cx).carries())
+                    || self.docs_in_sight().is_some_and(|p| p.read(cx).carries())
             }
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::Request => self.reading_request(cx),
@@ -2051,7 +2057,7 @@ impl Shell {
             Layer::Sidebar => self.sidebar.is_over(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_in_sight(),
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_in_sight(),
-            Layer::AppPanel => self.open_panel().is_some(),
+            Layer::AppPanel => self.panel_over_the_chat(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.quick_reactions.is_open(),
             Layer::Confirm => self.confirming.is_some(),
@@ -2074,6 +2080,7 @@ impl Shell {
                 self.writing_in == ComposeTarget::Channel && self.asks_agent().is_some()
             }
             Layer::Thread => self.thread.is_some(),
+            Layer::PageBeside => self.page_is_beside_the_chat(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.found.is_some(),
             Layer::TryingOut => self.trying_out.is_some(),
@@ -3682,7 +3689,9 @@ impl Shell {
     ) -> AnyElement {
         self.begin_drawing_voice_messages(ComposeTarget::Channel);
         self.video_player.begin_drawing(ComposeTarget::Channel);
-        if let Some(panel) = self.render_panel(window, cx) {
+        if self.panel_over_the_chat()
+            && let Some(panel) = self.render_panel(window, cx)
+        {
             return panel;
         }
         let t = self.theme;
@@ -3772,6 +3781,7 @@ impl Render for Shell {
         self.settle_game_inside(window, cx);
         self.settle_call_question();
         self.settle_call_in_view(window, cx);
+        self.settle_beside_chat(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -4075,25 +4085,36 @@ impl Render for Shell {
                 );
                 let body = self.with_call_in_view(body, window, cx);
                 // Who plays there is the chat's top line, wherever the chat is.
-                let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
+                let chat_here = !self.side_covers_the_chat() && !self.panel_over_the_chat();
                 let playing = (chat_here.then(|| self.render_game_row(cx))).flatten();
                 let (chat, beside) = match chat_is {
                     Some(Chat::Beside(width)) if self.thread.is_none() => {
-                        let chat = match self.open_panel() {
-                            Some(_) => vec![body],
-                            None => playing.into_iter().chain([body, composer]).collect(),
+                        let chat = match self.panel_over_the_chat() {
+                            true => vec![body],
+                            false => playing.into_iter().chain([body, composer]).collect(),
                         };
                         let beside = self.render_chat_beside(width, chat, cx);
                         (None, Some(beside))
                     }
                     Some(Chat::Beside(_) | Chat::LastMessage | Chat::Away) => (None, None),
-                    // No room for both: the thread is where the chat was.
-                    _ if self.thread_covers_the_chat() => {
+                    // No room for both: what's opened is where the chat was.
+                    _ if chat_is.is_some() && self.side_covers_the_chat() => {
                         let style = StyleRefinement::default().flex_1().w_full().min_h_0();
                         (Some(vec![place(&sections.side, style, window)]), None)
                     }
+                    _ if self.beside.is_over_the_chat() => {
+                        let covers = self.side_covers_the_chat() && !self.beside.moves();
+                        let chat = playing.into_iter().chain([body, composer]);
+                        let under = (!covers).then(|| chat.collect::<Vec<_>>());
+                        let page = self.render_beside_chat(window);
+                        let both = div().relative().flex_1().min_h_0().w_full();
+                        let both = both.flex().flex_col().children(under.into_iter().flatten());
+                        let both =
+                            both.children(page.map(|page| div().absolute().inset_0().child(page)));
+                        (Some(vec![both.into_any_element()]), None)
+                    }
                     // What you write goes to the chat, so its box waits there.
-                    _ if self.open_panel().is_some() => (Some(vec![body]), None),
+                    _ if self.panel_over_the_chat() => (Some(vec![body]), None),
                     _ => {
                         let chat = playing.into_iter().chain([body, composer]);
                         (Some(chat.collect()), None)
@@ -4250,13 +4271,16 @@ impl Render for Shell {
                     // For you, requests and Friends have neither a thread nor details, nor
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
-                        // The thread takes the details panel's place while open.
+                        if let Some(beside) = self.render_side(window) {
+                            return d.child(beside);
+                        }
+                        // What's opened takes the details panel's place meanwhile.
                         let width = match (chat_is, &self.thread) {
                             // Beside the call, a thread is no wider than the chat.
                             (Some(Chat::Beside(width)), Some(_)) => Some(width),
                             _ if alone => None,
-                            (_, Some(_)) => self.thread_beside_the_chat(),
-                            (_, None) => (self.left_at.details_open && self.room_for_details())
+                            (Some(_), Some(_)) => self.width_beside_the_chat(),
+                            _ => (self.left_at.details_open && self.room_for_details())
                                 .then_some(t.layout.inspector_width),
                         };
                         let open = beside.is_some() || width.is_some();

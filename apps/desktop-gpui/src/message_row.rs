@@ -115,7 +115,7 @@ impl Shell {
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
-            (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
+            (false, true) => Some(self.render_attachments_editing(&row.attachments, pane, cx)),
             (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
         let edit_around = (self.editing.as_ref())

@@ -13,18 +13,22 @@ pub(crate) mod menu;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
+
 use gpui::{
-    AnyElement, Context, CursorStyle, FocusHandle, FontWeight, InteractiveElement as _,
+    AnyElement, Bounds, Context, CursorStyle, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PinchEvent, Pixels, Point, Role, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, actions, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::{ClientError, Toward};
+use yapp_domain::AttachmentId;
 use yapp_protocol::http::AttachmentDto;
 
 use crate::attachments::{DAMAGED, LocalFile, damaged_in_place};
+use crate::beside_chat::ViewerIs;
 use crate::errors;
 use crate::file_menu::{self, FileAction};
 use crate::form::{self, step_focus_within, trap_focus};
@@ -170,7 +174,26 @@ impl Shell {
             beyond,
         });
         self.look_further(window, cx);
+        if let Some((id, path, place)) = self.picture_in_viewer(window) {
+            self.picture_opens(id, path, place, cx);
+        }
         cx.notify();
+    }
+
+    /// The shown picture, and where it is in the window; nothing while it isn't there yet.
+    fn picture_in_viewer(
+        &self,
+        window: &Window,
+    ) -> Option<(AttachmentId, PathBuf, Bounds<Pixels>)> {
+        let frame = self.viewer_frame(window)?;
+        let viewer = self.image_viewer.as_ref()?;
+        let id = viewer.gallery.current().id;
+        let Some(LocalFile::Ready(path)) = self.local_files.get(&id) else {
+            return None;
+        };
+        let (left, top, w, h) = frame.placed(viewer.zoom);
+        let at = point(px(SIDE_ROOM + left), px(TOP_ROOM + top));
+        Some((id, path.clone(), Bounds::new(at, size(px(w), px(h)))))
     }
 
     /// The message on screen that `file` is in, and the list it's in: the channel's, or
@@ -187,9 +210,13 @@ impl Shell {
     /// Close the viewer, and give focus back to what had it.
     pub(crate) fn close_image_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picture_menu.close(window, cx);
+        let picture = self.picture_in_viewer(window);
         let Some(viewer) = self.image_viewer.take() else {
             return;
         };
+        if let Some((id, path, place)) = picture {
+            self.picture_goes_back(id, path, place, cx);
+        }
         if let Some(focus) = &viewer.restore {
             window.focus(focus, cx);
         }
@@ -448,7 +475,13 @@ impl Shell {
     ) -> Option<AnyElement> {
         let menu = self.render_picture_menu(window, cx);
         let frame = self.viewer_frame(window);
-        let viewer = self.image_viewer.as_ref()?;
+        let Some(viewer) = self.image_viewer.as_ref() else {
+            return self.render_closed_viewer();
+        };
+        let ViewerIs {
+            shows,
+            picture: on_its_way,
+        } = self.viewer_is();
         let (file, focus, zoom) = (
             viewer.gallery.current().clone(),
             viewer.focus.clone(),
@@ -555,6 +588,7 @@ impl Shell {
             .text_size(px(t.size.small))
             .text_color(c.muted);
         let picture = match (path, failed) {
+            _ if on_its_way.is_some() => picture_box,
             (Some(path), _) => picture_box.child(moving_picture(
                 SharedString::from(format!("viewer-img-{id}")),
                 path,
@@ -693,13 +727,14 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(c.bg)
+                .bg(c.bg.opacity(shows))
                 .text_color(c.text)
                 .flex()
                 .flex_col()
-                .child(toolbar)
+                .child(toolbar.opacity(shows))
                 .child(stage)
                 .child(caption)
+                .children(on_its_way)
                 .children(menu)
                 .into_any_element(),
         )

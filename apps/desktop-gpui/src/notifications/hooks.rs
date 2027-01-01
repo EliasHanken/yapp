@@ -411,8 +411,7 @@ impl Shell {
             focused: self.window_active,
             // Under a page or a panel, or with a thread in their place, the channel's messages
             // aren't on screen.
-            open: (self.channel)
-                .filter(|_| !self.chat_put_away() && !self.thread_covers_the_chat()),
+            open: (self.channel).filter(|_| !self.chat_put_away() && !self.side_covers_the_chat()),
             dnd: self.client.my_status() == Status::DoNotDisturb,
             prefs: self.client.notification_prefs(),
         }

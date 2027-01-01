@@ -3,7 +3,8 @@
 //! lines on a panel, and `drawing page` only writing in a doc, which need no fixture.
 //! `drawing ball <folder>` puts pictures of all an agent's ball does there, and with a
 //! fixture after it those of a job's page, and what a frame of that costs. `drawing ai <folder>
-//! <fixture>` does the same for the message field that asks an agent.
+//! <fixture>` does the same for the message field that asks an agent, and `drawing card <folder>`
+//! for what grows from the chat into a page beside it, and goes back.
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
@@ -20,6 +21,10 @@ fn main() -> Result<(), String> {
             let folder = args.next().ok_or("which folder?")?;
             let chat = args.next().ok_or("which fixture?")?;
             yapp_gpui::drawing_bench::ai::run(folder.as_ref(), chat.as_ref())
+        }
+        Some("card") => {
+            let folder = args.next().ok_or("which folder?")?;
+            yapp_gpui::drawing_bench::card::run(folder.as_ref())
         }
         _ => yapp_gpui::drawing_bench::run(fixture.as_ref()),
     }

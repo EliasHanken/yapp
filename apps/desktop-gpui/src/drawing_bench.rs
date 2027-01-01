@@ -7,6 +7,7 @@
 
 pub mod ai;
 pub mod ball;
+pub mod card;
 pub mod lines;
 pub mod page;
 mod wheel;

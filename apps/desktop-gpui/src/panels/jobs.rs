@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientError;
 use yapp_client_core::cache::MessageView;
@@ -19,12 +19,15 @@ use yapp_protocol::panels::PanelDto;
 use yapp_protocol::widgets::WidgetNode;
 
 use super::managing::why;
+use crate::beside_chat::{Card, Face, Left, Line};
 use crate::blocking::shown_name;
+use crate::composer::ComposeTarget;
 use crate::confirm::{Confirmation, asks};
 use crate::settings::helper_text;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::{button_over, secondary_button};
+use crate::ui::press::ROUND;
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
 
@@ -91,12 +94,51 @@ impl Shell {
         })?;
         let (key, title) = (PanelKey::from(tab), tab.title.clone());
         let id = format!("open-job-tab-{}", row.local_id);
-        let open = secondary_button(id, "Open the tab", &self.theme)
+        let card = Card::Job(key.clone(), row.local_id);
+        let t = self.theme;
+        let is_open = self.beside.is_open(&card);
+        let has_keys = self.beside.has_keys(&card);
+        let from = row.local_id;
+        let (words, does) = match is_open {
+            true => ("Close it", format!("Close {title}")),
+            false => ("Open it", format!("Open {title} beside the chat")),
+        };
+        let open = match self.beside.left_of(&card) {
+            Left::All => secondary_button(id, words, &t),
+            Left::Outline(shows) => {
+                let open = button_over(id, words, gpui::transparent_black(), ROUND, &t);
+                open.text_color(t.colors.soft.opacity(shows))
+            }
+        };
+        let face = Face {
+            fill: t.colors.fill,
+            round: px(ROUND),
+            picture: None,
+            draws: Some(
+                Line {
+                    glyph: None,
+                    words: "Open it".into(),
+                    left: px(15.0),
+                    between: px(0.0),
+                    size: px(t.size.body),
+                }
+                .draws(&t),
+            ),
+        };
+        let lies = self.beside.cards.lies(ComposeTarget::Channel, card, face);
+        let open = open
+            .relative()
             .debug_selector(|| "open-job-tab".into())
-            .aria_label(format!("Open the tab {title}"))
+            .aria_label(does)
+            .aria_expanded(is_open)
+            .when(has_keys, |d| d.track_focus(&self.beside.card_keys))
+            .child(lies)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.go_to_panel(key.clone(), window, cx)
+                match is_open {
+                    true => this.close_page_beside(window, cx),
+                    false => this.open_panel_beside(key.clone(), from, window, cx),
+                }
             }));
         let open = div().flex().pt(px(6.0)).pb(Theme::space(1)).child(open);
         Some(open.into_any_element())

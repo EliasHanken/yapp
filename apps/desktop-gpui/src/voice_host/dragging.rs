@@ -181,7 +181,11 @@ impl Shell {
         self.person_dragging = None;
         self.put_back_in_list();
         self.stage_look.put_tile_back();
-        if let Some(page) = self.docs_page().filter(|p| p.read(cx).carries()).cloned() {
+        if let Some(page) = self
+            .docs_in_sight()
+            .filter(|p| p.read(cx).carries())
+            .cloned()
+        {
             page.update(cx, |page, cx| page.put_back(window, cx));
         }
         cx.stop_active_drag(window);

@@ -52,6 +52,12 @@ pub(crate) const BACK: Movement = Movement::new(340.0, LIVELY);
 pub(crate) const NUMBER: Movement = Movement::new(300.0, CALM);
 /// A field, a call or a page that changes its shape.
 pub(crate) const PAGE: Movement = Movement::new(440.0, LIVELY);
+/// A card that grows into its page.
+pub(crate) const OPENS: Movement = Movement::new(480.0, LIVELY);
+/// What makes room for a page: it never goes past its goal.
+pub(crate) const MAKES_ROOM: Movement = Movement::new(440.0, CALM);
+/// A page on its way back into the card it came from.
+pub(crate) const GOES_BACK: Movement = Movement::new(400.0, CALM);
 /// The light that runs round the message field as it comes.
 pub(crate) const LIGHT: Movement = Movement::new(900.0, CALM);
 /// Whatever goes away: always quicker than it came.
