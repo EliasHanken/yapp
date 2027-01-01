@@ -363,6 +363,7 @@ impl Call<'_> {
         let share = ShareDto {
             kind: Some(ShareKind::Screen),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         };
         self.shell(|s, _| {
             s.client.pretend_voice_joined(VoiceStateDto {

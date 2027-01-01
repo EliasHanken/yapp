@@ -1197,14 +1197,20 @@ impl Driver {
         let sh = &self.sh;
         let live = self.live.as_ref();
         let want = match live.and_then(|live| live.shares[slot.index()].shows()) {
-            Some(target) => Claim::Sharing(target.kind()),
+            Some(target) => Claim::Sharing {
+                kind: target.kind(),
+                sound: sh.calls.share_has_sound(slot),
+            },
             None => Claim::NotSharing,
         };
         // Only the device holding the seat knows what the server shows of its share.
         let shown = (sh.voice.here().is_some() && sh.voice.seats_known())
             .then(|| sh.voice.of(sh.user.id).and_then(|seat| seat.share(slot)));
         let server = shown.map(|share| match share {
-            Some(share) => Claim::Sharing(share.kind),
+            Some(share) => Claim::Sharing {
+                kind: share.kind,
+                sound: share.sound,
+            },
             None => Claim::NotSharing,
         });
         let telling = &mut self.telling_shares[slot.index()];
@@ -1221,8 +1227,8 @@ impl Driver {
         let sh = self.sh.clone();
         telling.announcing = Some(Box::pin(async move {
             let said = match claim {
-                Claim::Sharing(kind) => {
-                    let req = StartShareRequest { kind };
+                Claim::Sharing { kind, sound } => {
+                    let req = StartShareRequest { kind, sound };
                     sh.api.share_is_on(slot, &req).await
                 }
                 Claim::NotSharing => sh.api.stop_share(slot).await,

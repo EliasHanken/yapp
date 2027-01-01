@@ -1,7 +1,7 @@
 //! The details panel beside a channel: what's going on there (`rows`, `going_on`), then
-//! who can read it: people with their status, then the apps (`apps`). Pressing a person
-//! opens their profile card, an app its app card. What kind of channel it is its icon
-//! says, and its menu what you hear from it.
+//! who can read it: agents (`agents`), people with their status, then the apps (`apps`).
+//! Pressing a person opens their profile card, an app or an agent its app card. What kind of
+//! channel it is its icon says, and its menu what you hear from it.
 
 use std::rc::Rc;
 
@@ -10,9 +10,10 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use time::OffsetDateTime;
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, Status};
+use yapp_domain::{ChannelId, ChannelKind, Status, UserId};
 use yapp_protocol::http::UserDto;
 
 use crate::ahead::{Part, Ready, opens_card};
@@ -24,18 +25,23 @@ use crate::popover::pressed_at;
 use crate::profile_card::Opener;
 use crate::remote::Known;
 use crate::shell::Shell;
+use crate::small_moves::glide::Gliding;
+use crate::status;
+use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::cut;
 use crate::ui::icon_button::IconButton;
-use crate::ui::list::{Asked, FACE, PeopleKey, Person};
+use crate::ui::list::{Asked, Doing, PeopleKey, Person};
 use crate::ui::menu::UnderButton;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
+use crate::ui::tooltip::Tooltip;
 use crate::voice;
 
+mod agents;
 mod apps;
 mod going_on;
 mod panels;
@@ -43,6 +49,7 @@ mod rows;
 #[cfg(test)]
 mod shell_tests;
 
+pub(crate) use agents::AgentsBeside;
 pub(crate) use going_on::GoingOn;
 
 /// Who can read the open channel: fetched the first time the panel asks, and again at the
@@ -161,10 +168,10 @@ fn title(glyph: Option<Icon>, name: String, t: &Theme) -> AnyElement {
 }
 
 /// The heading over the people: how many of them are here now.
-fn people_here(people: usize, online: usize) -> String {
+fn people_here(online: usize) -> String {
     match online {
-        0 => format!("People · {people}"),
-        _ => format!("People · {online} of {people} online"),
+        0 => "People".to_owned(),
+        _ => format!("People, {online} online"),
     }
 }
 
@@ -199,6 +206,9 @@ fn present_first(members: &mut [UserDto], status: impl Fn(&UserDto) -> Status) {
 fn people_and_bots(list: Vec<UserDto>) -> (Vec<UserDto>, Vec<UserDto>) {
     list.into_iter().partition(|u| !u.bot)
 }
+
+/// Left and right of everything in the panel.
+const AROUND: f32 = 20.0;
 
 /// How many pictures a voice room shows before the count.
 pub(crate) const STACKED: usize = 3;
@@ -235,7 +245,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .px(Theme::space(4))
+                    .px(px(AROUND))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title)
                     .children(self.render_newer(cx)),
@@ -245,7 +255,8 @@ impl Shell {
                     .id("details-body")
                     .flex_1()
                     .min_h_0()
-                    .p(Theme::space(4))
+                    .px(px(AROUND))
+                    .py(Theme::space(4))
                     .flex()
                     .flex_col()
                     .gap(Theme::space(5))
@@ -380,8 +391,8 @@ impl Shell {
         div().flex_none().flex().children(faces).into_any_element()
     }
 
-    /// Everyone who can read the open channel or conversation: the people, then the
-    /// apps, each group under its own count.
+    /// Everyone who can read the open channel or conversation: the agents, the people, then the
+    /// apps. A group makes room when one before it grows, or closes up.
     fn render_people(
         &mut self,
         list: Vec<UserDto>,
@@ -389,13 +400,27 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (people, bots) = people_and_bots(list);
-        let people = self.render_persons(people, window, cx);
+        let split = self.agents_and_apps(bots, cx);
+        // Another channel's groups, and those that were known only now, stand where they are.
+        let (here, known) = (self.channel, split.is_some());
+        let (agents, apps) = split.unwrap_or_default();
+        let groups = [
+            (known.then(|| self.render_agents(agents, window, cx))).flatten(),
+            Some(self.render_persons(people, window, cx)),
+            self.render_apps(apps, window, cx),
+        ];
+        let gliding = Gliding::default();
+        let group = |(nth, group): (usize, Option<AnyElement>)| {
+            let id = format!("details-group-{nth}-{known}-{here:?}");
+            Some(gliding.pushed(SharedString::from(id).into(), nth, group?))
+        };
         div()
+            .relative()
             .flex()
             .flex_col()
-            .gap(Theme::space(4))
-            .child(people)
-            .children(self.render_apps(bots, window, cx))
+            .gap(px(18.0))
+            .child(gliding.top_mark())
+            .children(groups.into_iter().enumerate().filter_map(group))
             .into_any_element()
     }
 
@@ -417,6 +442,11 @@ impl Shell {
                 !matches!(status, Status::Offline | Status::Unknown)
             })
             .count();
+        // No event says that one ended.
+        let ends = list
+            .iter()
+            .filter_map(|u| self.client.status_text_of(u.id)?.clear_at);
+        self.details_sentence_ends.follow(ends.min(), cx);
         let list: Rc<[UserDto]> = list.into();
         let ids = list.iter().map(|u| u.id).collect();
         self.details_people.tells_apart(list.iter());
@@ -425,8 +455,9 @@ impl Shell {
         let people = self.details_people.clone();
         let rows: Vec<AnyElement> = (list.iter().enumerate())
             .map(|(at, user)| {
-                let person =
-                    Person::new(user).status(self.client.status_of(user.id), t.colors.sidebar);
+                let person = Person::new(user)
+                    .status(self.client.status_of(user.id), t.colors.sidebar)
+                    .doing(self.at_now(user.id));
                 let id = SharedString::from(format!("details-person-{}", user.id));
                 let row = people.row(at, id, person, window, &t, |person| {
                     self.dress_person(person, user, my_call_here, cx)
@@ -457,7 +488,48 @@ impl Shell {
         let rows = people
             .frame("details-members", "People", window, cx, hears)
             .children(rows);
-        listed(section_label(people_here(list.len(), online), &t), rows)
+        let all = match online {
+            0 => format!("None of {} online", list.len()),
+            _ => format!("{online} of {} online", list.len()),
+        };
+        let title = section_label(people_here(online), &t)
+            .id("details-people-here")
+            .role(Role::Label)
+            .aria_value(SharedString::from(all.clone()))
+            .tooltip(Tooltip::builder(all, t));
+        listed(title, rows)
+    }
+
+    /// What someone is at: the voice channel they're in, else what they wrote themselves, else
+    /// how they're shown. Online and offline need no word: their picture says it.
+    fn at_now(&self, user: UserId) -> Option<Doing> {
+        let room = self.client.voice_channel_of(user).and_then(|room| {
+            let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
+            channels.find(|channel| channel.id == room)
+        });
+        if let Some(room) = room {
+            let word = SharedString::from(format!("In {}", room.name));
+            return Some(Doing {
+                said: word.clone(),
+                word,
+            });
+        }
+        if let Some(wrote) = self.client.status_text_of(user) {
+            let said = Sentence::line_of(&wrote, OffsetDateTime::now_utc());
+            return Some(Doing {
+                word: wrote.text.into(),
+                said: said.into(),
+            });
+        }
+        let word = match self.client.status_of(user) {
+            how @ (Status::Idle | Status::DoNotDisturb) => status::label(how),
+            _ => return None,
+        };
+        Some(Doing {
+            word: word.into(),
+            // It's in the line already.
+            said: SharedString::default(),
+        })
     }
 
     /// `person`, who is `user`, with their picture and ⋯.
@@ -471,8 +543,9 @@ impl Shell {
         let (t, id) = (self.theme, user.id);
         let level = my_call_here.then(|| self.speaking_level(id, cx)).flatten();
         let picture = crate::voice::speaking_ring(
-            self.render_avatar(user, FACE.px(), cx).into_any_element(),
-            FACE.px(),
+            self.render_avatar(user, AvatarSize::Beside.px(), cx)
+                .into_any_element(),
+            AvatarSize::Beside.px(),
             level,
             self.voice_ring(id),
         );
@@ -491,7 +564,10 @@ impl Shell {
             }));
         let is_open = self.person_menu.target().is_some_and(|m| m.user.id == id)
             || self.profile_card.is_of(id);
-        person.picture(picture).button(more).chosen(is_open)
+        (person.picture(picture).face(AvatarSize::Beside))
+            .button(more)
+            .tucked()
+            .chosen(is_open)
     }
 
     /// A key in the list of people: Enter opens a card, the Menu key a menu.
@@ -525,7 +601,7 @@ fn listed(title: impl IntoElement, rows: gpui::Stateful<gpui::Div>) -> AnyElemen
     div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(title)
         .child(rows)
         .into_any_element()
@@ -534,7 +610,6 @@ fn listed(title: impl IntoElement, rows: gpui::Stateful<gpui::Div>) -> AnyElemen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yapp_domain::UserId;
 
     fn user(name: &str) -> UserDto {
         UserDto {
@@ -558,8 +633,8 @@ mod tests {
 
     #[test]
     fn the_people_s_heading_says_how_many_are_here() {
-        assert_eq!(people_here(14, 2), "People · 2 of 14 online");
-        assert_eq!(people_here(14, 0), "People · 14");
+        assert_eq!(people_here(2), "People, 2 online");
+        assert_eq!(people_here(0), "People");
     }
 
     #[test]

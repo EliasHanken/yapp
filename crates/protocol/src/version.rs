@@ -432,6 +432,11 @@ pub const VOICE_REACT: &str = "voice.react.v1";
 /// it goes on seeing the first; a server without it has no such routes.
 pub const SHARE_SECOND: &str = "share.second.v1";
 
+/// Whether sound goes along with a share, before anyone opens it: `sound` in a
+/// [`crate::share::StartShareRequest`] and in a [`crate::share::ShareDto`]. An app that knows it
+/// says nothing of sound to a server without it, which would never say it back.
+pub const SHARE_SOUND: &str = "share.sound.v1";
+
 /// A workspace's docs ([`crate::docs`]): their routes under `/v1/workspaces/{id}/docs` and
 /// `/v1/docs/{id}`. A server without it has none of them, and an app offers no Docs there.
 pub const DOCS: &str = "docs.v1";
@@ -589,6 +594,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_TABLE,
     GAMES_PROGRAM,
     SHARE_SECOND,
+    SHARE_SOUND,
     DOCS,
     DOCS_TREE,
     DOCS_ACCESS,

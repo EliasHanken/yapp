@@ -55,7 +55,7 @@ pub fn primary_button(
     enabled: bool,
     t: &Theme,
 ) -> Stateful<Div> {
-    button_that(enabled, id, label, Kind::Primary, t).when(!enabled, |d| dimmed(says_disabled(d)))
+    button_that(enabled, id, label, Kind::Primary, t).when(!enabled, off)
 }
 
 /// The main action where a press that comes too early still gets an answer, such as what's
@@ -76,6 +76,11 @@ pub fn answering_button(
         .when(!ready && !busy, dimmed)
 }
 
+/// A button that does nothing for now: dimmed, and a screen reader says that it can't be used.
+fn off(button: Stateful<Div>) -> Stateful<Div> {
+    dimmed(says_disabled(button))
+}
+
 /// How a button looks that does nothing now, or not yet what it says.
 fn dimmed(button: Stateful<Div>) -> Stateful<Div> {
     button.opacity(0.6).cursor_default()
@@ -86,12 +91,10 @@ fn dimmed(button: Stateful<Div>) -> Stateful<Div> {
 /// [`IconButton::not_yet`](super::icon_button::IconButton::not_yet). Made with
 /// [`secondary_button_if`] or its like, it doesn't give either.
 pub fn not_yet(button: Stateful<Div>, why: &'static str) -> Stateful<Div> {
-    button
+    says_disabled(button)
         .aria_description(why)
         .opacity(0.5)
         .cursor_default()
-        // GPUI has no disabled state, AccessKit's says it.
-        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
 }
 
 /// An action beside the main one (Cancel, Close).
@@ -103,14 +106,15 @@ pub fn secondary_button(
     button(id, label, Kind::Secondary, t)
 }
 
-/// [`secondary_button`] that does nothing for now unless `enabled`: dimmed, and it doesn't give.
+/// [`secondary_button`] that does nothing for now unless `enabled`: dimmed, it says so, and it
+/// doesn't give. One whose press says what's missing isn't for this: see [`answering_button`].
 pub fn secondary_button_if(
     enabled: bool,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
-    button_that(enabled, id, label, Kind::Secondary, t).when(!enabled, dimmed)
+    button_that(enabled, id, label, Kind::Secondary, t).when(!enabled, off)
 }
 
 /// A quiet action with no frame until hovered.
@@ -129,7 +133,7 @@ pub fn ghost_button_if(
     label: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
-    button_that(enabled, id, label, Kind::Ghost, t).when(!enabled, dimmed)
+    button_that(enabled, id, label, Kind::Ghost, t).when(!enabled, off)
 }
 
 /// What can't be undone, in the danger colour.
@@ -148,7 +152,19 @@ pub fn danger_button_if(
     label: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
-    button_that(enabled, id, label, Kind::Danger, t).when(!enabled, dimmed)
+    button_that(enabled, id, label, Kind::Danger, t).when(!enabled, off)
+}
+
+/// [`danger_button`] where a press that comes too early still gets an answer, as with
+/// [`answering_button`].
+pub fn answering_danger_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    ready: bool,
+    busy: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    danger_button_if(!busy, id, label, t).when(!ready && !busy, dimmed)
 }
 
 /// An action that lies over what it's about (New lines), so it's filled with `fill`. `round` is
@@ -282,6 +298,50 @@ mod tests {
     fn one_that_answers_is_disabled_only_while_its_busy(cx: &mut TestAppContext) {
         for (ready, busy) in [(true, false), (false, false), (true, true), (false, true)] {
             let (_, cx) = cx.add_window_view(|_, _| Asking { ready, busy });
+            let tree = a11y_tree::tree(cx);
+            assert_eq!(tree.one("Button").disabled, busy, "ready: {ready}");
+        }
+    }
+
+    struct OnlyIf(bool);
+
+    impl Render for OnlyIf {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            div()
+                .child(secondary_button_if(self.0, "code", "New code", &t))
+                .child(ghost_button_if(self.0, "done", "Done", &t))
+                .child(danger_button_if(self.0, "off", "Turn off", &t))
+        }
+    }
+
+    #[gpui::test]
+    fn whatever_look_has_one_that_does_nothing_for_now_says_so(cx: &mut TestAppContext) {
+        for enabled in [true, false] {
+            let (_, cx) = cx.add_window_view(|_, _| OnlyIf(enabled));
+            let tree = a11y_tree::tree(cx);
+            for name in ["New code", "Done", "Turn off"] {
+                assert_eq!(tree.labelled(name).disabled, !enabled, "{name}");
+            }
+        }
+    }
+
+    struct Deleting {
+        ready: bool,
+        busy: bool,
+    }
+
+    impl Render for Deleting {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            answering_danger_button("delete", "Delete", self.ready, self.busy, &t)
+        }
+    }
+
+    #[gpui::test]
+    fn a_dangerous_one_that_answers_is_disabled_only_while_its_busy(cx: &mut TestAppContext) {
+        for (ready, busy) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (_, cx) = cx.add_window_view(|_, _| Deleting { ready, busy });
             let tree = a11y_tree::tree(cx);
             assert_eq!(tree.one("Button").disabled, busy, "ready: {ready}");
         }

@@ -657,6 +657,7 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
         SessionMeta::default(),
         false,
         &SignUpCeilings::new(30, 10),
+        invites::MOST_ACCOUNTS,
         true,
     )
     .await

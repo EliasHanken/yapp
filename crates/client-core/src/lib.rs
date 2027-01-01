@@ -9,6 +9,7 @@ mod agents;
 pub mod ai_tokens;
 mod alone;
 mod api;
+mod app_settings;
 mod appearance;
 mod apps;
 pub mod ask;
@@ -136,6 +137,7 @@ mod word_filter;
 
 pub use agent_doing::AgentDoing;
 pub use alone::{AloneBecause, AloneTimes, LeftAlone};
+pub use app_settings::AppSettings;
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;

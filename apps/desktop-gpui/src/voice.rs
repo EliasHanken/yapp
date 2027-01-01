@@ -1254,6 +1254,7 @@ mod tests {
             sharing: Some(ShareDto {
                 kind,
                 since: time::OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             ..state(mute, false)
         };

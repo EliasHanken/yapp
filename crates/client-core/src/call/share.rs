@@ -590,6 +590,7 @@ mod tests {
             sharing: sharing.then_some(ShareDto {
                 kind: Some(ShareKind::Window),
                 since: OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -665,6 +666,7 @@ mod tests {
         let on = |minute: u64| ShareDto {
             kind: Some(ShareKind::Screen),
             since: OffsetDateTime::UNIX_EPOCH + Duration::from_secs(minute * 60),
+            sound: false,
         };
         let seat = |first, second| VoiceStateDto {
             user_id: ada,

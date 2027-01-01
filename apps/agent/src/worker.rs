@@ -81,6 +81,8 @@ const CHANGES: u8 = 3;
 const ENDS: Duration = Duration::from_millis(700);
 const TELLS_STRANGERS: Duration = Duration::from_mins(10);
 const MOST_WAITING: usize = 20;
+/// How often the AI is started for an order, if its tool renews itself meanwhile.
+const STARTS: usize = 2;
 /// How much of what the AI says is kept, for the end.
 const LAST_WORDS: usize = 16_000;
 const LAST_WORDS_SHOWN: usize = 2000;
@@ -119,6 +121,9 @@ struct Now {
     steps: Steps,
     helpers: HashSet<String>,
     question: Option<Open>,
+    /// The order that was given to the AI in the middle of this one, until the tool says whether it
+    /// got in.
+    given: Option<MessageId>,
     /// The last commands that our hook told of.
     commands: VecDeque<ToldOf>,
     /// One of them could have moved the shell, and where it is by now isn't known. It is again after
@@ -473,11 +478,13 @@ impl Setup {
     }
 
     /// Start the AI, and go on with the session before if there's one. Claude Code renews itself
-    /// while we run, so which one it is, and what it may do, is looked at each time.
+    /// while we run, so which one it is, and what it may do, is looked at each time. It can do so
+    /// right then too, so it's looked at again once it runs: if it's another by then, this one is
+    /// ended before it gets an order, and started once more.
     fn start(&self) -> Result<Starting> {
         let (program, settings) = (self.config.program.clone(), self.config.settings.as_deref());
         let (bridge, empty) = (&self.bridge, &self.empty);
-        let command = bridge.command(&self.ours, &program, settings, empty);
+        let commands = [(); STARTS].map(|()| bridge.command(&self.ours, &program, settings, empty));
         let tool = tool::by_id(&self.config.tool)?;
         let kept = std::fs::read_to_string(session_file(&self.own)).ok();
         let (folder, ours) = (self.folder.clone(), self.ours.clone());
@@ -485,20 +492,32 @@ impl Setup {
         let around = self.around.clone();
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
-            let version = tool::version(tool, &program, &empty).await?;
-            let today = May::today(&around, version);
-            let follows = May::follows_its_shell(&around, version);
             let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
-            let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
-            let mut ai = Ai::start(command).await?;
-            let (session, _) = ai.open(&session).await?;
-            Ok(Begun {
-                ai: Box::new(ai),
-                session,
-                version,
-                today,
-                follows,
-            })
+            let mut version = tool::version(tool, &program, &empty).await?;
+            for command in commands {
+                let today = May::today(&around, version);
+                let follows = May::follows_its_shell(&around, version);
+                let walls = walls.clone();
+                let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
+                let mut ai = Ai::start(command).await?;
+                let (session, _) = ai.open(&session).await?;
+                let is = tool::version(tool, &program, &empty).await?;
+                if is == version {
+                    return Ok(Begun {
+                        ai: Box::new(ai),
+                        session,
+                        version,
+                        today,
+                        follows,
+                    });
+                }
+                ai.end().await;
+                version = is;
+            }
+            bail!(
+                "{} became another version each time it was started.",
+                tool.name()
+            )
         }))
     }
 }
@@ -682,7 +701,7 @@ impl Worker {
             None => {}
         }
         let owner = self.owner();
-        if let (At::Works(ai), Some(now)) = (&mut self.at, &self.now)
+        if let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now)
             && ai.can.steer
             && now.stops.is_none()
             // One at a time, so it's clear which one went in.
@@ -690,6 +709,7 @@ impl Worker {
             && ai.steer(&bridge::frame(&owner, order.text())).is_ok()
         {
             // It counts as waiting until the tool says that it's in.
+            now.given = Some(order.id());
             self.waiting.push_back(order);
             return;
         }
@@ -808,6 +828,7 @@ impl Worker {
             steps: Steps::default(),
             helpers: HashSet::new(),
             question: None,
+            given: None,
             commands: VecDeque::new(),
             has_moved: false,
             shows: InAnswer::default(),
@@ -936,11 +957,12 @@ impl Worker {
                     tell(shown::GIVEN_UP);
                 }
             }
-            // The first that waits is the one. If it didn't get in, it has its own turn later.
-            Ok(Tells::Steered(true)) => {
-                self.waiting.pop_front();
+            // If it didn't get in, it has its own turn later.
+            Ok(Tells::Steered(is_in)) => {
+                let given = now.given.take().filter(|_| is_in);
+                self.waiting.retain(|order| Some(order.id()) != given);
             }
-            Ok(Tells::Steered(false) | Tells::Own { .. }) => {}
+            Ok(Tells::Own { .. }) => {}
         }
     }
 
@@ -1162,6 +1184,12 @@ impl Worker {
                 }
             }
             None => self.boards.push(now.board),
+        }
+        // The tool never said whether that got in. It could be done by now, so it isn't begun again.
+        let waited = self.waiting.len();
+        self.waiting.retain(|order| Some(order.id()) != now.given);
+        if let Some(given) = now.given.filter(|_| self.waiting.len() < waited) {
+            self.says(given, shown::MAYBE_DONE.to_owned());
         }
         Job::forget(&self.setup.own);
     }

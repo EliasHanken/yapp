@@ -175,7 +175,7 @@ In a channel that has a repository, a number like `#123` is a link to its issue 
 request, and resting the pointer on it asks for the title, if it isn't held already: 10 an
 hour for one person and 20 for a workspace. Writing numbers asks nothing.
 
-A workspace's owner or admins turn this off under Run … in its menu, on GitHub. To turn
+A workspace's owner or admins turn this off in its settings, on GitHub. To turn
 it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
 Numbers stay links then, without titles.
 
@@ -472,6 +472,19 @@ It prints the workspace's owner, so check that it's the one you meant. Those lin
 most 10 accounts an hour per workspace and 30 for all workspaces together
 (`YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR`, `YAPP_MAX_SIGN_UPS_PER_HOUR`); your own
 invites count against neither.
+
+**The server takes at most 500 accounts**, by your invites and by workspaces' links alike. Set
+another number with `YAPP_MAX_ACCOUNTS` in `yapp.env` (or `--max-accounts`), or `0` for no limit,
+and restart the server.
+
+- When it's full, a new account is refused before anything is made. The app says that the server is
+  full, and the invite isn't used up. The server's log has a line for each refusal.
+- Whoever has an account keeps it and signs in as before, also if there are more than the number
+  says: after you lowered it, or after an update to the first version that has the limit.
+- Bots and agents don't count, and neither do deleted accounts. Someone who asked to delete theirs
+  counts for the 7 days in which they can still change their mind.
+- `yapp-server admin create-user` makes an account all the same, so you can't lock yourself out.
+  It counts like any other.
 
 Anyone may report how a workspace they're in looks: its icon, banner and name. Those reports
 come to you, not to whoever runs the workspace, and the app has no page for them yet. List

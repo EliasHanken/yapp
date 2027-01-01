@@ -22,6 +22,12 @@ impl ClientHandle {
         self.shared.server_agents.load(Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said so, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_agents(&self, has: bool) {
+        self.shared.server_agents.store(has, Ordering::Relaxed);
+    }
+
     /// Whether agents can be let in to write there (`agents.write.v1`), as [`Self::server_has_agents`].
     pub fn server_agents_write(&self) -> bool {
         self.shared.server_agents_write.load(Ordering::Relaxed)

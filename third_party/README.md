@@ -280,6 +280,13 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   one brings a new token. Ours writes the status and the event's or signal's name. `crates/yapp-bot-voice/tests/redaction.rs`. Not offered yet.
 - **And** in `src/room/track/local_audio_track.rs` and `mod.rs`: `LocalAudioTrack::rtc_sender`
   and `rtc_sender_number` say what sends a track now, and whether that's another than before.
+- **And** in `src/room/track/local_video_track.rs`: `publishing_layers` doesn't read the
+  sender's parameters while the server's word on what to send is being set. libwebrtc takes only
+  what came of the latest read, so a look in between had it refused (`transaction_id doesn't
+  match`), and the server says it once: a share that was opened never came, or one that everyone
+  closed was still sent. We look all the time (`crates/media-livekit/src/share/resting.rs`).
+  `asking_whether_a_share_is_sent_…` in `crates/media-livekit/src/call/two_shares_tests.rs`.
+  Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

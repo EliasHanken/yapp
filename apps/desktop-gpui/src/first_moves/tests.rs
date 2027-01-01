@@ -177,11 +177,53 @@ fn a_voice_rooms_chat_offers_a_hello(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn whats_only_not_heard_of_isnt_called_empty(cx: &mut TestAppContext) {
+    use yapp_client_core::ConnectionState;
+
+    let forum = home(Role::Member, |w| {
+        w.channels[0].medium = ChannelMedium::Forum
+    });
+    let mut o = open(cx, vec![forum], Vec::new());
+    let goes = |o: &mut Opened<'_>, state| {
+        o.shell(|s, _, cx| {
+            s.client.pretend_connection(state);
+            s.follow_connection(cx);
+        });
+    };
+    goes(&mut o, ConnectionState::Offline { retry_in_ms: 0 });
+    let says = |o: &mut Opened<'_>, title| a11y_tree::tree(o.cx).has("Status", title);
+    assert!(says(&mut o, "Not connected"));
+    assert!(!says(&mut o, "No posts yet"));
+    goes(&mut o, ConnectionState::Online);
+    assert!(says(&mut o, "No posts yet"));
+
+    type Opens = fn(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>);
+    let lists: [(Opens, &str); 2] = [
+        (Shell::open_reminders, "No reminders"),
+        (Shell::open_threads, "You follow no threads yet"),
+    ];
+    for (opens, empty) in lists {
+        goes(&mut o, ConnectionState::Online);
+        o.shell(opens);
+        o.run_jobs();
+        assert!(says(&mut o, empty));
+        goes(&mut o, ConnectionState::Offline { retry_in_ms: 0 });
+        assert!(says(&mut o, "Not connected"), "{empty}");
+        assert!(!says(&mut o, empty));
+        o.shell(opens);
+    }
+}
+
+#[gpui::test]
 fn an_empty_forum_leads_to_its_title_field(cx: &mut TestAppContext) {
     let forum = home(Role::Member, |w| {
         w.channels[0].medium = ChannelMedium::Forum
     });
     let mut o = open(cx, vec![forum], Vec::new());
+    o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        s.follow_connection(cx);
+    });
     assert_eq!(offered(&mut o, "No posts yet"), ["Write the first post"]);
     choose(&mut o, "Write the first post");
     o.cx.simulate_input("Rules of the house");
