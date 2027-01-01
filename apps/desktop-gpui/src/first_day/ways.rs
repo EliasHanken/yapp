@@ -10,6 +10,7 @@ use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, WorkspaceId};
 
 use super::{About, line};
+use crate::dm_requests::and_list;
 use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
@@ -77,7 +78,7 @@ impl Talk {
         }
     }
 
-    fn words(&self) -> String {
+    pub(super) fn words(&self) -> String {
         match self {
             Talk::Join((_, room), people) => {
                 let are = if people.len() == 1 { "is" } else { "are" };
@@ -85,7 +86,7 @@ impl Talk {
                     [one, two, rest @ ..] if rest.len() > 1 => {
                         format!("{one}, {two} and {} others", rest.len())
                     }
-                    all => crate::aside::listed(all),
+                    all => and_list(all.iter().map(String::as_str).collect()),
                 };
                 format!("{who} {are} in {room}.")
             }

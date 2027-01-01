@@ -274,7 +274,7 @@ impl Command {
             Command::JoinWorkspace => "server community code",
             Command::InvitePeople => "add link friends members",
             Command::Members => "people who here message block remove kick ban",
-            Command::WelcomePage => "help guidelines info start new",
+            Command::WelcomePage => "help guidelines info start",
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
