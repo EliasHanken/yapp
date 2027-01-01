@@ -528,7 +528,7 @@ mod tests {
         assert!(rows(&full).contains(&PopOut));
         // What never works here has its row, last, and no button.
         let never = Brings {
-            stays_in: Some(StaysIn::always("Only on a Mac.")),
+            stays_in: Some(StaysIn::always("Not on this system.")),
             ..full
         };
         assert_eq!(never.comes(small), None);

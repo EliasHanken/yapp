@@ -387,11 +387,7 @@ pub fn run() {
         flags::register(cx);
         keys::bind_keys(cx);
         install_quick_capture(cx);
-        #[cfg(target_os = "macos")]
-        pop_out::ports::install(pop_out::mac::ports(), cx);
-        // For now only to try it (#851).
-        #[cfg(all(windows, debug_assertions))]
-        if let Some(ports) = pop_out::windows::ports() {
+        if let Some(ports) = pop_out::ports::of_this_system() {
             pop_out::ports::install(ports, cx);
         }
         quitting::listen(cx);

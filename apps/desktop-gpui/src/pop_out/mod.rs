@@ -7,7 +7,7 @@
 //! - `tile.rs`: what a tile's window draws, and what can be done to it.
 //! - `place_menu.rs`: the menu on the place where a share was.
 //! - `ports.rs`: what is needed from the system; `mac.rs` has the Mac's, and `windows.rs`
-//!   Windows', for now only in debug builds.
+//!   Windows'.
 //! - here: the tiles that are out, kept by the shell. It opens and closes their windows,
 //!   hands them the pictures your call already receives, and says what size each camera
 //!   is drawn at.
@@ -27,7 +27,7 @@ pub(crate) mod rules;
 #[cfg(test)]
 mod shell_tests;
 mod tile;
-#[cfg(all(windows, any(debug_assertions, test)))]
+#[cfg(windows)]
 pub(crate) mod windows;
 
 use std::time::Duration;
@@ -189,8 +189,13 @@ fn refusal(why: Refused) -> Option<&'static str> {
     }
 }
 
-/// Why nothing pops out where a window can't float.
-const ONLY_ON_A_MAC: &str = "Popping out works only on a Mac for now.";
+/// Why nothing pops out on this `os`, where a window can't float.
+fn what_it_needs(os: &str) -> &'static str {
+    match os {
+        "windows" => "Popping out needs a newer Windows: Windows 10 version 2004, or Windows 11.",
+        _ => "Popping out works on a Mac and on Windows for now.",
+    }
+}
 
 /// Why your own share doesn't.
 const YOURS_STAYS: &str = "Only what others share can be popped out.";
@@ -234,7 +239,7 @@ impl Shell {
     /// Why `target` can't be popped out, where that's worth saying.
     pub(crate) fn stays_in(&self, target: Target) -> Option<StaysIn> {
         if !self.pop_out_offered() {
-            return Some(StaysIn::always(ONLY_ON_A_MAC));
+            return Some(StaysIn::always(what_it_needs(std::env::consts::OS)));
         }
         match self.may_pop_out(target).err()? {
             Refused::Yours => Some(StaysIn::always(YOURS_STAYS)),
