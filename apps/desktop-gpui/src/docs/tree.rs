@@ -10,6 +10,7 @@ use yapp_domain::DocId;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::is_folder;
+use crate::rich_text::steps;
 
 /// One row of the tree.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,6 +41,7 @@ type Inside<'a> = HashMap<Option<DocId>, Vec<&'a DocSummaryDto>>;
 
 /// What stands right in what, each in the order of the list.
 fn by_parent(docs: &[DocSummaryDto]) -> Inside<'_> {
+    steps::take(docs.len());
     let there: HashSet<DocId> = docs.iter().map(|d| d.id).collect();
     let mut inside = Inside::new();
     for doc in docs {
@@ -138,6 +140,26 @@ pub(super) fn within(
     all
 }
 
+/// Everything that holds, at any depth, one that `is` so.
+pub(super) fn holding(
+    docs: &[DocSummaryDto],
+    is: impl Fn(&DocSummaryDto) -> bool,
+) -> HashSet<DocId> {
+    let by_id: HashMap<DocId, &DocSummaryDto> = docs.iter().map(|d| (d.id, d)).collect();
+    let mut found = HashSet::new();
+    for doc in docs.iter().filter(|d| is(d)) {
+        let mut over = doc.parent;
+        // What's over one that was found already was found with it, also in a loop.
+        while let Some(at) = over
+            .and_then(|at| by_id.get(&at))
+            .filter(|at| found.insert(at.id))
+        {
+            over = at.parent;
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use time::OffsetDateTime;
@@ -223,6 +245,28 @@ pub(super) mod tests {
             assert!(over.has_new);
         }
         assert_eq!(within.len(), 2, "nothing is in the others");
+    }
+
+    #[test]
+    fn what_holds_one_like_that_is_all_thats_over_it() {
+        // 1 holds 2, which holds 3 and 4; 5 holds 6.
+        let docs = [
+            doc(1, None),
+            doc(2, Some(1)),
+            doc(3, Some(2)),
+            doc(4, Some(2)),
+            doc(5, None),
+            doc(6, Some(5)),
+        ];
+        let over = |ids: &[u128]| {
+            let ids: Vec<DocId> = ids.iter().copied().map(id).collect();
+            holding(&docs, |d| ids.contains(&d.id))
+        };
+        assert_eq!(over(&[3, 4]), HashSet::from([id(1), id(2)]));
+        assert_eq!(over(&[1, 6]), HashSet::from([id(5)]), "not itself");
+        assert!(over(&[]).is_empty());
+        let odd = [doc(1, Some(2)), doc(2, Some(1)), doc(3, Some(9))];
+        assert_eq!(holding(&odd, |_| true), HashSet::from([id(1), id(2)]));
     }
 
     #[test]

@@ -592,6 +592,7 @@ fn pressing_someone_goes_to_where_they_write_and_your_caret_stays(cx: &mut TestA
 #[gpui::test]
 fn the_list_shows_who_has_which_page_open(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
+    f.click("docs-tree-button");
     let (mira, you) = (person("Mira"), f.client().user());
     f.knows(&[&mira]);
     let open_and = |f: &mut Fx<'_>, people: Vec<yapp_domain::UserId>, more| {
@@ -632,7 +633,7 @@ fn the_list_shows_who_has_which_page_open(cx: &mut TestAppContext) {
 
 impl Fx<'_> {
     /// What was written in House rules couldn't be joined with it.
-    fn copied_beside(&mut self, text: &str, why: WhyCopied) {
+    pub(super) fn copied_beside(&mut self, text: &str, why: WhyCopied) {
         let (client, id) = (self.client(), self.rules().id);
         self.o
             .rt

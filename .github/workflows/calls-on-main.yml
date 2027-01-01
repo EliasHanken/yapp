@@ -1,0 +1,80 @@
+# The call engine's tests on main, after every merge. A pull request leaves them out when it
+# can't break them (scripts/affected-tests.sh), and ci.yml runs on main only when its caches
+# are to be made again: here a mistake in that rule shows with the merge that made it, and not
+# only in the nightly run. A failure is a red cross at the commit on main.
+#
+# Merges close to each other: one that waits makes room for the next, whose run has its
+# changes too.
+name: calls-on-main
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: [docs/**, "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: calls-on-main-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # What the caches were made with (ci.yml), or they'd be of no use.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
+  LIBWEBRTC_TAG: webrtc-a6e4448
+  YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
+
+jobs:
+  calls:
+    name: The call engine's tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: yapp
+          POSTGRES_PASSWORD: yapp-dev-only
+          POSTGRES_DB: yapp
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yapp" --health-interval 2s --health-timeout 5s
+          --health-retries 30 --tmpfs /var/lib/postgresql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
+        uses: ./.github/actions/linux-desktop-deps
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        run: scripts/libwebrtc.sh
+      - uses: ./.github/actions/livekit
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
+        with:
+          cache: linux
+          save: "false"
+      - name: The call engine's tests, and every other crate to leave out
+        run: |
+          echo "TESTS=$(scripts/affected-tests.sh media <<<crates/media-livekit/src/lib.rs | xargs)" | tee -a "$GITHUB_ENV"
+          echo "LEFT_OUT=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[].name | select(. != "yapp-media-livekit")' | xargs)" >> "$GITHUB_ENV"
+      - name: Build the tests
+        run: cargo test --workspace $TESTS --no-run
+      # A run without them would pass as well.
+      - name: The call engine's tests are among them
+        run: scripts/enough-tests.sh yapp_media_livekit 700 --workspace $TESTS
+      - name: New databases start out migrated
+        run: cargo test --workspace --test new_databases -- --ignored
+      # Without the netem helper of ci.yml, the test over a bad network says it was skipped.
+      - name: Run the tests
+        timeout-minutes: 40
+        run: scripts/run-tests-but.sh "$LEFT_OUT" --workspace --no-fail-fast $TESTS

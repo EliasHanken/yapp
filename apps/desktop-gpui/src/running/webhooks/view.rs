@@ -21,6 +21,7 @@ use crate::ui::button::{
     answering_button, danger_button, ghost_button, primary_button, secondary_button,
 };
 use crate::ui::empty_state::empty_state;
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
@@ -29,7 +30,6 @@ use crate::ui::section_label::section_label;
 impl Render for WebhooksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let c = t.colors;
         // Said aloud as it changes: a confirmation as a status, a failure as an alert.
         let notice = self.notice.clone().map(|n| outcome(n, &t));
         div()
@@ -37,11 +37,14 @@ impl Render for WebhooksPage {
             .flex_col()
             .gap(Theme::space(5))
             .text_size(px(t.size.small))
-            .child(div().text_color(c.muted).child(format!(
-                "A webhook is a secret URL that GitHub, CI or a script posts to. Its messages \
-                 appear in a channel of {} from its own bot.",
-                self.workspace_name
-            )))
+            .child(note(
+                format!(
+                    "A webhook is a secret URL that GitHub, CI or a script posts to. Its messages \
+                     appear in a channel of {} from its own bot.",
+                    self.workspace_name
+                ),
+                &t,
+            ))
             .child(self.render_new(window, cx))
             .children(notice)
             .children(self.render_shown(cx))
@@ -52,7 +55,6 @@ impl Render for WebhooksPage {
 impl WebhooksPage {
     fn render_new(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let c = t.colors;
         let ready = !self.channels.is_empty();
         div()
             .flex()
@@ -68,11 +70,11 @@ impl WebhooksPage {
                     .child(div().font_weight(FontWeight::MEDIUM).child("Posts in"))
                     .child(self.channel_picker.clone()),
             )
-            .children(self.channels.is_empty().then(|| {
-                div()
-                    .text_color(c.muted)
-                    .child("There's no text channel here for it to post in yet.")
-            }))
+            .children(
+                self.channels
+                    .is_empty()
+                    .then(|| note("There's no text channel here for it to post in yet.", &t)),
+            )
             .child(
                 div().flex().child(
                     answering_button(
@@ -94,7 +96,6 @@ impl WebhooksPage {
     fn render_shown(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let shown = &self.shown.as_ref()?.new;
         let t = self.theme;
-        let c = t.colors;
         let title = format!("URL for {}", shown.webhook.name);
         let copy = |id: &'static str, label: &'static str, what: Copyable, primary: bool| {
             let b = match primary {
@@ -110,15 +111,20 @@ impl WebhooksPage {
                 .aria_label(SharedString::from(title.clone()))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(
-                    div()
-                        .flex()
-                        .child(div().flex_1().min_w_0().text_color(c.muted).child(format!(
-                            "Copy it now: it's shown only once, and anyone who has it can \
+                    div().flex().child(
+                        note(
+                            format!(
+                                "Copy it now: it's shown only once, and anyone who has it can \
                                  post in {}. A script posts JSON like {{\"text\": \"Deployed\"}} \
                                  to the URL. For GitHub, use the GitHub URL as the Payload URL, \
                                  application/json, and the secret as the Secret.",
-                            self.channel_name(shown.webhook.channel_id)
-                        ))),
+                                self.channel_name(shown.webhook.channel_id)
+                            ),
+                            &t,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    ),
                 )
                 .child(
                     div()

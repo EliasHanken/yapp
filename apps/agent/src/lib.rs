@@ -14,7 +14,8 @@
 //!
 //! That's the console, which its person opens. An agent can also be one that we start ourselves:
 //! [`connect`] joins the computer with one line, and `worker` takes the [`orders`], speaks to the AI
-//! tool over [`acp`], and shows the [`job`].
+//! tool over [`acp`], and shows the [`job`]. A job may have a [`tab`] in the channel, with the files that
+//! [`changed`].
 //!
 //! Whether the walls hold on this computer, `check` tries. What the agent left that could start
 //! a program for its person, [`look`] lists.
@@ -26,6 +27,7 @@ pub mod alone;
 pub mod at_home;
 pub mod board;
 pub mod bridge;
+pub mod changed;
 pub mod channel;
 // The walls it tries aren't there on Windows itself.
 #[cfg(unix)]
@@ -63,6 +65,7 @@ pub mod settings;
 pub mod setup;
 pub mod start;
 pub mod steps;
+pub mod tab;
 pub mod talk;
 pub mod together;
 pub mod tokens;

@@ -41,10 +41,6 @@ const PATIENCE: Patience = Patience {
 /// To read a folder, which may be on a slow disk.
 const TO_LOOK: Duration = Duration::from_secs(20);
 
-/// It would open a console of its own otherwise.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// What to keep going, with which helper.
 #[derive(Clone)]
 pub struct Start {
@@ -238,7 +234,7 @@ fn one_at_a_time<T>(start: impl FnOnce() -> T) -> T {
 }
 
 fn command(helper: &Path, todo: &str, folder: &Path) -> Command {
-    let mut command = Command::new(helper);
+    let mut command = Command::from(yapp_quiet_start::command(helper));
     // An option of ours, were it called like one.
     command.arg(todo).arg("--").arg(folder);
     if let Some(own) = helper.parent() {
@@ -247,8 +243,6 @@ fn command(helper: &Path, todo: &str, folder: &Path) -> Command {
     if let Some(path) = path() {
         command.env("PATH", path);
     }
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 

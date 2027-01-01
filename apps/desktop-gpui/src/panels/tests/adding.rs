@@ -219,6 +219,11 @@ fn the_sheet_says_what_a_panel_is_and_whose_each_is(cx: &mut TestAppContext) {
     o.shell(|s, window, cx| s.run_command(Command::AddPanel, window, cx));
     assert!(says(&mut o, "Add a panel to #games"));
     assert!(says(&mut o, "Loading…"));
+    a11y_tree::tree(o.cx).explains(&[
+        "A panel is a page an app keeps beside the chat, on a tab of its own: a score, a plan, how \
+         something is doing.",
+        "You try it first. Nobody else sees it until you show it to everyone.",
+    ]);
     let (sheets, days) = (a_bot("Team sheet"), a_bot("Days"));
     let of = |title: &str, like: &AvailablePanelDto| AvailablePanelDto {
         installation_id: like.installation_id,

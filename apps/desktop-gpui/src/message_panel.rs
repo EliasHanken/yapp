@@ -8,6 +8,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
+use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Mention;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::http::MessageDto;
@@ -107,6 +108,13 @@ pub struct PanelKind {
     pub removable: bool,
     /// ...labelled this.
     pub remove_label: &'static str,
+    /// Whether a row taken off is on the list after all, as when the server said no.
+    pub still_there: fn(&ClientHandle, &PanelRow) -> bool,
+}
+
+/// For a list whose rows don't come back.
+fn never(_: &ClientHandle, _: &PanelRow) -> bool {
+    false
 }
 
 pub const MENTIONS: PanelKind = PanelKind {
@@ -116,6 +124,7 @@ pub const MENTIONS: PanelKind = PanelKind {
     from_a_message: false,
     removable: false,
     remove_label: "",
+    still_there: never,
 };
 
 pub const SAVED: PanelKind = PanelKind {
@@ -125,6 +134,7 @@ pub const SAVED: PanelKind = PanelKind {
     from_a_message: true,
     removable: true,
     remove_label: "Unsave",
+    still_there: |client, row| row.message.is_some_and(|m| client.is_saved(m)),
 };
 
 pub const PINNED: PanelKind = PanelKind {
@@ -134,6 +144,7 @@ pub const PINNED: PanelKind = PanelKind {
     from_a_message: false,
     removable: false,
     remove_label: "Unpin",
+    still_there: |client, row| (row.message).is_some_and(|m| client.is_pinned(row.channel, m)),
 };
 
 pub enum PanelEvent {
@@ -155,6 +166,9 @@ pub struct MessagePanel {
     /// The open channel has messages to pick from.
     pickable: bool,
     rows: Option<Result<Vec<PanelRow>, String>>,
+    /// Those taken off here.
+    taken_off: Vec<MessageId>,
+    client: ClientHandle,
     focus: FocusHandle,
     theme: Theme,
 }
@@ -173,6 +187,7 @@ impl MessagePanel {
         kind: PanelKind,
         pickable: bool,
         load: impl Future<Output = Result<Vec<PanelRow>, String>> + 'static,
+        client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -188,6 +203,8 @@ impl MessagePanel {
             kind,
             pickable,
             rows: None,
+            taken_off: Vec::new(),
+            client,
             focus: cx.focus_handle(),
             theme,
         }
@@ -195,6 +212,12 @@ impl MessagePanel {
 }
 
 impl MessagePanel {
+    /// Whether `row` isn't taken off.
+    fn shows(&self, row: &PanelRow) -> bool {
+        let taken_off = row.message.is_some_and(|m| self.taken_off.contains(&m));
+        !taken_off || (self.kind.still_there)(&self.client, row)
+    }
+
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let PanelKind { empty, hint, .. } = self.kind;
         let pick = (self.kind.from_a_message && self.pickable).then(|| {
@@ -221,14 +244,19 @@ impl Render for MessagePanel {
                 .text_color(c.muted)
                 .child(text)
         };
-        let body = match &self.rows {
+        let shown = |rows| -> Vec<(usize, &PanelRow)> {
+            let rows = <[PanelRow]>::iter(rows).enumerate();
+            rows.filter(|(_, row)| self.shows(row)).collect()
+        };
+        let rows = (self.rows.as_ref()).map(|rows| rows.as_ref().map(|rows| shown(rows)));
+        let body = match rows {
             None => note("Looking…".into()).into_any_element(),
             Some(Err(e)) => note(format!("Couldn't list them: {e}").into()).into_any_element(),
             Some(Ok(rows)) if rows.is_empty() => self.render_empty(cx).into_any_element(),
             Some(Ok(rows)) => div()
                 .flex()
                 .flex_col()
-                .children(rows.iter().enumerate().map(|(i, row)| {
+                .children(rows.into_iter().map(|(i, row)| {
                     let (channel, target) = (row.channel, row.target);
                     let remove = row.message.filter(|_| self.kind.removable);
                     div()
@@ -284,9 +312,7 @@ impl Render for MessagePanel {
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            if let Some(Ok(rows)) = &mut this.rows {
-                                                rows.retain(|r| r.message != Some(message));
-                                            }
+                                            this.taken_off.push(message);
                                             cx.emit(PanelEvent::Remove { channel, message });
                                             cx.notify();
                                         },
@@ -383,10 +409,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let theme = self.theme;
+        let (client, theme) = (self.client.clone(), self.theme);
         // Not while a page or a panel covers the messages.
         let pickable = !self.chat_put_away() && self.list.as_ref().is_some_and(|l| l.len() > 0);
-        let panel = cx.new(|cx| MessagePanel::new(kind, pickable, load, theme, cx));
+        let panel = cx.new(|cx| MessagePanel::new(kind, pickable, load, client, theme, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,

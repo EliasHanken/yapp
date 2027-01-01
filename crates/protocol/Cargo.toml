@@ -10,6 +10,9 @@ license = "Apache-2.0 OR MIT"
 
 [dependencies]
 yapp-domain = { path = "../domain" }
+# SHA-256 for the fingerprint of a card that asks for a yes (`asks`), from the crypto library
+# that TLS already uses in whatever speaks this protocol.
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 # A chart's numbers go as they are. Without this, one in ten is read a little off, and may be
 # a digit longer: a page would weigh more for the server than for the bot that sent it.

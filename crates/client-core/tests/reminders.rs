@@ -10,6 +10,7 @@ mod support;
 use std::time::Duration;
 
 use sqlx::PgPool;
+use support::proxy::FaultProxy;
 use support::{Env, PW, eventually, server_config};
 use time::OffsetDateTime;
 use tokio::sync::broadcast::Receiver;
@@ -134,5 +135,48 @@ async fn a_reminder_that_came_due_while_the_app_was_closed_is_told_once(pool: Pg
     online(&again).await;
     assert!(eventually(T, || async { again.reminder_on(message).is_some() }).await);
     assert!(told(&mut events).await.0.is_empty());
+    env.stop_server().await;
+}
+
+/// Done, and set again before the server has answered that (#840).
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_set_again_while_its_cleared_stays(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let alice = env.client_via(&proxy, "alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let key = alice.send_message(ch, "the plan").await.unwrap();
+    let sent = || alice.sent_message(key).unwrap().and_then(|m| m.id);
+    assert!(eventually(T, || async { sent().is_some() }).await);
+    let message = sent().unwrap();
+    let (soon, later) = (in_ms(60_000), in_ms(120_000));
+    alice.remind_me(ch, message, soon, false).await.unwrap();
+
+    let clears_it = "DELETE /v1/channels/";
+    proxy.hold_answers(Some(clears_it));
+    let clears = alice.clear_reminder(ch, message);
+    assert!(alice.reminder_on(message).is_none(), "on the click");
+    assert!(alice.reminders().is_empty());
+    let again = async {
+        assert!(eventually(T, || proxy.holds_answer(clears_it)).await);
+        let sets = alice.remind_me(ch, message, later, false);
+        let goes_on = async {
+            // Long enough for it to be answered first, if it didn't wait its turn.
+            for _ in 0..5 {
+                alice.saved().await.unwrap();
+            }
+            proxy.hold_answers(None);
+        };
+        tokio::join!(sets, goes_on).0
+    };
+    let (cleared, set) = tokio::join!(clears, again);
+    cleared.unwrap();
+    let set = set.unwrap();
+    assert_eq!(alice.reminder_on(message), Some(set.clone()));
+    // The server has it too, as your other device hears.
+    let laptop = env.client("alice").await;
+    let there = || async { laptop.reminder_on(message).is_some() };
+    assert!(eventually(T, there).await);
     env.stop_server().await;
 }

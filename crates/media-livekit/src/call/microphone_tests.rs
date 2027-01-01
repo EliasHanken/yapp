@@ -443,7 +443,7 @@ pub(super) async fn publish_across_a_reconnect(
 /// Wait until a reconnect waits for its turn, while `track` is being published and the server
 /// hasn't answered. To publish it once more is refused at once, unless something is in line:
 /// then that would wait too. So one look tells, however slow the machine.
-async fn a_reconnect_is_in_line(me: &LocalParticipant, track: &LocalTrack) {
+pub(super) async fn a_reconnect_is_in_line(me: &LocalParticipant, track: &LocalTrack) {
     let in_line = async {
         loop {
             let again = pin!(me.publish_track(track.clone(), microphone_publish_options()));
@@ -557,29 +557,62 @@ async fn a_microphone_put_back_late_isnt_there_twice() {
     heard.over().await;
 }
 
-/// The SDK puts the microphone back just as it's to be announced anew. Talking aside waits
-/// until that's done, so it has to be some time.
-#[tokio::test(flavor = "multi_thread")]
-async fn put_back_while_its_announced_anew_that_still_ends() {
+/// Puts your microphone back into the room as the SDK does after a reconnect, once the
+/// server has seen the one before go: until then it answers nothing about the same track.
+async fn put_back_by_the_sdk(you: &Placed) {
+    you.no_microphone_is_carried().await;
+    let (microphone, room) = (&you.call.microphone, &you.call.room);
+    let track = LocalTrack::Audio(microphone.track());
+    let me = room.local_participant();
+    let back = me.publish_track(track, microphone_publish_options()).await;
+    // As the call does when the SDK says so.
+    microphone.republished(room, &back.unwrap()).await;
+}
+
+/// The SDK puts the microphone back while it's being announced anew: `during` the look that
+/// takes it out, or before the next one. Talking aside waits until that's done, so it has to
+/// be some time.
+async fn put_back_while_its_announced_anew(during: bool) {
     let Some(heard) = heard().await else {
         return;
     };
-    let call = &heard.you.call;
-    call.microphone.announce_anew();
-    let gone = |you: &Placed| you.sids(TrackSource::Microphone).is_empty();
-    heard.you.wait(gone).await;
-    // Until then the server answers nothing about the same track.
-    heard.you.no_microphone_is_carried().await;
-    let track = LocalTrack::Audio(call.microphone.track());
-    let me = call.room.local_participant();
-    let back = me.publish_track(track, microphone_publish_options()).await;
-    // As the call does when the SDK says it has put it back.
-    (call.microphone.republished(&call.room, &back.unwrap())).await;
-    let is_announced = |you: &Placed| you.call.microphone.is_announced(&you.call.room) == Told::Yes;
-    heard.you.wait(is_announced).await;
+    let you = &heard.you;
+    let (microphone, room) = (&you.call.microphone, &you.call.room);
+    you.call.keeper.abort();
+    you.wait(|you| you.call.keeper.is_finished()).await;
+    microphone.announce_anew();
+    let mut look = Box::pin(microphone.stands(room));
+    if during {
+        // From then on the look goes on only once it's polled again, however long that takes.
+        tokio::select! {
+            biased;
+            () = you.wait(|you| you.sids(TrackSource::Microphone).is_empty()) => {}
+            found = &mut look => panic!("found {found:?} before anyone looked"),
+        }
+        put_back_by_the_sdk(you).await;
+    }
+    assert_eq!((&mut look).await, Standing::Missing, "taken out");
+    drop(look);
+    if !during {
+        put_back_by_the_sdk(you).await;
+    }
+    let (keeper, _said) = keep(you);
+    you.wait(|you| you.call.microphone.is_announced(&you.call.room) == Told::Yes)
+        .await;
     assert!(heard.comes_through().await);
     assert_eq!(heard.carried().await, 1, "once");
+    keeper.abort();
     heard.over().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn put_back_while_its_announced_anew_that_still_ends() {
+    put_back_while_its_announced_anew(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn put_back_just_before_its_published_anew_that_still_ends() {
+    put_back_while_its_announced_anew(false).await;
 }
 
 /// The reconnect is over before the SDK has put the microphone back, so the app does too:

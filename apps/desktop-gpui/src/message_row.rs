@@ -140,6 +140,9 @@ impl Shell {
         let components = (!collapsed && !being_edited)
             .then(|| self.render_components(&row, cx))
             .flatten();
+        let job_tab = (!collapsed && in_channel && !being_edited)
+            .then(|| self.render_job_tab(&row, cx))
+            .flatten();
         let answers = (!collapsed && in_channel)
             .then(|| row.id.and_then(|m| self.render_answers_under(m, cx)))
             .flatten();
@@ -362,6 +365,7 @@ impl Shell {
                                 None => d.children(gif).children(attachments),
                             })
                             .children(components)
+                            .children(job_tab)
                             .children(answers)
                             .children(poll)
                             .children(event)

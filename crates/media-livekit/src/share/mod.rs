@@ -66,6 +66,9 @@ pub(crate) struct Sharer {
     events: CallEvents,
     /// Held while starting, switching or stopping, so those run one at a time and in order.
     busy: Arc<Mutex<()>>,
+    /// Held while the picture's track goes into the room, [`Self::busy`] too. Once a stop has
+    /// it, nothing of what it called off is there, or gets there.
+    entering: Arc<Mutex<()>>,
     /// The share that is up.
     now: Up,
     /// Counts what's asked for, so that a later word calls off what is still on its way.
@@ -187,6 +190,7 @@ impl Sharer {
             },
             events,
             busy: Arc::default(),
+            entering: Arc::default(),
             now: Up::default(),
             asked: Arc::default(),
             preview: Preview::default(),
@@ -203,8 +207,9 @@ impl Sharer {
         hide_app: bool,
     ) -> impl Future<Output = Result<ShareStarted, CallError>> + Send + 'static {
         let slot = self.slot;
-        let (busy, now, screens, events, asked, preview, sent) = (
+        let (busy, entering, now, screens, events, asked, preview, sent) = (
             self.busy.clone(),
+            self.entering.clone(),
             self.now.clone(),
             self.screens.clone(),
             self.events.clone(),
@@ -228,8 +233,9 @@ impl Sharer {
                 return Err(CallError::ShareCancelled);
             }
             let what = (slot, target, hide_app);
+            let into = (&room, &sent, &*entering);
             let (published, started, sound) =
-                publish(&room, &sent, screens, what, preview, events, wanted.clone()).await?;
+                publish(into, screens, what, preview, events, wanted.clone()).await?;
             {
                 // Dropped after the lock.
                 let _before;
@@ -243,7 +249,8 @@ impl Sharer {
                 }
                 published.turns.end();
             }
-            // The call closed while this started (`drop_share` couldn't reach it).
+            // The call closed while this started (`drop_share` couldn't reach it), or it was
+            // called off: a stop has taken it out by now.
             sent.unpublish(&room).await;
             Err(CallError::ShareCancelled)
         });
@@ -384,27 +391,25 @@ impl Sharer {
         number
     }
 
-    /// Stop the share, if there is one.
+    /// Stop the share, if there is one, also while it's starting. Done once it's out of the room
+    /// for good. The system may take longer to say that a capture started, and ends it then:
+    /// that isn't waited for, but by the next share.
     pub(crate) fn stop(&self, room: Arc<Room>) -> impl Future<Output = ()> + Send + 'static {
-        let (busy, sent) = (self.busy.clone(), self.sent.clone());
+        let (entering, sent) = (self.entering.clone(), self.sent.clone());
         // Counted before waiting for the lock: a share still starting, or switching, holds it
         // (perhaps with the system's picker open), and sees from this that it was called off.
         self.ask();
         // Capturing stops first, and at once, the sound too, then the tracks go.
-        let was_up = self.now.end();
+        self.now.end();
         self.sent.fall_silent();
-        if was_up {
-            // Now, so that the track of a share asked for next is never taken for this one's.
-            self.sent.picture.forget();
-        }
+        // Now, so that the track of a share asked for next is never taken for this one's.
+        self.sent.picture.forget();
         let stopping = yapp_client_core::spawning::spawn(async move {
-            match was_up {
-                // Whatever is on its way there may wait for the system still: it finds the
-                // share gone.
-                true => sent.tidy(&room).await,
-                // One that is starting takes out its own.
-                false => drop(busy.lock().await),
-            }
+            // Whatever is on its way there may wait for the system still: it finds the share
+            // gone.
+            sent.tidy(&room).await;
+            // One going in just now takes itself out.
+            drop(entering.lock().await);
         });
         async move {
             let _ = stopping.await;
@@ -527,10 +532,10 @@ async fn open(
 }
 
 /// Find `target`, publish its track, then start capturing into it, each frame offered
-/// to `preview` too. What happens to it is said to `events`.
+/// to `preview` too. What happens to it is said to `events`. `entering` is held while it goes
+/// into the room.
 async fn publish(
-    room: &Arc<Room>,
-    sent: &SentShare,
+    (room, sent, entering): (&Arc<Room>, &SentShare, &Mutex<()>),
     screens: Arc<dyn ScreenSource>,
     (slot, target, hide_app): (ShareSlot, ShareTarget, bool),
     preview: Preview,
@@ -551,14 +556,20 @@ async fn publish(
         ShareSlot::Second => "screen-2",
     };
     let track = LocalVideoTrack::create_video_track(name, RtcVideoSource::Native(source.clone()));
-    sent.picture
-        .publish(
-            room,
-            LocalTrack::Video(track),
-            publish_options(slot, encoding),
-        )
-        .await
-        .map_err(|e| CallError::Share(format!("couldn't send the share: {e}")))?;
+    {
+        let _entering = entering.lock().await;
+        let track = LocalTrack::Video(track);
+        sent.picture.expect(&track);
+        // Looked at only now: a stop from here on finds it expected, and calls that off.
+        if !wanted() {
+            sent.picture.forget();
+            return Err(CallError::ShareCancelled);
+        }
+        sent.picture
+            .publish_expected(room, track, publish_options(slot, encoding))
+            .await
+            .map_err(|e| CallError::Share(format!("couldn't send the share: {e}")))?;
+    }
     let turns = Turns::default();
     let turn = turns.first(wanted.clone());
     let out = frames_to(source.clone(), slot, &*opened, preview, turn, &events);

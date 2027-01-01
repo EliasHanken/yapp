@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use time::macros::datetime;
@@ -283,6 +285,43 @@ async fn pending_reconciles_to_sent_by_client_message_id() {
         f.cache.next_outbox(i64::MAX).unwrap().is_empty(),
         "outbox row removed"
     );
+}
+
+/// Two look at a channel over and over while messages are sent there, one opening it anew and
+/// one refreshing it: what was written is always there, being sent or sent.
+#[tokio::test]
+async fn a_message_stays_in_view_as_it_goes_from_being_sent_to_sent() {
+    const MESSAGES: usize = 500;
+    let f = fixture().await;
+    let written = Arc::new(AtomicUsize::new(0));
+    let times_missing = |anew: bool| {
+        let (cache, x, written) = (f.cache.clone(), f.x, written.clone());
+        std::thread::spawn(move || {
+            let mut view = cache.open_channel(x).unwrap();
+            let mut missing = 0;
+            loop {
+                let at_least = written.load(Ordering::SeqCst);
+                match anew {
+                    true => view = cache.open_channel(x).unwrap(),
+                    false => view.refresh().unwrap(),
+                }
+                missing += usize::from(view.len() < at_least);
+                if at_least == MESSAGES {
+                    return missing;
+                }
+            }
+        })
+    };
+    let (opening, refreshing) = (times_missing(true), times_missing(false));
+    for n in 1..=MESSAGES {
+        let sent = msg(f.x, n as i64, &f.me, "hi");
+        let (key, body) = (sent.client_message_id, MessageBody::parse("hi").unwrap());
+        (f.cache.enqueue_send(f.x, key, body, f.me.clone(), 0).await).unwrap();
+        written.store(n, Ordering::SeqCst);
+        f.cache.apply_messages(vec![sent]).await.unwrap();
+    }
+    let missing = (opening.join().unwrap(), refreshing.join().unwrap());
+    assert_eq!(missing, (0, 0), "times it was gone: opened, refreshed");
 }
 
 #[tokio::test]

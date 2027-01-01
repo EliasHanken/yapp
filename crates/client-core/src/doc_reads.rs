@@ -1,6 +1,6 @@
 //! How far you've read the pages in Docs, for the dot on one that changed since you last opened
-//! it, and whether their list stands in folders or by day. Kept on this device, never synced, and
-//! gone when you sign out.
+//! it, whether their list stands in folders or by day, and whether you hid the one beside an open
+//! page. Kept on this device, never synced, and gone when you sign out.
 //!
 //! All times are the server's, as its list of pages has them, so a clock that's wrong here doesn't
 //! matter. What was there when a workspace's list was first seen counts as read: nobody wants a
@@ -20,6 +20,7 @@ const KEY: &str = "docs.reads";
 /// For a workspace, with its id after it. Alone it's from when all had one list, and holds until
 /// something else is chosen.
 const BY_DAY: &str = "docs.by_day";
+const TREE_HIDDEN: &str = "docs.tree_hidden";
 /// One that's deleted may come back, so what was read of it is kept: up to this many in a
 /// workspace, which is far more than it can have.
 const MOST_KEPT: usize = 1000;
@@ -113,6 +114,19 @@ impl ClientHandle {
     pub fn keep_docs_by_day(&self, workspace: WorkspaceId, by_day: bool) -> Result<()> {
         let key = by_day_of(workspace);
         self.shared.cache.queue_pref(&key, &by_day.to_string())
+    }
+
+    /// Whether you hid the pages that stand beside an open one.
+    pub fn hides_docs_tree(&self) -> bool {
+        let stored = self.shared.cache.pref(TREE_HIDDEN).ok().flatten();
+        stored.as_deref() == Some("true")
+    }
+
+    /// Keep that, without waiting for it to be written.
+    pub fn keep_docs_tree_hidden(&self, hidden: bool) -> Result<()> {
+        self.shared
+            .cache
+            .queue_pref(TREE_HIDDEN, &hidden.to_string())
     }
 }
 

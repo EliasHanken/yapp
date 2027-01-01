@@ -38,7 +38,7 @@ use crate::ends::Ends;
 use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
 use crate::job::shown::{self, Beside, Marked};
-use crate::job::{How, Job, Theirs};
+use crate::job::{Ended, How, Job, Theirs, Why};
 use crate::job_page::Made;
 use crate::keep::Keep;
 use crate::orders::{Came, Door, No, Order, Said};
@@ -48,6 +48,7 @@ use crate::settings::{
     BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, PAGES, Places, READY, SHOW, TOOLS,
 };
 use crate::steps::Steps;
+use crate::tab::{Tabs, Yes};
 use crate::tools::{Call, Desk};
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
@@ -130,9 +131,24 @@ struct Now {
     no: Option<&'static str>,
     /// Its owner said stop, and by then it's ended.
     stops: Option<Instant>,
+    /// The AI or this program ended in the middle.
+    is_cut_off: bool,
+    /// The AI promised nothing and ended with a short answer: that's all there is to it.
+    only_answered: bool,
 }
 
 impl Now {
+    /// As far as we know it. Everything that people read of its end goes by this.
+    fn how_it_ended(&self) -> Ended {
+        match &self.job.result {
+            _ if self.stops.is_some() => Ended::Stopped,
+            Some(outcome) => outcome.ended(self.no.is_some()),
+            None if self.is_cut_off => Ended::CutOff,
+            None if self.only_answered && self.no.is_none() => Ended::Done,
+            None => Ended::NotFinished,
+        }
+    }
+
     /// What the `command` of a `step` does, if it's the one that our hook told of.
     fn knows(&self, step: &str, command: &str, setup: &Setup) -> Does {
         let mut heard = self.commands.iter().rev();
@@ -259,6 +275,7 @@ struct Worker {
     /// The number of each post, and which message its board answers, if it's one of a board.
     posts: HashMap<u64, Option<MessageId>>,
     docs: Docs,
+    tabs: Tabs,
     number: u64,
     /// The steps of the last job.
     steps: String,
@@ -295,6 +312,12 @@ pub async fn run(own: &Own) -> Result<()> {
     }
 
     let secrets = setup.secrets.clone();
+    let (folder, home) = (&setup.folder, &setup.around.home);
+    let yes = Yes::new(client.clone(), own, &config);
+    if let Some(word) = yes.word_at_the_start() {
+        tell(&word);
+    }
+    let tabs = Tabs::new(client.clone(), yes, folder, home, &secrets);
     let (to_us, heard) = mpsc::channel(AT_ONCE);
     let (wishes, channel) = mpsc::channel(AT_ONCE);
     let (asks, pages) = mpsc::channel(AT_ONCE);
@@ -321,6 +344,7 @@ pub async fn run(own: &Own) -> Result<()> {
         looks: None,
         posts: HashMap::new(),
         docs: Docs::default(),
+        tabs,
         number: 0,
         steps: String::new(),
         told_strangers: None,
@@ -606,6 +630,7 @@ impl Worker {
             return;
         };
         Job::forget(&self.setup.own);
+        self.tabs.was_left(job.order);
         let ago = OffsetDateTime::now_utc() - job.began;
         let text = shown::cut_off(Duration::try_from(ago).unwrap_or_default());
         self.post(Some(job.order), job.message, text, None);
@@ -755,8 +780,13 @@ impl Worker {
             );
             return self.says(order.id(), shown::cant_go_on(why));
         }
+        let looked = self.tabs.begins(order.id());
         match self.setup.start() {
-            Ok(starting) => self.at = At::Starting(starting),
+            // It gets its order only then.
+            Ok(starting) => {
+                let both = async move { tokio::join!(looked, starting).1 };
+                self.at = At::Starting(Box::pin(both));
+            }
             Err(why) => {
                 tell(&format!("{why:#}"));
                 return self.says(order.id(), shown::cant_go_on(shown::WONT_START));
@@ -781,6 +811,8 @@ impl Worker {
             said_shut: false,
             no: None,
             stops: None,
+            is_cut_off: false,
+            only_answered: false,
         });
         self.keeps_the_job();
     }
@@ -815,8 +847,8 @@ impl Worker {
             }
             Err(why) => {
                 tell(&format!("{why:#}"));
-                self.ends(shown::ended, Some(shown::cant_go_on(shown::WONT_START)))
-                    .await;
+                let why = shown::cant_go_on(shown::WONT_START);
+                self.ends(Some(Why::Instead(why))).await;
             }
         }
     }
@@ -828,8 +860,9 @@ impl Worker {
         match told {
             Err(why) => {
                 tell(&format!("{why:#}"));
-                self.ends(shown::ended, Some(shown::cant_go_on(shown::DIED)))
-                    .await;
+                now.is_cut_off = true;
+                let why = shown::cant_go_on(shown::DIED);
+                self.ends(Some(Why::Instead(why))).await;
             }
             Ok(Tells::Ended(end)) => self.turn_ended(end).await,
             // A Stop holds whatever else it tells.
@@ -886,8 +919,7 @@ impl Worker {
             Ok(Tells::Mode(mode)) if mode == MODE => {}
             Ok(Tells::Mode(_)) => {
                 tell("The AI tool went into another mode, so it was ended.");
-                self.ends(shown::ended, Some(shown::cant_go_on(shown::LEFT_ITS_WALLS)))
-                    .await;
+                self.ends(Some(Why::Unsafe(shown::LEFT_ITS_WALLS))).await;
             }
             Ok(Tells::Asks(question)) => self.is_asked(question),
             Ok(Tells::Withdrawn(id)) => {
@@ -1045,17 +1077,14 @@ impl Worker {
     }
 
     async fn turn_ended(&mut self, end: End) {
-        let Some(now) = &self.now else { return };
+        let Some(now) = &mut self.now else { return };
+        now.is_cut_off = matches!(end, End::Cancelled | End::Failed);
         let last = || Theirs::text(&now.last_words, LAST_WORDS_SHOWN, &self.setup.secrets);
+        now.only_answered = end == End::Done && now.job.promise.is_none() && last().is_some();
         let said = match (end, &now.job.result) {
-            _ if now.stops.is_some() => return self.ends(shown::stopped, None).await,
-            (_, Some(outcome)) => {
-                let result = shown::result(&now.job, outcome, &self.setup.name, now.no);
-                match outcome.is_cut && self.docs.has_the_result() {
-                    true => format!("{result}\n{}", shown::ON_THE_PAGE),
-                    false => result,
-                }
-            }
+            _ if now.stops.is_some() => return self.ends(None).await,
+            // Its result is all that's said.
+            (_, Some(_)) => return self.ends(None).await,
             (End::Done, None) => match (last(), &now.job.promise) {
                 // A short answer is simply that.
                 (Some(answer), None) => answer.as_str().to_owned(),
@@ -1065,29 +1094,47 @@ impl Worker {
             (End::Refused, None) => shown::cant_go_on(shown::REFUSED),
             (End::Cancelled | End::Failed, None) => shown::cant_go_on(shown::DIED),
         };
-        let no = now.no.filter(|_| end == End::Done);
-        let how = move |took| match (end, no) {
-            (_, Some(no)) => no.to_owned(),
-            (End::Done, None) => shown::done(took),
-            _ => shown::ended(took),
-        };
-        self.ends(how, Some(said)).await;
+        self.ends(Some(Why::Instead(said))).await;
     }
 
-    /// The job is over: its message says `how`, and `result` is a new one. The AI ends too, with
-    /// what it left running.
-    async fn ends(&mut self, how: impl FnOnce(Duration) -> String, result: Option<String>) {
+    /// The job is over: its message says how it ended, and a new one has its result, or `why` there's
+    /// none. The AI ends too, with what it left running.
+    async fn ends(&mut self, why: Option<Why>) {
         self.ends_the_ai().await;
         self.docs.calls_off();
         let Some(mut now) = self.now.take() else {
             return;
         };
         self.ended_by_itself |= now.question.is_some();
+        let (took, tab) = (now.began.elapsed(), self.tabs.title());
+        if let (Some(Why::Unsafe(why)), Some(_)) = (&why, &now.job.result) {
+            now.no = Some(why);
+        }
+        self.docs.hears_a_no(now.no);
+        let ended = now.how_it_ended();
+        let result = match &now.job.result {
+            // Whoever said stop needn't hear why.
+            _ if ended == Ended::Stopped => None,
+            Some(outcome) => {
+                let result = shown::result(&now.job, outcome, &self.setup.name, now.no);
+                Some(match outcome.is_cut && self.docs.has_the_result() {
+                    true => format!("{result}\n{}", shown::ON_THE_PAGE),
+                    false => result,
+                })
+            }
+            None => why.map(shown::why),
+        };
+        self.tabs.ends(&now.job, ended, now.no, took);
         now.steps.all_over();
         self.steps = now.steps.shown();
-        let how = how(now.began.elapsed());
+        let no = now.no.filter(|_| now.job.result.is_none());
+        let how = shown::over(ended, took, no);
+        let how = match tab {
+            Some(title) => shown::stays_on_the_tab(&how, &title),
+            None => how,
+        };
         let order = now.order.id();
-        let text = self.docs.ends(order, how, now.job.result.is_some());
+        let text = self.docs.ends(order, ended, how, now.job.result.is_some());
         match self.docs.waits_for_its_page(order) {
             true => now.board.says(text),
             false => now.board.ends(text),
@@ -1125,6 +1172,7 @@ impl Worker {
         };
         now.seen = Instant::now();
         let answers = now.order.id();
+        self.tabs.hears_why(&call.with);
         let said = match call.tool.as_str() {
             BEGIN => now.job.begins(&call.with, secrets).map(|changed| {
                 let tells = changed && now.changes < CHANGES;
@@ -1241,6 +1289,8 @@ impl Worker {
             && !std::mem::replace(&mut now.said_shut, true)
         {
             tell(why);
+            // It's about safety, so it goes before a no that was said earlier.
+            now.no = Some(shown::REFUSED_ALL);
             let answers = now.order.id();
             self.says(answers, shown::refuses_all(told));
         }
@@ -1252,12 +1302,12 @@ impl Worker {
         let without = Duration::from_mins(without.into());
         if let Some(job) = &self.now {
             if job.stops.is_some_and(|by| by <= now) {
-                return self.ends(shown::stopped, None).await;
+                return self.ends(None).await;
             }
             if self.last_heard.elapsed() >= without {
                 let paused = shown::paused(without);
                 tell(&paused);
-                return self.ends(shown::ended, Some(paused)).await;
+                return self.ends(Some(Why::Instead(paused))).await;
             }
             let is_over = |open: &Open| open.until <= now || open.what.is_given_up();
             if job.question.as_ref().is_some_and(is_over) {
@@ -1284,8 +1334,12 @@ impl Worker {
             let took = now.began.elapsed();
             let said = now.job.promise.is_some() || beside.asks || took >= QUICK;
             if said && now.stops.is_none() {
-                now.board
-                    .says(self.docs.under(shown::work(&now.job, took, beside)));
+                self.tabs.says(&now.job, beside.asks);
+                let text = match self.tabs.title() {
+                    Some(tab) => shown::on_a_tab(&now.job, took, beside, &tab),
+                    None => shown::work(&now.job, took, beside),
+                };
+                now.board.says(self.docs.under(text));
             }
             let lately = |at: Instant| at.elapsed() < TYPES_EVERY;
             if !now.board.was_shown() && !now.typed.is_some_and(lately) {
@@ -1361,8 +1415,9 @@ impl Worker {
 
     /// Its person ends the program: the AI ends, and the channel hears why it's silent.
     async fn closes(&mut self) {
-        if self.now.is_some() {
-            self.ends(shown::ended, Some(shown::CLOSED.to_owned()))
+        if let Some(now) = &mut self.now {
+            now.is_cut_off = true;
+            self.ends(Some(Why::Instead(shown::CLOSED.to_owned())))
                 .await;
         }
         self.shows();
@@ -1380,6 +1435,7 @@ impl Worker {
             }
         };
         let _ = timeout(LAST_POSTS, last).await;
+        let _ = timeout(LAST_POSTS, self.tabs.settle()).await;
     }
 }
 

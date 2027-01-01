@@ -8,7 +8,7 @@ use gpui::{
 use yapp_domain::UserId;
 use yapp_protocol::http::{RateLimitKind, UserDto};
 
-use super::{SettingsPanel, SettingsTab};
+use super::{SettingsPanel, SettingsTab, helper_text};
 use crate::avatar;
 use crate::errors;
 use crate::form;
@@ -16,6 +16,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 
 impl SettingsPanel {
     pub(super) fn load_blocked(&mut self, cx: &mut Context<Self>) {
@@ -118,19 +119,20 @@ impl SettingsPanel {
                 ),
                 &t,
             )),
-            Remote::Loaded(list) if list.is_empty() => div()
-                .text_color(c.muted)
-                .child("You haven't blocked anyone."),
+            Remote::Loaded(list) if list.is_empty() => {
+                div().child(note("You haven't blocked anyone.", &t))
+            }
             Remote::Loaded(list) => div().child(self.render_blocked_list(list, window, cx)),
         };
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .child(div().text_size(px(t.size.small)).text_color(c.muted).child(
+            .child(helper_text(
                 "People you block can't message you one-to-one, and their messages in \
                  channels stay collapsed. In voice they're muted for you, but they can still \
                  hear you. They aren't told.",
+                &t,
             ))
             .child(div().text_size(px(t.size.small)).child(list))
     }
@@ -148,9 +150,9 @@ impl SettingsPanel {
                     )),
                     &t,
                 )),
-                Some(Remote::Loaded(hits)) if hits.is_empty() => div()
-                    .text_color(c.muted)
-                    .child("No one has hit a limit since the server started."),
+                Some(Remote::Loaded(hits)) if hits.is_empty() => {
+                    div().child(note("No one has hit a limit since the server started.", &t))
+                }
                 Some(Remote::Loaded(hits)) => div()
                     .flex()
                     .flex_col()
@@ -177,9 +179,10 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .child(div().text_size(px(t.size.small)).text_color(c.muted).child(
+            .child(helper_text(
                 "Who was slowed down lately, newest first. Kept in memory until the server \
                  restarts.",
+                &t,
             ))
             .child(div().text_size(px(t.size.small)).child(list))
     }
