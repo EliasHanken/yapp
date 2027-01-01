@@ -49,6 +49,12 @@ impl ReadPool {
         out
     }
 
+    /// [`Self::with`] for reads that belong together: all of them see the cache as it was at
+    /// one moment, whatever is written meanwhile. Nobody who writes waits for it.
+    pub(crate) fn at_one_moment<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.with(|conn| f(&*conn.unchecked_transaction()?))
+    }
+
     /// Drop idle connections and refuse new reads.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
