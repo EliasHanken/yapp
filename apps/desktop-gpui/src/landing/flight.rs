@@ -78,7 +78,6 @@ impl Element for Flight {
             return;
         };
         self.landing.measure(window);
-        self.landing.sets_out(self.now);
         let at = self.landing.at(bounds, self.now);
         let flown = self.landing.flown(self.now).clamp(0.0, 1.0);
         // The whole field at first, and then closer and closer round the words.

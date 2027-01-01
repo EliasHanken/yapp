@@ -209,7 +209,9 @@ busy Mac (load 13): 0.7 to 0.8 ms a frame in the middle, 1.1 ms at the 95th perc
 the hour 2.3 % of a core. With the light on and nobody at work nothing is drawn.
 
 `drawing sends <folder> <fixture>` sends a message to people and one to an agent, dark and light:
-pictures of the words on their way to their row, and how long each frame of that takes.
+pictures of the words on their way to their row, and how long each frame of that takes. On 2027-01-01,
+a release build on a busy Mac (load 11 to 13), six times: 0.6 to 1.0 ms a frame in the middle, 1.5 ms at
+most at the 95th percentile, and 2.2 ms for the slowest of 3,192.
 
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The

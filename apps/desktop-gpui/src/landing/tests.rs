@@ -9,6 +9,8 @@ use crate::composer::ComposeTarget;
 use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
+mod ends;
+
 /// #general with `n` messages of Ann in it, and the keys in its field.
 fn chat(cx: &mut TestAppContext, n: i64) -> (Opened<'_>, ChannelId, UserDto) {
     let home = workspace("Home", Role::Member, &["general"]);

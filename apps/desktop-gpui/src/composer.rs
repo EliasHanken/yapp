@@ -471,6 +471,9 @@ impl Shell {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
                 let at = notice_line(s.composer_showing(timeline));
+                if !matches!(result, Ok(Ok(_))) {
+                    s.landings.words_stay(timeline);
+                }
                 match result {
                     Ok(Ok(queued)) => {
                         if let Some(until) = queued.undo_until {
@@ -564,6 +567,9 @@ impl Shell {
                 s.sending.remove(&timeline);
                 // Said where it was sent from if that's still open, else in the channel.
                 let at = notice_line(s.composer_showing(timeline));
+                if !matches!(result, Ok(Ok(()))) {
+                    s.landings.words_stay(timeline);
+                }
                 match result {
                     Ok(Ok(())) => {
                         let sent = Sent {

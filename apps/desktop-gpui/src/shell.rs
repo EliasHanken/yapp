@@ -1763,6 +1763,7 @@ impl Shell {
             self.views.insert(prev, list.view);
         }
         self.channel = Some(channel);
+        self.landings.cut_short();
         self.ai_field_elsewhere(cx);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));

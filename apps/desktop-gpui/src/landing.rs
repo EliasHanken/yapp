@@ -7,6 +7,7 @@
 //! - [`Landing`]: one on its way.
 //! - [`coming_in`]: the row, which makes room for itself as the words come.
 //! - [`aloft`]: the words, over all else.
+//! - `note`: "Sending" with its Undo, which waits until nothing flies.
 //!
 //! Nobody waits for any of it: the row is there from the first frame, for a click, a key and a
 //! screen reader, and the field is empty for what you write next.
@@ -28,6 +29,7 @@ use crate::reply_place::Goes;
 use crate::shell::Shell;
 
 mod flight;
+mod note;
 #[cfg(test)]
 mod tests;
 pub(crate) use self::flight::aloft;
@@ -48,12 +50,15 @@ const ROUND_AFTER: Duration = Duration::from_millis(190);
 pub(crate) struct Landings {
     leaving: VecDeque<Leaving>,
     landed: VecDeque<((ComposeTarget, i64), Landing)>,
+    note: Option<note::Note>,
     /// Where the two fields are, as last drawn.
     fields: [Rc<Cell<Bounds<Pixels>>>; 2],
 }
 
 /// Words that left the field, whose row isn't there yet.
 struct Leaving {
+    /// Where they were written, and where they go.
+    of: Timeline,
     to: Timeline,
     body: String,
     /// The newest row before them.
@@ -61,10 +66,33 @@ struct Leaving {
     from: Bounds<Pixels>,
     field: Bounds<Pixels>,
     lead: Option<SharedString>,
-    until: Instant,
+    /// The files that go first, or nothing: then the row comes at once.
+    files: bool,
+    since: Instant,
+}
+
+impl Leaving {
+    fn may_come(&self, now: Instant) -> bool {
+        let within = match self.files {
+            true => WITH_FILES_WITHIN,
+            false => COMES_WITHIN,
+        };
+        now.saturating_duration_since(self.since) < within
+    }
 }
 
 impl Landings {
+    /// What was sent from `timeline` isn't after all, or was taken back: its words stay.
+    pub(crate) fn words_stay(&mut self, timeline: Timeline) {
+        self.leaving.retain(|leaving| leaving.of != timeline);
+    }
+
+    /// Another channel is open: nothing of the one before is on its way any more.
+    pub(crate) fn cut_short(&mut self) {
+        self.leaving.clear();
+        self.landed.clear();
+    }
+
     /// Tells where `target`'s field is, whose box this is in.
     pub(crate) fn field_is_here(&self, target: ComposeTarget) -> impl IntoElement {
         let field = self.fields[target as usize].clone();
@@ -86,7 +114,7 @@ impl Landings {
 
     /// `row` of `timeline` is drawn, and it's yours: if it's what left a field, it lands.
     fn lands(&mut self, pane: ComposeTarget, timeline: Timeline, row: &MessageView, now: Instant) {
-        self.leaving.retain(|leaving| now < leaving.until);
+        self.leaving.retain(|leaving| leaving.may_come(now));
         let is_it = |leaving: &Leaving| {
             leaving.to == timeline
                 && row.local_id > leaving.after
@@ -107,6 +135,7 @@ impl Landings {
             lead: leaving.lead,
             words: leaving.body.into(),
             rises: pane == ComposeTarget::Channel,
+            way: Way::begins(now),
             shared: Rc::default(),
         };
         (self.landed).push_back(((pane, row.local_id), landing));
@@ -125,13 +154,14 @@ pub(crate) struct Landing {
     words: SharedString,
     /// The words end at the foot of the list, which goes up as their row makes room.
     rises: bool,
+    way: Way,
     shared: Rc<Cell<Shared>>,
 }
 
 /// What's known once it's drawn.
 #[derive(Clone, Copy, Default)]
 struct Shared {
-    way: Option<Way>,
+    is_measured: bool,
     lead_wide: Pixels,
     /// How wide the words are, unless they're many.
     words_wide: Option<Pixels>,
@@ -163,35 +193,24 @@ impl Way {
 }
 
 impl Landing {
-    fn share_of(&self, which: impl Fn(Way) -> Moving, now: Instant) -> f32 {
-        self.shared.get().way.map_or(0.0, |way| which(way).at(now))
-    }
-
     /// How far the words have come, from 0 to 1 and a little past it.
     fn flown(&self, now: Instant) -> f32 {
-        self.share_of(|way| way.flies, now)
+        self.way.flies.at(now)
     }
 
     fn is_over(&self, now: Instant) -> bool {
-        let way = self.shared.get().way;
-        way.is_some_and(|way| {
-            ![way.flies, way.grows, way.round]
-                .iter()
-                .any(|w| w.moves(now))
-        })
-    }
-
-    /// It sets out, if it hasn't.
-    fn sets_out(&self, now: Instant) {
-        let mut shared = self.shared.get();
-        shared.way.get_or_insert_with(|| Way::begins(now));
-        self.shared.set(shared);
+        let Way {
+            flies,
+            grows,
+            round,
+        } = self.way;
+        ![flies, grows, round].iter().any(|way| way.moves(now))
     }
 
     /// How wide the lead and the words are, as it sets out.
     fn measure(&self, window: &Window) {
         let mut shared = self.shared.get();
-        if shared.way.is_some() {
+        if std::mem::replace(&mut shared.is_measured, true) {
             return;
         }
         let style = window.text_style();
@@ -227,7 +246,7 @@ impl Landing {
         let height = self.shared.get().height;
         let mut lies = to.origin;
         if self.rises {
-            lies.y -= height * (1.0 - self.share_of(|way| way.grows, now));
+            lies.y -= height * (1.0 - self.way.grows.at(now));
         }
         let share = self.flown(now);
         point(
@@ -240,9 +259,9 @@ impl Landing {
 /// `row`, which makes room for itself as the words that belong in it land. Those aren't faded
 /// with it.
 pub(crate) fn coming_in(row: AnyElement, landing: &Landing, now: Instant) -> AnyElement {
-    let grown = landing.share_of(|way| way.grows, now).clamp(0.0, 1.0);
-    let round = landing.share_of(|way| way.round, now).clamp(0.0, 1.0);
-    let way = landing.clone();
+    let grown = landing.way.grows.at(now).clamp(0.0, 1.0);
+    let round = landing.way.round.at(now).clamp(0.0, 1.0);
+    let shared = landing.shared.clone();
     div()
         .relative()
         .w_full()
@@ -252,11 +271,11 @@ pub(crate) fn coming_in(row: AnyElement, landing: &Landing, now: Instant) -> Any
             div().absolute().top_0().left_0().w_full().child(row).child(
                 canvas(
                     move |bounds, window, _| {
-                        // A picture alone has no words that set out.
-                        way.sets_out(now);
-                        let mut shared = way.shared.get();
-                        shared.height = bounds.size.height;
-                        way.shared.set(shared);
+                        let height = bounds.size.height;
+                        shared.set(Shared {
+                            height,
+                            ..shared.get()
+                        });
                         window.request_animation_frame();
                     },
                     |_, _, _, _| {},
@@ -281,9 +300,10 @@ impl Shell {
         files: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(channel) = self.timeline_of(target).map(|timeline| timeline.channel()) else {
+        let Some(of) = self.timeline_of(target) else {
             return;
         };
+        let channel = of.channel();
         let to = match goes.thread_root {
             Some(root) => Timeline::Thread { channel, root },
             None => Timeline::Channel(channel),
@@ -301,19 +321,16 @@ impl Shell {
         };
         let newest = pane.and_then(|pane| self.list_of(pane));
         let newest = newest.and_then(|list| list.loaded_rows().map(|row| row.local_id).max());
-        let within = if files {
-            WITH_FILES_WITHIN
-        } else {
-            COMES_WITHIN
-        };
         self.landings.leaves(Leaving {
+            of,
             to,
             body: body.trim().to_owned(),
             after: newest.unwrap_or(i64::MIN),
             from,
             field: self.landings.fields[target as usize].get(),
             lead: self.put_before(target, body, cx),
-            until: cx.background_executor().now() + within,
+            files,
+            since: cx.background_executor().now(),
         });
     }
 
