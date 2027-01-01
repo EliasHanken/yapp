@@ -18,6 +18,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::{InView, in_view};
 use crate::ui::menu::ShowMenu;
 use crate::ui::note::note;
 use crate::ui::pill;
@@ -119,12 +120,12 @@ impl Shell {
                 .children(rows),
             Group::Quiet => part
                 .mt(Theme::space(2))
-                .child(self.render_block_header(&block, cx))
+                .child(self.header_in_view(&block, cx))
                 .children(rows),
             Group::Section(section) => {
                 let part = part
                     .mt(Theme::space(2))
-                    .child(self.render_block_header(&block, cx))
+                    .child(self.header_in_view(&block, cx))
                     .children(rows)
                     .when(empty, |d| {
                         // Not "empty": it may hold channels you can't see.
@@ -159,6 +160,13 @@ impl Shell {
             });
         let is_channel = |cargo| matches!(cargo, Cargo::Channel(_));
         self.is_carried_over(place, is_channel, |_| Over::Into(None), cx)
+    }
+
+    /// [`Self::render_block_header`], scrolled to when it gets the keys.
+    fn header_in_view(&self, block: &Block, cx: &mut Context<Self>) -> InView {
+        let id = section_of(block).map_or("quiet".to_owned(), |s| s.to_string());
+        let id = SharedString::from(format!("section-in-view-{id}"));
+        in_view(id, self.render_block_header(block, cx))
     }
 
     /// A section's name, or Quiet's: a button that folds it.

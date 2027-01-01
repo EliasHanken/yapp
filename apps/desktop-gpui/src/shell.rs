@@ -479,6 +479,8 @@ pub struct Shell {
     /// The next of the sentences there that ends.
     pub(crate) details_sentence_ends: crate::status_sentence::EndTimer,
     pub(crate) details_scroll: ScrollHandle,
+    /// Where the list of channels is scrolled to.
+    channels_scroll: ScrollHandle,
     /// How long each Join has shown there.
     pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
@@ -973,6 +975,7 @@ impl Shell {
             agents_beside: Default::default(),
             details_sentence_ends: Default::default(),
             details_scroll,
+            channels_scroll: ScrollHandle::new(),
             details_joins: HashMap::new(),
             member_roles: Default::default(),
             kept_out_here: Default::default(),
@@ -3334,7 +3337,9 @@ impl Shell {
                             .child(row)
                             .children(self.render_room_join(channel, cx))
                             .children(self.render_channel_menu(channel, Place::Sidebar, cx));
-                        self.row_to_pick_up(row, ch, cx)
+                        let row = self.row_to_pick_up(row, ch, cx);
+                        let id = SharedString::from(format!("room-in-view-{channel}"));
+                        in_view::in_view(id, row)
                     })
                     .children(self.render_card_beside(channel, cx))
                     .children(rosters.remove(&ch.id))
@@ -3372,6 +3377,7 @@ impl Shell {
             )
             .child(
                 div()
+                    .on_children_prepainted(in_view::follow(&self.channels_scroll))
                     .id("channels")
                     .debug_selector(|| "channels".to_owned())
                     .role(Role::List)
@@ -3384,27 +3390,37 @@ impl Shell {
                     .flex_col()
                     .gap(px(14.0))
                     .children(banner)
-                    .child(self.render_places(cx))
+                    .child(in_view::in_view("places-in-view", self.render_places(cx)))
                     .child(
                         group()
-                            .child(label("Channels").when(
-                                !self.fixture
-                                    && ws.is_some_and(|w| {
-                                        w.standing.may(yapp_domain::Power::ManageChannels)
-                                    }),
-                                |d| {
-                                    d.child(
-                                        heading_button("new-channel", Icon::Add, "New channel", &t)
+                            .child(in_view::in_view(
+                                "channels-heading-in-view",
+                                label("Channels").when(
+                                    !self.fixture
+                                        && ws.is_some_and(|w| {
+                                            w.standing.may(yapp_domain::Power::ManageChannels)
+                                        }),
+                                    |d| {
+                                        d.child(
+                                            heading_button(
+                                                "new-channel",
+                                                Icon::Add,
+                                                "New channel",
+                                                &t,
+                                            )
                                             .debug_selector(|| "new-channel".to_owned())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.new_channel(window, cx)
-                                            })),
-                                    )
-                                },
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.new_channel(window, cx)
+                                                }),
+                                            ),
+                                        )
+                                    },
+                                ),
                             ))
                             .child(channels),
                     )
-                    .scrolls(&t),
+                    .scrolls_with(&self.channels_scroll, &t),
             )
             .children(update_notice)
             .child(foot)
@@ -3510,6 +3526,7 @@ impl Shell {
         // By conversation: a row that moves keeps the keys.
         div()
             .id(SharedString::from(format!("conversation-{}", d.id)))
+            .debug_selector(|| format!("conversation-{}", d.id))
             .child(self.sidebar_item(item, cx))
             .into_any_element()
     }

@@ -1384,6 +1384,7 @@ async fn connect(
         url: pass.url,
         token: pass.token,
         microphone: pass.sources.contains(&MediaSource::Microphone),
+        share_max_kbps: pass.share_max_kbps,
     };
     let connecting = engine.connect(pass, controls, volumes.clone(), devices.clone(), events);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {

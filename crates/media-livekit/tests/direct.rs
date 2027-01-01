@@ -84,6 +84,7 @@ impl Person {
             url: pass.url,
             token: pass.token,
             microphone: true,
+            share_max_kbps: None,
         };
         let made = Arc::new(Mutex::new(Vec::new()));
         let onsets = Arc::new(Mutex::new(Vec::new()));
