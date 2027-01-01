@@ -312,7 +312,7 @@ Media engine: LiveKit
 Call: Connected
 Quality: Good
 Round trip: 42 ms
-Path: direct, on the same network
+Path: direct, not through the server
 Jitter: 3 ms
 Packet loss: 0.0%
 Sending: 32 kbps
@@ -345,7 +345,7 @@ Deafened: no
             ]
         );
         assert_eq!(rows[0].1, "Good");
-        assert_eq!(rows[2].1, "Direct, on the same network");
+        assert_eq!(rows[2].1, "Direct, not through the server");
         assert_eq!(rows[5].1, "Opus");
         assert_eq!(rows[6].1, "Strong");
         assert_eq!(rows[7].1, "System default (MacBook Pro Microphone)");

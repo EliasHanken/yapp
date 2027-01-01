@@ -80,6 +80,8 @@ mod dev_alone;
 #[cfg(debug_assertions)]
 mod dev_camera;
 #[cfg(debug_assertions)]
+mod dev_direct;
+#[cfg(debug_assertions)]
 mod dev_files;
 #[cfg(debug_assertions)]
 mod dev_screen;

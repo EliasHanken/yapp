@@ -44,8 +44,9 @@ const LATE_WORD: Duration = Duration::from_secs(30);
 pub enum CallPath {
     /// Through the media server (the SFU), as every group call does.
     Relay,
-    /// Device to device; `same_network` when both ends are on one local network (the
-    /// connection's addresses are both the devices' own).
+    /// Device to device; `same_network` when the connection's addresses are both the devices'
+    /// own. That's one local network, or a VPN between two homes: so nobody is told that
+    /// they're on the same network.
     Direct { same_network: bool },
 }
 

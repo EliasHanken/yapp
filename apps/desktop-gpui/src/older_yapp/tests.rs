@@ -53,7 +53,7 @@ fn start(cx: &mut TestAppContext, before: impl FnOnce(&Path, &Url)) -> App<'_> {
     std::fs::create_dir_all(instance_dir(dir.path(), &server)).expect("made");
     before(dir.path(), &server);
     let source = Source::Live {
-        servers: Servers::new(Some(server.clone()), dir.path().into()),
+        servers: Box::new(Servers::new(Some(server.clone()), dir.path().into())),
     };
     let jobs = crate::job::Jobs::on(rt.handle());
     let (root, cx) = cx.add_window_view(|window, cx| {

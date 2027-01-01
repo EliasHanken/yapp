@@ -608,7 +608,8 @@ pub const FEATURES: &[&str] = &[
 /// yet, or isn't to do it, so it mustn't name them.
 ///
 /// `calls.direct.v1` is here because it's switched off: the app can go direct, but nobody
-/// has tried it between two real computers. This is its only switch. While it's here the app
+/// has tried it between two real computers. This is its only switch in what we ship; to try it,
+/// a debug build of the app names it too with `YAPP_TEST_DIRECT=on`. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
 pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];

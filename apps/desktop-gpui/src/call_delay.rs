@@ -178,9 +178,6 @@ impl Figure {
 
     fn made_of(&self, path: Option<CallPath>) -> &'static str {
         match (self.kind, path) {
-            (FigureKind::YourRoundTrip, Some(CallPath::Direct { same_network: true })) => {
-                "Your round trip, direct on your network"
-            }
             (FigureKind::YourRoundTrip, Some(CallPath::Direct { .. })) => "Your round trip, direct",
             (FigureKind::YourRoundTrip, _) => "Your round trip to the media server",
             (FigureKind::TheirDelay, Some(CallPath::Direct { .. })) => {
@@ -919,16 +916,13 @@ mod tests {
             ..relay(21, vec![person(mira, 41, 500, 30)])
         };
         let mine = figure(&direct, me, me, None).expect("yours");
-        assert_eq!(
-            mine.hover(direct.path),
-            "20 ms round trip. Your round trip, direct on your network"
-        );
-        assert_eq!(
-            mine.hover(Some(CallPath::Direct {
-                same_network: false
-            })),
-            "20 ms round trip. Your round trip, direct"
-        );
+        for same_network in [true, false] {
+            assert_eq!(
+                mine.hover(Some(CallPath::Direct { same_network })),
+                "20 ms round trip. Your round trip, direct",
+                "a VPN's addresses look like one network"
+            );
+        }
         let theirs = figure(&direct, mira, me, None).expect("theirs");
         assert!(
             theirs
