@@ -5,7 +5,7 @@
 
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientError;
@@ -186,11 +186,9 @@ impl SettingsPanel {
             .children(problem)
             .child(
                 div().flex().child(
-                    button::danger_button("delete-account", label, &t)
-                        .when(!ready, |d| d.opacity(0.6).cursor_default())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.delete_account(window, cx)),
-                        ),
+                    button::danger_button_if(ready, "delete-account", label, &t).on_click(
+                        cx.listener(|this, _, window, cx| this.delete_account(window, cx)),
+                    ),
                 ),
             )
     }

@@ -12,7 +12,7 @@ use yapp_protocol::share::ShareKind;
 use super::{CardAction, OnAction};
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::button_over;
 use crate::ui::steady::Steady;
 
 /// A room, as `person`'s card tells `viewer` about it.
@@ -114,12 +114,17 @@ pub fn room_row(room: Room, steady: Steady, on: OnAction, t: &Theme) -> Stateful
             _ => format!("Join {}", room.name),
         };
         steady
-            .watch(secondary_button("card-join-voice", words, t))
+            .watch(button_over(
+                "card-join-voice",
+                words,
+                c.panel,
+                t.radius.sm,
+                t,
+            ))
             .aria_label(SharedString::from(said))
             .flex_none()
             .px(px(10.0))
             .py(px(4.0))
-            .bg(c.panel)
             .text_size(px(t.size.small))
             .debug_selector(move || format!("{action:?}"))
             .on_click(move |click, window, cx| {

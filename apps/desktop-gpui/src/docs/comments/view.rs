@@ -21,7 +21,7 @@ use crate::selectable_text::SelectableText;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
-use crate::ui::button::{ghost_button, not_yet, primary_button};
+use crate::ui::button::{ghost_button, ghost_button_if, not_yet, primary_button};
 use crate::ui::card_parts::framed;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -500,7 +500,7 @@ impl Comments {
                                 })),
                         )
                         .child(
-                            ghost_button(id(done.0, of), done.1, &t)
+                            ghost_button_if(!self.waits(of), id(done.0, of), done.1, &t)
                                 .debug_selector(move || done.0.to_owned())
                                 .when(self.waits(of), |d| not_yet(d, WAITS))
                                 .on_click(cx.listener(move |this, _, _, cx| {

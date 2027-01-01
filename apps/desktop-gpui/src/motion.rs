@@ -26,7 +26,8 @@ mod tests;
 /// One way to move: a spring, told by how long it takes and how far it goes past its goal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Movement {
-    /// After this it's there, as far as anybody sees.
+    /// After this it's there for the eye, 99 % of the way. The rest is soft: a long trip's last
+    /// points take half as long again, and nobody waits for them.
     ms: f32,
     /// 1 stops at its goal; less goes past it and comes back.
     damping: f32,

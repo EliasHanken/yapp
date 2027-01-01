@@ -25,7 +25,7 @@ use crate::icons::{Icon, icon};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::{secondary_button, secondary_button_if};
 use crate::ui::empty_state::{drawn_empty_state, moves_row};
 use crate::ui::focus::keeps_focus;
 use crate::ui::gliding::{self, here_under, words};
@@ -117,7 +117,7 @@ impl Shell {
         // A new tab, or a window that got narrower: the open one is brought into sight.
         let shown = Some((at, self.panels.room.get()));
         if self.panels.tab_in_sight.replace(shown) != shown {
-            self.panels.tabs_scroll.scroll_to_item(at);
+            self.panels.tabs_scroll.scroll_to_item(gliding::child(at));
         }
         let tabs: Vec<AnyElement> = names
             .enumerate()
@@ -163,7 +163,12 @@ impl Shell {
             .collect();
         let count = tabs.len();
         let shell = cx.entity().downgrade();
-        let row = div().id("panel-tabs").role(Role::TabList);
+        // Another channel's is another row: its line doesn't glide there from this one's.
+        let row = match self.channel {
+            Some(here) => div().id(SharedString::from(format!("panel-tabs-{here}"))),
+            None => div().id("panel-tabs"),
+        };
+        let row = row.role(Role::TabList);
         let row = self
             .panels
             .tabs
@@ -497,10 +502,9 @@ impl Shell {
                 } else {
                     "Show to everyone"
                 };
-                let show = secondary_button("panel-show", label, &t)
+                let show = secondary_button_if(!showing, "panel-show", label, &t)
                     .debug_selector(|| "panel-show".into())
                     .track_focus(&self.panels.show.clone().tab_stop(true))
-                    .when(showing, |d| d.opacity(0.6).cursor_default())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_panel_to_everyone(key.clone(), window, cx)
                     }));

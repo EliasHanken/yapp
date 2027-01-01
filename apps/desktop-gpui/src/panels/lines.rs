@@ -38,7 +38,7 @@ use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::terminal_grid::Cells;
 use crate::theme::Theme;
-use crate::ui::gliding::{Look, here_under, pill, words};
+use crate::ui::gliding::{Look, child, here_under, pill, words};
 use crate::ui::grid::Step;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
@@ -239,7 +239,7 @@ impl LinesBox {
         self.on = sheet;
         self.menu.dismiss();
         self.follow_whats_shown(cx);
-        self.tabs_scroll.scroll_to_item(sheet);
+        self.tabs_scroll.scroll_to_item(child(sheet));
         cx.notify();
     }
 
@@ -417,6 +417,7 @@ impl LinesBox {
                 let _ = this.update(cx, |this, cx| this.turn_to(i, cx));
             })
             .aria_label("Sheets")
+            .debug_selector(|| "lines-tabs".into())
             .size_full()
             .px(px(3.0))
             .flex()

@@ -69,6 +69,9 @@ impl Face {
 
     /// `button` with this as its box. Its first child: the words lie on it.
     pub(crate) fn of(self, button: Stateful<Div>) -> Stateful<Div> {
+        if !self.gives {
+            return button.child(self);
+        }
         let (down, up) = (self.pressed.clone(), self.pressed.clone());
         button
             .capture_key_down(move |press, window, cx| {
@@ -208,10 +211,15 @@ impl Element for Face {
                 down.at(now)
             }
         };
-        let look = match hitbox.is_hovered(window) {
+        // As GPUI's own `hover`: not under what's dragged over it, nor where a finger was.
+        let pointed_at =
+            hitbox.is_hovered(window) && !cx.has_active_drag() && !window.last_input_was_touch();
+        let look = match pointed_at {
             true => self.pointed_at,
             false => self.rest,
         };
+        #[cfg(test)]
+        tests::LIT.set(look != self.rest);
         let shows = motion::between(1.0, PALER, down);
         let (fill, line) = (look.color, look.line);
         if fill.is_some() || line.is_some() {
@@ -221,10 +229,11 @@ impl Element for Face {
             let at = hitbox.bounds.inset(px(IN * down));
             #[cfg(test)]
             tests::SEEN.set(Some(at));
+            let most = (at.size.width.min(at.size.height) / 2.0).max(px(0.0));
             let round = self.round - px(IN * down);
             window.paint_quad(quad(
                 at,
-                round.clamp(px(0.0), at.size.width.min(at.size.height) / 2.0),
+                round.clamp(px(0.0), most),
                 faded(fill),
                 px(if line.is_some() { 1.0 } else { 0.0 }),
                 faded(line),

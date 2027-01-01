@@ -532,7 +532,6 @@ impl Render for GifShelf {
             div()
                 .id("gif-grid")
                 .aria_label("GIFs")
-                .child(pill(Look::new(c.accent_pill, t.radius.sm)))
                 .aria_description(keys::spoken(&[keys::PICK, keys::SEND_GIF, keys::STAR_GIF])),
             window,
             cx.listener(Self::grid_key),

@@ -85,7 +85,8 @@ fn dimmed(button: Stateful<Div>) -> Stateful<Div> {
 
 /// `button` can't be used for now, and `why` is read after its name: dimmed, in its place. The
 /// keys still get to it. Its press is the owner's to ignore, as with
-/// [`IconButton::not_yet`](super::icon_button::IconButton::not_yet).
+/// [`IconButton::not_yet`](super::icon_button::IconButton::not_yet). Made with
+/// [`secondary_button_if`] or its like, it doesn't give either.
 pub fn not_yet(button: Stateful<Div>, why: &'static str) -> Stateful<Div> {
     button
         .aria_description(why)
@@ -104,6 +105,16 @@ pub fn secondary_button(
     button(id, label, Kind::Secondary, t)
 }
 
+/// [`secondary_button`] that does nothing for now unless `enabled`: dimmed, and it doesn't give.
+pub fn secondary_button_if(
+    enabled: bool,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    button_that(enabled, id, label, Kind::Secondary, t).when(!enabled, dimmed)
+}
+
 /// A quiet action with no frame until hovered.
 pub fn ghost_button(
     id: impl Into<ElementId>,
@@ -113,6 +124,16 @@ pub fn ghost_button(
     button(id, label, Kind::Ghost, t)
 }
 
+/// [`ghost_button`], as [`secondary_button_if`].
+pub fn ghost_button_if(
+    enabled: bool,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    button_that(enabled, id, label, Kind::Ghost, t).when(!enabled, dimmed)
+}
+
 /// What can't be undone, in the danger colour.
 pub fn danger_button(
     id: impl Into<ElementId>,
@@ -120,6 +141,16 @@ pub fn danger_button(
     t: &Theme,
 ) -> Stateful<Div> {
     button(id, label, Kind::Danger, t)
+}
+
+/// [`danger_button`], as [`secondary_button_if`].
+pub fn danger_button_if(
+    enabled: bool,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    button_that(enabled, id, label, Kind::Danger, t).when(!enabled, dimmed)
 }
 
 /// The main action on a card, in ink: the text colour as its fill.

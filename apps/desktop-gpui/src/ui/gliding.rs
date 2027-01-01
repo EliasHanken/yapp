@@ -70,12 +70,19 @@ pub(crate) fn pill(look: Look) -> Pill {
     }
 }
 
-/// The same where there is nothing to measure: `at` from the row's corner, for choice `which`.
+/// The same where there is nothing to measure: `at` from where the row's children begin, for
+/// choice `which`.
 pub(crate) fn pill_at(look: Look, which: impl Into<ElementId>, at: Bounds<Pixels>) -> Pill {
     Pill {
         look,
         place: Place::Told(which.into(), at),
     }
+}
+
+/// Which of the row's children its `nth` choice is, for what scrolls to it: the pill is the
+/// first.
+pub(crate) fn child(nth: usize) -> usize {
+    nth + 1
 }
 
 /// Inside the chosen one, which has an id: the pill covers this. All of it, unless it's styled
@@ -205,7 +212,11 @@ impl Element for Pill {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (window.request_layout(all_of_it(), [], cx), ())
+        // No larger than nothing, where the row's first child begins: a row that scrolls counts
+        // what's laid out in it, also what takes no room.
+        let mut style = Style::default();
+        style.refine(&StyleRefinement::default().absolute().size_0());
+        (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(
@@ -226,14 +237,14 @@ impl Element for Pill {
         &mut self,
         id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        row: Bounds<Pixels>,
+        begins: Bounds<Pixels>,
         _: &mut (),
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
         let place = match &self.place {
-            Place::Found(found) => found.take().map(|(on, at)| (on, at - row.origin)),
+            Place::Found(found) => found.take().map(|(on, at)| (on, at - begins.origin)),
             Place::Told(on, at) => Some((on.clone(), *at)),
         };
         let (Some(id), Some((on, at))) = (id, place) else {
@@ -247,10 +258,10 @@ impl Element for Pill {
         if glides.moves(now) {
             window.request_animation_frame();
         }
-        let at = glides.at(now);
+        let at = glides.at(now) + begins.origin;
         #[cfg(test)]
         tests::SEEN.set(Some(at));
-        self.look.paint(at + row.origin, window);
+        self.look.paint(at, window);
     }
 }
 

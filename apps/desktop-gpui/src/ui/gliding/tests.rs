@@ -10,7 +10,7 @@ use crate::theme::Theme;
 use crate::ui::switch::switch_row;
 
 thread_local! {
-    /// Where the pill was painted last, from its row's corner.
+    /// Where the pill was painted last.
     pub(super) static SEEN: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
@@ -40,11 +40,9 @@ impl Render for Levels {
     }
 }
 
-/// A choice from the strip's corner.
+/// A choice.
 fn place(name: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
-    let strip = cx.debug_bounds("strip").expect("drawn").origin;
-    // The strip's own line is outside what its children are measured from.
-    cx.debug_bounds(name).expect("drawn") - strip - point(px(1.0), px(1.0))
+    cx.debug_bounds(name).expect("drawn")
 }
 
 fn seen() -> Bounds<Pixels> {
@@ -204,7 +202,8 @@ impl Render for Row {
 #[gpui::test]
 fn a_switchs_knob_glides_over_and_rests(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| Row(false));
-    assert_eq!((seen().left(), seen().right()), (px(2.0), px(14.0)));
+    let off = seen();
+    assert_eq!(off.size.width, px(12.0));
     assert_eq!(until_still(cx), 0);
     view.update(cx, |row, cx| {
         row.0 = true;
@@ -214,5 +213,5 @@ fn a_switchs_knob_glides_over_and_rests(cx: &mut TestAppContext) {
     (0..4).for_each(|_| assert!(frame(cx)));
     assert!(seen().size.width > px(13.0), "it stretches on its way");
     assert!(until_still(cx) < 40);
-    assert_eq!((seen().left(), seen().right()), (px(16.0), px(28.0)));
+    assert_eq!(seen(), off + point(px(14.0), px(0.0)));
 }
