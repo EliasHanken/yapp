@@ -175,8 +175,9 @@ Full detail is in [ADR-0004](adr/0004-sync-and-ordering.md).
   `(author, client_message_id)` returns the original message, so it never creates a
   duplicate.
 - **Small changes that can be taken back** (a reaction, a mute, a vote, a pin, a saved
-  message, a followed thread, a reminder that's done) show on the click too, but aren't
-  queued: `client-core/src/at_once.rs` keeps them in memory over what the server last said
+  message, a followed thread, a reminder that's done) show on the click too. Reactions
+  wait for a connection as messages do (`client-core/src/waiting.rs`, #1249). The others
+  aren't queued: `client-core/src/at_once.rs` keeps them in memory over what the server last said
   until it answers, and forgets them if it refuses. Use it for the next one, and never for
   deleting, permissions or removing people.
 - **Ordering:** each channel has a gap-free sequence number. Seq order is commit order,

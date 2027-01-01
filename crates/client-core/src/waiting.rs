@@ -162,7 +162,8 @@ async fn send(sh: &Shared, waiting: Waiting) {
             let at = now_ms() + wait.saturating_mul(1000);
             sh.cache.put_off_change(turn, at, true).await
         }
-        Err(e) if e.is_refusal() => {
+        // 408 is a request that took too long on the way, not a no.
+        Err(e) if e.is_refusal() && !matches!(e, ApiError::Status { status: 408, .. }) => {
             let refused = sh.cache.change_refused(turn).await;
             sh.messages_changed(channel);
             if matches!(refused, Ok(true)) {

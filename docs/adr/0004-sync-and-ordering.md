@@ -160,3 +160,16 @@ already copied or exported cannot be recalled.
 - A client applies a mark to its cache at once and sends it in batches (about 750 ms). If sending fails, nothing is retried in place: the next connect's channel-list refresh finds the cache ahead of the server and sends the mark again.
 - Your read position is the further of the mark and your own newest message in the channel, so replying reads what came before. Every device derives this from its cache, so sending a message costs no extra request.
 - Unread counts are other people's messages after the read position that aren't deleted. The cache counts at most 100 of them; history the cache never held is added by seq arithmetic. The sidebar shows "99+".
+
+## Amendment: small changes wait too (#1249, 2027-01-02)
+
+- A reaction is kept in the client's `waiting_changes` in one step before anything is sent,
+  online or not, and goes from there. It's sent, tried again and paused by the same rules
+  as the outbox.
+- In a channel they go one at a time, in the order they were made. Changed again, the
+  newest takes the place of the one before, at the end. Messages and reactions don't wait
+  for each other: only a message the server has can be reacted to.
+- Refused (`4xx`), it's forgotten, so what the server last said shows again. A channel that
+  goes takes what waits in it along.
+- Only what can be asked twice and happen once may wait there, since a lost answer has it
+  asked again.
