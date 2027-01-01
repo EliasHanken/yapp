@@ -265,6 +265,31 @@ async fn what_a_stranger_wrote_is_one_plain_line(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_title_nobody_can_see_is_none(pool: PgPool) {
+    let c = linked(pool).await;
+    let alice = c.login("alice").await;
+    let mut ws = c.gateway(&alice).await;
+    let ch = c.s.a_general;
+    let blanks = ["\u{3164}", "\u{3164} \u{2800}", "\u{200b} \u{200b}"];
+    for (n, blank) in (1..).zip(blanks) {
+        let id = n.to_string().repeat(11);
+        c.youtube.reply(&asks(&id), about(blank));
+        c.say(&alice, ch, &format!("https://youtu.be/{id}")).await;
+        c.youtube.until_asked(n).await;
+    }
+    quiet(&mut ws).await;
+    assert_eq!(c.newest(&alice, ch).await.link_cards, Some(vec![]));
+    // A channel without a name to see leaves the title by itself.
+    let mut nameless = about("Fold a \u{3164}paper boat");
+    nameless.2 = nameless.2.replace("Slow Harbour Crafts", "\u{3164}");
+    c.youtube.reply(&asks(ID), nameless);
+    c.say(&alice, ch, VIDEO).await;
+    let change = changed(&mut ws).await;
+    assert_eq!(only(&change.cards).title, "Fold a \u{3164}paper boat");
+    assert_eq!(only(&change.cards).author, None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_private_deleted_or_mistyped_video_stays_a_link_for_a_day(pool: PgPool) {
     let c = linked_with(pool, |config| config.visits_per_person = (4, HOUR)).await;
     let alice = c.login("alice").await;
