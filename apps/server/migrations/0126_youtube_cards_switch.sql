@@ -3,7 +3,8 @@
 ALTER TABLE workspaces ADD COLUMN youtube_cards boolean NOT NULL DEFAULT true;
 UPDATE workspaces SET youtube_cards = false WHERE NOT link_cards;
 
--- It's turned on or off. The list from 0117_bots_that_speak.sql, plus two.
+-- It's turned on or off. The list from 0117_bots_that_speak.sql, plus two, and the one that
+-- 0123_asks.sql (#1190) adds, so that it isn't lost here.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -36,4 +37,5 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'agent_added', 'agent_let_in', 'agent_taken_out',
     'channel_repository_changed',
     'doc_comment_deleted',
-    'app_voice_allowed', 'app_voice_stopped'));
+    'app_voice_allowed', 'app_voice_stopped',
+    'ask_answered'));
