@@ -25,7 +25,7 @@ on:
     branches: [main]
     paths:
       - Cargo.lock
-      - Cargo.toml
+      - "**/Cargo.toml"
       - rust-toolchain.toml
       - .cargo/**
       - third_party/**
@@ -95,7 +95,7 @@ jobs:
           # Whether main's caches fit: then the jobs have a short time limit. What the
           # caches are made from is the list at the top, for a push to main.
           if printf '%s\n' "$files" \
-            | grep -qE '^(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|third_party/|scripts/libwebrtc\.|\.github/workflows/(ci|[a-z]+-tests)\.yml|\.github/actions/)'
+            | grep -qE '(^|/)Cargo\.toml$|^(Cargo\.lock|rust-toolchain\.toml|\.cargo/|third_party/|scripts/libwebrtc\.|\.github/workflows/(ci|[a-z]+-tests)\.yml|\.github/actions/)'
           then cached=false; else cached=true; fi
           echo "cached=$cached" >> "$GITHUB_OUTPUT"
           # The jobs get the list in an environment variable, which can't be long on
