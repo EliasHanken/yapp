@@ -527,15 +527,20 @@ impl TextInput {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        if self.accepts_files {
-            let files = pasted_files(&item);
-            if !files.is_empty() {
-                cx.emit(PastedFiles(files));
-                return;
-            }
+        let files = pasted_files(&item);
+        let is_only_text = files.is_empty();
+        if self.accepts_files && !is_only_text {
+            cx.emit(PastedFiles(files));
+            return;
         }
         if let Some(text) = item.text() {
             let text = normalize_pasted(&text, self.multiline);
+            let selection = self.selected_range.clone();
+            // An address over words makes them a link.
+            if is_only_text && self.apply(cx, |now| format::link_over(now, selection, &text)) {
+                window.notify_text_input_changed(&self.focus_handle);
+                return;
+            }
             self.put_at_once(&text, window, cx);
         }
     }
@@ -912,32 +917,34 @@ impl TextInput {
         self.apply(cx, |text| match format {
             Format::Code => format::code(text, selection),
             other => format::toggle(text, selection, other),
-        })
+        });
     }
 
     /// Make the selection a code block, even on one line; with nothing selected, start
     /// one on a line of its own with the caret inside.
     pub fn code_block(&mut self, cx: &mut Context<Self>) {
         let selection = self.selected_range.clone();
-        self.apply(cx, |text| format::code_block(text, selection))
+        self.apply(cx, |text| format::code_block(text, selection));
     }
 
     /// Put in what `change` makes of the text, with its selection, if it makes anything.
+    /// Whether it did: never in a field without formatting, nor while an IME composes.
     fn apply(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&str) -> Option<format::Toggled>,
-    ) {
+    ) -> bool {
         if self.formatting.is_none() || self.marked_range.is_some() {
-            return;
+            return false;
         }
         let Some(done) = change(&self.content) else {
-            return;
+            return false;
         };
         let (range, text) = crate::text_model::difference(&self.content, &done.text);
         self.splice_in(range, text, Some(done.selection), How::AtOnce);
         cx.emit(Changed);
         cx.notify();
+        true
     }
 
     fn format_bold(&mut self, _: &FormatBold, _: &mut Window, cx: &mut Context<Self>) {
@@ -2337,6 +2344,54 @@ mod tests {
         );
 
         input.read_with(cx, |i, _| assert_eq!(i.selected_range, before));
+    }
+
+    #[gpui::test]
+    fn an_address_pasted_over_words_makes_them_a_link(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "see this");
+        let copied = |text: &str| ClipboardItem::new_string(text.into());
+        let said = |i: &TextInput| (i.text().to_owned(), i.selection());
+        let to = "https://a.example/x";
+        cx.write_to_clipboard(copied(to));
+        cx.simulate_keystrokes("shift-left shift-left shift-left shift-left cmd-v");
+        let linked = format!("see [this]({to})");
+        let end = linked.len();
+        input.read_with(cx, |i, _| assert_eq!(said(i), (linked.clone(), end..end)));
+        cx.simulate_keystrokes("cmd-z");
+        input.read_with(cx, |i, _| assert_eq!(said(i), ("see this".into(), 4..8)));
+        cx.simulate_keystrokes("cmd-z");
+        input.read_with(cx, |i, _| assert_eq!(said(i), ("see this".into(), 4..8)));
+        cx.simulate_keystrokes("cmd-shift-z");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), linked));
+
+        // Nothing selected, or no address: as ever.
+        cx.simulate_keystrokes("space cmd-v");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), format!("{linked} {to}")));
+        cx.write_to_clipboard(copied("two words"));
+        cx.simulate_keystrokes("cmd-a cmd-v");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "two words"));
+
+        // With a picture it isn't only an address.
+        let mut item = copied(to);
+        item.entries.push(ClipboardEntry::Image(png()));
+        cx.write_to_clipboard(item);
+        cx.simulate_keystrokes("cmd-a cmd-v");
+        input.read_with(cx, |i, _| assert_eq!(i.text(), to));
+    }
+
+    #[gpui::test]
+    fn an_address_is_only_pasted_where_nothing_is_formatted(cx: &mut TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        for is_hidden in [false, true] {
+            let (input, cx) = show(cx, move |cx| {
+                let input = TextInput::new("Name", colors(), cx).with_text("this");
+                if is_hidden { input.masked() } else { input }
+            });
+            cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+            cx.write_to_clipboard(ClipboardItem::new_string("https://a.example".into()));
+            cx.simulate_keystrokes("cmd-a cmd-v");
+            input.read_with(cx, |i, _| assert_eq!(i.text(), "https://a.example"));
+        }
     }
 
     fn png() -> Image {
