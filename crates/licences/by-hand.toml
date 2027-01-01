@@ -208,13 +208,17 @@ note = "Neither the crate nor its repository holds a licence text or says whose 
 # LGPL-2.1-or-later. Of those we use one, src/protocols/blur.xml, through GPUI.
 [[crate]]
 names = ["wayland-protocols-plasma"]
-note = "Made from KDE's descriptions of its protocols. The one YAPP uses, for the blur behind a window, is under LGPL-2.1-or-later."
+note = "Made from KDE's descriptions of its protocols. The one YAPP uses is a line of its own here: Plasma Wayland Protocols."
 
 # ── What isn't a crate ──────────────────────────────────────────────────────────────────────
 #
 # `files` are the files in the repository it covers; `version_in` is the file that says which
 # version we build with, and `comes_with` the crate that brings it: when that changes, the check
 # goes red until somebody has looked at the new one. A `LicenseRef-` is somebody's own terms.
+#
+# `part_of` is the version of what it's a part of, when that's what `version_in` names. The LGPL
+# asks that people can use the program with a library they changed: `steps` say how, one by one.
+# A step may end in an address, which is shown as a link.
 
 [[thing]]
 name = "YAPP"
@@ -343,14 +347,53 @@ source = "https://github.com/AppImage/type2-runtime"
 texts = [
     "crates/licences/by-hand/appimage-runtime.txt",
     "crates/licences/by-hand/musl.txt",
-    "crates/licences/by-hand/libfuse-LICENSE.txt",
-    "crates/licences/by-hand/libfuse-LGPL-2.1.txt",
     "crates/licences/by-hand/squashfuse.txt",
     "crates/licences/by-hand/zstd.txt",
     "crates/licences/by-hand/zlib.txt",
     "crates/licences/by-hand/mimalloc.txt",
 ]
-note = "Opens the AppImage; not in the .tar.gz. It is MIT, and has musl (MIT), libfuse (LGPL-2.1), squashfuse (BSD-2-Clause), Zstandard (BSD-3-Clause), zlib (Zlib) and mimalloc (MIT) in it."
+note = "Opens the AppImage; not in the .tar.gz. It is MIT, and has musl (MIT), squashfuse (BSD-2-Clause), Zstandard (BSD-3-Clause), zlib (Zlib) and mimalloc (MIT) in it, and libfuse, which is a line of its own here."
+
+# https://github.com/libfuse/libfuse LICENSE and LGPL2.txt, at fuse-3.15.0
+[[thing]]
+name = "libfuse"
+version = "3.15.0"
+part_of = "20251108"
+version_in = ".github/workflows/desktop-release.yml"
+by = "Miklos Szeredi, Nikolaus Rath and others"
+licence = "LGPL-2.1-only"
+where = ["app-linux"]
+source = "https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0"
+texts = [
+    "crates/licences/by-hand/libfuse-LICENSE.txt",
+    "crates/licences/by-hand/libfuse-LGPL-2.1.txt",
+]
+steps = [
+    "It's in the AppImage runtime, which changes one file of it, in patches/libfuse. Get the runtime's source at 20251108: https://github.com/AppImage/type2-runtime/tree/20251108",
+    "Put a patch of your own beside that one, and have scripts/common/install-dependencies.sh use it too.",
+    "Run env ARCH=x86_64 scripts/docker/build-with-docker.sh, which needs Docker. You get a file called runtime-x86_64.",
+    "Start YAPP's AppImage with --appimage-extract. It puts what's in it into a folder called squashfs-root.",
+    "Run ARCH=x86_64 appimagetool --no-appstream --runtime-file runtime-x86_64 squashfs-root YAPP.AppImage. We use this appimagetool: https://github.com/AppImage/appimagetool/releases/tag/1.9.1",
+]
+note = "In the AppImage runtime; not in the .tar.gz. It lets YAPP start from the one file."
+
+# At the commit the crate has it from. The text is its LICENSES/LGPL-2.1-or-later.txt.
+[[thing]]
+name = "Plasma Wayland Protocols"
+version = "1.16.0"
+comes_with = "wayland-protocols-plasma 0.3.12"
+by = "Martin Gräßlin, Marco Martin"
+licence = "LGPL-2.1-or-later"
+where = ["app-linux"]
+source = "https://github.com/KDE/plasma-wayland-protocols/blob/3d8327f5c8727702c5b14730c32d70b30e2ae106/src/protocols/blur.xml"
+texts = ["crates/licences/by-hand/plasma-LGPL-2.1.txt"]
+steps = [
+    "YAPP has it from the crate wayland-protocols-plasma, which makes code from it. Get that: https://crates.io/crates/wayland-protocols-plasma/0.3.12",
+    "Change plasma-wayland-protocols/src/protocols/blur.xml in it.",
+    "Get YAPP's source at the tag of your version, which is desktop-v and its number, and what it takes to build it: https://github.com/EliasHanken/yapp/blob/main/docs/development.md",
+    "In its Cargo.toml, under [patch.crates-io], add wayland-protocols-plasma with your folder as its path, like the lines there, and run cargo build -p yapp-gpui.",
+]
+note = "Only blur.xml of it, for the blur behind a window on KDE."
 
 # Rust's notices for its library (the script takes those from the toolchain) leave these out. The
 # versions are in library/Cargo.lock at Rust's tag, and the texts are the crates' own LICENSE-MIT.
@@ -433,14 +476,24 @@ note = "In WebRTC."
 
 [[thing]]
 name = "FFmpeg"
-version = "webrtc-a6e4448"
+version = "8.0.git (ad41607c6189)"
+part_of = "webrtc-a6e4448"
 version_in = "scripts/libwebrtc.sh"
 by = "The FFmpeg developers"
 licence = "LGPL-2.1-or-later"
 where = ["app-macos", "app-windows", "app-linux"]
-source = "https://ffmpeg.org"
+source = "https://chromium.googlesource.com/chromium/third_party/ffmpeg.git/+/ad41607c61898cf7150e0fb20fe4bbabd44922a3"
 texts = ["crates/licences/by-hand/webrtc/ffmpeg.txt"]
-note = "In WebRTC. For H.264 video. Its notice brings the texts of the GPL too, for parts of FFmpeg that aren't in this build: FFmpeg itself says in it that it's under LGPL version 2.1 or later."
+steps = [
+    "YAPP has WebRTC as LiveKit builds it, at the tag webrtc-a6e4448. Get the scripts for it: https://github.com/livekit/rust-sdks/tree/webrtc-a6e4448/webrtc-sys/libwebrtc",
+    "In .gclient there, write a6e44487fb2a1bf9d6e741fe25cb21d21d478215 in place of m150_release. That was the newest of it when LiveKit built ours: https://github.com/webrtc-sdk/webrtc/tree/a6e44487fb2a1bf9d6e741fe25cb21d21d478215",
+    "Run build_macos.sh, build_linux.sh or build_windows.cmd with --arch arm64 or --arch x64. It fetches WebRTC, with this FFmpeg in src/third_party/ffmpeg, and builds it.",
+    "Change FFmpeg there and run the script again.",
+    "Get YAPP's source at the tag of your version, which is desktop-v and its number, and what it takes to build it: https://github.com/EliasHanken/yapp/blob/main/docs/development.md",
+    "Run scripts/libwebrtc.sh there, and copy .libwebrtc/webrtc-a6e4448/.sha256 into the folder you built, such as mac-arm64-release. YAPP isn't built without that file.",
+    "Set LK_CUSTOM_WEBRTC to the whole path of that folder, and run cargo build -p yapp-gpui.",
+]
+note = "In WebRTC, for H.264 video. It's Chromium's copy. Its notice brings the texts of the GPL too, for parts of FFmpeg that aren't in this build: FFmpeg itself says in it that it's under LGPL version 2.1 or later."
 
 [[thing]]
 name = "fft"

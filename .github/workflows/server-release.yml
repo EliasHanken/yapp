@@ -93,6 +93,7 @@ jobs:
           install -m 0644 scripts/lib/pg.sh "$stage/scripts/lib/"
           cp -R deployment/hetzner deployment/self-host "$stage/deployment/"
           rm -rf "$stage/deployment/hetzner/out"
+          scripts/licences.py --file server-linux > "$stage/LICENCES.txt"
           chmod -R u=rwX,go=rX "$stage"
           tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" .
           sha=$(sha256sum "$asset" | cut -d' ' -f1)

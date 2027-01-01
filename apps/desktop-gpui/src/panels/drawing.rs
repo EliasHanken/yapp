@@ -258,6 +258,13 @@ impl Shell {
 
     /// How wide a page's column is, by what was drawn last.
     pub(super) fn page_room(&self) -> f32 {
+        let beside = self
+            .panel_beside_the_chat()
+            .and(self.width_beside_the_chat());
+        if let Some(beside) = beside {
+            return (beside - crate::ui::sheet::AROUND).min(self.page_width())
+                - 2.0 * f32::from(Theme::space(4));
+        }
         let room = match f32::from(self.panels.room.get()) {
             0.0 => self.room_of_the_channel(),
             room => room,
@@ -633,6 +640,11 @@ impl Shell {
             .pt(px(8.0))
             .text_size(px(t.size.small))
             .text_color(c.muted)
+            .children(self.panel_beside_the_chat().is_some().then(|| {
+                icon_button("panel-back", Icon::Previous, "Back to the chat", &t)
+                    .debug_selector(|| "panel-back".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.close_page_beside(window, cx)))
+            }))
             .child(
                 // Without room for the time on this line, it's on the next, which isn't seen.
                 div()

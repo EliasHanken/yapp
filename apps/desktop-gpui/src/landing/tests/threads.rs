@@ -5,7 +5,7 @@ use yapp_client_core::ClientEvent;
 use yapp_domain::{MessageId, Role};
 use yapp_protocol::http::{MessageDto, UserDto};
 
-use super::{rests, words};
+use super::{rests, says_its_sending, words};
 use crate::composer::ComposeTarget;
 use crate::motion::frames::frame;
 use crate::reply_place::Goes;
@@ -127,7 +127,7 @@ fn in_a_thread_it_lands_as_well(cx: &mut TestAppContext) {
         o.press("enter");
         let there = many as usize + 1;
         assert!(o.until(move |s| s.thread.as_ref().is_some_and(|t| t.list.len() == there)));
-        o.cx.run_until_parked();
+        says_its_sending(&mut o, ComposeTarget::Thread, many as usize);
         assert_eq!(landed(&mut o, ComposeTarget::Thread), [many as usize]);
         let tops: Vec<f32> = (0..80)
             .map(|_| {
