@@ -22,6 +22,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, UserId};
 
 use crate::composer::ComposeTarget;
+use crate::landing::coming_in;
 use crate::motion::{LEAVING, SMALL};
 use crate::shell::Shell;
 
@@ -235,11 +236,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.render_row(pane, ix, window, cx);
-        let id = self.list_of(pane).and_then(|list| list.row(ix));
-        match id.map(|row| row.local_id) {
-            Some(id) if self.moves_in(pane).is_some_and(|m| m.settles(id)) => settling(row, id),
-            _ => row,
+        let drawn = self.render_row(pane, ix, window, cx);
+        let Some(row) = self.list_of(pane).and_then(|list| list.row(ix)) else {
+            return drawn;
+        };
+        let id = row.local_id;
+        if let Some(landing) = self.landing(pane, &row, cx) {
+            return coming_in(drawn, &landing, cx.background_executor().now());
+        }
+        // What landed is in its place.
+        let settles = !self.has_landed(pane, id);
+        match self.moves_in(pane).is_some_and(|m| m.settles(id)) && settles {
+            true => settling(drawn, id),
+            false => drawn,
         }
     }
 }

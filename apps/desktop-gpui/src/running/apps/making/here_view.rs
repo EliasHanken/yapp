@@ -16,7 +16,7 @@ use crate::going_here::{One, State};
 use crate::rich_text::MONO;
 use crate::settings::helper_text;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::{primary_button, secondary_button, secondary_button_if};
 use crate::ui::check_box::check_row;
 use crate::ui::focus::reachable;
 use crate::ui::problem::problem;
@@ -129,9 +129,8 @@ impl Making {
             }
             Some(state) => {
                 let stopping = *state == State::Stopping;
-                secondary_button("making-stop", "Stop", &t)
+                secondary_button_if(!stopping, "making-stop", "Stop", &t)
                     .debug_selector(|| "making-stop".into())
-                    .opacity(if stopping { 0.6 } else { 1.0 })
                     .on_click(cx.listener(|this, _, _, cx| this.stop_here(cx)))
             }
         }

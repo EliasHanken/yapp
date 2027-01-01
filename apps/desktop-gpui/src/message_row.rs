@@ -42,6 +42,7 @@ use crate::composer::ComposeTarget;
 use crate::files_said::files_said;
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::landing::aloft;
 use crate::message_actions::{can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
@@ -49,6 +50,7 @@ use crate::person_menu::MenuPlace;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::theme::contrast::over;
 use crate::ui::focus::reachable;
 use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
@@ -227,6 +229,20 @@ impl Shell {
                     )
                 },
             );
+        // Words that were just sent are on their way here from where they were written.
+        let landing = self.landing(pane, &row, cx);
+        let text = match landing.filter(|_| !row.body.is_empty()) {
+            Some(landing) => {
+                let now = cx.background_executor().now();
+                aloft(
+                    text.into_any_element(),
+                    landing,
+                    over(c.fill, c.raised).into(),
+                    now,
+                )
+            }
+            None => text.into_any_element(),
+        };
         // The keyboard's row (#238): its bar out and lit as if hovered, and the item a
         // screen reader is on.
         let author = MenuPlace::Author(pane, local_id);
