@@ -2,7 +2,8 @@
 //! and the share itself, which would show itself smaller and smaller. Windows leaves a
 //! window out of every capture once its process asks (`WDA_EXCLUDEFROMCAPTURE`, Windows 10
 //! 2004 and later). That includes your own screenshots, so it lasts only while a screen
-//! is shared.
+//! is shared. Only quick capture's windows and popped-out tiles stay out always: no share
+//! puts them back.
 
 #[cfg(target_os = "windows")]
 pub(super) mod windows;
@@ -29,6 +30,9 @@ pub(super) trait OurWindows {
     fn leave_out(&self, id: isize) -> bool;
     /// Let captures show it again. One that closed is no error.
     fn put_back(&self, id: isize);
+    /// Whether it stays out for as long as it's open, shared or not. The window itself
+    /// knows, not a list of numbers: a closed window's may come back as another window's.
+    fn is_always_out(&self, id: isize) -> bool;
 }
 
 /// The screen shares running now, and what they left out. Shared between them: when one
@@ -78,7 +82,7 @@ impl<'a, W: OurWindows> LeftOut<'a, W> {
         (shares.left_out).retain(|id| open.iter().any(|window| window.id == *id));
         let mut none_captured = true;
         for window in open {
-            // One that is already is ours to put back too, whatever left it out.
+            // One that is already is ours to put back too, unless it stays out always.
             if self.windows.is_left_out(window.id) || self.windows.leave_out(window.id) {
                 shares.left_out.insert(window.id);
             }
@@ -100,7 +104,14 @@ impl<W: OurWindows> Drop for LeftOut<'_, W> {
         shares.running -= 1;
         if shares.running == 0 {
             for id in std::mem::take(&mut shares.left_out) {
+                if self.windows.is_always_out(id) {
+                    continue;
+                }
                 self.windows.put_back(id);
+                // It may have become one of those meanwhile, on the app's own thread.
+                if self.windows.is_always_out(id) {
+                    self.windows.leave_out(id);
+                }
             }
         }
     }
@@ -117,6 +128,10 @@ mod tests {
     #[derive(Default)]
     struct Desk {
         windows: RefCell<BTreeMap<isize, (bool, bool)>>,
+        /// Quick capture's among them.
+        always_out: RefCell<BTreeSet<isize>>,
+        /// Becomes one of quick capture's just as it's put back.
+        opening: Cell<Option<isize>>,
         /// The system refuses to leave this one out.
         stubborn: Option<isize>,
         /// The system doesn't say which windows there are.
@@ -126,6 +141,23 @@ mod tests {
     impl Desk {
         fn open(&self, id: isize, visible: bool) {
             self.windows.borrow_mut().insert(id, (visible, false));
+        }
+
+        /// A window of quick capture's.
+        fn open_card(&self, id: isize) {
+            self.open(id, true);
+            self.keep_out(id);
+        }
+
+        /// As quick capture does with a window just opened.
+        fn keep_out(&self, id: isize) {
+            self.always_out.borrow_mut().insert(id);
+            self.set(id, true);
+        }
+
+        fn close(&self, id: isize) {
+            self.windows.borrow_mut().remove(&id);
+            self.always_out.borrow_mut().remove(&id);
         }
 
         fn left_out(&self) -> Vec<isize> {
@@ -166,7 +198,14 @@ mod tests {
         }
 
         fn put_back(&self, id: isize) {
+            if self.opening.get() == Some(id) {
+                self.keep_out(id);
+            }
             self.set(id, false);
+        }
+
+        fn is_always_out(&self, id: isize) -> bool {
+            self.always_out.borrow().contains(&id)
         }
     }
 
@@ -259,6 +298,105 @@ mod tests {
         drop(first);
         assert_eq!(desk.left_out(), [1], "the second still shares the screen");
         drop(second);
+        assert!(desk.left_out().is_empty());
+    }
+
+    #[test]
+    fn a_card_open_before_the_share_stays_out_when_it_ends() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        desk.open_card(2);
+        let share = LeftOut::new(&shares, &desk);
+        assert!(share.look_again());
+        assert_eq!(desk.left_out(), [1, 2]);
+        drop(share);
+        assert_eq!(desk.left_out(), [2], "only the app's own window is back");
+    }
+
+    #[test]
+    fn a_card_opened_during_the_share_stays_out_when_it_ends() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        let share = LeftOut::new(&shares, &desk);
+        share.look_again();
+        desk.open_card(2);
+        // A look may also come between the window and its being kept out.
+        desk.open(3, true);
+        assert!(share.look_again());
+        desk.keep_out(3);
+        drop(share);
+        assert_eq!(desk.left_out(), [2, 3]);
+    }
+
+    #[test]
+    fn a_card_kept_out_just_as_the_share_ends_stays_out() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        desk.open(2, true);
+        let share = LeftOut::new(&shares, &desk);
+        share.look_again();
+        desk.opening.set(Some(2));
+        drop(share);
+        assert_eq!(desk.left_out(), [2]);
+    }
+
+    #[test]
+    fn a_card_stays_out_through_shares_that_come_and_go() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        desk.open_card(2);
+        let first = LeftOut::new(&shares, &desk);
+        first.look_again();
+        let second = LeftOut::new(&shares, &desk);
+        second.look_again();
+        drop(first);
+        assert_eq!(desk.left_out(), [1, 2]);
+        // One that shows this app has no `LeftOut`: the same as none.
+        drop(second);
+        assert_eq!(desk.left_out(), [2]);
+        let third = LeftOut::new(&shares, &desk);
+        third.look_again();
+        drop(third);
+        assert_eq!(desk.left_out(), [2]);
+    }
+
+    #[test]
+    fn a_window_with_the_number_of_a_closed_card_is_put_back() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open_card(2);
+        let share = LeftOut::new(&shares, &desk);
+        share.look_again();
+        desk.close(2);
+        desk.open(2, true);
+        share.look_again();
+        assert_eq!(desk.left_out(), [2], "the share leaves it out");
+        drop(share);
+        assert!(desk.left_out().is_empty(), "it's no card");
+    }
+
+    #[test]
+    fn a_card_with_the_number_of_a_closed_window_stays_out() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        let share = LeftOut::new(&shares, &desk);
+        share.look_again();
+        desk.close(1);
+        desk.open_card(1);
+        drop(share);
+        assert_eq!(desk.left_out(), [1]);
+    }
+
+    #[test]
+    fn a_card_closed_during_the_share_is_no_trouble() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        desk.open_card(2);
+        let share = LeftOut::new(&shares, &desk);
+        share.look_again();
+        desk.close(2);
+        assert!(share.look_again());
+        assert_eq!(desk.left_out(), [1]);
+        drop(share);
         assert!(desk.left_out().is_empty());
     }
 }

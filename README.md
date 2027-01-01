@@ -95,7 +95,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Chess between two people | Built, played in two windows on one Mac; needs macOS 15 or newer | Built, not tried on a real PC yet; it comes with games there | Not yet; you see who plays |
 | Docs | Yes, tried in the app on one Mac, not much used yet | Built, not tried on a real PC yet | Built, not tried on a real desktop |
 | Staying on after you close the window | Yes | Yes, tried on two Windows 11 PCs | Not yet; closing it quits YAPP |
-| Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
+| Quick capture (a part of your screen into a message) | Yes | Built, not tried on a real PC yet | Not yet |
 
 The server runs on Linux; [your-own-server.md](docs/your-own-server.md) says how. **If you have a
 Linux desktop or a Windows PC, trying YAPP there and telling us what's off is one of the most
