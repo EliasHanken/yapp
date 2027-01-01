@@ -18,7 +18,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use yapp_bot::types::BotMessageDto;
-use yapp_bot::{BotToken, Client};
+use yapp_bot::{BotToken, Card, Client};
 use yapp_domain::{DocEditId, DocId, MessageId, Seq};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
@@ -29,13 +29,14 @@ use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around, Gits};
 use crate::guard::{Auto, Guard, Verdict};
+use crate::in_answer;
 use crate::job_page::{self, AtWork, Made, Not};
 use crate::own::{Kind, Own};
 use crate::pace::Request;
 use crate::pages::{Ask, Got, Off, UNSURE, What};
 use crate::settings::{
-    ADD_PICTURE, ASK, ASKS, COMMAND, EDIT_PAGE, FILE, HELLO, HOOK, MAKE_PAGE, OURS, PAGES,
-    READ_CHANNEL, READ_PAGE, READ_REQUEST, REPLY, SAY, SERVER, SHOW, STOPPED, TAKE_TASK,
+    ADD_PICTURE, ADD_TO_ANSWER, ASK, ASKS, COMMAND, EDIT_PAGE, FILE, HELLO, HOOK, MAKE_PAGE, OURS,
+    PAGES, READ_CHANNEL, READ_PAGE, READ_REQUEST, REPLY, SAY, SERVER, SHOW, STOPPED, TAKE_TASK,
 };
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
 
@@ -635,6 +636,7 @@ impl Console {
             REPLY => (channel.reply(text("message_id"), text("text")), Vec::new()),
             ASK => (channel.ask(text("text")), Vec::new()),
             READ_REQUEST => (channel.read_request(), Vec::new()),
+            ADD_TO_ANSWER => (channel.add_to_answer(with), Vec::new()),
             _ => (channel.say(text("text")), Vec::new()),
         };
         let sends = matches!(called, Called::Send(..));
@@ -1067,11 +1069,15 @@ impl Console {
     /// Say `text`, or put it in place of `changes`.
     fn post(&mut self, said: Said, changes: Option<MessageId>, text: String) -> Vec<Value> {
         self.posts += 1;
+        // Only what the AI answers itself has something under it.
+        let channel = self.channel.as_ref().filter(|_| said.call.is_some());
+        let card = channel.map_or_else(Card::new, |channel| channel.under(said.answers));
         let post = Post {
             id: self.posts,
             answers: said.answers,
             changes,
             text,
+            card,
         };
         // Full, or its other end is gone. It never waits here: the hook's answer would too.
         if self.way.wishes.try_send(Wish::Post(post)).is_ok() {
@@ -1126,7 +1132,7 @@ pub(crate) fn told(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-fn tools() -> [Value; 13] {
+fn tools() -> [Value; 14] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let ours_tool = |name: &str, about: &str, with: Value| {
         let needs: Vec<_> = with
@@ -1165,6 +1171,7 @@ fn tools() -> [Value; 13] {
         show(),
         make_page(),
         add_picture(),
+        in_answer::tool(),
         ours_tool(
             ASK,
             "Ask the other agent of your person something, or ask it to do a part of the work. One \
@@ -1458,6 +1465,7 @@ mod tests {
                 "show",
                 "make_page",
                 "add_picture",
+                "add_to_answer",
                 "ask",
                 "read_request",
                 "read_channel"

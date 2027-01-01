@@ -259,9 +259,9 @@ impl Playing {
             // A tool of its MCP server. What it's told is noted. A page can be named by its title.
             "use" => {
                 let mut with = with["with"].clone();
-                if let Some(title) = with["called"].take().as_str() {
-                    with.as_object_mut().unwrap().remove("called");
-                    with["page"] = self.page_called(title);
+                let called = with.as_object_mut().and_then(|with| with.remove("called"));
+                if let Some(title) = called {
+                    with["page"] = self.page_called(title.as_str().unwrap());
                 }
                 let told = self.uses(&word("tool"), &with);
                 self.note("told", &told);

@@ -316,6 +316,7 @@ async fn done(env: &Env, what: What) -> Result<String, String> {
         channel: ChannelId::new(),
         partner: None,
         pages_in: None,
+        shows_charts: true,
     };
     serve(&env.client(), &me, &[], &heard, &mut asked).await;
     match hears.recv().await {
