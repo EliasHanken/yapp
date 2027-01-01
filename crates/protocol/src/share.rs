@@ -49,6 +49,18 @@ pub struct ShareDto {
     pub kind: Option<ShareKind>,
     #[serde(with = "time::serde::rfc3339")]
     pub since: OffsetDateTime,
+    /// Sound goes along with it now (`share.sound.v1`). Off also means that nobody said: an
+    /// app or a server from before that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sound: bool,
+}
+
+impl ShareDto {
+    /// As it's shown in `slot`: the second of two has no sound, whatever is said of it.
+    pub fn in_slot(self, slot: ShareSlot) -> Self {
+        let sound = self.sound && !slot.is_second();
+        ShareDto { sound, ..self }
+    }
 }
 
 /// Which of the two shares one person may have on at once (`share.second.v1`,
@@ -90,6 +102,10 @@ impl ShareSlot {
 pub struct StartShareRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ShareKind>,
+    /// Sound goes along with it ([`ShareDto::sound`]). Turned on or off, it's the same request
+    /// again. Only the first of two can have any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sound: bool,
 }
 
 /// What a pass from a server older than `share.v1` allows, which doesn't say.

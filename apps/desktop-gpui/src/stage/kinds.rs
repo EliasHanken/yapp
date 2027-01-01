@@ -98,6 +98,9 @@ pub(crate) enum Shown {
     Picking,
 }
 
+/// What the ♪ on a share says.
+pub(crate) const WITH_SOUND: &str = "With sound";
+
 /// What a tile brings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Brings {
@@ -125,8 +128,10 @@ pub(crate) struct Brings {
     pub sound: Option<SoundSwitch>,
     /// What it says besides its name, if it's yours.
     pub said: Vec<Said>,
-    /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
-    /// it has any isn't known.
+    /// Someone else's share, which has sound now. An app or a server from before that was said
+    /// leaves it out, so without this it may have some all the same.
+    pub with_sound: bool,
+    /// How loud its sound is for you, if it's someone else's share and you watch it.
     pub volume: Option<ShareVolume>,
     /// Whether every share's sound gets quieter while people talk: said beside the volume.
     pub quieter: bool,
@@ -251,6 +256,7 @@ impl Brings {
             switches: false,
             sound: None,
             said: Vec::new(),
+            with_sound: false,
             volume: None,
             quieter: true,
             bigger: None,
@@ -267,13 +273,14 @@ impl Brings {
         })
     }
 
-    /// What is said of it besides its name: that yours will show, before you open it, and who
-    /// watches.
+    /// What is said of it besides its name: that it has sound, that your name will show, before
+    /// you open it, and who watches.
     pub(crate) fn described(&self) -> Option<String> {
         let shows = self
             .asks_for_your_name()
             .then(|| YOUR_NAME_SHOWS.to_owned());
-        let all: Vec<_> = (shows.into_iter())
+        let sound = self.with_sound.then(|| format!("{WITH_SOUND}."));
+        let all: Vec<_> = (sound.into_iter().chain(shows))
             .chain(self.watched_by.as_ref().map(|by| by.words(None)))
             .collect();
         (!all.is_empty()).then(|| all.join(" "))

@@ -188,7 +188,7 @@ pub async fn start_share(
     let now = OffsetDateTime::now_utc();
     // The seat may have moved or ended while the rights were looked up.
     let hub = &state.hub;
-    Ok(hub.start_sharing(user, session, channel, turn, (slot, req.kind), now)?)
+    Ok(hub.start_sharing(user, session, channel, turn, (slot, req), now)?)
 }
 
 /// `session`'s device turned its camera on (`camera.v1`): others in its room see it.

@@ -76,6 +76,7 @@ fn another_shares(o: &mut Opened<'_>) -> ShareId {
         other.sharing = Some(ShareDto {
             kind: Some(ShareKind::Screen),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         });
         let share = other.user_id.into();
         s.client.pretend_voice(seats);

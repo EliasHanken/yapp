@@ -19,6 +19,7 @@ fn share() -> ShareDto {
     ShareDto {
         kind: Some(ShareKind::Screen),
         since: time::OffsetDateTime::UNIX_EPOCH,
+        sound: false,
     }
 }
 

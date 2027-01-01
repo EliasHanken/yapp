@@ -1183,10 +1183,11 @@ impl Calls {
     /// Your share in `slot` as others saw it last, if it's still the same one: switching to another
     /// window doesn't make it a new one, stopping and starting does.
     pub(crate) fn share_going_on(&self, slot: ShareSlot) -> Option<ShareDto> {
+        let sound = self.share_has_sound(slot);
         let inner = self.lock();
         let yours = inner.yours(slot);
         let kind = yours.share.target()?.kind();
-        yours.since.map(|since| ShareDto { kind, since })
+        yours.since.map(|since| ShareDto { kind, since, sound })
     }
 
     /// As [`Self::set_share`], for the share that is on: its sound stays as it is.

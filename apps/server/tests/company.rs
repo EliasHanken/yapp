@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::company::VoiceCompanyDto;
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::share::ShareSlot;
+use yapp_protocol::share::{ShareSlot, StartShareRequest};
 use yapp_server::app::Config;
 use yapp_server::hub::CompanyRefused;
 
@@ -903,7 +903,14 @@ async fn a_share_asked_for_before_a_break_doesnt_begin_after_it(pool: PgPool) {
     call.alice.ws = call.c.gateway_with(&call.alice.token, APP).await;
     let starts = |turn| {
         let now = time::OffsetDateTime::now_utc();
-        hub.start_sharing(alice, session, room, turn, (ShareSlot::First, None), now)
+        hub.start_sharing(
+            alice,
+            session,
+            room,
+            turn,
+            (ShareSlot::First, StartShareRequest::default()),
+            now,
+        )
     };
     assert_eq!(starts(before), Err(CompanyRefused::Overtaken));
     let seats = hub.voice_states(&[room]);

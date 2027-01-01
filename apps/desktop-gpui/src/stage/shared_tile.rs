@@ -10,7 +10,7 @@ use gpui::{
 };
 use yapp_client_core::call::YourTerminal;
 
-use super::kinds::{Brings, Kind, Shown, StaysIn, TileAction, TileId};
+use super::kinds::{Brings, Kind, Shown, StaysIn, TileAction, TileId, WITH_SOUND};
 use super::tile_menu::{MenuOf, named, pop_out_named};
 use super::{Detail, LABEL_INSET, TileSize, tile_label};
 use crate::icons::{Icon, icon};
@@ -208,6 +208,7 @@ impl Shell {
                         false => Vec::new(),
                     },
                     sound: sound.flatten(),
+                    with_sound: share.with_sound && !share.blocked,
                     volume: heard.then(|| self.client.share_volume(user)),
                     // Nobody's picture is shown, so nothing is said of it either.
                     watched_by: (self.share_watched_by(id)).filter(|_| !share.blocked),
@@ -482,7 +483,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Whose it is, and who watches it.
+    /// Whose it is, whether it has sound, and who watches it.
     fn render_shared_label(&self, tile: &Brings, size: TileSize) -> Div {
         let t = self.theme;
         let place = match tile.kind {
@@ -493,6 +494,14 @@ impl Shell {
         let watchers = watchers.and_then(|by| render_beside(by, tile.yours, size.detail(), &t));
         tile_label(size, &t)
             .child(div().min_w_0().truncate().child(tile.name.clone()))
+            .children(tile.with_sound.then(|| {
+                div()
+                    .id("with-sound")
+                    .debug_selector(|| "with-sound".into())
+                    .flex_none()
+                    .child(icon(Icon::Sounds, 12.0, t.colors.muted))
+                    .tooltip(Tooltip::builder(WITH_SOUND, t))
+            }))
             .children(watchers)
             .children(self.connection_sign(place, tile.id.whose()))
     }
