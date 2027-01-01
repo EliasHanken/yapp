@@ -233,7 +233,7 @@ fn pictures_that_dont_go_up_are_in_the_field_again(cx: &mut TestAppContext) {
     a_second(s.o.cx);
     s.o.shell(|s, _, cx| {
         let of = s.timeline_of(ComposeTarget::Channel).expect("open");
-        s.pictures_sent.stay(of, cx.background_executor().now());
+        (s.pictures_sent).sending_ends(of, false, cx.background_executor().now());
         cx.notify();
     });
     assert!(s.in_field());

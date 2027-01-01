@@ -571,8 +571,9 @@ impl Shell {
                 let at = notice_line(s.composer_showing(timeline));
                 if !matches!(result, Ok(Ok(()))) {
                     s.landings.words_stay(timeline);
-                    (s.pictures_sent).stay(timeline, cx.background_executor().now());
                 }
+                let went = matches!(result, Ok(Ok(())));
+                (s.pictures_sent).sending_ends(timeline, went, cx.background_executor().now());
                 match result {
                     Ok(Ok(())) => {
                         let sent = Sent {

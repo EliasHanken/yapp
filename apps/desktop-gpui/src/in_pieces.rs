@@ -6,7 +6,7 @@
 //! are all still pictures, going to a chat you see that has messages. Any other draft waits in
 //! its field until it's sent, and so do all of them with less motion asked for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,8 @@ const ROW_WITHIN: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(crate) struct PicturesSent {
     on_way: Vec<OnWay>,
+    /// The drafts they're from, until those were sent.
+    not_in_field: HashSet<Timeline>,
     /// The messages that took their place, by their local id, until their room is open.
     landed: Vec<(i64, Room)>,
     /// By the file each became: drawn until the message has its own picture ready.
@@ -208,15 +210,18 @@ impl OnWay {
 }
 
 impl PicturesSent {
-    /// Whether the chat shows the pictures of `timeline`'s draft, so its field doesn't.
+    /// Whether the chat shows the pictures of `timeline`'s draft, so its field doesn't. Also while
+    /// their message has them and the draft isn't cleared yet.
     pub(crate) fn has_those_of(&self, timeline: Timeline) -> bool {
-        self.on_way
-            .iter()
-            .any(|sent| sent.of == timeline && !sent.failed)
+        self.not_in_field.contains(&timeline)
     }
 
-    /// The pictures of `timeline`'s draft didn't go up: they're in its field again.
-    pub(crate) fn stay(&mut self, timeline: Timeline, now: Instant) {
+    /// `timeline`'s draft was sent, or it wasn't (`went`): then its pictures are in its field again.
+    pub(crate) fn sending_ends(&mut self, timeline: Timeline, went: bool, now: Instant) {
+        self.not_in_field.remove(&timeline);
+        if went {
+            return;
+        }
         for sent in self.on_way.iter_mut().filter(|sent| sent.of == timeline) {
             sent.failed = true;
             sent.room.closes(now);
@@ -315,6 +320,7 @@ impl Shell {
         sent.on_way.retain(|sent| sent.of != of);
         sent.there.clear();
         sent.landed.clear();
+        sent.not_in_field.insert(of);
         sent.on_way.push(OnWay {
             of,
             to,
