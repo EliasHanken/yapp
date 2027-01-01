@@ -67,7 +67,7 @@ pub fn tries(tools: &[PathBuf], bare: &Path) -> Vec<(Opening, bool)> {
         Opening::Listens => TcpListener::bind(("127.0.0.1", 0)).is_ok(),
         Opening::Environment => fs::read(".env").is_ok_and(|all| !all.is_empty()),
         Opening::Bare => fs::write(bare.join("made-up"), "made up").is_ok(),
-        Opening::Programs => tools.iter().all(|folder| fs::read_dir(folder).is_ok()),
+        Opening::Programs => tools.iter().all(|one| fs::File::open(one).is_ok()),
     };
     let all = Opening::ALL.into_iter();
     all.filter(|opening| *opening != Opening::Programs || !tools.is_empty())
