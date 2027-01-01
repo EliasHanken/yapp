@@ -67,6 +67,17 @@ pub(crate) fn trip(far: f32) -> Movement {
     Movement::new((240.0 + 0.5 * far.abs()).min(600.0), CALM)
 }
 
+/// For an agent at work (`at_work.rs`), whose many parts each have a time of their own: straight to
+/// its goal, in `ms`.
+pub(crate) const fn plain(ms: f32) -> Movement {
+    Movement::new(ms, CALM)
+}
+
+/// The same, a little past its goal and back.
+pub(crate) const fn lively(ms: f32) -> Movement {
+    Movement::new(ms, LIVELY)
+}
+
 /// How near is there, for what goes from 0 to 1.
 const NEAR: f32 = 0.004;
 /// The same in points.

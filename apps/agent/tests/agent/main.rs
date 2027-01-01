@@ -18,4 +18,7 @@ mod setup;
 mod tab;
 mod together;
 mod worker;
+#[cfg(target_os = "macos")]
+mod worker_builds;
+mod worker_folder;
 mod worker_pages;

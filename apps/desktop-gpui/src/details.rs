@@ -38,7 +38,7 @@ use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice;
 
 mod agents;
@@ -496,7 +496,7 @@ impl Shell {
             .id("details-people-here")
             .role(Role::Label)
             .aria_value(SharedString::from(all.clone()))
-            .tooltip(Tooltip::builder(all, t));
+            .tip(Tooltip::builder(all, t));
         listed(title, rows)
     }
 

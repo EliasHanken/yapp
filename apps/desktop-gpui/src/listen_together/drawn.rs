@@ -22,7 +22,7 @@ use crate::ui::button::{danger_button, secondary_button};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::CallBox;
 use crate::watchers::render_while_it_has_keys;
 
@@ -89,12 +89,11 @@ impl Shell {
                 false => format!("Listen to {}", sharer.sound_told()),
             }))
             .when(!heard, |d| {
-                d.aria_description(YOUR_NAME_SHOWS)
-                    .tooltip(Tooltip::with_keys(
-                        YOUR_NAME_SHOWS,
-                        Some(crate::keys::LISTEN.shown()),
-                        t,
-                    ))
+                d.aria_description(YOUR_NAME_SHOWS).tip(Tooltip::with_keys(
+                    YOUR_NAME_SHOWS,
+                    Some(crate::keys::LISTEN.shown()),
+                    t,
+                ))
             })
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 cx.stop_propagation();

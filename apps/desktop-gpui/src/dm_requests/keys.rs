@@ -184,6 +184,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_long_list_scrolls_along_with_the_keys(cx: &mut TestAppContext) {
+        let mut o = requests(cx);
+        let mut me = person("Me");
+        me.id = o.shell(|s, _, _| s.client.user_id());
+        let from = (0..30).map(|i| request(&me, &[&person(&format!("P{i:02}"))], "hi"));
+        let from: Vec<_> = from.collect();
+        on_page(&mut o, |p, _| p.requests = from);
+        o.cx.simulate_keystrokes("down");
+        for (key, rows) in [("down", 1..30), ("up", 0..29)] {
+            let rows: Vec<_> = match key {
+                "up" => rows.rev().collect(),
+                _ => rows.collect(),
+            };
+            for at in rows {
+                o.cx.simulate_keystrokes(key);
+                o.cx.run_until_parked();
+                assert!(has_keys(&mut o).starts_with(&format!("Request from P{at:02}")));
+                let list = o.cx.debug_bounds("requests").unwrap();
+                let row = o.cx.debug_bounds(format!("request-{at}").leak()).unwrap();
+                let seen = row.top() >= list.top() && row.bottom() <= list.bottom();
+                assert!(seen, "{key} to {at}: {row:?} in {list:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn a_press_on_the_way_back_or_the_mouses_back_button_goes_back(cx: &mut TestAppContext) {
         let mut o = requests(cx);
         o.cx.simulate_keystrokes("down right");

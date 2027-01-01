@@ -151,6 +151,9 @@ jobs:
           done
       - run: cargo fmt --all --check
       - run: cargo deny check
+      # After it, as it has fetched the crates of every system.
+      - name: Everything built in has its licence's text
+        run: python3 -B scripts/licences_test.py && scripts/licences.py --check
       - name: Desktop release files, offline checks (packaging/)
         run: packaging/check.sh
       - name: Deployment files, offline checks (deployment/)

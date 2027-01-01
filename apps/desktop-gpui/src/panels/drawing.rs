@@ -16,9 +16,9 @@ use yapp_protocol::panels::{PanelDto, PanelState};
 use yapp_protocol::widgets::WidgetNode;
 
 use super::doing::doing;
-use super::jobs::without_its_name;
 use super::looks::{Look, narrowest_page};
 use super::rows::ListOn;
+use super::work::Work;
 use super::{ChartAt, ChartOn, closed};
 use crate::app_commands::working_line;
 use crate::app_nodes::Place;
@@ -291,9 +291,18 @@ impl Shell {
             Shown::Page(page) => Some(page),
             _ => None,
         };
-        self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
-        self.settle_lines(page.map_or(&[], |page| page.content.as_slice()), window, cx);
-        self.settle_charts(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        let over = panel.job.as_ref().map(|job| job.over);
+        let work = over.zip(page);
+        let work = work.and_then(|(over, page)| Work::read(&page.content, over));
+        let files_open = open.work.files_open;
+        let of_work = work.as_ref().map(|work| work.blocks(files_open));
+        let blocks = match (&of_work, page) {
+            (Some(blocks), _) => blocks.as_slice(),
+            (None, page) => page.map_or(&[][..], |page| page.content.as_slice()),
+        };
+        self.settle_rows(blocks, window, cx);
+        self.settle_lines(blocks, window, cx);
+        self.settle_charts(blocks, window, cx);
         if let Some(open) = &self.panels.open {
             open.buttons.begin();
         }
@@ -323,7 +332,7 @@ impl Shell {
             .then(|| self.render_trial(channel, &panel, cx));
         let width = self.page_width();
         let page_area = div().on_children_prepainted(kept_in_view.follow(&scroll, px(0.0)));
-        let line = self.render_panel_line(channel, &panel, page, cx);
+        let line = self.render_panel_line(channel, &panel, page, work.is_some(), cx);
         let key = PanelKey::from(&panel);
         // Where the answer to you comes then.
         let working = (self.client.working_on(&key))
@@ -336,7 +345,10 @@ impl Shell {
             beside.px(Theme::space(4)).pt(Theme::space(2)).child(cards)
         });
         let body = match shown {
-            Shown::Page(page) => self.render_page(channel, &panel, &page, !online, window, cx),
+            Shown::Page(page) => match &work {
+                Some(work) => self.render_job(channel, &panel, &page, work, window, cx),
+                None => self.render_page(channel, &panel, &page, !online, window, cx),
+            },
             Shown::Words(glyph, line, hint) => {
                 let nothing = self.panels.held.get(&PanelKey::from(&panel));
                 let starts = matches!(nothing, Some(PanelShows::Nothing))
@@ -456,7 +468,6 @@ impl Shell {
             Some(PanelShows::Page(page)) => {
                 let reader = self.node_reader(self.channel?);
                 let page = self.look().of(page.clone(), &reader);
-                let page = without_its_name(page, panel);
                 match page.content.is_empty() {
                     true => Shown::Words(Icon::Apps, "Nothing here right now.".to_owned(), None),
                     false => Shown::Page(page),
@@ -528,12 +539,15 @@ impl Shell {
         channel: ChannelId,
         panel: &PanelDto,
         page: Option<&PanelPage>,
+        ball_below: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let official = self.is_official(&panel.bot, cx);
         let picture = match panel.job {
+            // The agent is on its page.
+            Some(_) if ball_below => None,
             Some(_) => {
                 // Of what came before the connection was lost, nobody knows whether it's so.
                 let online = self.connection == ConnectionState::Online;
@@ -543,9 +557,9 @@ impl Shell {
                 let doing = doing(panel, page.filter(|_| is_true), yours, now);
                 let id = format!("job-ball-{}-{}", panel.installation_id, panel.panel_id);
                 let pattern = Pattern::of(panel.bot.id);
-                ball(SharedString::from(id), pattern, doing, BALL, &c).into_any_element()
+                Some(ball(SharedString::from(id), pattern, doing, BALL, &c).into_any_element())
             }
-            None => self.render_avatar(&panel.bot, PICTURE, cx),
+            None => Some(self.render_avatar(&panel.bot, PICTURE, cx)),
         };
         let name = cards::name(&panel.bot).to_owned();
         let changed = page.map(|page| {
@@ -596,7 +610,7 @@ impl Shell {
                     None => this.toggle_profile_card(bot.clone(), opener, click, window, cx),
                 }
             }))
-            .child(picture)
+            .children(picture)
             .child(div().min_w_0().truncate().child(name))
             .child(bot_tag(official, &t));
         let line = |d: gpui::Div| d.h(px(LINE_HEIGHT)).flex().items_center();
@@ -744,6 +758,35 @@ impl Shell {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.show_toast("Copied", None, cx);
+    }
+
+    /// The page of an agent's job, and under it what isn't known as part of one.
+    fn render_job(
+        &mut self,
+        channel: ChannelId,
+        panel: &PanelDto,
+        page: &PanelPage,
+        work: &Work,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let off = self.connection != ConnectionState::Online;
+        let on = ListOn {
+            channel,
+            panel,
+            off,
+            n: work.files_list(),
+        };
+        let job = self.render_work(on, work, window, cx);
+        let rest = (!work.rest.is_empty()).then(|| {
+            let rest = PanelPage {
+                content: work.rest.clone(),
+                ..page.clone()
+            };
+            self.render_page(channel, panel, &rest, off, window, cx)
+        });
+        let parts = div().flex().flex_col().gap(Theme::space(4));
+        parts.children(job).children(rest).into_any_element()
     }
 
     /// The blocks of `page`, `off`line or not.
