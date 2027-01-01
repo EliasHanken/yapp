@@ -4,6 +4,7 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
+mod account_key;
 pub mod agent_doing;
 mod agents;
 pub mod ai_tokens;
@@ -135,6 +136,7 @@ mod welcome;
 mod whereabouts;
 mod word_filter;
 
+pub use account_key::AccountKey;
 pub use agent_doing::AgentDoing;
 pub use alone::{AloneBecause, AloneTimes, LeftAlone};
 pub use app_settings::AppSettings;

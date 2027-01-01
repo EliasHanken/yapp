@@ -46,6 +46,7 @@ pub(crate) mod find;
 mod friend_requests;
 mod game_programs;
 mod in_view;
+mod licences;
 mod messages;
 mod notifications;
 mod passkeys;
@@ -309,6 +310,8 @@ pub struct SettingsPanel {
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
+    /// What YAPP is built with, in About.
+    licences: licences::Licences,
     /// Your AI tokens (`None` only in tests that leave it out). Its tab shows once the
     /// server has something to show ([`ai_tools::mine::AiToolsPage::offered`]).
     ai_tools: Option<Entity<ai_tools::mine::AiToolsPage>>,
@@ -522,6 +525,7 @@ impl SettingsPanel {
             call: None,
             profile,
             developer,
+            licences: licences::Licences::new(cx),
             ai_tools: Some(ai_tools),
             updates,
             _subs: subs,
@@ -568,6 +572,7 @@ impl SettingsPanel {
         self.passkeys.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         self.video.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.licences.set_theme(theme, cx);
         if let Some(developer) = &self.developer {
             developer.update(cx, |d, cx| d.set_theme(theme, cx));
         }
@@ -1114,6 +1119,7 @@ impl SettingsPanel {
         }
         // Another page's keys are its own.
         self.stop_picking_capture_keys(cx);
+        self.licences.left();
         // Leaving AI tools forgets a token on screen and what was typed.
         if let (SettingsTab::AiTools, Some(page)) = (self.frame.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
@@ -1265,14 +1271,27 @@ impl Paged for SettingsPanel {
         cx.emit(SettingsEvent::Dismiss);
     }
 
+    fn search(&self) -> Option<&Entity<TextInput>> {
+        self.licences.search()
+    }
+
     fn inner_page(&self, cx: &App) -> Option<SharedString> {
+        if let Some((name, _)) = self.licences.names(cx) {
+            return Some(name);
+        }
         let developer = self.developer.as_ref();
         let developer = developer.filter(|_| self.frame.tab == SettingsTab::Developer);
         developer?.read(cx).inner_page()
     }
 
+    fn around_inner_page(&self, cx: &App) -> Option<SharedString> {
+        self.licences.names(cx)?.1
+    }
+
     fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(developer) = &self.developer {
+        if self.licences.page().is_some() {
+            self.licences.go_back(cx);
+        } else if let Some(developer) = &self.developer {
             developer.update(cx, |page, cx| page.go_back(cx));
         }
     }
@@ -1344,6 +1363,7 @@ impl SettingsPanel {
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_blocked(window, cx);
+        self.licences.hand_keys(window, cx);
         let footer = match self.frame.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
             _ => None,
@@ -1381,7 +1401,10 @@ impl Render for SettingsPanel {
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::Privacy => self.render_privacy(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
-            SettingsTab::About => self.render_about(cx).into_any_element(),
+            SettingsTab::About => match self.licences.page() {
+                Some(page) => page.clone().into_any_element(),
+                None => self.render_about(cx).into_any_element(),
+            },
             SettingsTab::Developer => match &self.developer {
                 Some(developer) => developer.clone().into_any_element(),
                 None => div().into_any_element(),

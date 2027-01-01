@@ -19,12 +19,13 @@ use crate::folder::{self, Around};
 use crate::job::shown::plainly;
 use crate::keep::{Keep, Place};
 use crate::key::{Fingerprint, KeyPair};
+use crate::level::{self, Level};
 use crate::line::Line;
 use crate::own::Own;
 use crate::setup::{self, Found, Talk};
 use crate::tool::{self, Pays, Tool};
 use crate::trust::Trust;
-use crate::{at_home, config, start};
+use crate::{at_home, config, own_git, start};
 
 const USED_UP: &str = "The line is used up. Get a new one in YAPP";
 
@@ -73,8 +74,14 @@ pub async fn run(
     let mut agent = agent.context(USED_UP)?;
     let own = Own::named(agents, &agent.found.agent)?;
     agent.config.tabs = Before::of(&own).tabs;
-    agent.has_its_folder_alone(&own).context(USED_UP)?;
+    config::has_its_folder_alone(&own, &agent.config.folder).context(USED_UP)?;
     let before = Trust::before(&own)?;
+    if let Some(ai) = &mut agent.config.ai
+        && level::IS_HERE
+    {
+        let asked = level::ask(&agent.found.name, &agent.config.folder, talk);
+        ai.level = Some(asked.context(USED_UP)?);
+    }
 
     talk.say(&agent.told(&own, &around, &line, before.as_ref()))?;
     setup::forget_what_was_typed();
@@ -93,6 +100,11 @@ pub async fn run(
         fetched.context(USED_UP)?;
     }
     let key = agent.write(&own, before, line.owner_key)?;
+    if agent.config.ai.as_ref().map(Ai::level) == Some(Level::Builder)
+        && let Some(word) = own_git::word()
+    {
+        talk.say(&word)?;
+    }
     talk.say(&format!(
         "{} is connected.\nIts own key: {key}. YAPP doesn't show it yet.",
         agent.found.name
@@ -106,6 +118,12 @@ pub const ASKS: &str = "It changes files there without asking you, and asks befo
 pub const READS: &str = "It can't read your other files. It can read what every program here can, \
     such as what's in /tmp.";
 
+/// The same of a Builder.
+pub const BUILDS: &str = "It works in that folder without asking you, with the web and the usual \
+    places for packages. It asks you here before it reaches a new site, and before each command \
+    outside its sandbox. In there it can't read your other files, but what every program here can, \
+    such as what's in /tmp, and the programs in your home folder.";
+
 /// What it may do there today, for its person's yes, and what they have to know of it.
 fn may((today, word): (May, Option<String>)) -> String {
     match (today, word) {
@@ -116,9 +134,17 @@ fn may((today, word): (May, Option<String>)) -> String {
         (May::LookOnly, Some(why)) => {
             format!("For now it only reads, in that folder and in Docs: {why}")
         }
-        (May::WorkInItsFolder, _) => format!("It works there and in Docs. {ASKS}\n{READS}"),
+        (May::WorkInItsFolder, why) => {
+            let why = why.map_or(String::new(), |why| format!("\n{why}"));
+            format!("It works there and in Docs. {ASKS}\n{READS}{why}")
+        }
+        (May::Build, _) => format!("It's a Builder. {BUILDS}"),
     }
 }
+
+/// Of a careful one's commands, for those who want to know it all.
+const LOOKS: &str = "Commands that only look can run without a question, inside the sandbox, and can \
+    put what they found in a file in the folder, also in place of what's in it. It can't commit.";
 
 /// The AI tool that this computer has, and how it's signed in.
 struct Here {
@@ -222,6 +248,7 @@ impl Agent {
                 pays: here.pays,
                 secrets,
                 pause_without_server: config::pause_without_server(),
+                level: Some(Level::Careful),
             }),
             pages_in: None,
             tabs: true,
@@ -239,20 +266,6 @@ impl Agent {
         })
     }
 
-    /// Two in one folder would write over each other, and each could steer the other.
-    fn has_its_folder_alone(&self, own: &Own) -> Result<()> {
-        let mine = &self.config.folder;
-        for (whose, theirs) in config::all(own.all())? {
-            if whose != *own && (mine.starts_with(&theirs) || theirs.starts_with(mine)) {
-                bail!(
-                    "Another of your agents works in {}. Give this one a folder of its own.",
-                    theirs.display()
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// What its person has to know before their yes. The rest is [`more`](Self::more).
     fn told(&self, own: &Own, around: &Around, line: &Line, before: Option<&Trust>) -> String {
         let Config {
@@ -262,6 +275,8 @@ impl Agent {
             ..
         } = &self.config;
         let found = &self.found;
+        let level = self.config.ai.as_ref().map(Ai::level);
+        let today = May::today(level.unwrap_or_default(), around, self.version);
         let mut told = format!(
             "{} (@{}) for {} (@{}), on {}\n\
              Folder: {}, with {} {}\n\
@@ -275,11 +290,15 @@ impl Agent {
             plainly(&folder.display().to_string()),
             self.tool.name(),
             self.version,
-            may(May::today(around, self.version)),
+            may(today.clone()),
         );
-        if !matches!(May::today(around, self.version), (May::LookOnly, Some(_))) {
+        if !matches!(today, (May::LookOnly, Some(_))) {
             let path = std::env::var_os("PATH");
-            let shut = at_home::told(path.as_deref(), &around.home);
+            let open = match today.0 {
+                May::Build => at_home::folders(&around.home),
+                May::LookOnly | May::WorkInItsFolder => Vec::new(),
+            };
+            let shut = at_home::told(path.as_deref(), &around.home, &open);
             told.extend(shut.map(|shut| format!("\n{shut}")));
         }
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
@@ -303,10 +322,12 @@ impl Agent {
     /// For those who want to know it all.
     fn more(&self, own: &Own, line: &Line) -> String {
         let mut more = format!(
-            "{}Commands that only look can run without a question, inside the sandbox, and can put \
-             what they found in a file in the folder, also in place of what's in it. It can't \
-             commit.\nIts token and key: {}",
+            "{}{}\nIts token and key: {}",
             setup::hears(&self.found.agent),
+            match self.config.ai.as_ref().map(Ai::level) {
+                Some(Level::Builder) => level::WHAT_IT_COSTS,
+                _ => LOOKS,
+            },
             match self.secrets {
                 Place::File => "in a file that only you can read",
                 _ => "in the keychain",

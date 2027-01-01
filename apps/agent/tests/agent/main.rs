@@ -7,6 +7,7 @@ mod channel;
 mod check;
 mod connect;
 mod console;
+mod doing;
 mod how_it_ended;
 mod job;
 mod made_up_ai;
@@ -18,4 +19,7 @@ mod setup;
 mod tab;
 mod together;
 mod worker;
+#[cfg(target_os = "macos")]
+mod worker_builds;
+mod worker_folder;
 mod worker_pages;

@@ -26,6 +26,7 @@ use yapp_protocol::http::{
 use yapp_protocol::roles::WentRoleDto;
 use yapp_protocol::version::app_features;
 
+use crate::account_key::AccountKey;
 use crate::alone::AloneTimes;
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::app_settings::AppSettings;
@@ -1052,6 +1053,7 @@ impl ClientHandle {
         let blocks = crate::moderation::Blocks::restored(&cache);
         let extras = crate::profile_extras::Mine::restored(&cache, user.id);
         Arc::new(Shared {
+            account: AccountKey::new(api.base(), user.id),
             open_here: Default::default(),
             cache_was_here: Default::default(),
             api,
@@ -1242,6 +1244,11 @@ impl ClientHandle {
     /// Your id (cheap: for checks per message).
     pub fn user_id(&self) -> UserId {
         self.shared.user.id
+    }
+
+    /// Whose this client is: what the whole app keeps of it goes by this, never by an id alone.
+    pub fn account_key(&self) -> AccountKey {
+        self.shared.account
     }
 
     /// Your username (it never changes), which mentions of you use.

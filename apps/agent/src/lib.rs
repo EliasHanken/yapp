@@ -15,13 +15,14 @@
 //! That's the console, which its person opens. An agent can also be one that we start ourselves:
 //! [`connect`] joins the computer with one line, and `worker` takes the [`orders`], speaks to the AI
 //! tool over [`acp`], and shows the [`job`]. A job may have a [`tab`] in the channel, with the files that
-//! [`changed`].
+//! [`changed`], and while it's under way the channel sees live what kind of work the AI is [`doing`].
 //!
 //! Whether the walls hold on this computer, `check` tries. What the agent left that could start
 //! a program for its person, [`look`] lists.
 //!
 //! **What holds is Claude Code's own sandbox and settings.** The guard proves only itself.
 
+pub mod abilities;
 pub mod acp;
 pub mod alone;
 pub mod at_home;
@@ -38,6 +39,7 @@ pub mod command;
 pub mod config;
 pub mod connect;
 pub mod deletes;
+pub mod doing;
 pub mod draw;
 pub mod empty;
 #[cfg(unix)]
@@ -49,6 +51,7 @@ pub mod job;
 pub mod job_page;
 pub mod keep;
 pub mod key;
+pub mod level;
 pub mod line;
 pub mod list;
 pub mod look;
@@ -56,8 +59,11 @@ pub mod look;
 mod made_up_program;
 pub mod marks;
 pub mod mcp;
+pub mod notes;
 pub mod orders;
+pub mod outside;
 pub mod own;
+pub mod own_git;
 pub mod pace;
 pub mod pages;
 pub mod place;
@@ -74,6 +80,7 @@ pub mod tool;
 #[cfg(unix)]
 pub mod tools;
 pub mod trust;
+pub mod wants;
 pub mod words;
 #[cfg(unix)]
 pub mod worker;

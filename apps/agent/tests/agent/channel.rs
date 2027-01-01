@@ -7,7 +7,6 @@ use crate::made_up_console::{Console, Does, words};
 use crate::setup::Env;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use yapp_agent::folder::gits_below;
 use yapp_agent::own::Own;
 use yapp_domain::ClientMessageId;
 
@@ -36,6 +35,8 @@ impl Team {
     }
 
     pub async fn open(&mut self) {
+        // Only one at a time.
+        self.console = None;
         let home = &self.env.home;
         let out = home.prepare(&self.own);
         assert!(out.status.success(), "{}", words(&out));
@@ -568,12 +569,6 @@ async fn a_console_in_another_mode_says_so_in_the_channel(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_git_folder_from_the_last_step_is_told_at_once(pool: PgPool) {
     let mut team = Team::new(&pool).await;
-    // As on Linux, where the sandbox can't keep a command from making one.
-    team.console = None;
-    let gits = gits_below(&team.env.home.shop(), None).unwrap();
-    fs::write(team.own.gits(), serde_json::to_string(&gits).unwrap()).unwrap();
-    fs::remove_file(team.own.read_up_to()).unwrap();
-    team.again().await;
     let git = team.env.home.shop().join("docs/.git");
     let named = |said: &Value| {
         let said = said["systemMessage"].as_str().unwrap_or_default();
@@ -611,4 +606,92 @@ async fn a_git_folder_from_the_last_step_is_told_at_once(pool: PgPool) {
     named(&said.await);
     let told = team.last(&pool, order).await.1;
     assert!(told.contains("A new git folder turned up"), "{told}");
+}
+
+/// A name that steers other tools stops no step, and what its person did while the console rested is theirs.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn between_two_turns_the_folder_is_its_persons(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let shop = team.env.home.shop();
+    let shows = |answer: &Value, part: &str| {
+        let said = answer["systemMessage"].as_str().unwrap_or_default();
+        assert!(said.contains(part), "{part}: {answer}");
+    };
+    fs::create_dir_all(shop.join("lib")).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(shop.join("lib"))
+        .status();
+    assert!(init.unwrap().success());
+    // What's there as it starts is known.
+    team.open().await;
+    let order = "@atlas make the docs";
+    team.first_order(order).await;
+    let docs = shop.join("docs");
+    let said = team.with(move |console| {
+        console.step("Bash", "default").unwrap();
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("CLAUDE.md"), "x").unwrap();
+        assert_eq!(console.tells("PostToolUse", "Bash"), json!({}));
+        console.step("Read", "default").unwrap();
+        console.tells("Stop", "")
+    });
+    shows(&said.await, "docs/CLAUDE.md");
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("can steer your tools"), "{told}");
+
+    // Its person commits in a repo of theirs, and begins a branch there.
+    let git = |args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .args(["-c", "user.name=x", "-c", "user.email=x@example.com"])
+            .args(args)
+            .current_dir(shop.join("lib"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{args:?}: {run:?}");
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&["branch", "-q", "one"]);
+    git(&["checkout", "-q", "--track", "-b", "two", "one"]);
+    team.with(a_turn).await.unwrap();
+
+    // Nobody can tell whose this is.
+    fs::create_dir_all(shop.join("new/.git")).unwrap();
+    let why = team.with(a_turn).await.unwrap_err();
+    assert!(
+        why.contains("new/.git is new") && why.contains("If it's yours, start the console again"),
+        "{why}"
+    );
+    team.open().await;
+    team.with(a_turn).await.unwrap();
+}
+
+/// Its person types, and it reads something.
+fn a_turn(console: &mut Console) -> Result<(), String> {
+    console.tells("UserPromptSubmit", "");
+    let may = console.step("Read", "default");
+    console.tells("Stop", "");
+    may
+}
+
+/// A program that an earlier one left could still run, and no turn since then tells.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_new_git_between_two_turns_stops_a_console_that_was_started_again(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let ran = |console: &mut Console| {
+        console.tells("UserPromptSubmit", "");
+        console.step("Bash", "default").unwrap();
+        console.tells("PostToolUse", "Bash");
+        console.tells("Stop", "");
+    };
+    team.with(ran).await;
+    for (n, whole) in [false, true].into_iter().enumerate() {
+        match whole {
+            true => team.open().await,
+            false => team.again().await,
+        }
+        team.with(a_turn).await.unwrap();
+        fs::create_dir_all(team.env.home.shop().join(format!("new-{n}/.git"))).unwrap();
+        team.with(a_turn).await.unwrap_err();
+    }
 }

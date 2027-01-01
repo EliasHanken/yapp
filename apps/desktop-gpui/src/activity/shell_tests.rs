@@ -776,7 +776,7 @@ fn a_forum_is_read_with_its_posts_beside_the_thread(cx: &mut TestAppContext) {
     o.wait();
     assert_eq!(o.unread(), 2);
     o.click("beside-whole");
-    assert!(o.read(|s| s.thread.is_some() && !s.thread_covers_the_chat()));
+    assert!(o.read(|s| s.thread.is_some() && !s.side_covers_the_chat()));
     o.wait();
     assert_eq!(o.unread(), 0);
 }

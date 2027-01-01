@@ -14,8 +14,8 @@ use gpui::{
     AnyElement, AnyView, App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element,
     ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _,
     IntoElement as _, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, SharedString, Size, StatefulInteractiveElement as _, Style,
-    Styled as _, Window, div, img, point, px, relative, size,
+    ParentElement as _, Pixels, Point, SharedString, Size, Style, Styled as _, Window, div, img,
+    point, px, relative, size,
 };
 
 use yapp_client_core::format::Segment;
@@ -30,6 +30,7 @@ use crate::text_layout::{
 };
 use crate::text_model::word_range;
 use crate::theme::Theme;
+use crate::ui::tooltip::Tips as _;
 
 /// What the pointer did, in byte offsets into this element's text.
 #[derive(Clone, Debug)]
@@ -367,7 +368,7 @@ impl SelectableText {
                     .debug_selector(move || format!("number: {number}"))
                     .w(row.size.width)
                     .h(row.size.height)
-                    .tooltip(move |window, cx| hint(number, window, cx))
+                    .tip(move |window, cx| hint(number, window, cx))
                     .into_any_element();
                 area.prepaint_as_root(row.origin, row.size.into(), window, cx);
                 Some(area)

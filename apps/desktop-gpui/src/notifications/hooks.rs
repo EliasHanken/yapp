@@ -1,12 +1,13 @@
 //! Where the shell meets its notifications: what arrived and what it sees now, handed
 //! to the rules, and what a click on a notification opens.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::Context;
+use gpui::{App, Context, Global, SystemNotificationResponse, WeakEntity};
 use yapp_client_core::cache::MessageView;
-use yapp_client_core::{ConnectionState, IncomingCall, VoiceHeard};
+use yapp_client_core::{AccountKey, ConnectionState, IncomingCall, VoiceHeard};
 use yapp_domain::{ChannelId, ChannelUse, MessageId, Seq, Status};
 use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::reminders::ReminderDto;
@@ -16,7 +17,7 @@ use super::rules::{
     Arrival, Click, DueEvent, DueReminder, Place, Post, Ring, RingId, Situation, Tag,
 };
 use super::text::{Content, Where};
-use super::{deliver, rules};
+use super::{pressed, rules};
 use crate::calls::person_name;
 use crate::channel_events::joining::way_in;
 use crate::files_said::files_said;
@@ -27,7 +28,45 @@ use crate::shell::Shell;
 /// The most new messages looked at in one go: a notification shows one of them.
 const LOOK_BACK: usize = 20;
 
+/// Where clicks on notifications lead: the chat of each account that's open. The system has one
+/// listener for the whole app ([`answered`]).
+#[derive(Default)]
+struct Listening(HashMap<AccountKey, WeakEntity<Shell>>);
+
+impl Global for Listening {}
+
+/// A notification was pressed: the chat of the account it's for hears of it, and no other.
+fn answered(response: &SystemNotificationResponse, cx: &mut App) {
+    let Some((whose, click)) = pressed(&response.tag, response.action_id.as_deref()) else {
+        return;
+    };
+    let all = cx.try_global::<Listening>().map(|all| &all.0);
+    let of_it = all.and_then(|all| all.iter().find(|(key, _)| key.to_string() == whose));
+    let Some(shell) = of_it.and_then(|(_, shell)| shell.upgrade()) else {
+        // Of an account that isn't open any more: YAPP comes, and nothing opens in another's.
+        if click.brings_back() {
+            crate::lifecycle::bring_back(cx);
+        }
+        return;
+    };
+    // An old notification may outlive its ring: never answer or decline a call that isn't
+    // ringing you now.
+    let ringing = ring_ids(&shell.read(cx).client.incoming_calls());
+    let Some(click) = rules::still_current(click, &ringing) else {
+        return;
+    };
+    if click.brings_back() {
+        crate::lifecycle::bring_back(cx);
+    }
+    shell.update(cx, |shell, cx| shell.notification_clicked(click, cx));
+}
+
 impl Shell {
+    /// Carry out what the rules decided, for this account.
+    pub(crate) fn deliver(&self, posts: Vec<Post>, cx: &mut Context<Self>) {
+        super::deliver(self.client.account_key(), posts, &mut **cx);
+    }
+
     /// Start listening for clicks on notifications, and take the connection as it is.
     pub(crate) fn start_notifications(&mut self, cx: &mut Context<Self>) {
         if self.notifications.is_none() {
@@ -35,25 +74,12 @@ impl Shell {
         }
         let state = self.client.connection();
         self.notifications_connection(&state);
-        // App-wide: a later shell (after signing in again) takes it over.
-        let this = cx.weak_entity();
-        cx.on_system_notification_response(move |response, cx| {
-            let Some(click) = rules::clicked(&response.tag, response.action_id.as_deref()) else {
-                return;
-            };
-            // An old notification may outlive its ring: never answer or decline a call
-            // that isn't ringing you now.
-            let current = this.read_with(cx, |shell, _| {
-                rules::still_current(click, &ring_ids(&shell.client.incoming_calls()))
-            });
-            let Ok(Some(click)) = current else {
-                return;
-            };
-            if click.brings_back() {
-                crate::lifecycle::bring_back(cx);
-            }
-            let _ = this.update(cx, |shell, cx| shell.notification_clicked(click, cx));
-        });
+        // A later chat of the same account (after signing in again) takes its place.
+        let (whose, this) = (self.client.account_key(), cx.weak_entity());
+        let all = &mut cx.default_global::<Listening>().0;
+        all.retain(|_, shell| shell.upgrade().is_some());
+        all.insert(whose, this);
+        cx.on_system_notification_response(|response, cx| answered(&response, cx));
         self.notify_rings(cx);
     }
 
@@ -108,7 +134,7 @@ impl Shell {
         };
         let posts = notices.messages(&place, &arrivals, &situation, Instant::now());
         self.ask_for_attention(&posts, Some(channel), cx);
-        deliver(posts, &mut **cx);
+        self.deliver(posts, cx);
     }
 
     /// Whether `m` is a reply, sent to the channel too, that you see come in the open thread.
@@ -141,7 +167,7 @@ impl Shell {
         };
         let posts = notices.rings(&rings, &situation);
         self.ask_for_attention(&posts, None, cx);
-        deliver(posts, &mut **cx);
+        self.deliver(posts, cx);
     }
 
     /// The taskbar button or Dock icon asks for you with `posts`, about `channel`, if the
@@ -193,7 +219,7 @@ impl Shell {
             return;
         };
         let posts = notices.reminders(&due, cleared, &situation);
-        deliver(posts, &mut **cx);
+        self.deliver(posts, cx);
     }
 
     /// Events you answered start soon (`newly_due`, each told once on this device), or
@@ -230,7 +256,7 @@ impl Shell {
             return;
         };
         let posts = notices.events(&due, cleared, &situation);
-        deliver(posts, &mut **cx);
+        self.deliver(posts, cx);
     }
 
     /// Who is in voice, or which rooms you have a bell on, may have changed: tell of those
@@ -258,7 +284,7 @@ impl Shell {
                 None => notices.rooms.lost(id, snapshot),
             });
         }
-        deliver(posts, &mut **cx);
+        self.deliver(posts, cx);
     }
 
     /// `room` and who is `heard` to be there, if your list has it.
@@ -289,7 +315,7 @@ impl Shell {
     pub(crate) fn notify_moved(&self, to: ChannelId, line: String, cx: &mut Context<Self>) {
         if self.notifications.is_some() {
             let post = rules::moved(to, line, self.window_active);
-            deliver(post.into_iter().collect(), &mut **cx);
+            self.deliver(post.into_iter().collect(), cx);
         }
     }
 
@@ -302,28 +328,28 @@ impl Shell {
     ) {
         if self.notifications.is_some() {
             let post = rules::disconnected(from, line, self.window_active);
-            deliver(post.into_iter().collect(), &mut **cx);
+            self.deliver(post.into_iter().collect(), cx);
         }
     }
 
     /// The notice of a move to `to` is over: its notification goes.
     pub(crate) fn notification_of_move_over(&self, to: ChannelId, cx: &mut Context<Self>) {
         if self.notifications.is_some() {
-            deliver(vec![Post::Dismiss(Tag::Moved(to))], &mut **cx);
+            self.deliver(vec![Post::Dismiss(Tag::Moved(to))], cx);
         }
     }
 
     /// Your call doesn't hear you, and YAPP isn't in front to say so.
     pub(crate) fn notify_not_heard(&self, cx: &mut Context<Self>) {
         if self.notifications.is_some() {
-            deliver(rules::not_heard(false).into_iter().collect(), &mut **cx);
+            self.deliver(rules::not_heard(false).into_iter().collect(), cx);
         }
     }
 
     /// It hears you again, or it's over.
     pub(crate) fn notification_of_silence_over(&self, cx: &mut Context<Self>) {
         if self.notifications.is_some() {
-            deliver(vec![Post::Dismiss(Tag::NotHeard)], &mut **cx);
+            self.deliver(vec![Post::Dismiss(Tag::NotHeard)], cx);
         }
     }
 
@@ -336,7 +362,7 @@ impl Shell {
             return;
         };
         let posts = notices.read(channel);
-        deliver(posts, &mut **cx);
+        self.deliver(posts, cx);
     }
 
     /// A notification was clicked (YAPP is in front again, unless it was Decline).
@@ -411,8 +437,7 @@ impl Shell {
             focused: self.window_active,
             // Under a page or a panel, or with a thread in their place, the channel's messages
             // aren't on screen.
-            open: (self.channel)
-                .filter(|_| !self.chat_put_away() && !self.thread_covers_the_chat()),
+            open: (self.channel).filter(|_| !self.chat_put_away() && !self.side_covers_the_chat()),
             dnd: self.client.my_status() == Status::DoNotDisturb,
             prefs: self.client.notification_prefs(),
         }

@@ -15,7 +15,7 @@ use crate::status;
 use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::pill::bot_tag;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// A name's size, and the smaller one a long name takes.
 const NAME: f32 = 20.0;
@@ -79,9 +79,7 @@ pub fn name(name: String, t: &Theme) -> Stateful<Div> {
         .font_weight(FontWeight::SEMIBOLD)
         .line_clamp(2)
         .text_ellipsis()
-        .when(size < NAME, |d| {
-            d.tooltip(Tooltip::builder(name.clone(), *t))
-        })
+        .when(size < NAME, |d| d.tip(Tooltip::builder(name.clone(), *t)))
         .child(name)
 }
 
@@ -123,7 +121,7 @@ fn presence(shown: Status, local_time: Option<LocalTime>, t: &Theme) -> Div {
         );
     let time = local_time.map(|LocalTime { clock, said }| {
         label("card-local-time", said.clone())
-            .tooltip(Tooltip::builder(said, *t))
+            .tip(Tooltip::builder(said, *t))
             .flex()
             .items_center()
             .gap(px(4.0))

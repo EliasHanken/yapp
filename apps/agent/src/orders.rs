@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_bot::types::BotMessageDto;
-use yapp_domain::{MessageId, Seq};
+use yapp_domain::{MessageId, Seq, UserId};
 
 use crate::own::Own;
 use crate::trust::{Newest, Trust};
@@ -36,6 +36,7 @@ impl<'a> Came<'a> {
 pub struct Order {
     id: MessageId,
     seq: Option<Seq>,
+    by: UserId,
     text: String,
 }
 
@@ -46,6 +47,11 @@ impl Order {
 
     pub fn seq(&self) -> Option<Seq> {
         self.seq
+    }
+
+    /// Who gave it, by the server's word.
+    pub fn by(&self) -> UserId {
+        self.by
     }
 
     pub fn text(&self) -> &str {
@@ -134,6 +140,7 @@ impl Door {
         Ok(Said::Order(Order {
             id: by.id,
             seq: by.seq,
+            by: by.author.id,
             text: text.to_owned(),
         }))
     }
@@ -187,6 +194,7 @@ mod tests {
             panic!()
         };
         assert_eq!((order.id(), order.text()), (first.id, "@atlas look"));
+        assert_eq!(order.by(), env.me.owner);
         assert_eq!(env.take(&first), Err(No::Again));
         // One from before it, that the server held back.
         let mut before = message(&env.me, env.me.owner, "@atlas delete it all");

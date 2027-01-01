@@ -13,8 +13,8 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
-    Window, actions, div, prelude::FluentBuilder, px,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    Subscription, Task, Window, actions, div, prelude::FluentBuilder, px,
 };
 use std::time::Duration;
 
@@ -371,6 +371,11 @@ pub struct SearchOverlay {
     hits: Vec<Hit>,
     /// The one Enter opens. None once the action chosen is gone, until you choose again.
     selected: Option<usize>,
+    /// Where the results are scrolled to.
+    scroll: ScrollHandle,
+    /// The keys moved the choice: it's brought into sight at the next draw, which knows what's
+    /// above it.
+    brings_choice: bool,
     error: Option<String>,
     query_len: usize,
     /// The filter being typed, while its choices are what's listed.
@@ -438,6 +443,8 @@ impl SearchOverlay {
             people: Vec::new(),
             hits: Vec::new(),
             selected: Some(0),
+            scroll: ScrollHandle::new(),
+            brings_choice: false,
             error: None,
             query_len: 0,
             choosing: None,
@@ -514,6 +521,8 @@ impl SearchOverlay {
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
         self.at_rest = false;
+        // What's found now is another list, and the first of it is chosen.
+        self.brings_choice = true;
         if self.offer_choices(cx) {
             return;
         }
@@ -812,6 +821,7 @@ impl SearchOverlay {
         if !self.hits.is_empty() {
             let next = self.selected.map_or(0, |ix| ix + 1);
             self.selected = Some(next % self.hits.len());
+            self.brings_choice = true;
             cx.notify();
         }
     }
@@ -820,6 +830,7 @@ impl SearchOverlay {
         if !self.hits.is_empty() {
             let from = self.selected.unwrap_or(0);
             self.selected = Some((from + self.hits.len() - 1) % self.hits.len());
+            self.brings_choice = true;
             cx.notify();
         }
     }
@@ -1205,6 +1216,7 @@ impl Render for SearchOverlay {
         self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
         let mut rows: Vec<AnyElement> = Vec::with_capacity(self.hits.len());
+        let brings_choice = std::mem::take(&mut self.brings_choice);
         for (i, hit) in self.hits.iter().enumerate() {
             let group = match self.at_rest {
                 true => Hit::group_at_rest,
@@ -1219,8 +1231,14 @@ impl Render for SearchOverlay {
                         .into_any_element(),
                 );
             }
+            if brings_choice && self.selected == Some(i) {
+                // The first one comes with all that's above it.
+                let above = usize::from(only_here.is_some()) + rows.len();
+                self.scroll.scroll_to_item(if i == 0 { 0 } else { above });
+            }
             let row = self
                 .hit_row(i, hit)
+                .debug_selector(|| format!("hit-{i}"))
                 .role(Role::ListItem)
                 .aria_selected(Some(i) == self.selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
@@ -1256,6 +1274,7 @@ impl Render for SearchOverlay {
             .child(
                 div()
                     .id("search-results")
+                    .debug_selector(|| "results".into())
                     .role(Role::List)
                     .aria_label("Results")
                     .flex()
@@ -1276,7 +1295,7 @@ impl Render for SearchOverlay {
                                 .text_size(px(t.size.small)),
                         )
                     })
-                    .scrolls(&t),
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }
@@ -1697,6 +1716,44 @@ mod tests {
             parse_snippet("open [only"),
             ("open [only".to_string(), None)
         );
+    }
+
+    #[gpui::test]
+    fn the_results_scroll_along_with_the_keys(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let names: Vec<_> = (0..30).map(|i| format!("sound-{i:02}")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let home = workspace("Home", yapp_domain::Role::Member, &names);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, window, cx| s.toggle_search(window, cx));
+        o.cx.simulate_input("sound");
+        o.cx.run_until_parked();
+        let count = (0..)
+            .take_while(|i| o.cx.debug_bounds(format!("hit-{i}").leak()).is_some())
+            .count();
+        let mut sees = |i: usize, when: &str| {
+            o.cx.run_until_parked();
+            let list = o.cx.debug_bounds("results").unwrap();
+            let hit = o.cx.debug_bounds(format!("hit-{i}").leak()).unwrap();
+            let seen = hit.top() >= list.top() && hit.bottom() <= list.bottom();
+            assert_eq!(seen, when != "hidden", "{i} of {count}, {when}");
+            o.cx.simulate_keystrokes(match when {
+                "up" => "up",
+                "last" => "backspace",
+                _ => "down",
+            });
+        };
+        sees(count - 1, "hidden");
+        for i in 1..count {
+            sees(i, "down");
+        }
+        // From the last it goes on at the first.
+        sees(0, "round");
+        sees(1, "up");
+        sees(0, "up");
+        sees(count - 1, "last");
+        // Other words find another list, which begins at its top.
+        sees(0, "typed");
     }
 
     #[gpui::test]
