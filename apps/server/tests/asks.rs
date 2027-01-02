@@ -347,6 +347,37 @@ async fn whatever_stops_a_bot_ends_its_open_asks_for_good(pool: PgPool) {
     assert_eq!(s.state(&open).await, AskState::Stopped, "its card stays");
 }
 
+/// Ending what somebody made that works without signing in ends its bot's asks too: by themselves, and
+/// with a ban. Only what they made.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_ask_ends_with_the_token_of_whoever_made_it(pool: PgPool) {
+    let mut s = Shop::new(pool).await;
+    let id = s.app.installation.id;
+    let keys = "/v1/account/keys";
+    for path in [format!("{keys}/bots/{id}"), keys.to_owned()] {
+        let open = s.asks().await;
+        let r = s.c.delete(&s.alice, &path).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT, "{path}");
+        assert_eq!(s.state(&open).await, AskState::Stopped, "{path}");
+        assert_eq!(s.written(&open).await, "stopped", "{path}");
+        s.new_token().await;
+        assert_eq!(s.state(&open).await, AskState::Stopped, "for good");
+    }
+
+    let r = s.c.act(&s.ada, id, "token").await;
+    let made: Value = r.json().await.unwrap();
+    s.app.token = made["token"].as_str().unwrap().to_owned();
+    let open = s.asks().await;
+    let r = s.c.delete(&s.alice, keys).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(s.state(&open).await, AskState::Open, "the token is ada's");
+    let ban = format!("/v1/workspaces/{}/bans/{}", s.c.s.ws_a, s.ada_id);
+    let ban = s.c.http.put(s.c.url(&ban)).bearer_auth(&s.alice);
+    let r = ban.json(&json!({ "reason": "" })).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(s.state(&open).await, AskState::Stopped, "a ban");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_ask_and_a_stop_at_once_leave_nothing_open(pool: PgPool) {
     let s = Shop::new(pool).await;
