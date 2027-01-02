@@ -95,7 +95,7 @@ fn a_webhook_shows_where_it_posts_and_offers_a_new_url_and_delete(cx: &mut TestA
 
     let tree = a11y_tree::tree(cx);
     tree.labelled("GitHub (bot), posts in #deploys, last used Never");
-    for action in ["New URL", "Delete", "Make webhook"] {
+    for action in ["New URL for GitHub", "Delete GitHub", "Make webhook"] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }
     assert_eq!(tree.labelled("Name").role, "TextInput");

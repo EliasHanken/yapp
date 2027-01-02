@@ -319,3 +319,38 @@ fn the_button_waits_until_its_known_what_you_may(cx: &mut TestAppContext) {
     assert_eq!(p.choices(), [is(HAS, true, true), is(NEW, false, false)]);
     assert!(p.about(NEW).starts_with("The server didn't say"));
 }
+
+#[gpui::test]
+fn what_revokes_a_link_says_which(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Invites);
+    let ends = time::OffsetDateTime::now_utc() + time::Duration::hours(73);
+    let link = |creates_accounts, uses| yapp_protocol::http::InviteDto {
+        id: yapp_domain::InviteId::new(),
+        workspace_id: Some(p.workspace),
+        workspace_name: None,
+        max_uses: 5,
+        uses,
+        creates_accounts,
+        created_at: ends,
+        expires_at: ends,
+        created_by: None,
+        landing_channel_id: None,
+    };
+    let links = vec![link(true, 0), link(false, 2)];
+    p.view.update(p.cx, |page, cx| {
+        page._tasks.clear();
+        page.invites = Some(Remote::Loaded(links));
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    for name in [
+        "Revoke the link for someone new, 0/5 used · expires in 3 days",
+        "Revoke the link for people with an account, 2/5 used · expires in 3 days",
+    ] {
+        assert!(
+            tree.has("Button", name),
+            "{name}: {:#?}",
+            tree.with_role("Button")
+        );
+    }
+}

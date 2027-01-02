@@ -190,7 +190,10 @@ fn yapps_own_bot_says_what_it_may_do_beside_its_one_button(cx: &mut TestAppConte
     let tree = a11y_tree::tree(cx);
     assert_eq!(tree.buttons_in(row), ["Remove Who's in?"]);
     let there = "Who's in? (Official bot), version 1.0.0, On";
-    assert_eq!(tree.buttons_in(there), ["Disable", "Remove"]);
+    assert_eq!(
+        tree.buttons_in(there),
+        ["Disable Who's in?", "Remove Who's in?"]
+    );
 }
 
 /// The app the page offers.
@@ -306,7 +309,12 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
 
     let tree = a11y_tree::tree(cx);
     tree.labelled("Poll (bot), version 1.0.0, On");
-    for action in ["Disable", "New token", "Uninstall", "Review"] {
+    for action in [
+        "Disable Poll",
+        "New token for Poll",
+        "Uninstall Poll",
+        "Review version 1.2.0 of Poll",
+    ] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }
     tree.labelled("Choose a manifest…");
@@ -409,8 +417,8 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
     };
     let me = view.read_with(cx, |p, _| p.client.user_id());
     let ticked = |on: &str| Some((super::making::WRITES.to_owned(), on.to_owned()));
-    let theirs = "Disable, New token, Uninstall".to_owned();
-    let yours = "Disable, How to start it: Poll, Uninstall".to_owned();
+    let theirs = "Disable Poll, New token for Poll, Uninstall Poll".to_owned();
+    let yours = "Disable Poll, How to start it: Poll, Uninstall Poll".to_owned();
     assert_eq!(made_by(cx, None, &["widgets"]), (theirs.clone(), None));
     let other = Some(UserId::new());
     assert_eq!(made_by(cx, other, &["widgets"]), (theirs, ticked("False")));
