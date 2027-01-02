@@ -23,7 +23,7 @@ impl PlayoutSource for Says {
 }
 
 pub(super) fn says(said: &[i16]) -> Box<Says> {
-    Box::new(Says(said.to_vec().into_iter()))
+    Box::new(Says(Vec::from(said).into_iter()))
 }
 
 /// A voice as it was before there were places.
