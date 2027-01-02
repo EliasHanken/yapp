@@ -1,7 +1,8 @@
 //! The same for the pages, which aren't dialogs: Tab goes round the whole window, and what
 //! can be pressed anywhere in it is reached.
 
-use gpui::{TestAppContext, VisualTestContext, px, size};
+use gpui::prelude::*;
+use gpui::{Context, Role as Kind, TestAppContext, VisualTestContext, Window, div, px, size};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelId, ChannelMedium, ReactionEmoji, Role};
@@ -12,10 +13,12 @@ use super::{is_list, pressable, round_of};
 use crate::a11y_tree::{self, A11yNode, A11yTree};
 use crate::call_controls::shell_tests::in_call;
 use crate::channel_events::testing::an_event;
+use crate::form::trap_focus;
 use crate::friends::tests::{incoming, lists, outgoing};
 use crate::gallery::testing::image;
 use crate::message_row::file_tests::notes;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::ui::focus::reachable;
 
 /// What a key of its own does on a row the arrows are on, so Tab needn't pass it on every
 /// row: the keys are said as the list takes the keys.
@@ -51,16 +54,20 @@ fn which(node: &A11yNode) -> String {
     }
 }
 
-/// What `keys` light, one after another, from where the keys are.
+/// What's lit where the keys are, and by `keys`, one after another.
 fn lit_by(keys: &[&str], cx: &mut VisualTestContext) -> Vec<String> {
-    let light = |key: &&str| {
-        cx.simulate_keystrokes(key);
+    let lit = |cx: &mut _| {
         let tree = a11y_tree::tree(cx);
         let on = [tree.active.as_ref(), tree.focus.as_ref()];
         let lit = (tree.nodes.iter()).filter(|n| on.contains(&Some(&n.key)));
         lit.map(which).collect::<Vec<_>>()
     };
-    keys.iter().flat_map(light).collect()
+    let mut all = lit(cx);
+    for key in keys {
+        cx.simulate_keystrokes(key);
+        all.extend(lit(cx));
+    }
+    all
 }
 
 /// What's wrong for the keys on the page that's open: Tab doesn't come round, or something
@@ -86,13 +93,25 @@ pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
                 }
             }
             role if is_list(role) => {
-                reached.extend(lit_by(&["down", "down", "up"], cx));
+                // To its one end and its other, so that a row they pass over comes out.
+                let list = tree.nodes.iter().find(|n| n.id == stop.id);
+                let rows = list.map_or(0, |list| rows_of(&tree, list).len()) + 1;
+                reached.extend(lit_by(&vec!["up"; rows], cx));
+                // Up from the first may leave it.
+                cx.update(|window, cx| window.focus(&on, cx));
+                reached.extend(lit_by(&vec!["down"; rows], cx));
                 cx.update(|window, cx| window.focus(&on, cx));
                 // Those beside each other, and then the buttons of the last.
                 reached.extend(lit_by(&["right", "right"], cx));
             }
             // ⇧Tab goes to the messages over it.
-            "MultilineTextInput" => reached.extend(lit_by(&["shift-tab", "up", "down"], cx)),
+            "MultilineTextInput" => {
+                let rows = tree.with_role("ListItem").len();
+                reached.extend(lit_by(
+                    &[&["shift-tab"][..], &vec!["up"; rows], &vec!["down"; rows]].concat(),
+                    cx,
+                ));
+            }
             _ => {
                 // A bar of buttons is one stop.
                 let bars = tree.with_role("Toolbar").into_iter();
@@ -106,8 +125,9 @@ pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|window, cx| window.focus(&on, cx));
         cx.simulate_keystrokes("tab");
     }
-    // A list they go to two of, or to its only one.
-    for list in tree.nodes.iter().filter(|n| is_list(&n.role)) {
+    // Tabs and choices they go to two of, or to the only one: each has a page of its own.
+    let choices = |n: &&A11yNode| ["TabList", "RadioGroup"].contains(&n.role.as_str());
+    for list in tree.nodes.iter().filter(choices) {
         let rows = rows_of(&tree, list);
         let went = (rows.iter()).filter(|row| reached.contains(&which(row)));
         if went.count() >= rows.len().min(2) {
@@ -312,4 +332,62 @@ fn whats_in_messages_can_be_walked(cx: &mut TestAppContext) {
     });
     let wrong = wrongs(o.cx);
     assert!(wrong.is_empty(), "while you change one: {wrong:#?}");
+}
+
+/// A page with what's wrong: a button that Tab passes by, one without a name, and a list with a
+/// row that the arrows pass over.
+struct Faulty {
+    page: gpui::FocusHandle,
+    list: gpui::FocusHandle,
+    at: usize,
+}
+
+impl gpui::Render for Faulty {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str| div().id(id).role(Kind::Button).on_click(|_, _, _| {});
+        let row = |at: usize, name: &'static str| {
+            let row = div().id(name).role(Kind::ListItem).aria_label(name);
+            row.on_click(|_, _, _| {})
+                .when(self.at == at, |row| row.aria_active_descendant())
+        };
+        let list = div()
+            .id("list")
+            .role(Kind::List)
+            .track_focus(&self.list)
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                match e.keystroke.key.as_str() {
+                    "down" => this.at = 1,
+                    "up" => this.at = 0,
+                    _ => return,
+                }
+                cx.notify();
+            }))
+            .children([row(0, "Mira"), row(1, "Tom"), row(2, "Ask Ida")]);
+        trap_focus(div().id("page"), &self.page)
+            .child(button("good").aria_label("Good").map(reachable))
+            .child(button("passed").aria_label("Passed by"))
+            .child(button("nameless").map(reachable))
+            .child(list)
+    }
+}
+
+/// What the other tests here would say, if there were something to say.
+#[gpui::test]
+fn what_the_keys_cant_reach_and_what_has_no_name_comes_out(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let (page, cx) = cx.add_window_view(|_, cx| Faulty {
+        page: cx.focus_handle(),
+        list: cx.focus_handle().tab_index(0).tab_stop(true),
+        at: 0,
+    });
+    cx.update(|window, cx| window.focus(&page.read(cx).page.clone(), cx));
+    let wrong = wrongs(cx);
+    // Without the ids.
+    let wrong: Vec<_> = (wrong.iter()).map(|what| what.split(" (").next()).collect();
+    let all = [
+        "Button “Passed by”",
+        "ListItem “Ask Ida”",
+        "a Button without a name",
+    ];
+    assert_eq!(wrong, all.map(Some));
 }
