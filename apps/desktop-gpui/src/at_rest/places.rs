@@ -80,7 +80,7 @@ fn a_picture_that_moves(cx: &mut TestAppContext) {
 /// light goes round with it.
 #[gpui::test]
 fn the_ai_field_and_the_ball(cx: &mut TestAppContext) {
-    let (mut o, general) = chat(cx);
+    let (mut o, _) = chat(cx);
     o.shell(|s, _, cx| {
         let me = s.client.user_id();
         s.pretend_agents(vec![agent("Atlas", me, true)], cx);
@@ -91,8 +91,8 @@ fn the_ai_field_and_the_ball(cx: &mut TestAppContext) {
     is_still(o.cx, "the AI field", &[]);
     let works = |o: &mut Opened<'_>, does: bool| {
         o.shell(|s, _, cx| {
-            let atlas = s.asks_agent().expect("asked").id;
-            s.client.pretend_typing(general, atlas, does);
+            // Not by a word from the server: that one counts for some real seconds only.
+            s.ai_field.works_on = does;
             cx.notify();
         });
     };

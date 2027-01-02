@@ -14,6 +14,8 @@ use super::*;
 use crate::agent_word::Whose;
 use crate::at_work::{Is, Says, Stands};
 
+mod at_rest;
+
 fn forge() -> UserDto {
     UserDto {
         bot: true,
