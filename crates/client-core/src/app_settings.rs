@@ -70,6 +70,7 @@ const FOR_THE_APP: &[&str] = &[
     "voice.ask_language",
     "voice_speed",
     "emoji.skin_tone",
+    "emoji.short",
     // Where games open.
     "games.own_window",
     "games.try_inside",

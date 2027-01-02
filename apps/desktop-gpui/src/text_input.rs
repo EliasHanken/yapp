@@ -50,6 +50,9 @@ pub(crate) mod history;
 #[cfg(test)]
 mod one_line_tests;
 mod scrolling;
+mod short_emoji;
+#[cfg(test)]
+mod short_emoji_tests;
 #[cfg(test)]
 mod undo_tests;
 #[cfg(test)]
@@ -220,6 +223,8 @@ pub struct TextInput {
     /// A word added to its key context, so bindings can be for this kind of input only
     /// (`Composer`: a message composer, whose ⇧Tab goes to its message list).
     kind: Option<&'static str>,
+    /// Turns `:)` into its emoji as you write, if the field does (`short_emoji.rs`).
+    short: short_emoji::Short,
 }
 
 impl TextInput {
@@ -344,6 +349,9 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.give_back_short(window, cx) {
+            return;
+        }
         let mut range = self.replaced_range(None);
         if range.is_empty() {
             let prev = self.previous_boundary(self.cursor_offset());
@@ -357,7 +365,9 @@ impl TextInput {
             }
             range = prev..self.cursor_offset();
         }
-        self.type_over(range, "", window, cx)
+        let word = self.word_after(&range, "");
+        self.type_over(range, "", window, cx);
+        self.short.word = word;
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,6 +610,7 @@ impl TextInput {
         let end = self.content.floor_char_boundary(range.end);
         self.selected_range = start..end.max(start);
         self.selection_reversed = reversed;
+        self.short.forget();
     }
 
     fn cursor_offset(&self) -> usize {
@@ -768,6 +779,7 @@ impl TextInput {
             reports_start: false,
             takes_tab: false,
             kind: None,
+            short: Default::default(),
         }
     }
 
@@ -1186,12 +1198,13 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         cx.set_global(YouWrote);
-        self.type_over(
-            self.replaced_range(range_utf16.as_ref()),
-            new_text,
-            window,
-            cx,
-        );
+        let range = self.replaced_range(range_utf16.as_ref());
+        let word = self.word_after(&range, new_text);
+        self.type_over(range, new_text, window, cx);
+        self.short.word = word;
+        if matches!(new_text, " " | "\n") {
+            self.turn_short(new_text.len(), cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1203,6 +1216,7 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         let range = self.replaced_range(range_utf16.as_ref());
+        let word = self.word_after(&range, new_text);
         self.splice_in(range.clone(), new_text, None, How::Composing);
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
@@ -1217,6 +1231,7 @@ impl EntityInputHandler for TextInput {
             let selected = self.range_from_utf16(&(within(selected.start)..within(selected.end)));
             self.select(selected, false);
         }
+        self.short.word = word;
 
         cx.set_global(YouWrote);
         window.notify_text_input_changed(&self.focus_handle);

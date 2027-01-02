@@ -44,6 +44,7 @@ impl Shell {
             self.show_problem("An agent can't be asked later. Send it when you want it done");
             return cx.notify();
         }
+        self.composer.input.update(cx, |i, cx| i.ends_word(cx));
         let draft = self.composer.input.read(cx).text().to_owned();
         let text = match later_text(&draft) {
             Ok(text) => text.to_owned(),
@@ -118,6 +119,7 @@ impl Shell {
             self.show_problem("An agent can't be asked later. Send it when you want it done");
             return cx.notify();
         }
+        self.composer.input.update(cx, |i, cx| i.ends_word(cx));
         let draft = self.composer.input.read(cx).text().to_owned();
         let text = match later_text(&draft) {
             Ok(text) => text.to_owned(),

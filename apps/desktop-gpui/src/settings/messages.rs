@@ -5,8 +5,9 @@ use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::UndoSend;
+use yapp_client_core::{ClientError, UndoSend};
 
+use super::check::Check;
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::avatar::avatar_in;
 use crate::errors;
@@ -15,6 +16,9 @@ use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+
+/// The switch for `:)` and its kin.
+pub(super) const SHORT_EMOJI: &str = "Turn :) into emoji";
 
 /// What each choice is called here, and what it does.
 pub(crate) fn choice_text(choice: UndoSend) -> (&'static str, &'static str) {
@@ -43,9 +47,21 @@ fn sample_status(choice: UndoSend) -> &'static str {
 impl SettingsPanel {
     fn choose_undo_send(&mut self, choice: UndoSend, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.set_undo_send(choice).await });
+        self.save_for_messages(async move { client.set_undo_send(choice).await }, cx);
+    }
+
+    fn choose_short_emoji(&mut self, on: bool, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        self.save_for_messages(async move { client.set_short_emoji(on).await }, cx);
+    }
+
+    /// Save a choice of this page, and say so if it can't be.
+    fn save_for_messages(
+        &mut self,
+        saving: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let job = self.rt.spawn(saving);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -132,6 +148,23 @@ impl SettingsPanel {
                             choice_text(current).1
                         ),
                         &t,
+                    )),
+            )
+            .child(
+                choice_card(&t)
+                    .findable(SHORT_EMOJI)
+                    .child(section_label("Emoji", &t))
+                    .child(self.check_row(
+                        Check {
+                            id: "short-emoji",
+                            label: SHORT_EMOJI,
+                            detail: "<3 becomes a heart when you press Space or send. \
+                                     Backspace right after gives back what you typed.",
+                            checked: self.client.short_emoji(),
+                            enabled: true,
+                        },
+                        |this, on, cx| this.choose_short_emoji(on, cx),
+                        cx,
                     )),
             )
             .children(

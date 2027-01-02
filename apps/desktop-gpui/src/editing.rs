@@ -110,10 +110,12 @@ impl Shell {
         }
         let (theme, colors) = (self.theme, input_colors(&self.theme));
         let body = row.body.clone();
+        let short_emoji = crate::shell::wants_short_emoji(&self.client);
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Edit message", colors, cx)
                 .multiline(10)
-                .formatted(crate::shell::rich_colors(&theme));
+                .formatted(crate::shell::rich_colors(&theme))
+                .short_emoji(short_emoji);
             input.set_text(body, cx);
             input
         });
@@ -292,6 +294,7 @@ impl Shell {
         if editing.saving {
             return;
         }
+        editing.input.update(cx, |i, cx| i.ends_word(cx));
         let text = editing.input.read(cx).text().to_string();
         let files_left = editing.files.len() - editing.removed.len();
         let gif_left = editing.gif.shown().is_some();

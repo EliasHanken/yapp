@@ -296,7 +296,8 @@ fn only_settings_that_are_there_are_offered(cx: &mut TestAppContext) {
 fn a_setting_left_out_of_the_list_is_noticed(cx: &mut TestAppContext) {
     let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Messages);
     let left_out = unlisted(&a11y_tree::tree(cx), &[], &NOT_SETTINGS);
-    assert_eq!(left_out, ["RadioGroup Some(\"Undo Send\")"]);
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+    assert_eq!(left_out[0], "RadioGroup Some(\"Undo Send\")");
 }
 
 fn found(query: &str) -> Vec<Found> {
@@ -309,6 +310,8 @@ fn a_setting_is_found_by_the_words_people_use() {
     for (query, tab, name) in [
         ("undo send", Messages, "Undo Send"),
         ("unsend", Messages, "Undo Send"),
+        ("smiley", Messages, "Turn :) into emoji"),
+        ("emoticon", Messages, "Turn :) into emoji"),
         ("dark mode", Appearance, "Theme"),
         ("autoplay", Appearance, "Tone"),
         ("ptt", Voice, "Mode"),

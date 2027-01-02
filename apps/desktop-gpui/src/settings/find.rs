@@ -10,6 +10,7 @@ use yapp_client_core::ClientHandle;
 
 use super::SettingsTab;
 use super::appearance::{SHOW_BANNERS, SHOW_COLOURS};
+use super::messages::SHORT_EMOJI;
 use super::still_sign_in;
 use crate::paged::Tab;
 use crate::paged::find::Setting;
@@ -96,10 +97,16 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             (SHOW_BANNERS, "picture under the name workspace look hide"),
             (SHOW_COLOURS, "colors tint workspace look open channel hide"),
         ],
-        SettingsTab::Messages => &[(
-            "Undo Send",
-            "unsend delay wait take back seconds sending cancel",
-        )],
+        SettingsTab::Messages => &[
+            (
+                "Undo Send",
+                "unsend delay wait take back seconds sending cancel",
+            ),
+            (
+                SHORT_EMOJI,
+                "smiley smileys emoticon heart <3 writing replace",
+            ),
+        ],
         SettingsTab::Voice => &[
             (
                 "Microphone",

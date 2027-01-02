@@ -30,6 +30,28 @@ pub const NEWEST_FLAG: UnicodeVersion = NEWEST;
 
 const RECENT_KEY: &str = "emoji.recent";
 const TONE_KEY: &str = "emoji.skin_tone";
+const SHORT_KEY: &str = "emoji.short";
+
+/// The short ones people type without thinking, and what each becomes. One that is often
+/// meant otherwise, as `8)` and `:/` are, isn't here.
+pub const SHORT: [(&str, &str); 16] = [
+    (":)", "🙂"),
+    (":-)", "🙂"),
+    (":D", "😄"),
+    (";)", "😉"),
+    (";-)", "😉"),
+    (":(", "🙁"),
+    (":-(", "🙁"),
+    (":'(", "😢"),
+    (":P", "😛"),
+    (":p", "😛"),
+    (":O", "😮"),
+    (":o", "😮"),
+    ("xD", "😆"),
+    ("XD", "😆"),
+    ("<3", "❤️"),
+    ("</3", "💔"),
+];
 
 /// The skin tones a picker offers, with their names.
 pub const TONES: [(SkinTone, &str); 6] = [
@@ -145,6 +167,23 @@ pub fn closed_shortcode_at(text: &str, cursor: usize) -> Option<(Range<usize>, &
     Some((range.start..cursor, emoji))
 }
 
+/// One of [`SHORT`] that ends at `end`: its byte range, and its emoji to replace it with.
+/// Only as a word by itself, and never in code.
+pub fn short_at(text: &str, end: usize) -> Option<(Range<usize>, &'static str)> {
+    let (before, after) = text.split_at_checked(end)?;
+    let start = before
+        .char_indices()
+        .rfind(|(_, c)| c.is_whitespace())
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    let (_, emoji) = SHORT.iter().find(|(short, _)| *short == &before[start..])?;
+    let ends_word = after.chars().next().is_none_or(char::is_whitespace);
+    // Behind a backtick that isn't closed yet it's code too, or about to be.
+    let line = before.rfind('\n').map_or(0, |at| at + 1);
+    let in_backticks = before[line..].matches('`').count() % 2 == 1;
+    let plain = ends_word && !in_backticks && !crate::format::in_code_block(text, end);
+    plain.then_some((start..end, *emoji))
+}
+
 /// A category's emoji, in table order.
 pub fn in_group(group: Group) -> impl Iterator<Item = &'static Emoji> {
     group.emojis().filter(|e| drawable(e))
@@ -193,6 +232,18 @@ impl ClientHandle {
         let recents = remember(&self.recent_strings(), emoji);
         let json = serde_json::to_string(&recents).expect("strings serialize");
         self.shared.cache.set_pref(RECENT_KEY, &json).await
+    }
+
+    /// Whether `:)` and the other [`SHORT`] ones become emoji as you write (they do until
+    /// that's turned off).
+    pub fn short_emoji(&self) -> bool {
+        let stored = self.shared.cache.pref(SHORT_KEY).ok().flatten();
+        stored.as_deref() != Some("off")
+    }
+
+    pub async fn set_short_emoji(&self, on: bool) -> Result<()> {
+        let stored = if on { "on" } else { "off" };
+        self.shared.cache.set_pref(SHORT_KEY, stored).await
     }
 
     /// The skin tone you picked on this device.
@@ -303,6 +354,47 @@ mod tests {
             "not closed yet"
         );
         assert!(closed_shortcode_at("10:30:", 6).is_none());
+    }
+
+    #[test]
+    fn a_short_one_by_itself_is_its_emoji() {
+        for (short, emoji) in SHORT {
+            assert!(emojis::get(emoji).is_some_and(drawable), "{short}");
+            for before in ["", "hi ", "hi\n", "`code` ", "```\ncode\n```\n"] {
+                let text = format!("{before}{short}");
+                let found = short_at(&text, text.len());
+                assert_eq!(found, Some((before.len()..text.len(), emoji)), "{text}");
+            }
+        }
+        assert_eq!(short_at("a <3 b", 4), Some((2..4, "❤️")), "among words");
+    }
+
+    #[test]
+    fn what_only_looks_like_a_short_one_is_left_alone() {
+        for text in [
+            "(see page 8)",
+            "http://",
+            "List<3",
+            "a:D",
+            ":Done",
+            "8)",
+            ":/",
+            "",
+            "hi ",
+            "hi:)",
+            "(:)",
+            ":))",
+            "`:)",
+            "`a :)",
+            "`a` `b :)",
+            "```\na :)",
+        ] {
+            assert_eq!(short_at(text, text.len()), None, "{text}");
+        }
+        assert_eq!(short_at(":Done", 2), None, "in the middle of a word");
+        assert_eq!(short_at("`a :) b`", 5), None, "in code that's closed");
+        assert_eq!(short_at("å", 1), None, "inside a letter");
+        assert_eq!(short_at(":)", 9), None, "out of range");
     }
 
     #[test]
