@@ -182,6 +182,11 @@ impl Standing {
         }
     }
 
+    /// Whether the tiles that are drawn only go back into the strip.
+    pub(crate) fn goes_back(&self) -> bool {
+        self.opening.goes_back()
+    }
+
     /// Finds out where `what` is in the strip: a child of it.
     pub(crate) fn place_in_strip(&self, what: InStrip) -> impl IntoElement + use<> {
         self.opening.place_of(what)
@@ -782,9 +787,11 @@ impl Shell {
             let larger = sized.filter(|(_, size)| *size != grid.cell()).collect();
             self.tiles_are(grid.cell(), larger, window, cx);
             let columns = self.stage_look.columns;
+            // On its way none is whole in sight yet: what your share's tile says counts from then.
+            let stands = !self.stage_look.opening.moves();
             let lay = |room| {
                 let grid = Grid::fitting(room, &bigger, columns);
-                let size = |nth| grid.fits().then(|| grid.size(nth));
+                let size = |nth| (stands && grid.fits()).then(|| grid.size(nth));
                 (0..bigger.len()).map(size).collect()
             };
             self.tiles_laid_out(&ids, room, lay, window, cx);

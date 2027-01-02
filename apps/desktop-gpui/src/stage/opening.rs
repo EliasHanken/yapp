@@ -129,6 +129,11 @@ impl Opening {
         self.way.moves(self.now)
     }
 
+    /// Whether it's on its way back into the strip.
+    pub(super) fn goes_back(&self) -> bool {
+        self.moves() && self.way.goal() == 0.0
+    }
+
     /// Who goes back into the strip.
     pub(super) fn leaving(&self) -> Vec<VoiceStateDto> {
         self.people.clone()

@@ -63,6 +63,8 @@ pub(crate) fn in_call_beside<'a>(
         s.select_channel(lounge, cx);
         cx.notify();
     });
+    // The stage has opened.
+    crate::motion::frames::a_second(o.cx);
     o
 }
 

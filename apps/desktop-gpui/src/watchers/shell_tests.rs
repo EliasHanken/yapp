@@ -61,6 +61,7 @@ fn call(cx: &mut TestAppContext, yours: bool) -> Call<'_> {
     if yours {
         share_is(&mut o, ScreenShare::On(SCREEN));
     }
+    crate::motion::frames::a_second(o.cx);
     let names = o.shell(|s, _, _| others.map(|other| s.name_in_call(other)));
     let mut call = Call {
         o,

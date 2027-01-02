@@ -42,6 +42,7 @@ fn call(cx: &mut TestAppContext) -> Call<'_> {
         cx.notify();
         (lounge, s.client.user_id())
     });
+    crate::motion::frames::a_second(o.cx);
     Call {
         o,
         lounge,
