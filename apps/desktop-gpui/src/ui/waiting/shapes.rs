@@ -1,6 +1,6 @@
 //! The shape of what's coming, where one waits for it: grey bars as the real thing will lie, so
 //! that it takes their place and nothing moves. They stand still, and like everything that's
-//! [`waiting`](super::waiting) they aren't there at all until it has taken a while.
+//! [`waiting`](super::waiting) for, they aren't there at all until it has taken a while.
 //!
 //! - [`coming`]: a place that waits. A screen reader hears once what for, and nothing of the bars.
 //! - [`messages`]: the shape of a chat's end, and [`replies`] of a thread's beginning.
@@ -12,11 +12,13 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative,
 };
 
-use super::waiting::is_slow;
+use super::is_slow;
 use crate::theme::Theme;
 
 /// How high a line of a message is, in letters.
 const LINE: f32 = 1.45;
+/// The name over it, likewise.
+const NAME: f32 = 1.618;
 /// And the bar that stands for its words.
 const BAR: f32 = 0.7;
 
@@ -126,7 +128,11 @@ fn message(nth: usize, t: &Theme) -> Div {
         .pt(half)
         .pb(px(2.0))
         .child(round(t.layout.avatar_size, t))
-        .child(beside.child(bar(name, t)).child(words))
+        .child(
+            beside
+                .child(bar(name, t).h(px(t.size.body * NAME)))
+                .child(words),
+        )
 }
 
 #[cfg(test)]

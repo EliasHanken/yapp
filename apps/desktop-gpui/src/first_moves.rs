@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
-use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::{ChannelKind, ChannelMedium, Power, Seq};
 
 use crate::first_day::{Follows, ways};
@@ -19,7 +19,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, low_empty_state, moves_row};
-use crate::ui::shapes::{self, coming};
+use crate::ui::waiting::shapes::{self, coming};
 use crate::voice;
 use crate::workspace_icon::picture_of;
 
@@ -191,12 +191,6 @@ impl Shell {
             .children(talk)
             .child(ways::find_your_way(search, &t));
         Some(lines.into_any_element())
-    }
-
-    /// Whether what's still to come is on its way, rather than waiting for the connection.
-    pub(crate) fn is_hearing(&self) -> bool {
-        use ConnectionState::{Connecting, Online};
-        matches!(self.shown_connection(), Online | Connecting)
     }
 
     fn may_add_icon(&self) -> bool {

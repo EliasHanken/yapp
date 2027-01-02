@@ -7,6 +7,7 @@ use yapp_protocol::http::{ThreadDto, WorkspaceDto};
 use yapp_protocol::look::LookDto;
 
 use crate::a11y_tree;
+use crate::connection::SHORT_DROP;
 use crate::message_panel::{MENTIONS, PanelKind, SAVED};
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
@@ -261,7 +262,7 @@ fn still_to_come(cx: &mut TestAppContext, connection: ConnectionState) -> Opened
     let busy = home(Role::Owner, |w| w.channels[0].latest_seq = seq(40));
     let mut o = open(cx, vec![busy], Vec::new());
     o.shell(|s, _, cx| {
-        s.connection = connection;
+        s.connection_is(connection, cx);
         cx.notify();
     });
     o
@@ -314,13 +315,22 @@ fn a_channel_whose_messages_are_coming_shows_their_shape(cx: &mut TestAppContext
 /// Nothing is coming then, and a shape would say that it is.
 #[gpui::test]
 fn offline_a_channel_says_when_its_messages_come(cx: &mut TestAppContext) {
-    let mut o = still_to_come(cx, ConnectionState::Offline { retry_in_ms: 1000 });
-    o.cx.executor().advance_clock(SLOW);
-    o.cx.run_until_parked();
-    assert!(offered(&mut o, "No messages to show yet").is_empty());
-    let tree = a11y_tree::tree(o.cx);
-    assert_eq!(tree.times_said("No messages to show yet"), 1);
-    assert_eq!(tree.times_said(COMING), 0);
+    let gone = ConnectionState::Offline { retry_in_ms: 1000 };
+    let mut o = still_to_come(cx, gone.clone());
+    o.cx.executor().advance_clock(SHORT_DROP);
+    // Trying again is no answer yet.
+    for state in [gone, ConnectionState::Connecting] {
+        o.shell(|s, _, cx| {
+            s.connection_is(state, cx);
+            cx.notify();
+        });
+        o.cx.executor().advance_clock(SLOW);
+        o.cx.run_until_parked();
+        assert!(offered(&mut o, "No messages to show yet").is_empty());
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.times_said("No messages to show yet"), 1);
+        assert_eq!(tree.times_said(COMING), 0);
+    }
 }
 
 #[gpui::test]

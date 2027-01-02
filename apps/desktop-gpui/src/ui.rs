@@ -78,7 +78,6 @@ pub mod say;
 pub(crate) mod scroll_keys;
 pub(crate) mod scrollbar;
 pub mod section_label;
-pub(crate) mod shapes;
 pub(crate) mod sheet;
 pub mod shortcut;
 pub(crate) mod slider;

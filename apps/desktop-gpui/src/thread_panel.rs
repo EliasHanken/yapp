@@ -41,8 +41,8 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
-use crate::ui::shapes::{self, coming};
 use crate::ui::sheet;
+use crate::ui::waiting::shapes::{self, coming};
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
