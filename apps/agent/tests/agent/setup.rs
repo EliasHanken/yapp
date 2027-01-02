@@ -171,6 +171,7 @@ impl Env {
     }
 
     /// Alice's agent `name` as she sees it, with what she may choose.
+    #[cfg(target_os = "macos")]
     pub async fn offer(&self, name: &str) -> Value {
         let at = format!(
             "http://{}/v1/workspaces/{}/agents",

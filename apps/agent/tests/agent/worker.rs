@@ -213,11 +213,13 @@ impl Work {
     }
 
     /// What its owner may choose.
+    #[cfg(target_os = "macos")]
     pub async fn offer(&self) -> Value {
         self.env.offer("forge-bot").await
     }
 
     /// An order of its owner's, with what they chose in `with`: a `way`, a `model`, or what it answers.
+    #[cfg(target_os = "macos")]
     pub async fn chooses(&self, body: &str, with: &Value) -> String {
         let begun = Instant::now();
         // Its program says what there is to choose right after its start.
