@@ -97,9 +97,9 @@ const SAID: [(f32, &[f32]); 12] = [
     (0.17, &[0.76, 0.28]),
 ];
 
-/// The end of a chat: as many messages as there's room for, up from the field.
-pub(crate) fn messages(t: &Theme) -> AnyElement {
-    let said = (0..SAID.len()).rev().map(|nth| message(nth, t));
+/// The end of a chat with `many` messages: as many as there's room for, up from the field.
+pub(crate) fn messages(many: usize, t: &Theme) -> AnyElement {
+    let said = (0..SAID.len().min(many)).rev().map(|nth| message(nth, t));
     let end = div().size_full().flex().flex_col().justify_end();
     // As much as the chat leaves under its newest message.
     let end = end.pb(Theme::space(4)).children(said);

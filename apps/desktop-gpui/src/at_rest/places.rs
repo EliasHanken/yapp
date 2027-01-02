@@ -56,7 +56,7 @@ fn the_chat(cx: &mut TestAppContext) {
 fn a_chat_whose_messages_are_coming(cx: &mut TestAppContext) {
     let mut home = workspace("Home", Role::Owner, &["general"]);
     home.channels[0].latest_seq = seq(40);
-    let mut o = open(cx, vec![home], Vec::new());
+    let o = open(cx, vec![home], Vec::new());
     watch(&o.shell, o.cx);
     o.cx.executor().advance_clock(SLOW);
     o.cx.run_until_parked();

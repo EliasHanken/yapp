@@ -257,9 +257,9 @@ fn a_member_of_a_workspace_without_channels_is_told_who_can_make_one(cx: &mut Te
 
 const COMING: &str = "Loading messages…";
 
-/// Home, whose channel has 40 messages that aren't on this device, as `connection` is.
-fn still_to_come(cx: &mut TestAppContext, connection: ConnectionState) -> Opened<'_> {
-    let busy = home(Role::Owner, |w| w.channels[0].latest_seq = seq(40));
+/// Home, whose channel has `many` messages that aren't on this device, as `connection` is.
+fn still_to_come(cx: &mut TestAppContext, many: i64, connection: ConnectionState) -> Opened<'_> {
+    let busy = home(Role::Owner, |w| w.channels[0].latest_seq = seq(many));
     let mut o = open(cx, vec![busy], Vec::new());
     o.shell(|s, _, cx| {
         s.connection_is(connection, cx);
@@ -270,7 +270,7 @@ fn still_to_come(cx: &mut TestAppContext, connection: ConnectionState) -> Opened
 
 #[gpui::test]
 fn a_channel_whose_messages_are_coming_shows_their_shape(cx: &mut TestAppContext) {
-    let mut o = still_to_come(cx, ConnectionState::Online);
+    let mut o = still_to_come(cx, 40, ConnectionState::Online);
     let tree = a11y_tree::tree(o.cx);
     assert_eq!(
         tree.times_said(COMING),
@@ -313,11 +313,20 @@ fn a_channel_whose_messages_are_coming_shows_their_shape(cx: &mut TestAppContext
     );
 }
 
+#[gpui::test]
+fn a_channel_with_two_messages_shows_the_shape_of_two(cx: &mut TestAppContext) {
+    let o = still_to_come(cx, 2, ConnectionState::Online);
+    o.cx.executor().advance_clock(SLOW);
+    o.cx.run_until_parked();
+    assert!(o.cx.debug_bounds("coming-1").is_some());
+    assert!(o.cx.debug_bounds("coming-2").is_none());
+}
+
 /// Nothing is coming then, and a shape would say that it is.
 #[gpui::test]
 fn offline_a_channel_says_when_its_messages_come(cx: &mut TestAppContext) {
     let gone = ConnectionState::Offline { retry_in_ms: 1000 };
-    let mut o = still_to_come(cx, gone.clone());
+    let mut o = still_to_come(cx, 40, gone.clone());
     o.cx.executor().advance_clock(SHORT_DROP);
     // Trying again is no answer yet.
     for state in [gone, ConnectionState::Connecting] {

@@ -111,8 +111,10 @@ impl Shell {
             && self.is_hearing()
         {
             let id = SharedString::from(format!("messages-of-{channel}"));
-            let coming = coming(id, "Loading messages…", shapes::messages, &self.theme);
-            return coming.into_any_element();
+            let many = self.newest_told().get();
+            let many = usize::try_from(many).unwrap_or(usize::MAX);
+            let shape = move |t: &Theme| shapes::messages(many, t);
+            return coming(id, "Loading messages…", shape, &self.theme).into_any_element();
         }
         let (glyph, title, hint) = self.words_for(place);
         let facts = Facts {
@@ -204,14 +206,14 @@ impl Shell {
     }
 
     fn empty_place(&self) -> Place {
-        let Some(open) = self.channel else {
+        if self.channel.is_none() {
             let none = self.channels_in_workspace().is_empty() && !self.workspaces.is_empty();
             return if none {
                 Place::NoChannels
             } else {
                 Place::Nothing
             };
-        };
+        }
         if let Some(ch) = self.current_channel() {
             return match (ch.medium, ch.kind) {
                 _ if ch.contiguous_seq < ch.latest_seq => Place::Arriving,
@@ -220,11 +222,19 @@ impl Shell {
                 _ => Place::Channel,
             };
         }
-        let direct = self.directs.iter().find(|d| d.id == open);
-        match direct.is_some_and(|d| d.latest_seq > Seq::ZERO) {
+        match self.newest_told() > Seq::ZERO {
             true => Place::Arriving,
             false => Place::Conversation,
         }
+    }
+
+    /// The newest message the server told of in the open chat, which has no more than that.
+    fn newest_told(&self) -> Seq {
+        let channel = self.current_channel().map(|ch| ch.latest_seq);
+        let direct = || self.directs.iter().find(|d| Some(d.id) == self.channel);
+        channel
+            .or_else(|| direct().map(|d| d.latest_seq))
+            .unwrap_or(Seq::ZERO)
     }
 
     /// Its icon, title and line.
