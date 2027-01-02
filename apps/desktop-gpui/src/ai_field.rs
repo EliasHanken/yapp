@@ -35,6 +35,7 @@ pub(crate) use mood::JobEnd;
 pub(crate) use stop::ROUND;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -69,6 +70,8 @@ pub(crate) struct AiField {
     whom: whom::Whom,
     /// Whom to ask.
     menu: ContextMenu<()>,
+    /// Your agents at work here whose work wasn't in sight as it was drawn last.
+    out_of_sight: HashSet<UserId>,
     /// Where the ball of whoever is asked is.
     seat: trip::Seat,
     sent: sent::Sent,
@@ -97,6 +100,7 @@ impl AiField {
         AiField {
             whom: whom::Whom::default(),
             menu: ContextMenu::new(cx),
+            out_of_sight: HashSet::new(),
             seat: trip::Seat::default(),
             sent: Default::default(),
             held: Default::default(),
@@ -361,7 +365,7 @@ impl Shell {
     }
 
     /// Your agents that do something in this channel, each as its ball, its name and what. Of the
-    /// one that the field asks its own line says it.
+    /// one that the field asks its own line says it, and of one whose work is in sight that does.
     pub(crate) fn render_agents_at_work(&self) -> Vec<AnyElement> {
         let c = self.theme.colors;
         let line = |agent: &AgentDto| {
@@ -383,8 +387,34 @@ impl Shell {
         };
         let asked = self.asks_agent().map(|agent| agent.id);
         let others = self.agents_to_ask().into_iter();
-        let others = others.filter(|agent| Some(agent.bot.id) != asked);
+        let others = others.filter(|agent| {
+            let id = agent.bot.id;
+            Some(id) != asked && self.ai_field.out_of_sight.contains(&id)
+        });
         others.filter_map(line).collect()
+    }
+
+    /// Before each draw: once it's done, whose work can't be seen in it is known.
+    pub(crate) fn settle_at_work(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.forget_works_in_sight();
+        cx.defer_in(window, |this, _, cx| {
+            let works = this.agents_to_ask().into_iter().map(|agent| agent.bot.id);
+            let works = works.filter(|agent| this.agent_does(*agent).is_some());
+            // Of the job that the line would speak of.
+            let job = |agent| {
+                this.client
+                    .agent_doing(this.channel?, agent)
+                    .first()
+                    .map(|one| one.order)
+            };
+            let out: HashSet<UserId> = works
+                .filter(|agent| !this.is_work_in_sight(*agent, job(*agent)))
+                .collect();
+            if this.ai_field.out_of_sight != out {
+                this.ai_field.out_of_sight = out;
+                cx.notify();
+            }
+        });
     }
 
     /// What `agent` does in this channel, as its ball shows it and in words: for the job it was

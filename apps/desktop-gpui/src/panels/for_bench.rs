@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use yapp_client_core::ConnectionState;
 use yapp_client_core::panels::{PanelKey, PanelPage, PanelShows};
 use yapp_domain::{ChannelId, InstallationId, MessageId, UserId};
-use yapp_protocol::agent_tabs::PanelJobDto;
+use yapp_protocol::agent_tabs::{JobDto, PanelJobDto};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelRow, PanelState, RowIcon, RowTone};
 use yapp_protocol::widgets::WidgetNode;
@@ -84,12 +84,13 @@ impl Shell {
         self.page_answered(ask, Ok(answer), cx);
     }
 
-    /// The page of `tab`'s job is here for the chat of `channel`: this `content`.
+    /// The page of `tab`'s job is here for the chat of `channel`: this `content`, and what else the
+    /// server says of the job.
     pub(crate) fn job_in_chat_for_bench(
         &mut self,
         channel: ChannelId,
         tab: PanelDto,
-        content: Vec<WidgetNode>,
+        (content, job): (Vec<WidgetNode>, JobDto),
         cx: &mut Context<Self>,
     ) {
         let now = OffsetDateTime::now_utc();
@@ -101,7 +102,7 @@ impl Shell {
             sent_at: now,
             quiet_since: None,
             ahead: time::Duration::ZERO,
-            job: None,
+            job: Some(job),
         };
         let key = PanelKey::from(&tab);
         self.panels.held.insert(key, PanelShows::Page(page));

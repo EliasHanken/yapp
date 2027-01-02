@@ -554,3 +554,17 @@ fn who_manages_the_channel_says_which_agents_may(cx: &mut TestAppContext) {
     });
     assert!(!says(&mut o, "Tabs from agents"));
 }
+
+/// Whoever's job it is, is an agent, and that's what its tab calls it.
+#[gpui::test]
+fn the_tab_of_a_job_says_that_its_from_an_agent(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    let tree = a11y_tree::tree(o.cx);
+    let has = |role: &str, label: &str| {
+        let all = tree.with_role(role);
+        all.iter().any(|one| one.label.as_deref() == Some(label))
+    };
+    assert!(has("Button", "Forge (agent), about this app"));
+    assert!(has("Region", "Dark theme, from Forge, an agent"));
+}

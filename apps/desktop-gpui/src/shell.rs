@@ -1859,7 +1859,7 @@ impl Shell {
         // An edit waits in the channel being left.
         self.leave_edit(cx);
         self.panels.leave();
-        self.leave_work_in_chat();
+        self.leave_work_in_chat(cx);
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.doc_beside_leaves(cx);
@@ -3817,6 +3817,7 @@ impl Render for Shell {
         self.settle_aside(window, cx);
         self.settle_ask(window, cx);
         self.settle_ai_field(window, cx);
+        self.settle_at_work(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
