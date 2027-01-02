@@ -30,7 +30,7 @@ impl Whom {
         kept.map(|kept| &kept.agent)
     }
 
-    fn before(&self, channel: ChannelId) -> Option<&UserDto> {
+    pub(super) fn before(&self, channel: ChannelId) -> Option<&UserDto> {
         self.0.get(&channel).map(|kept| &kept.agent)
     }
 
