@@ -19,6 +19,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// What the card is called, on the page and in the search.
 pub(crate) const NAME: &str = "Who can connect to me directly";
@@ -144,10 +145,9 @@ impl SettingsPanel {
             return None;
         }
         let t = self.theme;
-        let c = t.colors;
         let card = section(&t, NAME);
         let card = match self.privacy.direct.as_ref()? {
-            Remote::Loading => card.child(div().text_color(c.muted).child("Loading…")),
+            Remote::Loading => card.child(loading("Loading…", &t)),
             Remote::Failed(why) => card.child(load_failed(
                 why.clone(),
                 retry_button("direct-calls-retry", &t)

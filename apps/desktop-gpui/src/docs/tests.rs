@@ -70,6 +70,8 @@ struct Kept {
     /// The same for the lists of pages, and how many were asked for.
     slow_lists: Option<tokio::sync::watch::Sender<()>>,
     lists_asked: usize,
+    /// The same for the pages themselves.
+    slow_pages: Option<tokio::sync::watch::Sender<()>>,
     /// What was searched for in the text of pages, whether that fails, and the same for its
     /// answers.
     searched: Vec<String>,
@@ -490,7 +492,8 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
         let slow = match is_list {
             true => kept.slow_lists.as_ref(),
             false if is_search => kept.slow_searches.as_ref(),
-            false => kept.slow.as_ref().filter(|_| asked.method != "GET"),
+            false if asked.method == "GET" => kept.slow_pages.as_ref(),
+            false => kept.slow.as_ref(),
         };
         let slow = slow.map(|slow| slow.subscribe());
         async move {

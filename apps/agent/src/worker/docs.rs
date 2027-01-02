@@ -319,7 +319,7 @@ impl Worker {
         let title = title.map(|title| title.as_str().replace(['`', '@'], ""));
         let title: String = title.unwrap_or_default().chars().take(60).collect();
         let place = me.pages_in.as_ref().map(|place| place.page);
-        let Some(place) = place.filter(|_| self.setup.today.0 != May::LookOnly) else {
+        let Some(place) = place.filter(|_| self.setup.may != May::LookOnly) else {
             return Ok(());
         };
         let show = json!({ "title": title, "steps": steps(&now.job, false) });
@@ -413,7 +413,7 @@ impl Worker {
             Ok(what) => what,
             Err(why) => return call.say(Err(why)),
         };
-        if what.changes() && self.setup.today.0 == May::LookOnly {
+        if what.changes() && self.setup.may == May::LookOnly {
             return call.say(Err(LOOKS_ONLY.to_owned()));
         }
         let mut its_own = None;
@@ -456,7 +456,7 @@ impl Worker {
         let letters = page.text.chars().count();
         let here = shown::asks_for_a_page_here(&self.setup.name, &page.title, &inside, letters);
         let what = Waits::Page(call, What::Make(page));
-        let there = match self.setup.today.0 {
+        let there = match self.setup.may {
             May::Build => asks::there(&owner),
             May::LookOnly | May::WorkInItsFolder => shown::asks_for_a_page(&owner),
         };

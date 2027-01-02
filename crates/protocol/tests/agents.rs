@@ -8,7 +8,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId};
+use yapp_domain::{
+    ChannelId, DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId,
+};
+use yapp_protocol::agent_offer::*;
 use yapp_protocol::agent_tabs::*;
 use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
@@ -46,6 +49,13 @@ fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(name: &s
     assert_eq!(actual, expected, "golden mismatch for {name}");
 }
 
+fn effort(id: &str, name: &str) -> AgentEffortDto {
+    AgentEffortDto {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
 fn agent() -> AgentDto {
     AgentDto {
         bot: user(2, "claude", "Claude"),
@@ -60,6 +70,25 @@ fn agent() -> AgentDto {
             may: AgentMay::Read,
         }],
         scopes: vec!["docs:read".into(), "docs:write".into()],
+        channel: Some(ChannelId::from_uuid(Uuid::from_u128(3))),
+        ways: vec![AgentWay::Ask, AgentWay::Plan, AgentWay::Build],
+        models: vec![
+            AgentModelDto {
+                id: "opus".into(),
+                name: "Opus".into(),
+                efforts: vec![effort("low", "Low"), effort("high", "High")],
+                usual_effort: Some("high".into()),
+            },
+            AgentModelDto {
+                id: "haiku".into(),
+                name: "Haiku".into(),
+                ..AgentModelDto::default()
+            },
+        ],
+        usual_model: Some("opus".into()),
+        quick_model: Some("haiku".into()),
+        deep_model: Some("opus".into()),
+        computer: Some("Mac mini".into()),
     }
 }
 
@@ -99,6 +128,13 @@ fn golden_agents() {
         computer_label: None,
         places: Vec::new(),
         scopes: Vec::new(),
+        channel: None,
+        ways: Vec::new(),
+        models: Vec::new(),
+        usual_model: None,
+        quick_model: None,
+        deep_model: None,
+        computer: None,
         ..agent()
     };
     let agents = vec![agent(), off];
@@ -499,4 +535,63 @@ fn a_job_says_only_what_it_may() {
         page.pointer_mut(parent).unwrap()[key] = value;
         assert!(read(page).is_err(), "{at}");
     }
+}
+
+#[test]
+fn golden_agent_offer() {
+    let agent = agent();
+    check(
+        "say_agent_offer_request",
+        &SayAgentOfferRequest {
+            channel: agent.channel.unwrap(),
+            ways: agent.ways,
+            models: agent.models,
+            usual_model: agent.usual_model,
+            quick_model: agent.quick_model,
+            deep_model: agent.deep_model,
+            computer: agent.computer,
+        },
+    );
+}
+
+#[test]
+fn what_there_is_to_choose_is_read_whole_and_there() {
+    let models = agent().models;
+    let usual = Some("opus");
+    assert_eq!(wrong_with_models(&models, usual), None);
+    let with = |change: &dyn Fn(&mut AgentModelDto)| {
+        let mut models = models.clone();
+        change(&mut models[0]);
+        wrong_with_models(&models, usual)
+    };
+    let many = (0..=MOST_EFFORTS).map(|n| effort(&n.to_string(), "One"));
+    let many: Vec<_> = many.collect();
+    for (n, wrong) in [
+        with(&|one| one.usual_effort = None),
+        with(&|one| one.usual_effort = Some("max".into())),
+        with(&|one| one.efforts.clear()),
+        with(&|one| one.efforts[0] = effort("high", "Twice")),
+        with(&|one| one.efforts[0] = effort("lo\nw", "Low")),
+        with(&|one| one.efforts[0] = effort("low", "Lo\u{202e}w")),
+        with(&|one| one.efforts[0] = effort("low", "")),
+        with(&|one| {
+            one.efforts.clone_from(&many);
+            one.usual_effort = Some("0".into());
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(wrong.is_some(), "{n}");
+    }
+
+    let picks = |models: &[AgentModelDto], quick, deep| wrong_with_picks(models, quick, deep);
+    assert_eq!(picks(&models, None, None), None);
+    assert_eq!(picks(&models, Some("haiku"), None), None);
+    assert_eq!(picks(&models, Some("haiku"), Some("opus")), None);
+    assert!(picks(&models, Some("sonnet"), None).is_some());
+    assert!(picks(&models, None, Some("sonnet")).is_some());
+    assert!(picks(&models, Some("opus"), Some("opus")).is_some());
+    // With one there's nothing to tell apart.
+    assert!(picks(&models[..1], Some("opus"), None).is_some());
 }

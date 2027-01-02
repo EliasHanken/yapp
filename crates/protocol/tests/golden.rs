@@ -226,6 +226,27 @@ fn golden_messages() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
+        },
+    );
+    check(
+        "post_message_request_order",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: "@atlas is it blue?".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: None,
+            also_in_channel: false,
+            poll: None,
+            silent: false,
+            thread_read_seq: None,
+            way: Some(yapp_protocol::agent_offer::AgentWay::Ask),
+            model: Some("haiku".into()),
+            effort: Some("low".into()),
         },
     );
     check("message", &message());
@@ -242,6 +263,9 @@ fn golden_messages() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     let mut reply = message();
@@ -577,6 +601,7 @@ fn negotiation() {
         yapp_protocol::version::ACCOUNT_COMMENTS,
         "account.comments.v1"
     );
+    assert_eq!(yapp_protocol::version::AGENTS_WAYS, "agents.ways.v1");
 }
 
 #[test]
@@ -1452,6 +1477,9 @@ fn attachment_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
 }
@@ -2444,6 +2472,9 @@ fn gif_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2592,6 +2623,9 @@ fn thread_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2607,6 +2641,9 @@ fn thread_types() {
             poll: None,
             silent: false,
             thread_read_seq: Some(Seq::try_from(3).unwrap()),
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2622,6 +2659,9 @@ fn thread_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2807,6 +2847,9 @@ fn poll_types() {
             }),
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(

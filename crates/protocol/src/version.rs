@@ -537,6 +537,11 @@ pub const AGENTS_TAB_2: &str = "agents.tab.v2";
 /// ([`crate::keys`]). A server that has this answers an app that doesn't ask with words for people.
 pub const KEYS: &str = "keys.v1";
 
+/// Agents say what their owner may choose with an order ([`crate::agent_offer`]): the way it's done and
+/// the model. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`. An agent
+/// names it in [`FEATURES_HEADER`]: one that doesn't is told of no order with a choice.
+pub const AGENTS_WAYS: &str = "agents.ways.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -649,6 +654,7 @@ pub const FEATURES: &[&str] = &[
     KEYS,
     ACCOUNT_COMMENTS,
     GAMES_SCORE,
+    AGENTS_WAYS,
     GAMES_NAMES,
 ];
 

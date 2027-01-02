@@ -70,13 +70,17 @@ pub mod types {
     pub use yapp_protocol::agent_doing::{
         AgentDoingKind, HOLDS_FOR_S, MOST_HELPERS, SayAgentDoingRequest, helpers_of,
     };
+    pub use yapp_protocol::agent_offer::{
+        AgentEffortDto, AgentModelDto, AgentWay, MODEL_ID_CHARS, MODEL_NAME_CHARS, MOST_EFFORTS,
+        MOST_MODELS, SayAgentOfferRequest, wrong_with_models, wrong_with_picks,
+    };
     pub use yapp_protocol::agent_tabs::{
         FileIs, JobFile, JobFiles, JobHow, JobMade, JobPage, JobStep, LinesChanged, MakeTabRequest,
         StepCount, StepHow,
     };
     pub use yapp_protocol::agents::{
-        AgentDocDto, AgentDocResponse, AgentReadersDto, ChangeDocRequest, MAX_AGENT_PICTURE_BYTES,
-        MakePageRequest,
+        AgentDocDto, AgentDocResponse, AgentReadersDto, COMPUTER_LABEL_CHARS, ChangeDocRequest,
+        MAX_AGENT_PICTURE_BYTES, MakePageRequest,
     };
     pub use yapp_protocol::apps::BotSelfDto;
     pub use yapp_protocol::bot::{BotAuthorDto, BotHistoryResponse, BotMemberDto, BotMessageDto};
@@ -96,8 +100,8 @@ pub mod types {
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
     pub use yapp_protocol::version::{
-        AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, BOT_FORWARDED,
-        MESSAGE_CARDS_2,
+        AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WAYS,
+        BOT_FORWARDED, MESSAGE_CARDS_2,
     };
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

@@ -2,14 +2,55 @@
 //! out, never guessed.
 
 use serde_json::Value;
-use yapp_bot::types::AgentDoingKind;
+use yapp_bot::types::{AgentDoingKind, AgentEffortDto, AgentModelDto};
 
 use crate::steps::names_a_refusal;
 
+/// What the bridge calls the setting for the model.
+pub(super) const MODEL: &str = "model";
+/// And the one for how hard that model thinks. Its list is the model's own.
+pub(super) const EFFORT: &str = "effort";
 /// The most tasks of a plan that are kept.
 const TASKS: usize = 50;
 /// The name of the step that Claude Code's bridge makes of compacting. Its kind is only `think`.
 const COMPACT: &str = "compact";
+
+/// The model that a session has, and those that there are, by what the tool `said` of its settings.
+pub(super) fn models(said: &Value) -> (Option<String>, Vec<AgentModelDto>) {
+    let (has, all) = setting(said, MODEL);
+    let model = |(id, name)| AgentModelDto {
+        id,
+        name,
+        ..AgentModelDto::default()
+    };
+    (has, all.into_iter().map(model).collect())
+}
+
+/// How hard the model that it has thinks, and how hard it can, the weakest first.
+pub(super) fn efforts(said: &Value) -> (Option<String>, Vec<AgentEffortDto>) {
+    let (has, mut all) = setting(said, EFFORT);
+    // The tool's own, whatever that is. So it's neither more nor less than another.
+    all.retain(|(id, _)| id != "default");
+    let effort = |(id, name)| AgentEffortDto { id, name };
+    (has, all.into_iter().map(effort).collect())
+}
+
+/// The value of the setting `which`, and the ids and names of those to choose from.
+fn setting(said: &Value, which: &str) -> (Option<String>, Vec<(String, String)>) {
+    let settings = said["configOptions"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let Some(setting) = settings.iter().find(|one| one["id"] == which) else {
+        return (None, Vec::new());
+    };
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let options = setting["options"].as_array().map_or(&[][..], Vec::as_slice);
+    let options = options.iter().filter_map(|one| {
+        let name = text(&one["name"]).unwrap_or_default();
+        Some((text(&one["value"])?, name))
+    });
+    (text(&setting["currentValue"]), options.collect())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {

@@ -161,6 +161,7 @@ async fn agents_need_docs_and_ai_tools_switched_on(pool: PgPool) {
         "agents.write.v1",
         "agents.tab.v1",
         "agents.doing.v1",
+        "agents.ways.v1",
     ];
     let features = [&["docs.v1", "mcp.v1"], &theirs[..]].concat();
     let mut c = Ctx::with_config(pool, config()).await;
@@ -991,7 +992,7 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
     // Exactly: one that isn't found here isn't asked for below either.
-    assert_eq!(routes.len(), 43, "{routes:#?}");
+    assert_eq!(routes.len(), 44, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
@@ -1018,6 +1019,7 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             "PATCH channels/{id}/messages/{id}",
             "GET docs",
             "POST docs",
+            "PUT offer",
             "GET docs/{id}",
             "GET docs/{id}/readers",
             "GET channels/{id}/readers",

@@ -7,6 +7,7 @@ use yapp_domain::DocId;
 
 use super::{By, Ended, How, Job, Outcome, Theirs, Why};
 use crate::command::{Does, Program, Use};
+use crate::plans::ends_with_steps;
 
 /// The most steps that are shown. The others are counted.
 const STEPS: usize = 6;
@@ -238,6 +239,71 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> Str
 
 /// Under a [`result`] that's cut.
 pub const ON_THE_PAGE: &str = "The whole of it is on the page.";
+
+/// A Build that it may not do.
+pub const CANT_BUILD: &str = "I can only read for now, so I build nothing. My computer says why.";
+
+/// Under each plan, and under nothing else that it says. An answer could end with a mere "Shall I?", and
+/// would be taken for a plan that was forgotten ([`Plans::sees`](crate::plans::Plans::sees)).
+pub const SHALL_I: &str = "Shall I build this?";
+/// Under what was to be a plan. All of it was read, so whoever answers it with Build gives an order like
+/// any other.
+const NO_PLAN: &str =
+    "I can't build from this, as it doesn't end with its steps. Ask me for a plan again.";
+/// Under a plan that's cut. Nobody read its end, and the AI still knows it, so a Build that answers this
+/// starts nothing ([`Plans::sees`](crate::plans::Plans::sees)).
+pub const CUT: &str =
+    "I can't build from this, as it's too long to show whole. Ask me for a shorter plan.";
+/// To a Build that answers something else, or a plan that isn't as it was.
+pub const ASK_ANEW: &str = "That isn't a plan that I can build from: it was changed or deleted, or it \
+    isn't mine, or not for you. I started nothing. Ask me for a plan again.";
+
+/// What's said of a plan, and whether one can build from it.
+pub fn plan(said: &Theirs, is_whole: bool) -> (String, bool) {
+    let (under, is_one) = match ends_with_steps(said.as_str()) {
+        _ if !is_whole => (CUT, false),
+        true => (SHALL_I, true),
+        false => (NO_PLAN, false),
+    };
+    (format!("{}\n\n{under}", said.as_str()), is_one)
+}
+
+/// What an agent has in place of what it should.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instead {
+    /// Somebody chose that with their order. Else it should have had its usual one.
+    pub was_chosen: bool,
+    pub is_usual: bool,
+}
+
+impl Instead {
+    fn takes(self) -> &'static str {
+        if self.is_usual {
+            "my usual one"
+        } else {
+            "another one"
+        }
+    }
+}
+
+/// The model that it works with isn't the one that somebody chose, or its usual one. Everybody in the
+/// channel reads this, and what there is to choose from is for its owner alone, so it names none.
+pub fn another_model(instead: Instead) -> String {
+    let wanted = match instead.was_chosen {
+        true => "the model you chose",
+        false => "my usual model",
+    };
+    format!("I can't take {wanted}, so I take {}.", instead.takes())
+}
+
+/// The same of how hard it thinks.
+pub fn another_effort(instead: Instead) -> String {
+    let wanted = match instead.was_chosen {
+        true => "at the level you chose",
+        false => "at my usual level",
+    };
+    format!("I can't think {wanted}, so I take {}.", instead.takes())
+}
 
 /// What the AI is told of what it says.
 pub const SEEN: &str = "Your person sees it.";

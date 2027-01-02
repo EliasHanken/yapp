@@ -56,6 +56,7 @@ use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
+use crate::ui::waiting::loading;
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 pub(crate) const FIND_CONTEXT: &str = "FindDoc";
@@ -594,7 +595,9 @@ impl DocsPage {
             let entries = &section.entries[from - rows.start..to - rows.start];
             let entries: Vec<AnyElement> = entries
                 .iter()
-                .map(|entry| self.render_entry(entry, (room, cargo.as_ref()), now, window, cx))
+                .map(|entry| {
+                    self.render_entry((nth, entry), (room, cargo.as_ref()), now, window, cx)
+                })
                 .collect();
             let space = |rows: std::ops::Range<usize>| div().flex_none().h(px(heights.of(rows)));
             let place = self.place.as_ref().filter(|_| section.is_top);
@@ -678,7 +681,8 @@ impl DocsPage {
 
     fn render_entry(
         &self,
-        entry: &Entry,
+        // Of which section it is, the first being 0.
+        (section, entry): (usize, &Entry),
         (room, cargo): (Room, Option<&Cargo>),
         now: OffsetDateTime,
         window: &Window,
@@ -692,6 +696,10 @@ impl DocsPage {
             .flex()
             .items_center();
         match entry {
+            // By its section, so that two on their way at once would be told apart.
+            Entry::Coming => (line.id(("docs-coming", section)))
+                .child(loading("Loading…", &t))
+                .into_any_element(),
             Entry::Quiet(words) => {
                 (line.text_color(t.colors.muted).child(*words)).into_any_element()
             }
@@ -854,7 +862,7 @@ fn heights(sections: &[Section]) -> Heights {
     let of = |entry: &Entry| match entry {
         Entry::Failed(..) | Entry::NotSearched(..) => FAILED,
         Entry::Doc(listed) if listed.piece.is_some() => list::TWO_LINES,
-        Entry::Quiet(_) | Entry::Said(_) | Entry::Doc(_) => list::ROW,
+        Entry::Quiet(_) | Entry::Coming | Entry::Said(_) | Entry::Doc(_) => list::ROW,
     };
     Heights::new(
         sections

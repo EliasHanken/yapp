@@ -100,6 +100,9 @@ impl GifMessage {
             poll: None,
             silent: self.silent,
             thread_read_seq,
+            way: None,
+            model: None,
+            effort: None,
         })
     }
 }

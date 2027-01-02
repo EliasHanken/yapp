@@ -74,6 +74,28 @@ impl MadeUp {
         fs::write(self.here.join("mode"), mode).unwrap();
     }
 
+    /// It has these models, each called by its id, and the first is the one it takes itself. None: it
+    /// says nothing of any.
+    pub fn has_models(&self, ids: &[&str]) {
+        fs::write(self.here.join("models"), json!(ids).to_string()).unwrap();
+        let _ = fs::remove_file(self.here.join("model"));
+    }
+
+    /// How hard each of its models can think, by the model's id, the weakest first. A session begins
+    /// with the tool's own.
+    pub fn has_efforts(&self, efforts: &Value) {
+        fs::write(self.here.join("efforts"), efforts.to_string()).unwrap();
+    }
+
+    /// Whatever it's told, it thinks so hard: something on its computer says so.
+    pub fn always_thinks(&self, effort: Option<&str>) {
+        let file = self.here.join("always");
+        match effort {
+            Some(effort) => fs::write(file, effort).unwrap(),
+            None => drop(fs::remove_file(file)),
+        }
+    }
+
     /// Its Claude Code renews itself right when a session is opened: what it says of its version, in
     /// `file`, is the next of `versions` from then on.
     pub fn renews(&self, file: &Path, versions: &[&str]) {
@@ -178,7 +200,14 @@ impl Playing {
         while let Ok(message) = self.input.recv() {
             let id = message["id"].clone();
             let mode = fs::read_to_string(self.here.join("mode")).unwrap_or(MODE.into());
-            let modes = json!({ "modes": { "currentModeId": mode, "availableModes": [] } });
+            let opens = ["session/new", "session/resume", "session/load"];
+            if opens.iter().any(|how| message["method"] == *how) {
+                let _ = fs::remove_file(self.here.join("effort"));
+            }
+            let mut modes = json!({ "modes": { "currentModeId": mode, "availableModes": [] } });
+            if let Some(models) = self.models() {
+                modes["configOptions"] = models;
+            }
             let session = message["params"]["sessionId"].as_str().unwrap_or_default();
             let result = match message["method"].as_str().unwrap_or_default() {
                 "initialize" => {
@@ -217,11 +246,49 @@ impl Playing {
                     let how = self.turn();
                     json!({ "stopReason": how })
                 }
+                // The model that a session has stays the one of all, as if there were only one.
+                "session/set_config_option" => {
+                    let what = message["params"]["configId"].as_str().unwrap();
+                    let value = message["params"]["value"].as_str().unwrap();
+                    fs::write(self.here.join(what), value).unwrap();
+                    let mut settings = self.models();
+                    // As the bridge does: to this one it only says again what it was told.
+                    if what == "effort" {
+                        settings.as_mut().unwrap()[2]["currentValue"] = value.into();
+                    }
+                    json!({ "configOptions": settings })
+                }
                 _ if id.is_null() => continue,
                 _ => json!({}),
             };
             self.put(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
         }
+    }
+
+    fn models(&self) -> Option<Value> {
+        let all = fs::read_to_string(self.here.join("models")).ok()?;
+        let all: Vec<String> = serde_json::from_str(&all).unwrap();
+        let has = fs::read_to_string(self.here.join("model")).unwrap_or(all[0].clone());
+        let options = all.iter().map(|id| json!({ "value": id, "name": id }));
+        let options: Vec<_> = options.collect();
+        let mut settings = json!([
+            { "id": "mode", "type": "select", "currentValue": "default", "options": [] },
+            { "id": "model", "type": "select", "currentValue": has, "options": options },
+        ]);
+        let efforts = fs::read_to_string(self.here.join("efforts")).unwrap_or("{}".into());
+        let efforts: Value = serde_json::from_str(&efforts).unwrap();
+        if let Some(efforts) = efforts[&has].as_array() {
+            let thinks = ["always", "effort"].map(|file| fs::read_to_string(self.here.join(file)));
+            let thinks = thinks.into_iter().find_map(Result::ok);
+            let all = [json!("default")].into_iter().chain(efforts.clone());
+            let all = all.map(|id| json!({ "value": id, "name": id }));
+            settings.as_array_mut().unwrap().push(json!({
+                "id": "effort", "category": "thought_level", "type": "select",
+                "currentValue": thinks.unwrap_or("default".into()),
+                "options": all.collect::<Vec<_>>(),
+            }));
+        }
+        Some(settings)
     }
 
     fn renews(&self) {

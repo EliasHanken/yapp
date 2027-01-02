@@ -26,6 +26,7 @@ use crate::ui::pill;
 use crate::ui::problem::problem;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 /// How whoever runs the server starts the bots.
 const GUIDE: &str =
@@ -111,10 +112,8 @@ impl AppsPage {
     /// The section, or nothing where the server has none of YAPP's bots to offer.
     pub(super) fn render_from_yapp(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let c = t.colors;
-        let muted = |text: &'static str| div().text_color(c.muted).child(text).into_any_element();
         let body = match self.from_yapp.as_ref()? {
-            Remote::Loading => muted("Loading…"),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => div()
                 .flex()
                 .items_center()

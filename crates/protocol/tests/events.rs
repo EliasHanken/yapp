@@ -60,6 +60,9 @@ fn message() -> BotMessageDto {
         edited_at: None,
         deleted: false,
         forwarded: false,
+        way: None,
+        model: None,
+        effort: None,
     }
 }
 
