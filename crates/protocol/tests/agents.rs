@@ -234,6 +234,19 @@ fn golden_stopping_agents() {
             answered_at: None,
         }),
     };
+    let all = [
+        AgentStopHow::Asked,
+        AgentStopHow::Stopping,
+        AgentStopHow::SaysStopped,
+        AgentStopHow::NoAnswer,
+        AgentStopHow::NoComputer,
+        AgentStopHow::Off,
+    ];
+    check("agent_stop_hows", &all);
+    check(
+        "say_agent_stop_request",
+        &SayAgentStopRequest { over: true },
+    );
     check(
         "my_agents_response",
         &MyAgentsResponse { agents: vec![mine] },

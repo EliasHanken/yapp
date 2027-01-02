@@ -22,6 +22,7 @@ use yapp_domain::{
 };
 use yapp_protocol::agent_doing::SayAgentDoingRequest;
 use yapp_protocol::agent_offer::SayAgentOfferRequest;
+use yapp_protocol::agent_stops::SayAgentStopRequest;
 use yapp_protocol::agent_tabs::{EndTabRequest, JobHow, JobPage, MakeTabRequest};
 use yapp_protocol::agents::{
     AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
@@ -510,13 +511,15 @@ impl Client {
         self.send(Method::DELETE, url, None::<&()>).await.map(drop)
     }
 
-    /// For an agent: everything that `stop` was about has ended, as far as its program can tell. The stop
+    /// For an agent: its program heard `stop`, and if it's `over`, everything of it ended, as far as it can
+    /// tell. Until then it's to be said every few seconds. The stop
     /// comes with [`Client::history`], to a program that names
     /// [`AGENTS_STOP`](yapp_protocol::version::AGENTS_STOP) ([`Client::knowing`]), and its people read
-    /// this as the program's own word. So say it only once nothing runs or waits any more.
-    pub async fn says_stopped(&self, stop: AgentStopId) -> Result<()> {
+    /// this as the program's own word. So it's over only once nothing runs or waits any more.
+    pub async fn says_stop(&self, stop: AgentStopId, over: bool) -> Result<()> {
         let url = self.url(&["stops", &stop.to_string()]);
-        self.send(Method::POST, url, None::<&()>).await.map(drop)
+        let said = SayAgentStopRequest { over };
+        self.send(Method::POST, url, Some(&said)).await.map(drop)
     }
 
     fn doing_url(&self, channel: ChannelId, order: MessageId) -> Url {

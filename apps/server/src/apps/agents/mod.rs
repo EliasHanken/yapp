@@ -308,9 +308,8 @@ struct AgentRow {
     heard_at: Option<OffsetDateTime>,
     computer_label: Option<String>,
     scopes: Vec<String>,
-    stop_id: Option<Uuid>,
-    asked_at: Option<OffsetDateTime>,
-    answered_at: Option<OffsetDateTime>,
+    #[sqlx(flatten)]
+    took: stops::Took,
 }
 
 /// The agents of `workspace`, or `only` that one, oldest first, as `viewer`, who is in it, may see
@@ -329,7 +328,9 @@ async fn read(
          o.display_name AS owner_name, o.avatar_id AS owner_avatar, i.enabled, ",
         installation_live!(),
         " AND coalesce(i.heard_at > now() - interval '2 minutes', false) AS connected, \
-         i.heard_at, g.computer_label, v.scopes, s.stop_id, s.asked_at, s.answered_at \
+         i.heard_at, g.computer_label, v.scopes, ",
+        stops::took!(),
+        " \
          FROM agents g JOIN app_installations i ON i.id = g.installation_id \
          JOIN app_versions v ON v.id = i.version_id \
          JOIN apps a ON a.id = i.app_id JOIN users b ON b.id = g.bot_id \
@@ -357,8 +358,7 @@ async fn read(
         connected: r.connected,
         heard_at: r.heard_at,
         off: !r.enabled,
-        stop: (r.stop_id.zip(r.asked_at))
-            .map(|(id, asked_at)| stops::how(id, asked_at, r.answered_at)),
+        stop: r.took.stands(),
         computer_label: (r.computer_label).filter(|_| r.owner_id == viewer.as_uuid()),
         places: places.remove(&r.bot_id).unwrap_or_default(),
         scopes: r.scopes,

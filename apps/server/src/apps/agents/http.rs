@@ -13,7 +13,7 @@ use yapp_domain::{
 };
 use yapp_protocol::agent_doing::SayAgentDoingRequest;
 use yapp_protocol::agent_offer::SayAgentOfferRequest;
-use yapp_protocol::agent_stops::{AgentsGoOnRequest, MyAgentsResponse};
+use yapp_protocol::agent_stops::{AgentsGoOnRequest, MyAgentsResponse, SayAgentStopRequest};
 use yapp_protocol::agent_tabs::{
     AllowTabsRequest, EndTabRequest, JobPage, KeepTabRequest, MakeTabRequest, TabAgentDto,
     TabAgentsResponse,
@@ -154,9 +154,11 @@ async fn says_stopped(
     State(state): State<AppState>,
     EvenStopped(bot): EvenStopped,
     Path(stop): Path<String>,
+    body: Result<Json<SayAgentStopRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let stop = parse_id::<AgentStopId>(&stop)?;
-    stops::answers(&state, &bot, stop).await?;
+    let Json(said) = body.map_err(json_error)?;
+    stops::answers(&state, &bot, stop, said.over).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

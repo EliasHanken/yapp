@@ -123,9 +123,14 @@ impl World {
     }
 
     async fn answers(&self, stop: AgentStopId) -> StatusCode {
-        let path = format!("/v1/bot/stops/{stop}");
+        self.says(stop, true).await
+    }
+
+    async fn says(&self, stop: AgentStopId, over: bool) -> StatusCode {
+        let (path, body) = (format!("/v1/bot/stops/{stop}"), json!({ "over": over }));
         let token = &self.agent.token;
-        self.a.ask(Method::POST, token, &path, None).await.status()
+        let said = self.a.ask(Method::POST, token, &path, Some(body));
+        said.await.status()
     }
 
     async fn posts(&self, text: &str) -> Response {
@@ -262,7 +267,8 @@ async fn nobody_answers_for_another_agent(pool: PgPool) {
     w.stops_mine(&w.a.bob).await;
     let stop = w.is_told().await.id;
     let path = format!("/v1/bot/stops/{stop}");
-    let r = w.a.ask(Method::POST, &other.token, &path, None).await;
+    let body = json!({ "over": true });
+    let r = (w.a.ask(Method::POST, &other.token, &path, Some(body))).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_ne!(w.mine().await.stop.unwrap().how, AgentStopHow::SaysStopped);
 }

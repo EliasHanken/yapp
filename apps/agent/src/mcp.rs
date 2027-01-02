@@ -1001,15 +1001,18 @@ impl Console {
         self.answers_it = own.is_none_or(|own| all_stop::hears(own, &stop).is_ok())
             && (self.way.is_stopped() || self.way.keep(true).is_ok());
         self.way.has_read_up_to(stop.up_to);
-        self.says_it_stopped();
+        self.says_it_stopped(true);
         out
     }
 
-    /// Once nothing runs any more, as far as we can tell.
-    fn says_it_stopped(&mut self) {
+    /// That it `heard` the stop just now, and once nothing runs any more as far as we can tell, that it
+    /// stopped.
+    fn says_it_stopped(&mut self, heard: bool) {
         let is_over = self.channel.as_ref().is_some_and(Channel::has_ended);
-        if let Some(stop) = self.all_stop.filter(|_| self.answers_it && is_over) {
-            self.answers_it = self.way.wishes.try_send(Wish::Stopped(stop)).is_err();
+        let answers = self.answers_it && (is_over || heard);
+        if let Some(stop) = self.all_stop.filter(|_| answers) {
+            let is_said = self.way.wishes.try_send(Wish::Stop(stop, is_over)).is_ok();
+            self.answers_it = !(is_said && is_over);
         }
     }
 
@@ -1052,7 +1055,7 @@ impl Console {
         };
         let then = channel.tick(Instant::now());
         let out = self.all(then);
-        self.says_it_stopped();
+        self.says_it_stopped(false);
         out
     }
 

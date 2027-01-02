@@ -150,7 +150,11 @@ async fn agents_are_stopped_all_at_once(pool: PgPool) {
     alice.make_agent(ws, atlas).await.unwrap();
     assert_eq!(alice.my_agents().await.unwrap()[0].stop, None);
     let stopped = alice.stop_my_agents().await.unwrap();
-    assert_eq!(stopped[0].stop.as_ref().unwrap().how, AgentStopHow::Asked);
+    // None was linked to it so far, so none was asked.
+    assert_eq!(
+        stopped[0].stop.as_ref().unwrap().how,
+        AgentStopHow::NoComputer
+    );
     assert_eq!(alice.my_agents().await.unwrap()[0].stop, stopped[0].stop);
     assert!(bob.stop_my_agents().await.unwrap().is_empty());
     assert_eq!(bob.agents_here(ws).await.unwrap().stopped, None);

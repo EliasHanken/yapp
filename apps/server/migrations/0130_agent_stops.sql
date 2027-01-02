@@ -27,6 +27,8 @@ CREATE TABLE agent_stops (
     asked_at    timestamptz NOT NULL DEFAULT now(),
     -- Its program got it.
     told_at     timestamptz,
+    -- Its program said last that it heard this very one, and isn't through.
+    heard_at    timestamptz,
     -- Its program said that everything ended, for this very one.
     answered_at timestamptz,
     -- A program that knows nothing of stops was started again since.

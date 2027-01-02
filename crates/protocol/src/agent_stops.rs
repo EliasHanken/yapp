@@ -3,7 +3,7 @@
 //! For people:
 //! - `POST /v1/agents/stop` ([`MyAgentsResponse`]): everything your own agents do ends, in every
 //!   workspace, and what waits is dropped. An order after it works as usual. `GET` of the same says
-//!   how far that is;
+//!   how far that is. Codes that wait for a computer are gone with both stops;
 //! - `POST /v1/workspaces/{id}/agents/stop` ([`AgentsResponse`](crate::agents::AgentsResponse)), for
 //!   who may manage apps there: the same for all agents there, and none begins anything until
 //! - `POST /v1/workspaces/{id}/agents/go-on` ([`AgentsGoOnRequest`], answered the same), for the same
@@ -17,8 +17,8 @@
 //! [`FEATURES_HEADER`](crate::version::FEATURES_HEADER):
 //! - a page of a channel's history has the [`stop`](crate::bot::BotHistoryResponse::stop) and no
 //!   messages, until the program answered it, and as long as the workspace's agents are stopped;
-//! - `POST /v1/bot/stops/{id}`, answered with `204`: everything ended, for that very stop. `404` if a
-//!   newer one came, or it was never handed over.
+//! - `POST /v1/bot/stops/{id}` ([`SayAgentStopRequest`]), answered with `204`: that it heard that very
+//!   stop, and then that everything ended. `404` if a newer one came, or it was never handed over.
 //!
 //! A program that doesn't name it has its history refused (`agents_stopped`), which ends what it does.
 //! While a workspace's agents are stopped everything else of theirs is refused the same way, but for
@@ -32,7 +32,8 @@ use yapp_domain::{AgentStopId, Known, Seq, WorkspaceId};
 
 use crate::http::UserDto;
 
-/// How long an agent counts as asked before it's said that it didn't answer, in seconds.
+/// How long an agent counts as asked, or as stopping after it said so, before it's said that it didn't
+/// answer. In seconds.
 pub const ANSWERS_WITHIN_S: u32 = 30;
 /// The longest a stopped agent's last word in one of its messages may be.
 pub const LAST_WORD_CHARS: usize = 500;
@@ -47,10 +48,17 @@ pub const LAST_WORDS_FOR_S: u32 = 10 * 60;
 pub enum AgentStopHow {
     /// It was asked just now.
     Asked,
-    /// Its program answered this very stop.
+    /// Its program said just now that it heard, and something of it still runs.
+    Stopping,
+    /// Its program said that everything ended, for this very stop.
     SaysStopped,
-    /// It didn't answer so far. It may still be at work.
+    /// It didn't answer so far, or said that it heard and nothing since. It may still be at work.
     NoAnswer,
+    /// No computer is linked to it, so there's none to answer.
+    NoComputer,
+    /// Somebody switched it off. The server hears nothing of it: whether something still runs on its
+    /// computer isn't known.
+    Off,
     /// Something this build doesn't know. Not that it stopped.
     #[serde(other)]
     Unknown,
@@ -118,6 +126,15 @@ pub struct MyAgentDto {
     /// The last time that you stopped all of yours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<AgentStopDto>,
+}
+
+/// `POST /v1/bot/stops/{id}`: an agent's program heard of that stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SayAgentStopRequest {
+    /// Nothing of it runs or waits any more. That's never taken back. Until then it says every few
+    /// seconds that it's at it.
+    pub over: bool,
 }
 
 /// A stop, as the agent's program gets it.

@@ -420,6 +420,8 @@ struct Worker {
     all_stop: Option<AgentStopId>,
     /// That one is kept, and still to be answered.
     answers_it: bool,
+    /// It came just now.
+    heard_it: bool,
 }
 
 /// Run the agent in `own` until its program is ended, or the server doesn't know it any more.
@@ -502,6 +504,7 @@ pub async fn run(own: &Own) -> Result<()> {
         last_heard: Instant::now(),
         all_stop: None,
         answers_it: false,
+        heard_it: false,
     };
     tokio::spawn(yapp::run(
         client,
@@ -1001,6 +1004,7 @@ impl Worker {
     /// All agents are stopped. It comes again and again until it's answered.
     fn hears_an_all_stop(&mut self, stop: &BotStopDto) {
         let by = (!stop.by_owner).then(|| stop.by.clone().unwrap_or_else(|| SOMEBODY.to_owned()));
+        self.heard_it = true;
         let is_new = self.all_stop.replace(stop.id) != Some(stop.id);
         if is_new {
             tell(&shown::all_stopped(by.as_deref(), stop.lasts));
@@ -1019,15 +1023,15 @@ impl Worker {
         };
     }
 
-    /// Once nothing runs and nothing waits.
+    /// That it heard, and once nothing runs and nothing waits, that it stopped.
     fn says_it_stopped(&mut self) {
-        let is_over = self.now.is_none() && matches!(self.at, At::Rest);
+        let heard = std::mem::take(&mut self.heard_it);
         let waits = !self.waiting.is_empty() || self.looks.is_some();
-        if let Some(stop) = self
-            .all_stop
-            .filter(|_| self.answers_it && is_over && !waits)
-        {
-            self.answers_it = self.wishes.try_send(Wish::Stopped(stop)).is_err();
+        let over = self.now.is_none() && matches!(self.at, At::Rest) && !waits;
+        let answers = self.answers_it && (over || heard);
+        if let Some(stop) = self.all_stop.filter(|_| answers) {
+            let is_said = self.wishes.try_send(Wish::Stop(stop, over)).is_ok();
+            self.answers_it = !(is_said && over);
         }
     }
 

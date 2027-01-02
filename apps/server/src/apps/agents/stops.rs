@@ -29,6 +29,7 @@ use yapp_protocol::http::AuditAction;
 use crate::app::AppState;
 use crate::apps::api;
 use crate::apps::bot::BotPrincipal;
+use crate::apps::developers::Developer;
 use crate::apps::limits::Use;
 use crate::apps::live::installation_live;
 use crate::error::AppError;
@@ -38,6 +39,20 @@ use crate::profiles::user_dto;
 use crate::standing;
 
 const NEWER: &str = "somebody stopped the agents again since: look at it once more";
+
+/// The columns of a [`Took`], for a query with the agent as `g`, its installation as `i`, the app as
+/// `a`, and the stop, if there's one, as `s`.
+macro_rules! took {
+    () => {
+        concat!(
+            "s.stop_id, s.asked_at, s.heard_at AS stop_heard_at, s.answered_at, ",
+            "EXISTS (SELECT 1 FROM bot_tokens t WHERE t.installation_id = i.id) AS has_computer, ",
+            $crate::apps::live::installation_live!(),
+            " AS is_on"
+        )
+    };
+}
+pub(super) use took;
 
 /// Whom a stop is for.
 #[derive(Clone, Copy)]
@@ -75,13 +90,23 @@ async fn ask(
          WHERE g.owner_id = $1 OR i.workspace_id = $2 ORDER BY g.bot_id \
          ON CONFLICT (bot_id, here) DO UPDATE SET stop_id = excluded.stop_id, \
          number = excluded.number, by_id = excluded.by_id, asked_at = excluded.asked_at, \
-         told_at = NULL, answered_at = NULL, passed_at = NULL, last_words = '{}'",
+         told_at = NULL, heard_at = NULL, answered_at = NULL, passed_at = NULL, last_words = '{}'",
     )
     .bind(owner)
     .bind(workspace)
     .bind(for_.here())
     .bind(stop.as_uuid())
     .bind(by.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    // No computer is linked any more by a code from before it.
+    sqlx::query(
+        "DELETE FROM app_link_codes c USING agents g, app_installations i \
+         WHERE c.installation_id = g.installation_id AND i.id = g.installation_id \
+         AND (g.owner_id = $1 OR i.workspace_id = $2)",
+    )
+    .bind(owner)
+    .bind(workspace)
     .execute(&mut *tx)
     .await?;
     leaves_what_was_said(tx, for_).await
@@ -114,6 +139,8 @@ pub(super) async fn stop_mine(
 ) -> Result<MyAgentsResponse, AppError> {
     let stop = AgentStopId::new();
     let mut tx = state.pool.begin().await?;
+    // As where a code is used: one that's being used is done by then, and that computer gets the stop.
+    Developer::lock(&mut tx, owner).await?;
     ask(&mut tx, For::AllOf(owner), owner, stop).await?;
     tx.commit().await?;
     tracing::info!(%owner, %stop, "all agents of one owner were told to stop");
@@ -131,15 +158,16 @@ pub(super) async fn mine(state: &AppState, owner: UserId) -> Result<MyAgentsResp
         avatar_id: Option<Uuid>,
         connected: bool,
         heard_at: Option<OffsetDateTime>,
-        stop_id: Option<Uuid>,
-        asked_at: Option<OffsetDateTime>,
-        answered_at: Option<OffsetDateTime>,
+        #[sqlx(flatten)]
+        took: Took,
     }
     let rows: Vec<Mine> = sqlx::query_as(concat!(
         "SELECT i.workspace_id, b.id AS bot_id, b.username, b.display_name, b.avatar_id, ",
         installation_live!(),
         " AND coalesce(i.heard_at > now() - interval '2 minutes', false) AS connected, \
-         i.heard_at, s.stop_id, s.asked_at, s.answered_at \
+         i.heard_at, ",
+        took!(),
+        " \
          FROM agents g JOIN app_installations i ON i.id = g.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN users b ON b.id = g.bot_id \
          LEFT JOIN agent_stops s ON s.bot_id = g.bot_id AND NOT s.here \
@@ -153,30 +181,46 @@ pub(super) async fn mine(state: &AppState, owner: UserId) -> Result<MyAgentsResp
         bot: user_dto(r.bot_id, r.username, r.display_name, r.avatar_id, true),
         connected: r.connected,
         heard_at: r.heard_at,
-        stop: (r.stop_id.zip(r.asked_at)).map(|(id, asked_at)| how(id, asked_at, r.answered_at)),
+        stop: r.took.stands(),
     });
     Ok(MyAgentsResponse {
         agents: agents.collect(),
     })
 }
 
-/// How an agent took a stop, without a guess: it stopped only if its program said so.
-pub(super) fn how(
-    id: Uuid,
-    asked_at: OffsetDateTime,
+/// What an agent made of a stop, if there was one.
+#[derive(FromRow)]
+pub(super) struct Took {
+    stop_id: Option<Uuid>,
+    asked_at: Option<OffsetDateTime>,
+    stop_heard_at: Option<OffsetDateTime>,
     answered_at: Option<OffsetDateTime>,
-) -> AgentStopDto {
-    let just_now = Duration::seconds(ANSWERS_WITHIN_S.into());
-    let how = match answered_at {
-        Some(_) => AgentStopHow::SaysStopped,
-        None if OffsetDateTime::now_utc() - asked_at < just_now => AgentStopHow::Asked,
-        None => AgentStopHow::NoAnswer,
-    };
-    AgentStopDto {
-        id: AgentStopId::from_uuid(id),
-        how,
-        asked_at,
-        answered_at,
+    has_computer: bool,
+    is_on: bool,
+}
+
+impl Took {
+    /// How it stands, without a guess: it stopped only if its program said so, and that stays true
+    /// whatever became of it since.
+    pub(super) fn stands(&self) -> Option<AgentStopDto> {
+        let (id, asked_at) = self.stop_id.zip(self.asked_at)?;
+        let just_now = |at: OffsetDateTime| {
+            OffsetDateTime::now_utc() - at < Duration::seconds(ANSWERS_WITHIN_S.into())
+        };
+        let how = match () {
+            () if self.answered_at.is_some() => AgentStopHow::SaysStopped,
+            () if !self.has_computer => AgentStopHow::NoComputer,
+            () if !self.is_on => AgentStopHow::Off,
+            () if self.stop_heard_at.is_some_and(just_now) => AgentStopHow::Stopping,
+            () if self.stop_heard_at.is_none() && just_now(asked_at) => AgentStopHow::Asked,
+            () => AgentStopHow::NoAnswer,
+        };
+        Some(AgentStopDto {
+            id: AgentStopId::from_uuid(id),
+            how,
+            asked_at,
+            answered_at: self.answered_at,
+        })
     }
 }
 
@@ -501,20 +545,23 @@ async fn up_to(conn: &mut PgConnection, bot: UserId, channel: ChannelId) -> Resu
         .unwrap_or(Seq::ZERO))
 }
 
-/// `POST /v1/bot/stops/{id}`: `bot`'s program says that everything ended, for that very stop, which it
-/// got.
+/// `POST /v1/bot/stops/{id}`: `bot`'s program heard that very stop, which it got, and maybe everything
+/// ended.
 pub(super) async fn answers(
     state: &AppState,
     bot: &BotPrincipal,
     stop: AgentStopId,
+    over: bool,
 ) -> Result<(), AppError> {
     api::count(state, bot, Use::Read)?;
     let answered = sqlx::query(
-        "UPDATE agent_stops SET answered_at = coalesce(answered_at, now()) \
+        "UPDATE agent_stops SET heard_at = now(), \
+         answered_at = coalesce(answered_at, CASE WHEN $3 THEN now() END) \
          WHERE bot_id = $1 AND stop_id = $2 AND told_at IS NOT NULL",
     )
     .bind(bot.user.id.as_uuid())
     .bind(stop.as_uuid())
+    .bind(over)
     .execute(&state.pool)
     .await?;
     match answered.rows_affected() {

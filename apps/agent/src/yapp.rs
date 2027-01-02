@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use panel_helper::shown;
 use tokio::sync::mpsc;
-use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout};
 use url::Url;
 use yapp_bot::types::{
     AGENTS_STOP, AGENTS_WAYS, AgentStopId, BOT_FORWARDED, BotMessageDto, BotSelfDto, BotStopDto,
@@ -29,6 +29,9 @@ const AFTER_A_FAILURE: Duration = Duration::from_secs(5);
 pub const AT_ONCE: u16 = 50;
 /// How long the start of a console waits for YAPP.
 pub const AT_THE_START: Duration = Duration::from_secs(3);
+/// How often it's said that something still runs after a stop. People read that it doesn't answer if
+/// they hear nothing for half a minute.
+const STILL_STOPPING: Duration = Duration::from_secs(8);
 /// How often a post is tried while the server can't be reached.
 const TRIES: u32 = 3;
 
@@ -41,8 +44,8 @@ pub enum Heard {
     Open(Me, Vec<BotMessageDto>),
     /// What was said since, maybe nothing: it also shows that YAPP is there.
     Words(Vec<BotMessageDto>),
-    /// All agents are stopped, and this one with them. It comes again until [`Wish::Stopped`] got
-    /// through, and for as long as it lasts.
+    /// All agents are stopped, and this one with them. It comes again until the server knows that
+    /// it's over, and for as long as it lasts.
     Stop(BotStopDto),
     /// What became of a [`Post`] with this `id`.
     Posted(u64, Result<MessageId, String>),
@@ -74,8 +77,8 @@ pub enum Wish {
     Post(Post),
     /// Read this message once more.
     Look(MessageId, Seq),
-    /// Say that everything ended for this stop.
-    Stopped(AgentStopId),
+    /// Say that it heard this stop, and whether everything ended.
+    Stop(AgentStopId, bool),
 }
 
 /// What the console wants.
@@ -261,17 +264,20 @@ async fn speak(
     heard: &mpsc::Sender<Heard>,
     wishes: &mut mpsc::Receiver<Wish>,
 ) {
-    let mut answered = None;
+    let mut said: Option<(AgentStopId, bool, Instant)> = None;
     while let Some(wish) = wishes.recv().await {
         let done = match wish {
             Wish::Typing => {
                 let _ = client.typing(config.channel).await;
                 continue;
             }
-            Wish::Stopped(stop) => {
+            Wish::Stop(stop, over) => {
+                let before = said.filter(|(said, ..)| *said == stop);
+                let stands = before
+                    .is_some_and(|(_, was, at)| was || !over && at.elapsed() < STILL_STOPPING);
                 // If it doesn't get there, the stop comes again, and so does this.
-                if answered != Some(stop) && client.says_stopped(stop).await.is_ok() {
-                    answered = Some(stop);
+                if !stands && client.says_stop(stop, over).await.is_ok() {
+                    said = Some((stop, over, Instant::now()));
                 }
                 continue;
             }
