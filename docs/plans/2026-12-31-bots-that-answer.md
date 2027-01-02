@@ -43,8 +43,8 @@ seconds is stopped.
 
 ## Routes
 
-- `POST /v1/channels/{id}/bots/make`: `name`, `command` if it isn't the name, `writes`. Takes the right to channels and to
-  apps. Gives the command, and a code that links a computer.
+- `POST /v1/channels/{id}/bots/make`: `name`, `command` if it isn't the name, `writes`, and your password as `proof`.
+  Takes the right to channels and to apps. Gives the command, and a code that links a computer.
 - `GET /v1/installations/{id}/bot`: for its maker, the command, whether it's being tried, and when its program was last there.
 - `POST /v1/installations/{id}/open`: for its maker.
 
@@ -73,7 +73,8 @@ one press away, for another computer.
   `started-here.json` in the app's data folder, for that account, bot, folder and `run`. The helper gets that `run` and starts nothing if the folder says something else by then. A change in the
   program itself doesn't ask again: whoever's AI wrote it mends it all the time.
 - **The folder comes from the system's dialog,** or from an earlier yes. No link, message or server names one.
-- **A folder that wasn't linked in this place on this computer gets a new code by itself.** If another computer keeps the
+- **A folder that wasn't linked in this place on this computer gets a new code by itself.** Where
+  the server asks for a password before one is made, they type it then. If another computer keeps the
   bot going, the question says that it ends there, also after an earlier yes. Back on the first one, the next Start is
   refused once: the folder's link is over. The one after that gets a new code. A folder that keeps another bot going
   isn't taken from it.

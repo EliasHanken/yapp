@@ -27,6 +27,7 @@ fn seat(
         game: card.game.clone(),
         since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(n),
         table: Some(table),
+        score: None,
     }
 }
 

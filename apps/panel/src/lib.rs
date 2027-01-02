@@ -12,6 +12,7 @@ pub mod contract;
 mod crowd;
 pub mod folder;
 pub mod for_app;
+mod game;
 pub mod http;
 pub mod link;
 mod newer;

@@ -88,7 +88,17 @@ fn panel_in(folder: &Path) -> Result<Panel> {
     }
     match folder::missing_in(folder) {
         Some(why) => bail!(why),
-        None => Panel::in_folder(folder),
+        None => {
+            let panel = Panel::in_folder(folder)?;
+            // YAPP asks before it starts a program, and doesn't know yet that there may be two.
+            if panel.game.is_some() {
+                bail!(
+                    "There's a game beside the panel in this folder, and YAPP can't start that yet. \
+                     Start it in a terminal, with the line from YAPP."
+                );
+            }
+            Ok(panel)
+        }
     }
 }
 

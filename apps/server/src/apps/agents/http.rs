@@ -11,6 +11,7 @@ use yapp_domain::{
     ChannelId, DocId, InstallationId, MAX_DOC_CHANGES_BYTES, MessageId, UserId, WorkspaceId,
 };
 use yapp_protocol::agent_doing::SayAgentDoingRequest;
+use yapp_protocol::agent_offer::SayAgentOfferRequest;
 use yapp_protocol::agent_tabs::{
     AllowTabsRequest, EndTabRequest, JobPage, KeepTabRequest, MakeTabRequest, TabAgentDto,
     TabAgentsResponse,
@@ -24,7 +25,7 @@ use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::making::LinkCodeDto;
 use yapp_protocol::panels::{PanelDto, SetPanelResponse};
 
-use super::{NewAgent, doing};
+use super::{NewAgent, doing, offers};
 use crate::app::AppState;
 use crate::apps::bot::AgentOrBot;
 use crate::apps::panels::jobs;
@@ -64,6 +65,7 @@ pub(crate) fn bot_routes() -> Router<AppState> {
                 .post(make_page)
                 .layer(DefaultBodyLimit::max(docs::MAX_BODY_BYTES)),
         )
+        .route("/v1/bot/offer", put(say_offer))
         .route("/v1/bot/docs/{id}", get(page))
         .route("/v1/bot/docs/{id}/readers", get(page_readers))
         .route("/v1/bot/channels/{id}/readers", get(channel_readers))
@@ -319,6 +321,19 @@ async fn end_tab(
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
         jobs::end_by_agent(&state, &bot, channel, order, &req).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn say_offer(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    body: Result<Json<SayAgentOfferRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(said) = body.map_err(json_error)?;
+    to_the_end(async move {
+        offers::says(&state, &bot, said).await?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

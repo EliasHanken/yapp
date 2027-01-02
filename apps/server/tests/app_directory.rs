@@ -40,7 +40,7 @@ async fn poll_app(c: &Ctx, alice: &str) -> InstallAppResponse {
             installed.installation.app_id
         )))
         .bearer_auth(alice)
-        .json(&json!({ "url": WEBHOOK }))
+        .json(&json!({ "url": WEBHOOK, "proof": { "password": support::PW } }))
         .send()
         .await
         .unwrap();

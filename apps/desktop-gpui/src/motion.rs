@@ -63,6 +63,8 @@ pub(crate) const MAKES_ROOM: Movement = Movement::new(440.0, CALM);
 pub(crate) const GOES_BACK: Movement = Movement::new(400.0, CALM);
 /// Words that come in place of others.
 pub(crate) const WORDS: Movement = Movement::new(260.0, CALM);
+/// An agent's ball, from the field that asks it to where it works in the chat.
+pub(crate) const BALL: Movement = Movement::new(500.0, LIVELY);
 /// What you wrote, on its way from the field to its row, and the row that makes room for it.
 pub(crate) const FLIGHT: Movement = Movement::new(420.0, LIVELY);
 pub(crate) const ROOM: Movement = Movement::new(340.0, CALM);

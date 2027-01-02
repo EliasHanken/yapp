@@ -151,9 +151,15 @@ pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
 pub(crate) enum MoreAction {
     /// With the file in it that the menu was opened on.
     File(FileAction),
-    /// With the link in it that the menu was opened on.
-    OpenLink,
-    CopyAddress,
+    /// With the link in it that the menu was opened on, or this one of them.
+    OpenLink(usize),
+    CopyAddress(usize),
+    /// Each opens the submenu of which link.
+    OpenOneOf,
+    CopyOneOf,
+    /// This code block in it, and what opens the submenu of which.
+    CopyCode(usize),
+    CopyOneCode,
     /// Mark unread from here.
     MarkUnread,
     CopyText,
@@ -185,9 +191,13 @@ pub enum MoreGroup {
 impl MoreAction {
     pub fn group(self) -> MoreGroup {
         match self {
-            MoreAction::File(_) | MoreAction::OpenLink | MoreAction::CopyAddress => {
-                MoreGroup::Inside
-            }
+            MoreAction::File(_)
+            | MoreAction::OpenLink(_)
+            | MoreAction::CopyAddress(_)
+            | MoreAction::OpenOneOf
+            | MoreAction::CopyOneOf
+            | MoreAction::CopyCode(_)
+            | MoreAction::CopyOneCode => MoreGroup::Inside,
             MoreAction::MarkUnread
             | MoreAction::Forward
             | MoreAction::RemindMe

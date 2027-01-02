@@ -7,9 +7,10 @@ use std::collections::HashSet;
 use serde_json::json;
 use yapp_app_content::page::{self, Page};
 use yapp_domain::has_hidden_characters;
+use yapp_protocol::agent_doing::MOST_HELPERS;
 use yapp_protocol::agent_tabs::{
-    FileIs, HOLDS_FOR_S, JOB_FILES, JOB_STEPS, JOB_TITLE_CHARS, JobFile, JobFiles, JobHow, JobPage,
-    JobStep, LinesChanged, StepHow,
+    FileIs, HOLDS_FOR_S, JOB_FILES, JOB_MADE, JOB_MADE_CHARS, JOB_STEPS, JOB_TITLE_CHARS, JobFile,
+    JobFiles, JobHow, JobPage, JobStep, LinesChanged, MOST_COUNTED, StepCount, StepHow, StepStands,
 };
 use yapp_protocol::panels::{PanelRow, RowIcon, RowTone};
 use yapp_protocol::widgets::WidgetNode;
@@ -32,6 +33,9 @@ const SOME: &str = "Files may have changed where it isn't sure what's private.";
 const NOT_KNOWN: &str = "If files changed, it isn't known which.";
 pub(super) const PROGRAM_ENDED: &str = "Its program ended in the middle";
 const NOT_FINISHED: &str = "Not finished";
+const DIDNT_WORK: &str = "Didn't work";
+/// Of what YAPP didn't see itself.
+const SAYS_SO: &str = "The agent says so";
 
 /// Who wants to know, and of what.
 #[derive(Debug, Clone, Copy)]
@@ -81,8 +85,35 @@ pub(super) fn check(job: &JobPage) -> Result<(), AppError> {
             "at most {JOB_STEPS} steps and {JOB_FILES} named files"
         )));
     }
-    for step in &job.steps {
+    for (n, step) in job.steps.iter().enumerate() {
         fits("steps.title", &step.title, NAME_CHARS)?;
+        if step.by.is_some_and(|by| !(1..=MOST_HELPERS).contains(&by)) {
+            return Err(AppError::InvalidRequest(format!(
+                "steps.by: a helper's number, 1 to {MOST_HELPERS}"
+            )));
+        }
+        if let Some(StepCount { done, of }) = step.count
+            && (of == 0 || of > MOST_COUNTED || done > of)
+        {
+            return Err(AppError::InvalidRequest(format!(
+                "steps.count: done of 1 to {MOST_COUNTED}, and never more than that"
+            )));
+        }
+        if step.failed && step.how != StepHow::Past {
+            return Err(AppError::InvalidRequest(
+                "steps.failed: only of a step that's past".into(),
+            ));
+        }
+        if let Some(instead) = step.instead {
+            // Steps are counted from 1, so a later one's number is more than this one's `n + 1`.
+            let is_later =
+                usize::try_from(instead).is_ok_and(|i| i > n + 1 && i <= job.steps.len());
+            if !step.failed || !is_later {
+                return Err(AppError::InvalidRequest(
+                    "steps.instead: the number of a later step, for one that failed".into(),
+                ));
+            }
+        }
     }
     let mut names = HashSet::new();
     for file in named {
@@ -99,6 +130,20 @@ pub(super) fn check(job: &JobPage) -> Result<(), AppError> {
             fits("files.why", why, WORDS_CHARS)?;
         }
     }
+    if job.made.len() > JOB_MADE {
+        return Err(AppError::InvalidRequest(format!(
+            "made: at most {JOB_MADE}"
+        )));
+    }
+    let mut made = HashSet::new();
+    for one in &job.made {
+        if !made.insert((one.doc, one.picture)) {
+            return Err(AppError::InvalidRequest("made: one is named twice".into()));
+        }
+        if let Some(says) = &one.says {
+            fits("made.says", says, JOB_MADE_CHARS)?;
+        }
+    }
     Ok(())
 }
 
@@ -111,12 +156,13 @@ pub(super) fn page(of: Of, job: &JobPage) -> Result<Page, AppError> {
         content.push(rows(vec![PanelRow {
             title: Some("Not checked".into()),
             note: Some(words.clone()),
-            value: Some("The agent says so".into()),
+            value: Some(SAYS_SO.into()),
             tone: Some(RowTone::Unsure),
             ..PanelRow::new("not-checked")
         }]));
     }
-    // Once all of it is done, the plan says nothing more.
+    // Once all of it is done, the plan says nothing more here. Apps that can fold it away have it
+    // beside the page.
     let done = past(job);
     if done < job.steps.len() || !is_over {
         let plan = job.steps.iter().enumerate();
@@ -205,27 +251,35 @@ fn stands(how: JobHow) -> (String, RowTone) {
     (value.to_owned(), tone)
 }
 
-/// How many steps are done. The one that it's at is too, once the job is.
+/// How `step` stands in a job that stands `how`. The one that it's at is done too, once the job is.
+pub(super) fn step_stands(step: &JobStep, how: JobHow) -> StepStands {
+    match (step.how, how) {
+        (StepHow::Past, _) | (StepHow::Now, JobHow::Done) => StepStands::Past,
+        (StepHow::Now, JobHow::Working | JobHow::Waiting) => StepStands::Now,
+        (StepHow::Now, _) => StepStands::Unfinished,
+        (StepHow::Open | StepHow::Unknown, _) => StepStands::Open,
+    }
+}
+
+/// How many steps are done. One that didn't work isn't, whatever was done for it.
 fn past(job: &JobPage) -> usize {
-    let is_past = |step: &&JobStep| match step.how {
-        StepHow::Past => true,
-        StepHow::Now => job.how == JobHow::Done,
-        StepHow::Open | StepHow::Unknown => false,
-    };
+    let is_past = |step: &&JobStep| !step.failed && step_stands(step, job.how) == StepStands::Past;
     job.steps.iter().filter(is_past).count()
 }
 
 fn planned(n: usize, step: &JobStep, how: JobHow) -> PanelRow {
-    let stands = match (step.how, how) {
-        (StepHow::Past, _) | (StepHow::Now, JobHow::Done) => Some(("Done", RowTone::Good)),
-        (StepHow::Now, JobHow::Working | JobHow::Waiting) => Some(("Now", RowTone::Busy)),
-        (StepHow::Now, _) => Some((NOT_FINISHED, RowTone::Off)),
-        (StepHow::Open | StepHow::Unknown, _) => None,
+    let stands = match step_stands(step, how) {
+        _ if step.failed => Some((DIDNT_WORK, RowTone::Warning)),
+        StepStands::Past => Some(("Done", RowTone::Good)),
+        StepStands::Now => Some(("Now", RowTone::Busy)),
+        StepStands::Unfinished => Some((NOT_FINISHED, RowTone::Off)),
+        StepStands::Open | StepStands::Unknown => None,
     };
     PanelRow {
         lead: Some((n + 1).to_string()),
         title: Some(step.title.clone()),
         value: stands.map(|(value, _)| value.into()),
+        value_note: step.failed.then(|| SAYS_SO.into()),
         tone: stands.map(|(_, tone)| tone),
         ..PanelRow::new(format!("step-{n}"))
     }
@@ -323,6 +377,10 @@ mod tests {
         let step = |title: &str, how| JobStep {
             title: title.into(),
             how,
+            by: None,
+            failed: false,
+            instead: None,
+            count: None,
         };
         let file = |name: &str, is, lines| JobFile {
             name: name.into(),
@@ -351,6 +409,7 @@ mod tests {
                 more: 1,
                 others: false,
             }),
+            made: Vec::new(),
         }
     }
 
@@ -411,6 +470,31 @@ mod tests {
         assert!(
             stopped.contains("Run the tests · Not finished"),
             "{stopped}"
+        );
+    }
+
+    #[test]
+    fn a_step_that_didnt_work_isnt_done_and_says_whose_word_that_is() {
+        let mut job = job(JobHow::Done);
+        job.steps[0].failed = true;
+        job.steps[0].instead = Some(2);
+        let done = said(&job);
+        for text in [
+            THE_PLAN,
+            "1 of 2 done",
+            "1 · Make the dark colours · Didn't work · The agent says so",
+            "2 · Run the tests · Done",
+        ] {
+            assert!(done.contains(text), "{text}: {done}");
+        }
+        // Nor is it taken for the step that it was at, when the job ends without a word.
+        job.how = JobHow::Working;
+        let mut content = page(OF, &job).unwrap().content;
+        ended(&mut content, OF, JobHow::CutOff, PROGRAM_ENDED);
+        let said = words(&content).join("\n");
+        assert!(
+            said.contains("Make the dark colours · Didn't work"),
+            "{said}"
         );
     }
 
@@ -487,7 +571,11 @@ mod tests {
         job.steps = vec![
             JobStep {
                 title: long.clone(),
-                how: StepHow::Now
+                how: StepHow::Past,
+                by: None,
+                failed: true,
+                instead: None,
+                count: None,
             };
             JOB_STEPS
         ];

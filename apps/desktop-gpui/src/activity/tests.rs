@@ -84,6 +84,7 @@ fn view(from: &UserDto, body: &str) -> MessageView {
         body: body.into(),
         created_at_ms: 0,
         state: DeliveryState::Sent,
+        held_until_ms: None,
         edited: false,
         attachments: Vec::new(),
         reply_to: None,
@@ -926,6 +927,9 @@ fn before_the_list_is_there_it_says_loading(cx: &mut TestAppContext) {
             cx.notify()
         })
     });
+    o.cx.run_until_parked();
+    assert!(!o.tree().has("Status", "Loading…"), "too soon");
+    o.cx.executor().advance_clock(crate::ui::waiting::SLOW);
     o.cx.run_until_parked();
     assert_eq!(o.tree().labelled("Loading…").role, "Status");
 }

@@ -104,7 +104,30 @@ fn made(file: &Path) -> Option<RenderImage> {
     if may_move(&bytes) {
         return None;
     }
-    let picture = yapp_rendition::upright(&bytes)
+    smaller(&bytes)
+}
+
+/// Picture `id` of `doc` as it's shown outside of its page: as big as there, and one that moves stands
+/// still. Nothing for one that can't be read.
+pub(crate) async fn still(
+    client: ClientHandle,
+    doc: DocId,
+    id: DocPictureId,
+) -> Result<Option<RenderImage>, ClientError> {
+    let _turn = AT_ONCE.acquire().await;
+    let file = client.doc_picture(doc, id).await?;
+    let made = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&file.path)
+            .inspect_err(|e| log::warn!("reading a doc's picture: {e}"))
+            .ok()?;
+        smaller(&bytes)
+    });
+    Ok(made.await.ok().flatten())
+}
+
+/// The picture in these `bytes`, as big as it's drawn.
+fn smaller(bytes: &[u8]) -> Option<RenderImage> {
+    let picture = yapp_rendition::upright(bytes)
         .inspect_err(|e| log::warn!("making a doc's picture smaller: {e}"))
         .ok()?;
     let whole @ (w, h) = picture.dimensions();

@@ -5,7 +5,8 @@
 //!   so nobody sees one they lost. Its whole text is asked for anew then, never what's missing in
 //!   this one: a page that lay here for weeks may be from before a backup was restored.
 //! - **The server decides** who sees a page. What it says is gone, or doesn't list any more, goes
-//!   from the disk as well: on each connection it's asked ([`connected`]).
+//!   from the disk as well: it's asked on each connection ([`connected`]) and once a day
+//!   ([`look_after`]). What it hasn't said for 30 days goes too.
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,14 @@ use crate::panels::a_moment;
 /// What others write in a page is kept after so long, once for all of it.
 const KEEP_PAGE_AFTER: Duration = Duration::from_secs(30);
 
+/// After a page couldn't be deleted from the disk, until that's tried again.
+pub(super) const FORGET_AGAIN: Duration = Duration::from_secs(5);
+
+/// How often it's looked whether a list is a day old, or a page too old: a computer that sleeps
+/// stops the clock that waits.
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+
 /// How it goes with a page that's open, on this device's disk.
 #[derive(Default)]
 pub(super) struct Keeping {
@@ -44,17 +53,26 @@ pub(super) struct Keeping {
     is_new: bool,
     /// The server had it as it is here at least until then.
     seen_ms: i64,
-    /// It's to go from the disk.
-    pub(super) forgets: bool,
+    /// It's to go from the disk then. None once it has.
+    pub(super) forget_at: Option<Instant>,
 }
 
 impl Keeping {
     /// The page is gone, or you don't see it any more.
     pub(super) fn forgotten() -> Keeping {
         Keeping {
-            forgets: true,
+            forget_at: Some(Instant::now()),
             ..Keeping::default()
         }
+    }
+
+    /// The server took it from this device, and may give it again. What's shown stays until it
+    /// says more.
+    pub(super) fn isnt_yours_for_now(&mut self) {
+        *self = Keeping {
+            shown_from: self.shown_from,
+            ..Keeping::forgotten()
+        };
     }
 }
 
@@ -85,10 +103,12 @@ impl Going {
         }
     }
 
-    /// The server gave the page.
-    pub(super) fn was_given(&mut self) {
+    /// The server gave the page. It's kept if it `is_open`: if this device was cut off since, the
+    /// server may have said meanwhile that you don't see it.
+    pub(super) fn was_given(&mut self, is_open: bool) {
         self.keeping = Keeping {
-            due: Some(Instant::now()),
+            due: is_open.then(Instant::now),
+            forget_at: self.keeping.forget_at.filter(|_| !is_open),
             is_new: self.page.has_views(),
             seen_ms: now_ms(),
             ..Keeping::default()
@@ -174,7 +194,7 @@ impl ClientHandle {
 /// Whether a page is kept here. Then the server had docs when it was last asked, and people typed
 /// in them together: right after a start that's all there is to know it by.
 pub(crate) fn any(cache: &Cache) -> bool {
-    let kept = cache.workspaces_of_doc_pages().unwrap_or_else(|e| {
+    let kept = cache.workspaces_of_doc_pages(i64::MAX).unwrap_or_else(|e| {
         tracing::warn!("reading whether pages are kept failed: {e}");
         Vec::new()
     });
@@ -196,17 +216,18 @@ pub(super) async fn keep(sh: &Shared, page: KeptPage, is_new: bool) {
     }
 }
 
-pub(super) async fn forget(sh: &Shared, id: DocId) {
-    if let Err(e) = sh.cache.forget_doc_page(id).await {
-        // The next connection asks for it again.
-        tracing::warn!("forgetting a page failed: {e}");
-    }
+/// Whether the page `id` is gone from the disk.
+pub(super) async fn forget(sh: &Shared, id: DocId) -> bool {
+    let forgotten = sh.cache.forget_doc_page(id).await;
+    forgotten
+        .inspect_err(|e| tracing::warn!("forgetting a page failed: {e}"))
+        .is_ok()
 }
 
 /// The server lists these docs of `workspace` and no others: what's kept of the others goes, and
 /// one that's open is asked for again.
 pub(crate) async fn listed(
-    sh: &Shared,
+    sh: &Arc<Shared>,
     workspace: WorkspaceId,
     docs: &[DocSummaryDto],
 ) -> crate::error::Result<()> {
@@ -221,10 +242,10 @@ pub(crate) async fn listed(
             LiveDocs::over(sh, open.id);
         }
     }
-    sh.cache.keep_only_docs(workspace, seen).await
+    sh.cache.keep_only_docs(workspace, seen, now_ms()).await
 }
 
-/// The server says that the workspace isn't there for you.
+/// The server says that what was asked for isn't there for you.
 pub(crate) fn sees_none(error: &ApiError) -> bool {
     let code = match error {
         ApiError::Status { code, .. } => code,
@@ -240,19 +261,53 @@ pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
         if !has_docs {
             return sh.cache.forget_doc_pages().await;
         }
-        let workspaces = sh.cache.workspaces_of_doc_pages()?;
-        if !workspaces.is_empty() {
+        if !sh.cache.workspaces_of_doc_pages(i64::MAX)?.is_empty() {
             // Everyone connects again at once after the server restarted.
             tokio::time::sleep(a_moment()).await;
         }
-        for workspace in workspaces {
-            let path = format!("/v1/workspaces/{workspace}/docs");
-            match sh.api.get_json::<DocsResponse>(&path).await {
-                Ok(answer) => listed(&sh, workspace, &answer.docs).await?,
-                Err(e) if sees_none(&e) => listed(&sh, workspace, &[]).await?,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(())
+        ask(&sh, i64::MAX).await
     });
+}
+
+/// Ask which docs there are in the workspaces of the kept pages that the server hasn't given or
+/// listed since `before_ms`.
+async fn ask(sh: &Arc<Shared>, before_ms: i64) -> crate::error::Result<()> {
+    for workspace in sh.cache.workspaces_of_doc_pages(before_ms)? {
+        let path = format!("/v1/workspaces/{workspace}/docs");
+        let docs = match sh.api.get_json::<DocsResponse>(&path).await {
+            Ok(answer) => answer.docs,
+            Err(e) if sees_none(&e) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        listed(sh, workspace, &docs).await?;
+    }
+    Ok(())
+}
+
+/// See to what's kept now and then, until the client shuts down.
+pub(crate) async fn look_after(sh: Arc<Shared>) {
+    let mut tick = tokio::time::interval(LOOK_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = sh.cancel.cancelled() => return,
+        }
+        look(&sh, now_ms()).await;
+    }
+}
+
+/// What the server hasn't said for too long goes. With a connection it's asked once a day: it
+/// doesn't tell a device that shows neither the page nor the list.
+async fn look(sh: &Arc<Shared>, now_ms: i64) {
+    if let Err(e) = sh.cache.forget_old_doc_pages(now_ms).await {
+        tracing::warn!("letting go of old pages failed: {e}");
+    }
+    if !sh.live_docs.lock().connected {
+        return;
+    }
+    if let Err(e) = ask(sh, now_ms.saturating_sub(DAY_MS)).await {
+        // The next time it's asked again.
+        tracing::debug!("asking which kept pages you see failed: {e}");
+    }
 }

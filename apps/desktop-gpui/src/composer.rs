@@ -18,13 +18,12 @@ use yapp_client_core::{ClientError, SendOptions, StuckFile, TRYING_OUT, name_of}
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
 use crate::drafts::left_of;
 use crate::edit_lost::NOT_SENT;
-use crate::message_list::PENDING_GRACE_MS;
 use crate::sections::Part;
 use crate::shell::Shell;
 use crate::soft_height::soft_height;
@@ -448,6 +447,7 @@ impl Shell {
         // First, so that the words have somewhere to land.
         self.show_answered_thread(target, goes, window, cx);
         self.words_leave(target, goes, &text, false, cx);
+        self.note_asked(target, &text);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
@@ -456,6 +456,8 @@ impl Shell {
             c.placeholder_comes(cx);
         });
         let replying_to = composer.take_reply();
+        // What an agent is asked it hears at once: Stop is there instead of Undo.
+        let asks = target == ComposeTarget::Channel && self.asks_agent().is_some();
         // Undo Send: held as long as this device says, with Undo meanwhile.
         let options = SendOptions {
             reply_to: goes.reply_to,
@@ -466,9 +468,16 @@ impl Shell {
         };
         let client = self.client.clone();
         let channel = timeline.channel();
-        let job = self
-            .rt
-            .spawn(async move { client.send_with(channel, &text, Vec::new(), options).await });
+        let job = self.rt.spawn(async move {
+            match asks {
+                true => {
+                    client
+                        .send_at_once(channel, &text, Vec::new(), options)
+                        .await
+                }
+                false => client.send_with(channel, &text, Vec::new(), options).await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
@@ -480,6 +489,8 @@ impl Shell {
                     Ok(Ok(queued)) => {
                         if let Some(until) = queued.undo_until {
                             s.offer_undo_send(timeline, queued.message, until, replying_to, cx);
+                        } else {
+                            s.undo_ends_with_its_hold(cx);
                         }
                         return s.also_send_done(timeline);
                     }
@@ -495,11 +506,6 @@ impl Shell {
                 }
                 cx.notify();
             });
-            // Redraw once the grace period is over, so a send that is still in flight
-            // then shows "Sending…".
-            let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
-            cx.background_executor().timer(grace).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -533,6 +539,8 @@ impl Shell {
         let goes = self.goes(target);
         self.sending.insert(timeline);
         self.words_leave(target, goes, &text, true, cx);
+        self.note_asked(target, &text);
+        let asks = target == ComposeTarget::Channel && self.asks_agent().is_some();
         self.drop_problem_in(target);
         let sent_files = files.clone();
         let client = self.client.clone();
@@ -556,7 +564,10 @@ impl Shell {
                     client.send_gif(channel, message).await
                 }
                 None => {
-                    let sent = client.send_with(channel, &text, uploaded, options).await;
+                    let sent = match asks {
+                        true => client.send_at_once(channel, &text, uploaded, options).await,
+                        false => client.send_with(channel, &text, uploaded, options).await,
+                    };
                     sent.map(drop)
                 }
             }
@@ -566,6 +577,7 @@ impl Shell {
             let result = job.await;
             let _ = this.update_in(cx, |s, window, cx| {
                 s.sending.remove(&timeline);
+                s.undo_ends_with_its_hold(cx);
                 // Said where it was sent from if that's still open, else in the channel.
                 let at = notice_line(s.composer_showing(timeline));
                 if !matches!(result, Ok(Ok(()))) {
@@ -729,7 +741,6 @@ impl Shell {
             ComposeTarget::Channel => &self.composer_focus,
             ComposeTarget::Thread => &self.thread_composer_focus,
         };
-        let asks = in_channel && self.asks_agent().is_some();
         let offers_ai = in_channel && self.offers_ai();
         let status = self
             .render_voice_message_status(target)
@@ -759,8 +770,7 @@ impl Shell {
         };
         let is_dark = c.bg.l < 0.5;
         let light = offers_ai.then(|| {
-            let runs = self.asked_is_at_work();
-            crate::ai_field::light("light", COMPOSER_CORNER, is_dark, asks, runs)
+            crate::ai_field::light("light", COMPOSER_CORNER, self.told_light(is_dark, cx))
         });
         let frame = if let Some(recording) = self.render_recording_bar(target, window, cx) {
             recording
@@ -871,11 +881,11 @@ impl Open {
     }
 }
 
-/// How round the composer's corners are: nearly half of its height at rest, and the same
-/// while it's open, so it grows without changing its shape.
-pub(crate) const COMPOSER_CORNER: f32 = 26.0;
+/// How round the composer's corners are: those of a button in it, and what's between the two. The
+/// same at rest and while it's open, so it grows without changing its shape.
+pub(crate) const COMPOSER_CORNER: f32 = 18.0;
 /// How high it is at rest.
-const AT_REST: f32 = 52.0;
+const AT_REST: f32 = 48.0;
 
 /// The composer's frame: a soft raised surface without a line around it. While you write in
 /// it a hairline shows its edge and a soft shadow lifts it. No coloured ring: colour lives in

@@ -47,7 +47,20 @@ impl Shell {
         let undo: OnUndo<Self> =
             Rc::new(move |this, _, cx| this.undo_send(timeline, message, answered.clone(), cx));
         self.show_toast_for("Sending", Some(undo), Some(offered), cx);
+        self.undo_offered = self.toasts.id().map(|toast| (toast, message));
         self.note_after_the_words(cx);
+    }
+
+    /// Something was sent that may have taken what was held before it along: an Undo for that would
+    /// do nothing, so it isn't offered any more.
+    pub(crate) fn undo_ends_with_its_hold(&mut self, cx: &mut Context<Self>) {
+        if let Some((toast, message)) = self.undo_offered
+            && !self.client.is_held(message)
+        {
+            self.toasts.take_back(toast);
+            self.undo_offered = None;
+            cx.notify();
+        }
     }
 
     pub(crate) fn undo_send(

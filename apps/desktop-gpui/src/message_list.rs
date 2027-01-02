@@ -78,15 +78,6 @@ pub fn day_label(ms: i64, tz: &TimeZone) -> String {
     )
 }
 
-/// How long a message may be in flight before it shows as "Sending…". Most sends finish
-/// well within this, and showing the state for a few milliseconds reads as a flicker.
-pub const PENDING_GRACE_MS: i64 = 500;
-
-/// Should a message queued at `queued_at_ms` (Unix ms) show as pending at `now_ms`?
-pub fn shows_pending(queued_at_ms: i64, now_ms: i64) -> bool {
-    now_ms - queued_at_ms >= PENDING_GRACE_MS
-}
-
 /// The wall clock in Unix milliseconds.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -364,6 +355,7 @@ mod tests {
             body: "b".into(),
             created_at_ms: ms,
             state: DeliveryState::Sent,
+            held_until_ms: None,
             edited: false,
             attachments: Vec::new(),
             reply_to: None,
@@ -523,29 +515,6 @@ mod tests {
             })
         );
         assert_eq!(splice_plan(1000, 10, 0), None);
-    }
-}
-
-#[cfg(test)]
-mod pending_tests {
-    use super::*;
-
-    #[test]
-    fn a_quick_send_never_shows_as_pending() {
-        let sent_at = 1_000_000;
-        assert!(
-            !shows_pending(sent_at, sent_at + 100),
-            "a fast round trip looks sent"
-        );
-        assert!(!shows_pending(sent_at, sent_at + 499));
-        assert!(
-            shows_pending(sent_at, sent_at + PENDING_GRACE_MS),
-            "a slow one says so"
-        );
-        assert!(
-            !shows_pending(sent_at, sent_at - 50),
-            "a clock step back is not slow"
-        );
     }
 }
 

@@ -23,6 +23,7 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::switch::switch_row;
+use crate::ui::waiting::loading;
 
 /// While you hear one for yourself in a call.
 pub(super) const CALL_CANT_HEAR: &str = "Your call can't hear you while it plays.";
@@ -90,7 +91,7 @@ impl SoundsPage {
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let sounds = match &self.sounds {
-            Remote::Loading => return helper_text("Loading…", &t).into_any_element(),
+            Remote::Loading => return loading("Loading…", &t).small().into_any_element(),
             Remote::Failed(why) => {
                 let retry = retry_button("sounds-again", &t)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));

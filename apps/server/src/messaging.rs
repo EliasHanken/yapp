@@ -18,6 +18,8 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::apps::agents::orders::{self, Choice};
+use crate::apps::asks::{self, CheckedAsk};
 use crate::apps::components::Components;
 use crate::apps::outbox;
 use crate::authz;
@@ -108,6 +110,7 @@ pub(crate) struct MessageRow {
     poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
     event: Option<sqlx::types::Json<channel_events::StoredEvent>>,
     play: Option<sqlx::types::Json<StoredCard>>,
+    ask: Option<sqlx::types::Json<yapp_protocol::asks::AskDto>>,
     silent: bool,
     /// A forum post's title (NULL once deleted) and activity: set only on a post's root.
     forum_title: Option<String>,
@@ -177,6 +180,7 @@ impl MessageRow {
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
             event,
             play: self.play.map(|p| p.0.into_dto()).transpose()?.map(Box::new),
+            ask: self.ask.map(|a| Box::new(a.0)),
             silent: self.silent,
             forwarded: self.forwarded.map(|f| f.0),
             link_cards: None,
@@ -207,7 +211,8 @@ macro_rules! select_messages {
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
          fp.title AS forum_title, fp.last_activity_at AS forum_activity, m.forwarded, ", $crate::polls::poll_column!(), ", ",
-         $crate::channel_events::event_column!(), ", ", $crate::games::play_cards::card_column!(), " \
+         $crate::channel_events::event_column!(), ", ", $crate::games::play_cards::card_column!(), ", ",
+         $crate::apps::asks::ask_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages r ON r.id = m.reply_to \
          LEFT JOIN forum_posts fp ON fp.root_id = m.id ")
@@ -268,6 +273,7 @@ pub struct Content {
     poll: Option<CheckedPoll>,
     event: Option<CheckedEvent>,
     play: Option<CheckedCard>,
+    ask: Option<Box<CheckedAsk>>,
     silent: bool,
     /// A forum post's title: a root in a forum must have one, nothing else may.
     title: Option<PostTitle>,
@@ -280,6 +286,8 @@ pub struct Content {
     released: bool,
     /// How much of its thread its author had seen.
     seen: Seen,
+    /// What its author chose with it, where it's an order to an agent of theirs.
+    choice: Option<Choice>,
 }
 
 impl Content {
@@ -296,12 +304,14 @@ impl Content {
             poll: None,
             event: None,
             play: None,
+            ask: None,
             silent: false,
             title: None,
             forwarded: None,
             may_hold: false,
             released: false,
             seen: Seen::All,
+            choice: None,
         }
     }
 
@@ -375,7 +385,7 @@ impl Content {
     }
 
     /// One the word filter may hold for review (beta slice 5b), if it's text alone:
-    /// anything with files, a GIF, a poll, a title or a forwarded mark is blocked
+    /// anything with files, a GIF, a poll, a title, a forwarded mark or a choice is blocked
     /// instead, as the held list keeps text only.
     pub fn holdable(self) -> Self {
         Content {
@@ -387,6 +397,11 @@ impl Content {
     /// Written when its author had `seen` that much of its thread.
     pub fn having_seen(self, seen: Seen) -> Self {
         Content { seen, ..self }
+    }
+
+    /// An order, with what its author chose.
+    pub(crate) fn with_choice(self, choice: Option<Choice>) -> Self {
+        Content { choice, ..self }
     }
 
     /// A held message a moderator released: not screened or gated again, and its author
@@ -420,8 +435,10 @@ impl Content {
             && self.poll.is_none()
             && self.event.is_none()
             && self.play.is_none()
+            && self.ask.is_none()
             && self.title.is_none()
             && self.forwarded.is_none()
+            && self.choice.is_none()
     }
 
     /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
@@ -457,6 +474,15 @@ impl Content {
         Content {
             body: card.body.as_str().to_owned(),
             play: Some(card),
+            ..Content::bare()
+        }
+    }
+
+    /// What a bot asks a yes for. The text says nothing of it.
+    pub(crate) fn ask(ask: CheckedAsk) -> Self {
+        Content {
+            body: yapp_protocol::asks::ASK_BODY.to_owned(),
+            ask: Some(Box::new(ask)),
             ..Content::bare()
         }
     }
@@ -607,6 +633,13 @@ async fn post_within(
             || row.forwarded.is_some() != content.forwarded.is_some()
             || (content.event.is_some() && row.event.is_none())
             || (content.play.is_some() && row.play.is_none())
+            || !orders::is_with(
+                &mut *tx,
+                MessageId::from_uuid(row.id),
+                content.choice.as_ref(),
+            )
+            .await
+            .map_err(PostError::App)?
         {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
@@ -632,11 +665,32 @@ async fn post_within(
             inboxes,
         }));
     }
+    // Before anything is counted or held: what's refused here was never there.
+    let ordered = match &content.choice {
+        None => None,
+        Some(choice) => {
+            let order = orders::Order {
+                author,
+                channel,
+                body: &content.body,
+                reply_to: content.reply_to,
+                is_read: content.in_channel() && content.poll.is_none(),
+            };
+            let agent = orders::check(&mut *tx, &order, choice).await;
+            Some((agent.map_err(PostError::App)?, choice))
+        }
+    };
     // Sent again after it was held: held still, not held twice (beta slice 5b).
     if let Some(held) = crate::word_filter::held::replay(&mut *tx, author, client_message_id)
         .await
         .map_err(PostError::App)?
     {
+        // What's held has no choice, so this is another one.
+        if content.choice.is_some() {
+            return Err(PostError::App(AppError::InvalidRequest(
+                "client_message_id reused".to_owned(),
+            )));
+        }
         return Ok(PostOutcome::Held(Box::new(held)));
     }
     if blocks::blocks_direct(&mut *tx, author, channel)
@@ -751,6 +805,11 @@ async fn post_within(
     .execute(&mut *tx)
     .await?;
     attach(&mut *tx, id, author, channel, &content.attachments).await?;
+    if let Some((agent, choice)) = ordered {
+        orders::keep(&mut *tx, id, agent, choice)
+            .await
+            .map_err(PostError::App)?;
+    }
     match (&content.title, content.thread_root) {
         // A post: its title, and its activity starting at its own time.
         (Some(title), _) => {
@@ -821,6 +880,9 @@ async fn post_within(
     }
     if let Some(card) = &content.play {
         play_cards::create(&mut *tx, id, card).await?;
+    }
+    if let Some(ask) = &content.ask {
+        asks::create(&mut *tx, id, ask).await?;
     }
     if let Some(seq) = seq {
         sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
@@ -1242,6 +1304,7 @@ pub async fn edit_message(
     }
     channel_events::refuse_edit(&mut tx, message).await?;
     play_cards::refuse_edit(&mut tx, message).await?;
+    asks::refuse_edit(&mut tx, message).await?;
     polls::revise(
         &mut tx,
         message,
@@ -1364,7 +1427,9 @@ pub(crate) async fn delete_message_in(
             "a call's record can't be deleted".into(),
         ));
     }
-    if found.author != actor {
+    if found.author == actor {
+        asks::refuse_own_delete(&mut *tx, message).await?;
+    } else {
         let ws = may_delete_anothers(&mut *tx, actor, &found).await?;
         if !found.deleted {
             let place = moderated_where(&mut *tx, channel, found.thread_only).await?;
@@ -1444,6 +1509,7 @@ async fn erase(
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;
+    asks::forget(&mut *tx, message).await?;
     let event = channel_events::before_message_goes(&mut *tx, actor, message).await?;
     let mut inboxes = inbox::after_delete(&mut *tx, channel, message).await?;
     if let Some(event) = event {

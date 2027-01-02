@@ -38,8 +38,9 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{DocChange, DocEditId, DocId, InstallationId, Known};
+use yapp_domain::{ChannelId, DocChange, DocEditId, DocId, InstallationId, Known};
 
+use crate::agent_offer::{AgentModelDto, AgentWay};
 use crate::http::{Redacted, UserDto};
 use crate::making::LinkCodeDto;
 
@@ -135,6 +136,27 @@ pub struct AgentDto {
     /// [`AGENTS_WRITE`](crate::version::AGENTS_WRITE).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    /// The channel where it takes orders, as its program says, for those who read that one. This and
+    /// what follows is [`AGENTS_WAYS`](crate::version::AGENTS_WAYS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelId>,
+    /// What its owner may choose with an order there, for them alone, as all that follows. None: there's
+    /// nothing to choose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<AgentWay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<AgentModelDto>,
+    /// The id of the model it takes when none is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usual_model: Option<String>,
+    /// The id of the model for what's small, and of the one for what's hard, if its owner said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep_model: Option<String>,
+    /// What its computer is called there. [`Self::computer_label`] is what was typed here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 /// What an agent may do in a place. Never more than its owner.

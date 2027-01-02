@@ -1170,7 +1170,7 @@ async fn a_post_apps_hear_of_and_a_change_to_the_workspace_both_go_through(pool:
         (
             Method::POST,
             format!("/v1/workspaces/{ws}/webhooks"),
-            json!({ "name": "CI", "channel_id": ch }),
+            json!({ "name": "CI", "channel_id": ch, "proof": { "password": support::PW } }),
         ),
         (
             Method::PUT,

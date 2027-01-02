@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder, px,
 };
 use yapp_client_core::ClientHandle;
@@ -25,8 +25,10 @@ use crate::ui::button;
 use crate::ui::check_box::check_box;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
+use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 
 pub enum NewDirectEvent {
     Dismiss,
@@ -59,6 +61,7 @@ pub struct NewDirectDialog {
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -104,6 +107,7 @@ impl NewDirectDialog {
             error: None,
             busy: false,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::default(),
             _subs: subs,
             _tasks: vec![load],
         }
@@ -195,6 +199,7 @@ impl NewDirectDialog {
         let id = person.id;
         div()
             .id(("person", ix))
+            .debug_selector(|| format!("person-{ix}"))
             .role(Role::CheckBox)
             .aria_label(SharedString::from(person.display_name.clone()))
             .aria_toggled(if chosen {
@@ -230,6 +235,14 @@ impl NewDirectDialog {
 }
 
 impl NewDirectDialog {
+    /// As if the server had said that you can message `people`.
+    #[cfg(test)]
+    pub(crate) fn pretend_people(&mut self, people: Vec<UserDto>, cx: &mut Context<Self>) {
+        self._tasks.clear();
+        self.people = Remote::Loaded(people);
+        cx.notify();
+    }
+
     /// Nobody to message: the ways to find someone.
     fn render_nobody(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -267,21 +280,26 @@ impl Render for NewDirectDialog {
         self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
-        let body = match &self.people {
-            Remote::Loading => div().text_color(c.muted).child("Loading people…"),
-            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(all) if all.is_empty() => div().child(self.render_nobody(cx)),
+        let body: Vec<AnyElement> = match &self.people {
+            Remote::Loading => {
+                let loading = loading("Loading people…", &t);
+                vec![loading.into_any_element()]
+            }
+            Remote::Failed(e) => vec![problem(e.clone(), &t).into_any_element()],
+            Remote::Loaded(all) if all.is_empty() => {
+                vec![self.render_nobody(cx).into_any_element()]
+            }
             Remote::Loaded(_) => {
                 let visible = self.visible(cx);
                 if visible.is_empty() {
-                    div().text_color(c.muted).child("No one matches.")
+                    let none = div().text_color(c.muted).child("No one matches.");
+                    vec![none.into_any_element()]
                 } else {
-                    let rows: Vec<_> = visible
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| self.render_person(i, p, cx).into_any_element())
-                        .collect();
-                    div().flex().flex_col().gap(px(2.0)).children(rows)
+                    let rows = visible.iter().enumerate();
+                    rows.map(|(i, p)| {
+                        in_view(("person", i), self.render_person(i, p, cx)).into_any_element()
+                    })
+                    .collect()
                 }
             }
         };
@@ -313,12 +331,17 @@ impl Render for NewDirectDialog {
             .child(form::field("To", &self.filter, &t, window, cx))
             .child(
                 div()
+                    .on_children_prepainted(follow_within(&self.scroll))
                     .id("people")
+                    .debug_selector(|| "people".into())
                     .role(Role::List)
                     .aria_label("People")
                     .max_h(px(280.0))
-                    .child(body)
-                    .scrolls(&t),
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(body)
+                    .scrolls_with(&self.scroll, &t),
             )
             .when_some(self.error.clone(), |d, e| {
                 d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))

@@ -25,7 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{InstallationId, Known, MessageId, UserId};
+use yapp_domain::{DocId, DocPictureId, InstallationId, Known, MessageId, UserId};
 
 use crate::http::UserDto;
 
@@ -34,6 +34,9 @@ pub const JOB_TITLE_CHARS: usize = 60;
 pub const JOB_STEPS: usize = 30;
 /// The most files that are named. The others are counted ([`JobFiles::more`]).
 pub const JOB_FILES: usize = 20;
+/// The most pages and pictures that are named as what came of a job, and the longest word on one.
+pub const JOB_MADE: usize = 4;
+pub const JOB_MADE_CHARS: usize = 80;
 /// For how many seconds a page of a job that goes on holds. Older than that, it's shown as quiet.
 pub const HOLDS_FOR_S: u32 = 60;
 
@@ -69,6 +72,25 @@ pub struct JobPage {
     /// Nothing if they couldn't be compared, as in a folder that's too big.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<JobFiles>,
+    /// What came of it in Docs so far, in the order to show it: [`JOB_MADE`] at most. Only a server with
+    /// [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes it. One named for the first time has to
+    /// be a page that the agent may read now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<JobMade>,
+}
+
+/// A page that came of a job, or a picture on it. Only which one: each reader is told its title by
+/// the server, if they see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobMade {
+    pub doc: DocId,
+    /// One that this page shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<DocPictureId>,
+    /// What one sees there, in the AI's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
 }
 
 /// How a job stands, by the program that runs the agent. Never the AI's own word.
@@ -108,7 +130,36 @@ pub struct JobStep {
     pub title: String,
     #[serde(deserialize_with = "crate::strict::known")]
     pub how: StepHow,
+    /// The number of the helper that does it, from 1 to [`MOST_HELPERS`](crate::agent_doing::MOST_HELPERS),
+    /// by what the AI says. Nothing if the agent does it itself. A number alone, never a name
+    /// (ADR-0022, 17). Only a server with [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<u32>,
+    /// It's `past`, and didn't work, by what the AI says. It isn't counted as done. Only a server with
+    /// [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes this and `instead`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// The number of the step that was done for this one, which failed: a later one. The first step
+    /// is 1, as on the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<u32>,
+    /// How far it is, where the agent truly has a count. Left out otherwise, never guessed. Only a
+    /// server with [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<StepCount>,
 }
+
+/// So many of so many, as 18 of 40 files: at least one, and [`MOST_COUNTED`] at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepCount {
+    /// Never more than `of`.
+    pub done: u32,
+    pub of: u32,
+}
+
+/// The most that a [`StepCount`] goes to.
+pub const MOST_COUNTED: u32 = 1_000_000;
 
 /// Where the AI is with a step, by what it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +267,94 @@ pub struct PanelJobDto {
         skip_serializing_if = "Option::is_none"
     )]
     pub goes_at: Option<OffsetDateTime>,
+}
+
+/// What an app is told of a job beside its page, to draw it better
+/// ([`PanelAnswer::Page::job`](crate::panels::PanelAnswer::Page::job)). The page says the same in
+/// fewer words, for apps that don't know this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobDto {
+    /// The AI's plan, also once all of it is done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<JobStepDto>,
+    #[serde(default, skip_serializing_if = "JobMadeDto::is_empty")]
+    pub made: JobMadeDto,
+}
+
+/// What came of a job, as far as this reader sees it at this moment. It changes without the page's
+/// `rev`, so it's in every answer
+/// ([`PanelAnswer::Unchanged::made`](crate::panels::PanelAnswer::Unchanged::made)).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobMadeDto {
+    /// In the agent's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<MadePageDto>,
+    /// How many more there are that this reader can't see, or that are gone. Which of the two isn't
+    /// said.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hidden: u32,
+}
+
+impl JobMadeDto {
+    pub fn is_empty(&self) -> bool {
+        *self == JobMadeDto::default()
+    }
+}
+
+/// A page that came of a job, and the picture on it that's meant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadePageDto {
+    pub doc: DocId,
+    /// What it's called in Docs now, which may be nothing. Never the agent's word.
+    pub title: String,
+    /// Nothing if the page alone is meant, or doesn't show it any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<DocPictureId>,
+    /// What one sees there, in the AI's words. Left out with a picture that's gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
+}
+
+/// One step of a job. The title is the AI's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStepDto {
+    pub title: String,
+    /// `past` for one that failed, so look at that first.
+    pub how: StepStands,
+    /// The number of the helper that does it, as the AI says. Nothing if the agent does it itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<u32>,
+    /// It didn't work, as the AI says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// The number of the later step that was done for it, if it failed. The first step is 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<u32>,
+    /// How far it is, as the AI says, where it has a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<StepCountDto>,
+}
+
+/// So many of so many: `of` is never 0, and `done` never more than it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepCountDto {
+    pub done: u32,
+    pub of: u32,
+}
+
+/// How a step stands in its job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStands {
+    Past,
+    /// Only while the job goes on.
+    Now,
+    /// The job is over, and it was at this one.
+    Unfinished,
+    Open,
+    /// One a newer server knows.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `GET /v1/channels/{id}/agent-tabs`: the agents that are in the channel, by name.

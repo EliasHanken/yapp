@@ -25,6 +25,10 @@ pub mod ffi {
         type AudioTrack = crate::audio_track::ffi::AudioTrack;
 
         fn set_playout_processor(track: &AudioTrack, processor: Box<PlayoutProcessorWrapper>);
+        type PlayoutProcessorSink;
+        fn new_playout_processor_sink(
+            processor: Box<PlayoutProcessorWrapper>,
+        ) -> SharedPtr<PlayoutProcessorSink>;
         fn clear_playout_processor(track: &AudioTrack);
         fn hold_unclaimed_playout();
         fn release_unclaimed_playout();
@@ -41,6 +45,11 @@ pub mod ffi {
             num_channels: usize,
             samples: &mut [i16],
         );
+        fn spread(
+            self: &mut PlayoutProcessorWrapper,
+            sample_rate_hz: i32,
+            samples: &mut [i16],
+        ) -> bool;
     }
 }
 
@@ -82,6 +91,15 @@ pub trait PlayoutProcessor: Send {
     /// one frame to the next (the mixer picks it by who is in the call). Not called
     /// for silent frames libwebrtc skips.
     fn process(&mut self, sample_rate_hz: i32, num_channels: usize, samples: &mut [i16]);
+
+    /// Right after [`Self::process`], for a frame of one channel that is played in two: may
+    /// make two of it. `samples` has room for both, and the one is its first half. True if
+    /// it holds both now, interleaved, the left one first. False, as it is unless a processor
+    /// says otherwise, leaves the frame in one channel, and then the first half mustn't have
+    /// changed: both sides play the same.
+    fn spread(&mut self, _sample_rate_hz: i32, _samples: &mut [i16]) -> bool {
+        false
+    }
 }
 
 pub struct PlayoutProcessorWrapper {
@@ -103,8 +121,26 @@ impl PlayoutProcessorWrapper {
         let processor = &mut *self.processor;
         let run = AssertUnwindSafe(|| processor.process(sample_rate_hz, num_channels, samples));
         if panic::catch_unwind(run).is_err() {
-            log::error!("a playout processor panicked; its track now plays unprocessed");
-            self.poisoned = true;
+            self.poison();
         }
+    }
+
+    fn spread(&mut self, sample_rate_hz: i32, samples: &mut [i16]) -> bool {
+        if self.poisoned {
+            return false;
+        }
+        let processor = &mut *self.processor;
+        let run = AssertUnwindSafe(|| processor.spread(sample_rate_hz, samples));
+        panic::catch_unwind(run).unwrap_or_else(|_| {
+            self.poison();
+            // Half made, perhaps.
+            samples.fill(0);
+            false
+        })
+    }
+
+    fn poison(&mut self) {
+        log::error!("a playout processor panicked; its track now plays unprocessed");
+        self.poisoned = true;
     }
 }

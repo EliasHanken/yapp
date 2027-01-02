@@ -201,6 +201,9 @@ enum Field {
 #[gpui::test]
 fn the_page_says_what_ai_tools_read_and_loads(cx: &mut TestAppContext) {
     let mut m = mine(cx);
+    m.tree();
+    m.cx.executor().advance_clock(crate::ui::waiting::SLOW);
+    m.cx.run_until_parked();
     let tree = m.tree();
     assert!(INTRO.contains("direct messages are never shared"));
     assert_eq!(tree.labelled(INTRO).role, "Note");
@@ -649,6 +652,9 @@ fn member_token(name: &str) -> MemberAiTokenDto {
 #[gpui::test]
 fn the_admin_page_loads_and_says_why_it_couldnt(cx: &mut TestAppContext) {
     let mut a = admin(cx);
+    a.tree();
+    a.cx.executor().advance_clock(crate::ui::waiting::SLOW);
+    a.cx.run_until_parked();
     let tree = a.tree();
     assert_eq!(tree.labelled(WHAT_IT_ALLOWS).role, "Note");
     assert!(WHAT_IT_ALLOWS.contains("Direct messages are never included"));

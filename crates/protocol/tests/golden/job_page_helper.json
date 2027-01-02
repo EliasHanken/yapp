@@ -1,0 +1,30 @@
+{
+  "files": {
+    "more": 2,
+    "named": [
+      {
+        "is": "changed",
+        "lines": {
+          "gone": 1,
+          "new": 3
+        },
+        "name": "src/settings.js",
+        "why": "Asks which look you want"
+      }
+    ],
+    "others": true
+  },
+  "how": "working",
+  "sentence": "Customers can pick Light or Dark.",
+  "steps": [
+    {
+      "how": "past",
+      "title": "Make the dark colours"
+    },
+    {
+      "by": 2,
+      "how": "now",
+      "title": "Run the tests"
+    }
+  ]
+}

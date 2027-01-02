@@ -76,6 +76,7 @@ pub(crate) use self::page::{
     PAGE_CONTEXT, PreviousDoc, RenameDoc,
 };
 use self::page::{DocsAsk, NOT_IN_IT};
+pub(crate) use self::pictures::still;
 use crate::attachments::LocalFile;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
