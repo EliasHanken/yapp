@@ -20,7 +20,7 @@ use yapp_protocol::bot_voice::{
 };
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::{AuditAction, UserDto};
+use yapp_protocol::http::{AuditAction, ErrorCode, UserDto};
 use yapp_protocol::version::{BOTS_VOICE, FEATURES, app_features};
 
 fn uid(n: u128) -> Uuid {
@@ -83,6 +83,7 @@ fn golden_what_a_bot_asks_and_gets() {
         channel_id: room(),
         name: "Lounge".into(),
         anyone: true,
+        everyone: true,
     };
     check(
         "bot_voice_rooms",
@@ -99,6 +100,7 @@ fn golden_what_a_bot_hears() {
         allowed: true,
         anyone: true,
         listened: false,
+        everyone: true,
     };
     check("bot_gateway_voice_room", &state);
     let ended = |why| BotServerFrame::VoiceEnded {
@@ -114,6 +116,36 @@ fn golden_what_a_bot_hears() {
     ];
     let names = serde_json::to_value(names).unwrap();
     assert_eq!(names, json!(["empty", "sent_out", "not_allowed", "gone"]));
+}
+
+#[test]
+fn golden_why_a_bot_cant_come_in() {
+    let why = [
+        ErrorCode::RoomEmpty,
+        ErrorCode::BotsFull,
+        ErrorCode::TooManyRooms,
+    ];
+    check("error_codes_bot_voice", &why);
+}
+
+/// Without a word on it, a room isn't taken for one that everybody sees.
+#[test]
+fn a_room_is_everybodys_only_if_the_server_says_so() {
+    let room = json!({ "channel_id": room(), "name": "Lounge", "anyone": true });
+    let read: BotVoiceRoomDto = serde_json::from_value(room.clone()).unwrap();
+    assert!(!read.everyone);
+    let frame = json!({
+        "type": "voice.room", "channel_id": room["channel_id"],
+        "allowed": true, "anyone": true, "listened": true,
+    });
+    let read: BotServerFrame = serde_json::from_value(frame).unwrap();
+    assert!(matches!(
+        read,
+        BotServerFrame::VoiceRoom {
+            everyone: false,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -228,6 +260,7 @@ fn an_older_bot_skips_the_new_frames() {
             allowed: true,
             anyone: false,
             listened: false,
+            everyone: false,
         },
         BotServerFrame::VoiceEnded {
             channel_id: room(),

@@ -4,6 +4,7 @@
 /// What `scope` lets an app do; an unknown one by its name.
 pub fn scope_meaning(scope: &str) -> &str {
     match scope {
+        "asks" => "Ask the owner and admins for a yes, with a card in the chat",
         "commands" => "Add slash commands, and answer them and its buttons",
         "docs:read" => "Read the docs its owner let it into",
         "docs:write" => "Change the docs its owner lets it write in",
@@ -48,6 +49,10 @@ pub fn reads(scopes: &[String]) -> Vec<&'static str> {
             "what's typed into its commands, and who presses its buttons",
         ),
         ("games", "what people do in its game, without their names"),
+        (
+            "asks",
+            "what's answered when it asks for a yes, without by whom",
+        ),
         // From our API it hears whether anyone is there and listens. The media server tells
         // everything that's connected to a room the rest.
         (
@@ -101,6 +106,10 @@ mod tests {
         assert_eq!(
             reads(&scopes(&["games"])),
             ["what people do in its game, without their names"]
+        );
+        assert_eq!(
+            reads(&scopes(&["asks", "messages:write"])),
+            ["what's answered when it asks for a yes, without by whom"]
         );
         let plays = scopes(&["voice:speak"]);
         assert_eq!(

@@ -68,6 +68,7 @@ fn small(text: &str) -> WidgetNode {
     WidgetNode::Text {
         text: text.into(),
         small: true,
+        stands_in: false,
     }
 }
 

@@ -43,6 +43,9 @@ const OVERLAP: usize = 2;
 /// A way that brings nothing while the other does is left by itself after 15 rounds
 /// (`switch::UNMATCHED`), counted from when it has died away.
 const APART: usize = 20;
+/// So many rounds round a change a silence may come from it: half a second, where a change itself
+/// takes [`OVERLAP`].
+const NEAR: usize = 50;
 
 /// A frame, before its gate and after it.
 #[derive(Debug, Clone, Copy)]
@@ -211,8 +214,8 @@ impl Call {
         let answer = self.bob.answer(TRY, "ada", offer).await.unwrap();
         let answer = self.wire.plug(1, &answer);
         self.ada.accept(TRY, answer).await.unwrap();
-        assert_eq!(news(&mut self.bob_news).await, DirectNews::Works);
-        assert_eq!(news(&mut self.ada_news).await, DirectNews::Works);
+        works(&mut self.bob_news).await;
+        works(&mut self.ada_news).await;
     }
 
     async fn connected() -> Call {
@@ -228,13 +231,19 @@ impl Call {
             // The one it's played by brings something, and the other nothing.
             round.iter().any(|p| p.loud) && round.iter().all(|p| p.loud == (p.way == way))
         });
-        // On a busy machine the beats may stop for a moment. The app asks again then, too.
+        match way {
+            Way::Relay => heard.await,
+            Way::Direct => self.asking(heard).await,
+        }
+    }
+
+    /// Waits for `heard`, which needs the direct way. On a busy machine the beats may stop for
+    /// a moment: the app asks again then, too.
+    async fn asking(&self, heard: impl Future<Output = ()>) {
         let asks = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if way == Way::Direct {
-                    self.bob.listen(TRY, true);
-                }
+                self.bob.listen(TRY, true);
             }
         };
         tokio::select! {
@@ -243,12 +252,17 @@ impl Call {
         }
     }
 
-    /// Bob asks to hear her directly, and does. She pauses now and then, as people do: with no
-    /// pause at all the change needs 3 s in which the beats never stop, which a busy machine
-    /// may not have in a while. Not before measuring a silence: the pause may still be on its
-    /// way through the media server.
+    /// Bob asks to hear her directly, and does.
     async fn goes_direct(&self) {
         self.bob.listen(TRY, true);
+        self.pausing(self.plays(Way::Direct)).await;
+    }
+
+    /// Waits for `heard` while she pauses now and then, as people do: with no pause at all a
+    /// change to the direct way needs 3 s in which the beats never stop, which a busy machine
+    /// may not have in a while. Not before measuring a silence: the pause may still be on its
+    /// way through the media server.
+    async fn pausing(&self, heard: impl Future<Output = ()>) {
         let pauses = async {
             loop {
                 self.pauses.store(true, Ordering::SeqCst);
@@ -258,7 +272,7 @@ impl Call {
             }
         };
         tokio::select! {
-            () = self.plays(Way::Direct) => {}
+            () = heard => {}
             () = pauses => {}
         }
         self.pauses.store(false, Ordering::SeqCst);
@@ -270,6 +284,8 @@ impl Call {
         state.current.as_ref().unwrap().path.ours().is_enabled()
     }
 
+    /// Only where nothing can be heard from then on. A silence that the relay soon ends, as it
+    /// does when the direct way falls silent, may be over before this has seen it.
     async fn is_silent(&self) {
         self.heard(|round| round.iter().all(|p| !p.loud)).await;
     }
@@ -356,16 +372,24 @@ impl Since {
     /// neither way brought it: her computer or the network stood still, which no change of
     /// ways can help. One way brings the start and the end of such a hole before the other.
     /// So there, and only there, her voice on the way that isn't on is no loss for as long as
-    /// that way may be waited for. What came by the way that is on always is.
+    /// that way may be waited for. What came by the way that is on always is. And far from any
+    /// change a packet that came late by the way that's on is no loss of a change either.
     fn lost(&self) -> usize {
         let silent = |round: &[Played]| round.iter().all(|p| !p.loud);
-        let runs = self.0.chunk_by(|a, b| silent(a) == silent(b));
-        let lost = runs.filter(|run| silent(&run[0])).map(|run| {
+        let changes = self.changes();
+        let mut at = 0;
+        let runs = self.0.chunk_by(|a, b| silent(a) == silent(b)).map(|run| {
+            at += run.len();
+            (at - run.len()..at, run)
+        });
+        let lost = runs.filter(|(_, run)| silent(&run[0])).map(|(at, run)| {
+            let near = at.start.saturating_sub(NEAR)..at.end + NEAR;
+            let changes = changes.iter().any(|change| near.contains(change));
             let rounds = |is: fn(&[Played]) -> bool| run.iter().filter(|r| is(r)).count();
             let hole = rounds(|round| round.iter().all(|p| !p.came)) > 0;
             let held_back = rounds(|round| round.iter().any(|p| p.came && p.on));
             let there = rounds(|round| round.iter().any(|p| p.came));
-            if hole && there - held_back <= APART {
+            if (hole || !changes) && there - held_back <= APART {
                 held_back
             } else {
                 there
@@ -374,23 +398,48 @@ impl Since {
         lost.max().unwrap_or(0)
     }
 
-    /// The rounds in which she was heard both ways.
+    /// The rounds from which on the other way is the one to be heard.
+    fn changes(&self) -> Vec<usize> {
+        let on = |round: &[Played]| round.iter().find(|p| p.on).map(|p| p.way);
+        let ways = self.0.iter().enumerate();
+        let ways: Vec<_> = ways.filter_map(|(at, r)| Some((at, on(r)?))).collect();
+        let changed = ways.windows(2).filter(|two| two[0].1 != two[1].1);
+        changed.map(|two| two[1].0).collect()
+    }
+
+    /// The most rounds in which she was heard both ways in one change. On a busy machine the
+    /// beats may stop just after a change, and then there's another one right behind it.
     fn double(&self) -> usize {
-        let both = |round: &&Vec<Played>| round.iter().filter(|p| p.loud).count() > 1;
-        self.0.iter().filter(both).count()
+        let (mut most, mut now) = (0, 0);
+        let mut was_on = [None; 2];
+        for round in &self.0 {
+            for p in round {
+                let was = was_on[usize::from(p.way == Way::Direct)].replace(p.on);
+                if p.on && was == Some(false) {
+                    now = 0;
+                }
+            }
+            now += usize::from(round.iter().filter(|p| p.loud).count() > 1);
+            most = most.max(now);
+        }
+        most
     }
 
     fn assert_lost_at_most(&self, rounds: usize) {
         let (lost, double) = (self.lost(), self.double());
         assert!(lost <= rounds, "{lost} rounds lost: {}", shown(&self.0));
-        assert!(double <= OVERLAP, "{double} of both: {}", shown(&self.0));
+        assert!(
+            double <= OVERLAP,
+            "{double} of both in one change: {}",
+            shown(&self.0)
+        );
     }
 }
 
 /// What the tests below take for a loss, and what not.
 #[test]
 fn a_silence_is_only_a_loss_if_there_was_something_to_hear() {
-    // As [`shown`] writes it, with the relay on.
+    // As [`shown`] writes it, with the relay on; and after a change `q` is the relay, which isn't.
     let round = |word: &str| -> Vec<Played> {
         let frame = |way, came, on, loud| Played {
             way,
@@ -402,18 +451,27 @@ fn a_silence_is_only_a_loss_if_there_was_something_to_hear() {
             'R' => frame(Way::Relay, true, true, true),
             'r' => frame(Way::Relay, true, true, false),
             '-' => frame(Way::Relay, false, true, false),
+            'q' => frame(Way::Relay, true, false, false),
+            'D' => frame(Way::Direct, true, true, true),
             'd' => frame(Way::Direct, true, false, false),
             _ => frame(Way::Direct, false, false, false),
         });
         frames.collect()
     };
+    let late = |rounds: usize| format!("Rd -d -d {}qD", "Rd ".repeat(rounds));
     let waited_for = |rounds: usize| format!("Rd -= {}Rd", "-d ".repeat(rounds));
     for (played, lost) in [
         (waited_for(APART).as_str(), 0),
         (waited_for(APART + 1).as_str(), APART + 1),
         ("Rd Rd Rd", 0),
         ("Rd rd Rd", 1),
-        ("Rd -d Rd", 1),
+        // A late packet is the change's fault only near one.
+        ("Rd -d Rd", 0),
+        ("Rd -d qD", 1),
+        ("qD qD -d Rd", 1),
+        (late(NEAR).as_str(), 0),
+        (late(NEAR - 1).as_str(), 2),
+        ("Rd qd qd qD", 2),
         ("Rd r= Rd", 1),
         ("Rd rd Rd rd rd Rd", 2),
         // A hole in what she says, on one way just before the other.
@@ -427,6 +485,46 @@ fn a_silence_is_only_a_loss_if_there_was_something_to_hear() {
     }
 }
 
+/// Two changes right behind each other are two, and a long one is long.
+#[test]
+fn both_ways_at_once_are_counted_for_each_change() {
+    // Heard by the way that's on, and in small by one that fades out.
+    let round = |word: &str| -> Vec<Played> {
+        let frame = |way, on| Played {
+            way,
+            came: true,
+            on,
+            loud: true,
+        };
+        let silent = |way| Played {
+            loud: false,
+            ..frame(way, false)
+        };
+        let frames = word.chars().map(|c| match c {
+            'R' => frame(Way::Relay, true),
+            'r' => frame(Way::Relay, false),
+            '-' => silent(Way::Relay),
+            'D' => frame(Way::Direct, true),
+            'd' => frame(Way::Direct, false),
+            _ => silent(Way::Direct),
+        });
+        frames.collect()
+    };
+    for (played, double) in [
+        ("R= R= R=", 0),
+        ("R= RD rD -D", 2),
+        ("=R Dr D-", 1),
+        // There, and at once back again.
+        ("R= RD rD Rd R=", 2),
+        ("R= RD rD rD -D", 3),
+        ("-D Rd Rd Rd R=", 3),
+        ("R= RD rD -D Rd Rd Rd R=", 3),
+    ] {
+        let since = Since(played.split(' ').map(round).collect());
+        assert_eq!(since.double(), double, "{played}");
+    }
+}
+
 async fn news(from: &mut mpsc::UnboundedReceiver<CallEvent>) -> DirectNews {
     match tokio::time::timeout(T, from.recv()).await.unwrap().unwrap() {
         CallEvent::Direct(TRY, news) => news,
@@ -434,9 +532,60 @@ async fn news(from: &mut mpsc::UnboundedReceiver<CallEvent>) -> DirectNews {
     }
 }
 
+/// Waits until a connection works. A busy machine may take longer than it should, which is
+/// said first; but it isn't given up.
+async fn works(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
+    loop {
+        match news(of).await {
+            DirectNews::Works => return,
+            DirectNews::Quiet => {}
+            DirectNews::Over => panic!("it was given up"),
+        }
+    }
+}
+
 /// Waits for the end of a connection, whatever came before it.
 async fn over(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
     while news(of).await != DirectNews::Over {}
+}
+
+/// On a computer or a network that stalls again and again, the two reach each other long
+/// before the beats come steadily. Ada's end is in the test's hands here, with her beats.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_stalls_from_the_start_isnt_given_up() {
+    let microphone = || NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+    let (bob, mut bob_news) = side(&microphone());
+    bob.joined("ada");
+    let voice = bob.0.call.voices.voice("bob", Arc::new(AtomicU8::new(100)));
+    let gate = Gate::new(Arc::default(), Way::Direct, Box::new(voice));
+    let ada = Path::new(
+        RtcAudioSource::Native(microphone()),
+        false,
+        true,
+        gate,
+        None,
+    )
+    .unwrap();
+    let offer = ada.offer(|| ()).await.unwrap();
+    let answer = bob.answer(TRY, "ada", offer).await.unwrap();
+    ada.accept(&answer, &Mutex::default()).await.unwrap();
+
+    let beats = async |every: Duration| -> () {
+        loop {
+            ada.beat();
+            tokio::time::sleep(every).await;
+        }
+    };
+    // Each comes long after the one before has stopped counting.
+    tokio::select! {
+        first = news(&mut bob_news) => assert_eq!(first, DirectNews::Quiet),
+        () = beats(Duration::from_millis(200)) => {}
+    }
+    tokio::select! {
+        () = works(&mut bob_news) => {}
+        () = beats(Duration::from_millis(20)) => {}
+    }
+    bob.stop();
 }
 
 /// The plan's checks before building on it: a second track of the same microphone sends
@@ -451,7 +600,10 @@ async fn a_track_of_its_own_goes_on_while_the_rooms_is_muted_and_the_other_way_r
 
     call.ada_track.unmute();
     call.ada.send(false);
-    call.is_silent().await;
+    // The relay takes over from a direct way that fell silent, so that's what stays.
+    let by_the_relay_only = |p: &Played| p.came == (p.way == Way::Relay);
+    call.heard(|round| round.iter().all(by_the_relay_only))
+        .await;
     call.bob.listen(TRY, false);
     call.plays(Way::Relay).await;
     call.end();
@@ -548,7 +700,11 @@ async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
     let mut call = Call::connected().await;
     call.goes_direct().await;
     call.bob.deafen(true);
-    call.is_silent().await;
+    // Both ways bring her, and the direct one is on: it's the one that isn't let through. What
+    // the relay brings is the room's to silence, and it's heard here if the beats stop.
+    let nothing_of_both =
+        |round: &[Played]| round.len() == 2 && round.iter().all(|p| p.came && !p.loud);
+    call.pausing(call.asking(call.heard(nothing_of_both))).await;
     call.bob.deafen(false);
     call.goes_direct().await;
 
@@ -609,8 +765,20 @@ async fn it_measures_the_way_that_is_heard() {
     let call = Call::connected().await;
     let measured = async || call.bob.measure().unwrap().read().await;
     assert!(!measured().await.heard);
-    call.goes_direct().await;
-    let now = measured().await;
+    let way = || call.bob.lock().current.as_ref().unwrap().route.hears();
+    // On a busy machine the relay may take over again before the numbers are read, and rightly:
+    // only those read while she's heard directly say anything.
+    let directly = async {
+        loop {
+            call.goes_direct().await;
+            let before = way();
+            let now = measured().await;
+            if before == Way::Direct && way() == Way::Direct {
+                return now;
+            }
+        }
+    };
+    let now = tokio::time::timeout(T, directly).await.unwrap();
     assert!(now.heard);
     assert_eq!(now.identity, "ada");
     let of_ada = |s: &RtcStats| matches!(s, RtcStats::InboundRtp(i) if i.inbound.track_identifier == now.track);

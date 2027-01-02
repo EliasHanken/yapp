@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred,
+    div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ask::AskStep;
 use yapp_client_core::speech::Readiness;
@@ -12,6 +12,7 @@ use yapp_domain::{ChannelId, ChannelKind};
 
 use super::words;
 use crate::icons::{Icon, icon};
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button;
@@ -156,8 +157,7 @@ impl Shell {
             .role(Role::Status)
             .aria_label(said)
             .occlude()
-            .w(px(WIDTH))
-            .max_w_full()
+            .w_full()
             .max_h(height)
             .flex()
             .flex_col()
@@ -166,7 +166,7 @@ impl Shell {
             .rounded(px(t.radius.lg))
             .bg(c.panel)
             .border_1()
-            .border_color(c.accent)
+            .border_color(c.edge_focus)
             .shadow_lg()
             .child(
                 div()
@@ -239,7 +239,14 @@ impl Shell {
                 .flex()
                 .justify_center()
                 .track_focus(&self.cards.ask)
-                .child(card)
+                .child(
+                    div()
+                        .w(px(WIDTH))
+                        .max_w_full()
+                        .child(self.toast_room.keeps_off(Part::Shell))
+                        // Over all of it: it goes by itself once you could read it.
+                        .child(deferred(card)),
+                )
                 .into_any_element(),
         )
     }

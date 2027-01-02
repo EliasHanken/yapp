@@ -6,11 +6,12 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, Length, Pixels, Position, ScrollHandle, Stateful,
-    Style, Styled as _, Window,
+    Style, Window,
 };
 
+use super::Floats;
 use super::aim::{self, MARGIN, Side};
-use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::grows::Begins;
 
 /// The room there is for a menu, from the top of the window to its bottom.
 pub(super) fn highest(window: &Window) -> Pixels {
@@ -91,9 +92,13 @@ impl Element for Beside {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let submenu = self.submenu.take()?;
-        let t = crate::appearance::theme(window, cx);
-        let submenu = submenu.max_h(highest(window));
-        let submenu = submenu.scrolls_with(&self.scroll, &t);
+        let submenu = Floats {
+            what: submenu,
+            scroll: Some(self.scroll.clone()),
+            opening: None,
+            likeness: None,
+        };
+        let submenu = submenu.grows(Begins::There(row), highest(window), window, cx);
         let mut submenu = submenu.into_any_element();
         let its = submenu.layout_as_root(AvailableSpace::min_size(), window, cx);
         let (menu, room) = (self.menu.bounds(), window.viewport_size());

@@ -27,19 +27,21 @@ use super::row::GONE;
 use super::showing::Showing;
 use super::{Sitting, cant_play};
 use crate::channel_events::next_look::NextLook;
+use crate::composer::ComposeTarget;
 use crate::confirm::{Ask, Confirmation};
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::message_list::time_label;
+use crate::message_row::RowMenu;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::{primary_button, secondary_button, secondary_button_if};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
 
 /// The widest a card gets, as a poll's.
-const CARD_WIDTH: f32 = 420.0;
+const CARD_WIDTH: f32 = 460.0;
 /// The game's sign.
 const SIGN: f32 = 44.0;
 /// The same on a card that's one line.
@@ -113,9 +115,10 @@ impl Shell {
         self.play_cards.menu.settle(window, cx);
     }
 
-    /// The game `row` asks people to, if it does.
+    /// The game `row` in `pane` asks people to, if it does.
     pub(crate) fn render_play_card(
         &self,
+        pane: ComposeTarget,
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -143,14 +146,14 @@ impl Shell {
         let name_color = if done { c.muted } else { c.text };
         let words = wire::words(&held.game.name, &row.body).map(|words| {
             let numbers = self.numbers_in(row);
-            let key = row.local_id as u64 as usize;
+            let menu = RowMenu::of_message(row.local_id, pane);
             div()
                 .debug_selector(move || format!("play-words-{message}"))
                 .text_size(px(t.size.body))
                 .child(self.render_message_text(
                     format::rendered(words),
                     name_color,
-                    key,
+                    menu,
                     numbers,
                     None,
                     cx,
@@ -364,10 +367,8 @@ impl Shell {
                     this.press_card(at, place, window, cx);
                 }))
                 .into_any_element(),
-            Foot::OnItsWay => low(secondary_button(id, "Opening…", &t))
+            Foot::OnItsWay => low(secondary_button_if(false, id, "Opening…", &t))
                 .aria_label(format!("{} is opening", card.name))
-                .cursor_default()
-                .opacity(0.6)
                 .into_any_element(),
             Foot::Show => low(secondary_button(id, "Show", &t))
                 .aria_label(format!("Show {}", card.name))

@@ -22,9 +22,15 @@ pub(crate) fn take() {
     }
 }
 
-/// A panic on this thread: the last step, if it ends the app.
+/// A panic on this thread: the last step, if it ends the app. One on a thread that's at its own
+/// end does.
 pub(crate) fn after_panic() {
-    if (std::thread::current().name()).is_some_and(|name| END_THE_APP.contains(&name)) {
+    let ends_it = crate::thread::current().is_none_or(|thread| {
+        thread
+            .name()
+            .is_some_and(|name| END_THE_APP.contains(&name))
+    });
+    if ends_it {
         take();
     }
 }

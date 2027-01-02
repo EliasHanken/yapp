@@ -46,6 +46,7 @@ pub(crate) mod find;
 mod friend_requests;
 mod game_programs;
 mod in_view;
+mod licences;
 mod messages;
 mod notifications;
 mod passkeys;
@@ -54,6 +55,7 @@ mod recovery;
 mod safety;
 mod sharing;
 pub(crate) mod sounds;
+mod still_sign_in;
 mod two_factor;
 mod video;
 mod voice;
@@ -278,6 +280,8 @@ pub struct SettingsPanel {
     two_factor: two_factor::TwoFactorSection,
     /// Your passkeys, and which ones a password change keeps.
     passkeys: Entity<passkeys::PasskeysSection>,
+    /// The bots and webhooks that work with what you made.
+    still_sign_in: Entity<still_sign_in::StillSignIn>,
     /// Recovery codes: how many are left, and making new ones.
     recovery: recovery::RecoveryCodesState,
     /// Exporting your data.
@@ -309,6 +313,8 @@ pub struct SettingsPanel {
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
+    /// What YAPP is built with, in About.
+    licences: licences::Licences,
     /// Your AI tokens (`None` only in tests that leave it out). Its tab shows once the
     /// server has something to show ([`ai_tools::mine::AiToolsPage::offered`]).
     ai_tools: Option<Entity<ai_tools::mine::AiToolsPage>>,
@@ -474,6 +480,14 @@ impl SettingsPanel {
         });
         // The password change lists them too.
         subs.push(cx.observe(&passkeys, |_, _, cx| cx.notify()));
+        let still_sign_in =
+            cx.new(|cx| still_sign_in::StillSignIn::new(rt.clone(), client.clone(), theme, cx));
+        subs.push(cx.subscribe(
+            &still_sign_in,
+            |_, _, event: &still_sign_in::StillEvent, cx| match event {
+                still_sign_in::StillEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+            },
+        ));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
         for input in [&delete_account.username, &delete_account.password] {
             subs.push(
@@ -505,6 +519,7 @@ impl SettingsPanel {
             changing: false,
             two_factor,
             passkeys,
+            still_sign_in,
             recovery,
             your_data,
             delete_account,
@@ -522,6 +537,7 @@ impl SettingsPanel {
             call: None,
             profile,
             developer,
+            licences: licences::Licences::new(cx),
             ai_tools: Some(ai_tools),
             updates,
             _subs: subs,
@@ -566,8 +582,10 @@ impl SettingsPanel {
         self.frame.finder.set_theme(&theme, cx);
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.passkeys.update(cx, |p, cx| p.set_theme(theme, cx));
+        (self.still_sign_in).update(cx, |s, cx| s.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         self.video.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.licences.set_theme(theme, cx);
         if let Some(developer) = &self.developer {
             developer.update(cx, |d, cx| d.set_theme(theme, cx));
         }
@@ -791,8 +809,10 @@ impl SettingsPanel {
                         for f in this.fields() {
                             f.update(cx, |f, cx| f.clear(window, cx));
                         }
+                        let still = this.still_sign_in.read(cx).going_on();
                         this.password_result =
-                            Some(Ok(recovery::password_changed_note(codes_needed)));
+                            Some(Ok(recovery::password_changed_note(codes_needed, still)));
+                        (this.still_sign_in).update(cx, |still, cx| still.reload(cx));
                         this.load_sessions(cx);
                         this.password_changed_codes(codes_needed, cx);
                     }
@@ -962,7 +982,12 @@ impl SettingsPanel {
                 .flex_col()
                 .gap(Theme::space(3))
                 .child(note(
-                    format!("People can only join with an invite link.{joins}"),
+                    format!(
+                        "People can only join with an invite link. A link you make here is for 1 \
+                         person who is new to YAPP: they make their account with it, within {} \
+                         days.{joins}",
+                        INVITE_HOURS / 24
+                    ),
                     &t,
                 ))
                 .child(
@@ -1109,6 +1134,7 @@ impl SettingsPanel {
         }
         // Another page's keys are its own.
         self.stop_picking_capture_keys(cx);
+        self.licences.left();
         // Leaving AI tools forgets a token on screen and what was typed.
         if let (SettingsTab::AiTools, Some(page)) = (self.frame.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
@@ -1260,14 +1286,27 @@ impl Paged for SettingsPanel {
         cx.emit(SettingsEvent::Dismiss);
     }
 
+    fn search(&self) -> Option<&Entity<TextInput>> {
+        self.licences.search()
+    }
+
     fn inner_page(&self, cx: &App) -> Option<SharedString> {
+        if let Some((name, _)) = self.licences.names(cx) {
+            return Some(name);
+        }
         let developer = self.developer.as_ref();
         let developer = developer.filter(|_| self.frame.tab == SettingsTab::Developer);
         developer?.read(cx).inner_page()
     }
 
+    fn around_inner_page(&self, cx: &App) -> Option<SharedString> {
+        self.licences.names(cx)?.1
+    }
+
     fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(developer) = &self.developer {
+        if self.licences.page().is_some() {
+            self.licences.go_back(cx);
+        } else if let Some(developer) = &self.developer {
             developer.update(cx, |page, cx| page.go_back(cx));
         }
     }
@@ -1339,6 +1378,7 @@ impl SettingsPanel {
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_blocked(window, cx);
+        self.licences.hand_keys(window, cx);
         let footer = match self.frame.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
             _ => None,
@@ -1354,6 +1394,10 @@ impl Render for SettingsPanel {
                 .children(
                     find::available(&self.client, SettingsTab::Account, "Passkeys")
                         .then(|| self.passkeys.clone()),
+                )
+                .children(
+                    find::available(&self.client, SettingsTab::Account, still_sign_in::NAME)
+                        .then(|| self.still_sign_in.clone()),
                 )
                 .child(self.render_recovery(window, cx))
                 .child(self.render_your_data(window, cx))
@@ -1376,7 +1420,10 @@ impl Render for SettingsPanel {
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::Privacy => self.render_privacy(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
-            SettingsTab::About => self.render_about(cx).into_any_element(),
+            SettingsTab::About => match self.licences.page() {
+                Some(page) => page.clone().into_any_element(),
+                None => self.render_about(cx).into_any_element(),
+            },
             SettingsTab::Developer => match &self.developer {
                 Some(developer) => developer.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -1578,7 +1625,10 @@ mod tests {
             (
                 SettingsTab::Invites,
                 |p| p.invites = Some(Remote::Loaded(Vec::new())),
-                &["People can only join with an invite link."],
+                &[
+                    "People can only join with an invite link. A link you make here is for 1 \
+                     person who is new to YAPP: they make their account with it, within 7 days.",
+                ],
             ),
             (
                 SettingsTab::Account,
@@ -1605,6 +1655,59 @@ mod tests {
             assert_eq!(says, there.then_some(dot), "{tab:?}");
             assert_eq!(tree.times_said(dot), usize::from(there));
         }
+    }
+
+    /// And what it only says once the server has all there is, and a microphone is there.
+    #[gpui::test]
+    fn and_what_it_says_with_everything_on(cx: &mut TestAppContext) {
+        let pages: [(SettingsTab, &[&str]); 3] = [
+            (
+                SettingsTab::Account,
+                &[
+                    "Off. With it on, signing in also asks for a code from an authenticator app on \
+                     your phone, so a stolen password alone isn't enough.",
+                    "Sign in with Touch ID, Windows Hello or a security key, without your password \
+                     or a code. You can still use your password.",
+                ],
+            ),
+            (
+                SettingsTab::Voice,
+                &[
+                    "The meter listens to your microphone while this page is open, so your system \
+                     may show it in use.",
+                    "Hear yourself live, as others will, through your noise suppression.",
+                ],
+            ),
+            (SettingsTab::Notifications, &[notifications::system_note()]),
+        ];
+        for (tab, says) in pages {
+            let (view, cx, rt, client) = panel(cx, tab);
+            everything_on(&view, cx, &rt, &client);
+            let tree = a11y_tree::tree(cx);
+            tree.explains(says);
+            assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn who_hit_a_limit_is_read_with_when(cx: &mut TestAppContext) {
+        use yapp_protocol::http::{RateLimitHitDto, RateLimitKind};
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::RateLimits);
+        let at = time::macros::datetime!(2026-12-18 12:00 UTC);
+        let hit = RateLimitHitDto {
+            user: crate::shell_fixture::person("Mira"),
+            limit: RateLimitKind::Uploads,
+            count: 3,
+            first_at: at,
+            last_at: at,
+        };
+        let when = view.update(cx, |p, cx| {
+            p.rate_limits = Some(Remote::Loaded(vec![hit]));
+            cx.notify();
+            p.local_time(at.unix_timestamp())
+        });
+        let says = format!("Mira hit the upload limit 3 times, {when}");
+        a11y_tree::tree(cx).explains(&[&says]);
     }
 
     #[gpui::test]
@@ -2070,6 +2173,7 @@ mod tests {
         client.pretend_server_has_game_programs(has.game_programs);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
+        client.pretend_server_has_keys(has.keys);
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
@@ -2464,6 +2568,14 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         let apps_own = client.sound_prefs();
+        // The rest of the card may still be under the edge.
+        let on = cx.debug_bounds("soundboard-on").expect("drawn").center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: on,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-400.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
         click_at(cx, "soundboard-volume-50");
         assert_eq!(client.soundboard_prefs().volume, 50);
         click_at(cx, "soundboard-on");

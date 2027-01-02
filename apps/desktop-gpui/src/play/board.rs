@@ -170,6 +170,7 @@ impl Board {
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let (theme, drawn) = (self.theme, self.drawn.clone());
         let c = theme.colors;
         let edge = match self.focus.is_focused(window) {

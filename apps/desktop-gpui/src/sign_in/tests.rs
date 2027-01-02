@@ -279,6 +279,21 @@ fn a_link_that_no_longer_works_says_so_and_stays(cx: &mut TestAppContext) {
     assert_eq!(s.fields(), [LINK]);
 }
 
+/// A friend without an account pasted the link that only lets people with one in.
+#[gpui::test]
+fn a_link_for_people_with_an_account_says_which_one_to_ask_for(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {
+        (
+            200,
+            r#"{"workspace_name":"Board game club","creates_accounts":false}"#.into(),
+        )
+    });
+    s.paste_the_link();
+    assert!(s.until_it_says("This link needs an account"));
+    assert!(s.says("No account yet? Ask whoever sent it for a link for someone new to YAPP."));
+    assert_eq!(s.fields(), [LINK], "never signing in there");
+}
+
 /// Why the last link didn't work isn't said of the next one.
 #[gpui::test]
 fn another_link_takes_the_red_words_away(cx: &mut TestAppContext) {

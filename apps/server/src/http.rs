@@ -186,6 +186,7 @@ pub async fn login(
         deletion_cancelled: cancelled && features.account,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     }))
 }
 
@@ -263,7 +264,9 @@ pub async fn delete_account(
             state.revoke_session(SessionId::from_uuid(id));
         }
         // Their agents have no token now.
-        (state.bot_gateways).agents_look_again(|owner, _| owner == session.user.id);
+        state
+            .agents_look_again(|owner, _| owner == session.user.id)
+            .await;
         Ok(Json(DeleteAccountResponse { delete_at }))
     })
     .await
@@ -298,7 +301,9 @@ pub async fn change_password(
             state.revoke_session(id);
         }
         // Their agents have no token now.
-        (state.bot_gateways).agents_look_again(|owner, _| owner == session.user.id);
+        state
+            .agents_look_again(|owner, _| owner == session.user.id)
+            .await;
         if changed.passkeys_removed {
             crate::passkeys::http::changed(&state, session.user.id);
         }
@@ -382,7 +387,10 @@ pub async fn list_invites(
         .into_iter()
         .map(|i| invite_for(features, i))
         .collect();
-    Ok(Json(ListInvitesResponse { invites }))
+    Ok(Json(ListInvitesResponse {
+        invites,
+        owner_makes_accounts: false,
+    }))
 }
 
 pub async fn revoke_invite(
@@ -460,12 +468,18 @@ pub async fn list_workspace_invites(
         Power::ManageInvites,
     )
     .await?;
-    let invites = invites::list_for_workspace(&state.pool, workspace).await?;
+    // Whether, and not who: that's among the members.
+    let owner_makes_accounts =
+        state.config.workspace_sign_up && invites::sign_up_allowed(&state.pool, workspace).await?;
+    let invites = invites::list_for_workspace(&state.pool, workspace, session.user.id).await?;
     let invites = invites
         .into_iter()
         .map(|i| invite_for(features, i))
         .collect();
-    Ok(Json(ListInvitesResponse { invites }))
+    Ok(Json(ListInvitesResponse {
+        invites,
+        owner_makes_accounts,
+    }))
 }
 
 pub async fn revoke_workspace_invite(
@@ -598,6 +612,7 @@ pub async fn register(
         meta,
         state.config.workspace_sign_up,
         &state.sign_up_ceilings,
+        state.config.most_accounts,
         // Only for apps that show them: no codes exist that nobody saw.
         features.onboarding,
     )
@@ -614,6 +629,7 @@ pub async fn register(
         deletion_cancelled: false,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     }))
 }
 
@@ -669,7 +685,10 @@ pub async fn recover(
         for id in recovered.ended {
             state.revoke_session(id);
         }
-        (state.bot_gateways).agents_look_again(|owner, _| owner == recovered.user.id);
+        state
+            .agents_look_again(|owner, _| owner == recovered.user.id)
+            .await;
+        crate::apps::tokens::ended(&state, &recovered.bots_ended).await;
         // The account's sign-in delay was for its old password.
         state
             .login_backoff
@@ -685,6 +704,10 @@ pub async fn recover(
             deletion_cancelled: cancelled && features.account,
             two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
             passkeys_removed: recovered.passkeys_removed && features.passkeys,
+            bots_and_webhooks_ended: match features.keys {
+                true => recovered.bots_ended.len() as u64 + recovered.webhooks_ended,
+                false => 0,
+            },
         }))
     })
     .await
@@ -723,7 +746,7 @@ pub async fn confirm_recovery_codes(
     body: Result<Json<ConfirmRecoveryCodesRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    crate::recovery::confirm(&state.pool, session.user.id, req.batch).await?;
+    crate::recovery::confirm(&state.pool, session.signed(), req.batch).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -984,12 +1007,9 @@ pub async fn ban_member(
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
-        let changed =
+        let who =
             moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
-        state.access_changed(&[changed]).await;
-        // Bots whose token they hold.
-        crate::apps::speaking::changed(&state).await;
-        state.members_changed(workspace);
+        moderation::banned(&state, workspace, &who).await;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

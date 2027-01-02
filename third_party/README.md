@@ -189,6 +189,15 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   memory. `~InternalSource` now stops the queue first
   (`crates/media-livekit/tests/audio_source.rs`). Reported upstream, open on 2026-12-22:
   [livekit/rust-sdks#1862](https://github.com/livekit/rust-sdks/issues/1862).
+- `rtp_sender` (both crates): `RtpSender::set_active` stops one sender and starts it again by
+  its encodings. A stopped one isn't handed any sound, and what waited for its encoder is
+  dropped by when it returns: a mute is looked at only as the encoder gets to it. It waits for
+  that encoder, and holds up libwebrtc's worker thread meanwhile, so never call it on the app's
+  thread. `RtpSender::hold_encoder` lets a test have the encoder be late.
+  `crates/media-livekit/src/call/handing.rs`, and its tests in `call/aside_tests/held_up.rs`.
+- `src/adm_proxy.cpp`, `src/capture_processing.{cpp,rs}`: `nothing_in_hand` says whether a
+  recorded piece is on its way from the device to those that send it. The transport that the
+  device gets counts each one as it comes and once it's handed on.
 
 ### Offering it upstream
 
@@ -269,6 +278,18 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   what goes to the log never holds an access token. Upstream writes the text of a server's
   refusal, which can quote it, and the whole of an event or a signal that takes long, of which
   one brings a new token. Ours writes the status and the event's or signal's name. `crates/yapp-bot-voice/tests/redaction.rs`. Not offered yet.
+- **And** in `src/room/track/local_audio_track.rs` and `mod.rs`: `LocalAudioTrack::rtc_sender`
+  and `rtc_sender_number` say what sends a track now, and whether that's another than before.
+- **And** in `src/room/track/local_video_track.rs`: `publishing_layers` doesn't read the
+  sender's parameters while the server's word on what to send is being set. libwebrtc takes only
+  what came of the latest read, so a look in between had it refused (`transaction_id doesn't
+  match`), and the server says it once: a share that was opened never came, or one that everyone
+  closed was still sent. We look all the time (`crates/media-livekit/src/share/resting.rs`).
+  `asking_whether_a_share_is_sent_…` in `crates/media-livekit/src/call/two_shares_tests.rs`.
+  Not offered yet.
+- **And** there: `LocalVideoTrack::limit_to` changes the most bits and pictures a second a track
+  has while it's sent; upstream sets them only as it's published. Our shares change their size on
+  the way (`crates/media-livekit/src/share/sizing.rs`). Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

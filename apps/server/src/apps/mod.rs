@@ -35,6 +35,7 @@ pub mod secrets;
 pub mod signing;
 pub mod speaking;
 pub mod storage;
+pub(crate) mod tokens;
 pub mod widgets;
 
 pub use installs::is_bot;
@@ -43,10 +44,17 @@ use crate::app::AppState;
 use crate::games::{programs, seats};
 
 /// What `whose` apps may do, or where, has changed: bots that play in voice rooms
-/// ([`speaking`]), people at their games and the games' programs ([`programs`]) are held to it
-/// before this returns, and those who see their panels are told.
+/// ([`speaking`]), agents that say what they do ([`agents::doing`]), people at their games and the
+/// games' programs ([`programs`]) are held to it before this returns, and those who see their panels
+/// are told.
 pub async fn changed(state: &AppState, whose: panels::Whose) {
     speaking::changed(state).await;
+    agents::doing::recheck(state, |bot| match whose {
+        panels::Whose::App(app) => bot.app == app,
+        panels::Whose::Installation(id) => bot.installation == id,
+        panels::Whose::Keeper(person, _) => crate::hub::is_agent_of(bot, person),
+    })
+    .await;
     if !matches!(whose, panels::Whose::Keeper(..)) {
         seats::leave_gone(state).await;
     }

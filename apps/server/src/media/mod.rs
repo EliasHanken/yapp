@@ -52,6 +52,9 @@ use crate::voice::restart;
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 /// How often the media server's rooms are checked against the seats.
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(15);
+/// The most megabits a second each shared screen may use, unless whoever runs the server says
+/// otherwise: enough for every size there is.
+pub const MOST_SHARE_MBIT: u32 = 20;
 
 pub use crate::ports::BoxFuture;
 
@@ -251,13 +254,15 @@ pub fn sources(rights: MediaRights) -> Vec<MediaSource> {
 
 /// A pass into `channel`'s room for `user`, who has `rights` there, good `from` when
 /// [`MediaBackend::passes_from`] said. That is asked first: it may wait, and what someone may
-/// do can change meanwhile.
+/// do can change meanwhile. It tells their app that each screen they share may use
+/// `most_share_mbit`.
 pub fn grant(
     media: &dyn MediaBackend,
     user: UserId,
     channel: ChannelId,
     rights: MediaRights,
     from: OffsetDateTime,
+    most_share_mbit: u32,
 ) -> MediaGrantDto {
     let pass = Pass {
         user,
@@ -274,6 +279,7 @@ pub fn grant(
         token,
         expires_at: pass.expires_at,
         sources: pass.sources,
+        share_max_kbps: Some(most_share_mbit.saturating_mul(1000)),
     }
 }
 

@@ -40,6 +40,7 @@ use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
 use super::fresh_start::{FreshStarts, Next};
+use super::handing::{Handed, Step};
 use super::{microphone_publish_options, set_chain};
 use crate::announcing::Announcing;
 use crate::asides;
@@ -99,6 +100,9 @@ pub(super) struct Microphone {
     pub(super) fresh_starts: Arc<FreshStarts>,
     connection: Arc<Mutex<Connection>>,
     pub(super) announcing: Announcing,
+    /// Asks [`Microphone::hand_over`] to look, and is told by it once something changed.
+    to_hand_over: Arc<Notify>,
+    handed_over: Arc<Notify>,
 }
 
 /// The connection it's sent over, as far as the end of each reconnect told.
@@ -185,6 +189,14 @@ struct Now {
     /// The second track is open though it isn't its turn, with the silence or the sound that
     /// the room gets, to see whether the server receives it. Nobody may have it yet.
     on_trial: bool,
+    /// Who may be handed what you say by now, whoever is to be.
+    handed: Handed,
+    /// That's being changed, and libwebrtc may have whoever asks anything of it wait for as
+    /// long: the tracks follow once it's done.
+    changing: bool,
+    /// Changing that takes too long, or failed.
+    late: bool,
+    to_hand_over: Arc<Notify>,
     /// `None` with no device.
     in_silence: Option<InSilence>,
     /// Whether the device is closed, as it was last told.
@@ -226,18 +238,27 @@ impl Now {
         // While something here listens to you the usual track is open, muted or not: without an
         // open one the device doesn't record. It carries the gate's silence.
         let usual = may && (self.sending || self.is_for == VoiceFor::Ear) && on == On::Room;
+        self.look_who_is_handed(on);
+        let room_is = matches!(self.handed, Handed::Room | Handed::RoomFirst);
+        let few_are = matches!(self.handed, Handed::Few(_));
         let feed = match turn {
             _ if !may => Feed::Shut,
             _ if usual && self.is_for != VoiceFor::Call => Feed::Silent,
+            None if usual && !room_is => Feed::Silent,
             None if usual => Feed::Live,
             None => Feed::Shut,
             // The usual track may open for a moment, and this isn't for the room. Nor may
             // those it's for have a track that's on trial.
             Some(turn) if (self.publishing || self.on_trial) && turn.on == On::Aside => {
-                Feed::HeldBack
+                turn.feed.not_yet()
             }
+            Some(turn) if !few_are => turn.feed.not_yet(),
             Some(turn) => turn.feed,
         };
+        if self.changing {
+            self.gate.set(feed);
+            return;
+        }
         // Silence comes first, so what's said from here on isn't sent even if the server
         // hears of the mute late. Shut only while it isn't to send, which is when a silent
         // microphone isn't looked after either: it's never taken for one that's stuck.
@@ -245,9 +266,9 @@ impl Now {
         let turns = self.was_on != on;
         match feed {
             Feed::Live if turns => self.gate.set(Feed::Shut),
-            Feed::Behind | Feed::RunningOut if turns => self.gate.set(Feed::HeldBack),
+            Feed::Behind | Feed::RunningOut if turns => self.gate.set(feed.not_yet()),
             Feed::Live | Feed::Behind | Feed::RunningOut => {}
-            Feed::Shut | Feed::HeldBack | Feed::Silent => self.gate.set(feed),
+            Feed::Shut | Feed::HeldBack | Feed::Silent | Feed::Kept => self.gate.set(feed),
         }
         // The device records only for a track that's to carry what you say. On trial while
         // you're muted, the second one has to send something, and nothing you say; and the
@@ -257,7 +278,8 @@ impl Now {
         let hears = usual || (may && on == On::Aside && self.aside.is_some());
         let is_silence = !hears;
         // The one opens before the other closes: with both shut the microphone stops.
-        let aside_is_open = on == On::Aside || self.on_trial;
+        // Until the room's is sent again, only the other has the device record.
+        let aside_is_open = on == On::Aside || self.on_trial || (usual && !room_is);
         let aside = self.aside.as_ref().map(|track| (track, aside_is_open));
         let tracks = [Some((&self.track, usual)), aside];
         let tracks = || {
@@ -284,6 +306,35 @@ impl Now {
             self.set_chain();
         }
         self.gate.set(feed);
+    }
+
+    /// Who may be handed what you say, now that it's `on` that track. Another sender than the
+    /// one that was stopped is handed everything.
+    fn look_who_is_handed(&mut self, on: On) {
+        // Without one in the room it's asked for all the same: a direct connection lives on.
+        let usual = self.track.rtc_sender_number();
+        if matches!(self.handed, Handed::Few(stopped) if stopped != usual) {
+            self.handed = Handed::Nobody;
+        }
+        if self.next_step(on).is_some() {
+            self.to_hand_over.notify_one();
+        }
+    }
+
+    fn next_step(&self, on: On) -> Option<Step> {
+        let usual = || self.track.clone();
+        match (on, self.handed) {
+            (On::Room, Handed::Room) | (On::Aside, Handed::Few(_)) => None,
+            (On::Aside, _) => Some(Step::Few(usual())),
+            (On::Room, Handed::RoomFirst) => Some(Step::Room(self.aside.clone())),
+            (On::Room, _) => Some(Step::RoomFirst(usual())),
+        }
+    }
+
+    /// On which track what you say is to go.
+    fn on(&self) -> On {
+        let turn = self.turn.filter(|_| self.is_for == VoiceFor::Call);
+        turn.map_or(On::Room, |turn| turn.on)
     }
 
     fn set_chain(&self) {
@@ -369,6 +420,7 @@ impl Microphone {
         in_the_room: InTheRoom,
         in_silence: Option<InSilence>,
     ) -> Self {
+        let to_hand_over = Arc::<Notify>::default();
         let microphone = Microphone {
             now: Arc::new(Mutex::new(Now {
                 track,
@@ -382,6 +434,10 @@ impl Microphone {
                 was_on: On::Room,
                 publishing: false,
                 on_trial: false,
+                handed: Handed::default(),
+                changing: false,
+                late: false,
+                to_hand_over: to_hand_over.clone(),
                 in_silence,
                 is_silence: true,
                 over: false,
@@ -395,6 +451,8 @@ impl Microphone {
             fresh_starts: Arc::default(),
             connection: Arc::default(),
             announcing: Announcing::default(),
+            to_hand_over,
+            handed_over: Arc::default(),
         };
         microphone.send(send);
         microphone
@@ -473,6 +531,72 @@ impl Microphone {
         if sends {
             self.look_if_unseen();
         }
+    }
+
+    /// [`Self::next_step`] may have something to say.
+    pub(super) fn is_to_hand_over(&self) -> impl Future<Output = ()> + use<> {
+        let asked = self.to_hand_over.clone();
+        async move { asked.notified().await }
+    }
+
+    /// What [`Self::hand_over`] is to do next. Nobody is handed anything until that's done,
+    /// but the room if it's only the track for a few that's still to be emptied.
+    pub(super) fn next_step(&self) -> Option<Step> {
+        let mut now = self.lock();
+        let step = now.next_step(now.on())?;
+        if !matches!(step, Step::Room(_)) {
+            now.handed = Handed::Nobody;
+            now.carry_out();
+        }
+        now.changing = true;
+        Some(step)
+    }
+
+    /// The step is over, and it's so by now, unless it failed.
+    pub(super) fn handed_over(&self, to: Option<Handed>) {
+        let mut now = self.lock();
+        now.changing = false;
+        now.handed = to.unwrap_or(now.handed);
+        now.carry_out();
+        drop(now);
+        self.handed_over.notify_one();
+    }
+
+    pub(super) fn is_late(&self, late: bool) {
+        let before = std::mem::replace(&mut self.lock().late, late);
+        if before != late {
+            self.handed_over.notify_one();
+        }
+    }
+
+    pub(super) fn hands_over_late(&self) -> bool {
+        self.lock().late
+    }
+
+    /// Comes back once that may have changed, or who is handed what you say.
+    pub(super) async fn handed_to_others(&self) {
+        self.handed_over.notified().await;
+    }
+
+    /// Whether what you say goes to those you talk aside to by now, if it's to.
+    pub(super) fn is_handed_to_few(&self) -> bool {
+        let mut now = self.lock();
+        let is_so = |now: &Now| now.handed == Handed::Few(now.track.rtc_sender_number());
+        // The SDK publishes it again by itself after a reconnect: that one is to be stopped.
+        if matches!(now.handed, Handed::Few(_)) && !is_so(&now) {
+            now.carry_out();
+        }
+        now.on() == On::Aside && is_so(&now)
+    }
+
+    /// Whether the room would get what you say from here on.
+    pub(super) fn is_handed_to_room(&self) -> bool {
+        matches!(self.lock().handed, Handed::Room | Handed::RoomFirst)
+    }
+
+    /// Whether nothing you said to a few waits anywhere any more.
+    pub(super) fn is_emptied(&self) -> bool {
+        self.lock().handed == Handed::Room
     }
 
     /// Whom your voice is for from now on. Unless that's the call, nobody in it gets anything,
@@ -934,6 +1058,7 @@ mod tests {
     use livekit::webrtc::prelude::{AudioSourceOptions, RtcAudioSource};
 
     use super::*;
+    use crate::direct::Direct;
 
     /// What is said, and how often it's published, while `standing` goes from one try to
     /// the next.
@@ -1050,14 +1175,13 @@ mod tests {
         assert!(!doubtful(4, 120), "a new one, long after");
     }
 
+    fn source() -> RtcAudioSource {
+        let options = AudioSourceOptions::default();
+        RtcAudioSource::Native(NativeAudioSource::new(options, 48_000, 1, 1000))
+    }
+
     fn track() -> LocalAudioTrack {
-        let source = RtcAudioSource::Native(NativeAudioSource::new(
-            AudioSourceOptions::default(),
-            48_000,
-            1,
-            1000,
-        ));
-        LocalAudioTrack::create_audio_track("microphone", source)
+        LocalAudioTrack::create_audio_track("microphone", source())
     }
 
     fn microphone(send: bool) -> Microphone {
@@ -1147,10 +1271,35 @@ mod tests {
         );
     }
 
+    /// What's for a few waits while a track of yours is published, or theirs is on trial.
+    /// After you let go nothing joins it.
+    #[tokio::test]
+    async fn while_it_has_to_wait_nothing_said_after_you_let_go_is_held_back() {
+        for (feed, waiting) in [
+            (Feed::Behind, Feed::HeldBack),
+            (Feed::RunningOut, Feed::Kept),
+            (Feed::Silent, Feed::Silent),
+        ] {
+            let (microphone, _closed) = with_a_device(true, true);
+            microphone.new_aside();
+            let on = On::Aside;
+            microphone.take_turn(Turn { feed, on });
+            microphone.hand_over_at_once(&Direct::alone(source()));
+            assert_eq!(microphone.gate().feed(), waiting, "on trial");
+            microphone.tried_aside();
+            assert_eq!(microphone.gate().feed(), feed);
+            microphone.publishing(true);
+            assert_eq!(microphone.gate().feed(), waiting, "published");
+            microphone.publishing(false);
+            assert_eq!(microphone.gate().feed(), feed);
+        }
+    }
+
     /// Muted, on the way to a few, or neither: your voice is kept from all of them, whether
     /// something here listens to it or not, and given back as it was.
     #[tokio::test]
     async fn while_you_ask_the_call_gets_silence_and_afterwards_all_is_as_before() {
+        let direct = Direct::alone(source());
         for (send, turn, before) in [
             (true, None, Feed::Live),
             (false, None, Feed::Shut),
@@ -1168,6 +1317,7 @@ mod tests {
             microphone.tried_aside();
             if let Some(turn) = turn {
                 microphone.take_turn(turn);
+                microphone.hand_over_at_once(&direct);
             }
             let is_closed = || closed.load(Ordering::SeqCst);
             let open = |track: &LocalAudioTrack| !track.is_muted() && track.is_enabled();
@@ -1184,6 +1334,7 @@ mod tests {
             ];
             for happens in meanwhile {
                 happens();
+                microphone.hand_over_at_once(&direct);
                 assert_eq!(microphone.gate().feed(), Feed::Silent);
                 assert!(!is_closed(), "the device records");
                 assert!(!open(&aside) && !microphone.is_open());
@@ -1191,6 +1342,7 @@ mod tests {
             microphone.is_for(VoiceFor::Nobody);
             for happens in meanwhile {
                 happens();
+                microphone.hand_over_at_once(&direct);
                 let feed = microphone.gate().feed();
                 assert!(matches!(feed, Feed::Silent | Feed::Shut), "{feed:?}");
                 assert!(!open(&aside) && !microphone.is_open());
@@ -1198,6 +1350,7 @@ mod tests {
             microphone.send(send);
             assert_eq!(is_closed(), !send, "muted, it records for nobody");
             microphone.is_for(VoiceFor::Call);
+            microphone.hand_over_at_once(&direct);
             assert_eq!(microphone.gate().feed(), before);
             let now = (is_closed(), open(&microphone.track()), open(&aside));
             assert_eq!(now, was);

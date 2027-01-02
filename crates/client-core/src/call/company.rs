@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use yapp_domain::UserId;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
-use yapp_protocol::version::{SHARE_SECOND, VOICE_COMPANY, VOICE_LISTEN};
+use yapp_protocol::version::{SHARE_SECOND, SHARE_SOUND, VOICE_COMPANY, VOICE_LISTEN};
 
 use super::ShareId;
 use crate::client::{ClientEvent, ClientHandle};
@@ -23,6 +23,8 @@ pub(crate) struct Company {
     server_has_sounds: AtomicBool,
     /// Likewise a second share from each person.
     server_has_second_share: AtomicBool,
+    /// Likewise that a share has sound.
+    server_has_share_sound: AtomicBool,
     /// What it said last, and in which of your stays ([`crate::voice::Voices::stay`]).
     said: Mutex<Option<Said>>,
 }
@@ -50,6 +52,10 @@ impl Company {
         self.server_has_second_share.load(Ordering::Relaxed)
     }
 
+    pub(super) fn server_has_share_sound(&self) -> bool {
+        self.server_has_share_sound.load(Ordering::Relaxed)
+    }
+
     pub(super) fn let_two_share(&self, lets: bool) {
         self.server_has_second_share.store(lets, Ordering::Relaxed);
     }
@@ -65,6 +71,8 @@ pub(crate) fn connected(sh: &Shared, has: impl Fn(&str) -> bool) {
     company.server_has.store(watching, Ordering::Relaxed);
     company.server_has_sounds.store(sounds, Ordering::Relaxed);
     company.let_two_share(has(SHARE_SECOND));
+    let share_sound = has(SHARE_SOUND);
+    (company.server_has_share_sound).store(share_sound, Ordering::Relaxed);
     *company.said() = None;
 }
 
@@ -113,6 +121,15 @@ pub(crate) fn watchers(sh: &Shared, of: ShareId) -> Option<Vec<UserId>> {
         let share = shares.find(|share| share.user_id == of.user);
         share.map(|s| s.watchers.clone()).unwrap_or_default()
     })
+}
+
+/// The most lines of your own first share that somebody watching it can use.
+pub(crate) fn your_share_up_to(sh: &Shared) -> u32 {
+    let most = here(sh, |said| {
+        let yours = said.shares.iter().find(|share| share.user_id == sh.user.id);
+        yours?.up_to
+    });
+    most.flatten().unwrap_or(super::share::USUAL_LINES)
 }
 
 /// Those who share only sound; `None` while that isn't known. The server tells whoever knows of

@@ -393,6 +393,7 @@ fn controls(note: &Note) -> String {
 
 impl Render for PlayDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let name = self.name().to_owned();

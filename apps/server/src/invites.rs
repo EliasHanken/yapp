@@ -38,6 +38,9 @@ pub const MAX_MAX_USES: u32 = 100;
 pub const DEFAULT_HOURS: u32 = 7 * 24;
 pub const MAX_HOURS: u32 = 30 * 24;
 
+/// The most accounts a server takes unless whoever runs it says otherwise.
+pub const MOST_ACCOUNTS: u32 = 500;
+
 /// SQL predicate: the invite `i` can still be used.
 macro_rules! usable {
     () => {
@@ -84,7 +87,7 @@ macro_rules! select_invite {
     () => {
         "SELECT i.id, i.workspace_id, w.name, i.max_uses, i.uses, i.creates_accounts, \
          i.created_at, i.expires_at, u.id, u.username, u.display_name, u.avatar_id, \
-         i.landing_channel_id \
+         i.landing_channel_id, i.issued_as = 'instance' \
          FROM invites i LEFT JOIN workspaces w ON w.id = i.workspace_id \
          LEFT JOIN users u ON u.id = i.created_by"
     };
@@ -104,6 +107,7 @@ type InviteRow = (
     Option<String>,
     Option<Uuid>,
     Option<Uuid>,
+    bool,
 );
 
 fn dto(r: InviteRow) -> InviteDto {
@@ -271,11 +275,15 @@ pub async fn list_usable(pool: &PgPool) -> Result<Vec<InviteDto>, AppError> {
     Ok(rows.into_iter().map(dto).collect())
 }
 
-/// Usable invites into `workspace` (of either kind), newest first.
+/// Usable invites into `workspace` (of either kind), newest first, as `reader` may see them:
+/// who made one of the instance's runs the server, so that's said only to them and to those
+/// who run it too. Whoever may revoke it still goes by who made it ([`revoke_in_workspace`]).
 pub async fn list_for_workspace(
     pool: &PgPool,
     workspace: WorkspaceId,
+    reader: UserId,
 ) -> Result<Vec<InviteDto>, AppError> {
+    let runs_the_server = is_instance_admin(pool, reader).await?;
     const SQL: &str = concat!(
         select_invite!(),
         " WHERE i.workspace_id = $1 AND ",
@@ -286,7 +294,15 @@ pub async fn list_for_workspace(
         .bind(workspace.as_uuid())
         .fetch_all(pool)
         .await?;
-    Ok(rows.into_iter().map(dto).collect())
+    let shown = |row: InviteRow| {
+        let told = runs_the_server || !row.13;
+        let invite = dto(row);
+        InviteDto {
+            created_by: (invite.created_by).filter(|maker| told || maker.id == reader),
+            ..invite
+        }
+    };
+    Ok(rows.into_iter().map(shown).collect())
 }
 
 /// Revoke any invite, as someone who administers the server.
@@ -385,6 +401,32 @@ pub async fn preview(
     }))
 }
 
+/// The lock that sign-ups take in turn, so that two at once can't both get the last place.
+const SIGN_UPS_IN_TURN: i64 = 1247;
+
+/// Refuse if the server has `most` accounts already (0 is no limit). Those somebody can sign
+/// in to count: no bots, which agents are too, and no deleted accounts once they're emptied.
+/// One still waiting to be deleted counts, as signing in keeps it.
+async fn ensure_room(conn: &mut PgConnection, most: u32) -> Result<(), AppError> {
+    if most == 0 {
+        return Ok(());
+    }
+    let full: bool = sqlx::query_scalar(
+        "SELECT count(*) >= $1 FROM users WHERE kind = 'person' AND deleted_at IS NULL",
+    )
+    .bind(i64::from(most))
+    .fetch_one(conn)
+    .await?;
+    if full {
+        tracing::warn!(
+            most,
+            "refused a sign-up: the server is full (--max-accounts)"
+        );
+        return Err(AppError::ServerFull);
+    }
+    Ok(())
+}
+
 /// A validated registration.
 pub struct Registration<'a> {
     pub invite: &'a str,
@@ -411,7 +453,8 @@ pub struct Registered {
 /// invite unused. Every unusable code gets the same `InvalidInvite`, including a
 /// workspace sign-up link while `sign_up_allowed` is off, its workspace isn't allowed, or
 /// its maker isn't owner. A workspace's link must also find a place under `ceilings`,
-/// held only once the link is found usable and kept only if the account is made. With
+/// held only once the link is found usable and kept only if the account is made. A server
+/// with `most_accounts` already makes no more, and only a usable code is told so. With
 /// `recovery_codes`, the account's codes are made in the same transaction.
 pub async fn register(
     pool: &PgPool,
@@ -419,6 +462,7 @@ pub async fn register(
     meta: SessionMeta<'_>,
     sign_up_allowed: bool,
     ceilings: &SignUpCeilings,
+    most_accounts: u32,
     recovery_codes: bool,
 ) -> Result<Registered, AppError> {
     let hash = auth::token_hash(r.invite);
@@ -452,10 +496,19 @@ pub async fn register(
             Some(held)
         }
     };
+    ensure_room(&mut *pool.acquire().await?, most_accounts).await?;
     let password = r.password.as_str().to_owned();
     let phc = crate::password_slots::run(move || auth::hash_password(&password)).await??;
 
     let mut tx = pool.begin().await?;
+    if most_accounts > 0 {
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SIGN_UPS_IN_TURN)
+            .execute(&mut *tx)
+            .await?;
+        // Again, now that nobody else can take the place looked at.
+        ensure_room(&mut tx, most_accounts).await?;
+    }
     const CLAIM: &str = concat!(
         "UPDATE invites i SET uses = i.uses + 1 WHERE i.token_hash = $1 \
          AND i.creates_accounts AND ",

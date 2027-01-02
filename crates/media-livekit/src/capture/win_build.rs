@@ -5,7 +5,7 @@ use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 
 /// The build number, such as 26100 for Windows 11 24H2; `None` if Windows doesn't say.
-pub(super) fn number() -> Option<u32> {
+pub(crate) fn number() -> Option<u32> {
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()

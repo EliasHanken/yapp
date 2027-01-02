@@ -26,7 +26,7 @@ pub use scope::{EventType, Scope};
 /// The manifest format this crate reads (the `manifest` field).
 pub const FORMAT: i64 = 1;
 /// The host API this server offers; a manifest's `host_api` range must include it.
-pub const HOST_API: Version = Version::new(1, 1, 0);
+pub const HOST_API: Version = Version::new(1, 2, 0);
 /// Largest manifest file, in bytes.
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 
@@ -35,7 +35,7 @@ pub mod bounds {
     /// An app's id.
     pub const ID_CHARS: usize = 64;
     /// A command name, widget id or config key.
-    pub const KEY_CHARS: usize = 32;
+    pub const KEY_CHARS: usize = yapp_domain::COMMAND_NAME_CHARS;
     /// The app's name.
     pub const NAME_CHARS: usize = 32;
     /// The app's description.
@@ -52,6 +52,10 @@ pub mod bounds {
     pub const VERSION_CHARS: usize = 64;
     /// Slash commands.
     pub const COMMANDS: usize = 25;
+    /// What an app may ask a yes for.
+    pub const ACTIONS: usize = 25;
+    /// What an action is called.
+    pub const ACTION_TITLE_CHARS: usize = yapp_domain::MAX_ACTION_TITLE_CHARS;
     /// Widgets.
     pub const WIDGETS: usize = 5;
     /// Config fields.
@@ -77,6 +81,7 @@ pub struct Manifest {
     events: BTreeSet<EventType>,
     commands: Vec<Command>,
     widgets: Vec<Widget>,
+    actions: Vec<Action>,
     config: Vec<ConfigField>,
     limits: Limits,
     /// Read as stored, it's for a newer server (format, host API or limits this one
@@ -171,6 +176,17 @@ impl WidgetSlot {
             _ => None,
         }
     }
+}
+
+/// A kind of thing the app asks a yes for (host API 1.2): whoever installs it sees the list, and
+/// a version with another one waits for an admin.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[non_exhaustive]
+pub struct Action {
+    /// The app's own name for it, unique in the manifest: an ask names it.
+    pub id: String,
+    /// What people see it called, such as "Send an order".
+    pub title: String,
 }
 
 /// A setting an admin fills in for an installation.
@@ -300,6 +316,10 @@ impl Manifest {
     /// Its widgets for `slot`. An id alone doesn't say where a widget goes.
     pub fn widgets_in(&self, slot: WidgetSlot) -> impl Iterator<Item = &Widget> {
         self.widgets.iter().filter(move |w| w.slot == slot)
+    }
+    /// What it may ask people a yes for.
+    pub fn actions(&self) -> &[Action] {
+        &self.actions
     }
     /// The settings an admin fills in.
     pub fn config(&self) -> &[ConfigField] {

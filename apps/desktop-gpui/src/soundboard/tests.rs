@@ -368,6 +368,8 @@ fn whoever_may_not_play_is_told_why_and_can_still_mute_them_all(cx: &mut TestApp
     c.keys("cmd-shift-p");
     assert!(c.is_open());
     assert!(c.labels("ListBoxOption").is_empty());
+    let why = "A moderator muted you, so you can't play sounds for now.";
+    crate::a11y_tree::tree(c.o.cx).explains(&[why]);
     assert!(c.hears_any());
     c.o.tab_to("Mute all sounds for me");
     c.o.press("space");
@@ -400,7 +402,15 @@ fn who_played_what_shows_beside_them_and_nothing_plays_meanwhile(cx: &mut TestAp
 fn while_reconnecting_nothing_is_asked_for(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
     c.keys("cmd-shift-p");
+    let says_it_cant = |c: &mut Call<'_>| {
+        let tree = a11y_tree::tree(c.o.cx);
+        let sounds = tree.with_role("ListBoxOption");
+        sounds.iter().map(|n| n.disabled).collect::<Vec<_>>()
+    };
+    assert_eq!(says_it_cant(&mut c), [false; 3]);
     c.o.shell(|s, _, _| (s.client).pretend_connection(ConnectionState::Connecting));
+    c.keys("down");
+    assert_eq!(says_it_cant(&mut c), [true; 3]);
     c.keys("enter");
     assert!(!c.asked_for_one());
 }

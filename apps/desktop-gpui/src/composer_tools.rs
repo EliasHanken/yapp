@@ -1,29 +1,22 @@
-//! A composer's tool row (M3 slice 11, "Composer, ours"), the channel's and the
-//! thread's alike: the ⌘J button, then quiet icon tools (+ to add, @ to mention, emoji,
-//! Aa to format) whose tooltips name them and their key, then one key hint for what
-//! you're doing and Send (in the channel, "Scheduled (n)" and the Send ▾ split). The +
-//! menu lists what you can add, in the channel apps' commands too; the Aa menu formats
-//! the selection, or starts a format at the caret.
+//! What you can add to a message (M3 slice 11, "Composer, ours"), in the channel's field and the
+//! thread's alike: the + menu, which has everything, apps' commands in the channel too, and the
+//! emoji button. The Aa menu it opens formats the selection, or starts a format at the caret.
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
 };
 use yapp_client_core::commands::{POLL, apps_of, args_of};
 use yapp_client_core::composer::Visual;
 use yapp_client_core::format::Format;
 use yapp_domain::{InstallationId, Tone};
 
-use crate::command_chip::key_hint;
-use crate::composer::{ComposeTarget, actions_button, send_button};
+use crate::composer::ComposeTarget;
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::Icon;
 use crate::keys;
+use crate::send_menu::SendPage;
 use crate::shell::Shell;
-use crate::theme::Theme;
-use crate::ui::fitting::fitting;
-use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
@@ -41,9 +34,19 @@ pub(crate) enum Add {
     Mention,
     Emoji,
     Formatting,
+    Actions,
+    /// Record a voice message.
+    Voice,
+    /// Ways to send what's written, and what's scheduled.
+    Silently,
+    Later,
+    Scheduled,
     /// `/` with only this app's commands listed.
     AppCommands(InstallationId),
 }
+
+/// Written before an emoji's name, it lists them.
+const BEGINS_EMOJI: &str = ":";
 
 /// What the Aa menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,207 +84,50 @@ const FORMATS: [(Formatting, &str, Icon, Option<&str>); 5] = [
     (Formatting::CodeBlock, "Code block", Icon::Code, None),
 ];
 
-/// The one key the tool row teaches: Esc while replying, ⇧↵ while writing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyHint {
-    CancelReply,
-    NewLine,
-    /// In a code block, where Enter starts a new line: ⌘↵ sends.
-    SendFromCode,
-}
-
-/// Which key to teach now, if any: one at a time, only when it's useful.
-pub(crate) fn key_hint_for(replying: bool, has_text: bool, in_code: bool) -> Option<KeyHint> {
-    match (replying, has_text) {
-        _ if in_code => Some(KeyHint::SendFromCode),
-        (true, _) => Some(KeyHint::CancelReply),
-        (false, true) => Some(KeyHint::NewLine),
-        (false, false) => None,
-    }
-}
-
-/// How much of the tool row there's room for: each says less than the one before.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-enum Room {
-    All,
-    /// Without the key hint.
-    NoHint,
-    /// And ⌘J and "Scheduled (n)" without their words, and Play's GIF and sticker buttons.
-    Icons,
-    /// And Send without its word: the arrow alone.
-    Arrow,
-    /// And @, emoji and Aa in the + menu.
-    OnePlus,
-}
-
-const ROOMS: [Room; 5] = [
-    Room::All,
-    Room::NoHint,
-    Room::Icons,
-    Room::Arrow,
-    Room::OnePlus,
-];
-
-/// How high the row at the foot of the box is, with the space round it.
-pub(crate) const TOOL_ROW: f32 = 40.0;
-
 impl Shell {
-    /// The tool row at the foot of `target`'s open composer, with what fits: Send always.
-    pub(crate) fn render_tool_row(
+    /// The + of `target`'s field: all there is to add is in its menu.
+    pub(crate) fn render_add(&self, target: ComposeTarget, cx: &mut Context<Self>) -> AnyElement {
+        let add = IconButton::new("composer-add", Icon::Add, "Add, mention or format");
+        // Over it a hint would lie on the menu that opens there.
+        let is_open =
+            self.tools_for == target && (self.add_menu.is_open() || self.format_menu.is_open());
+        let add = if is_open { add.no_tooltip() } else { add };
+        add.build(&self.theme)
+            .debug_selector(|| "composer-add".into())
+            .on_click(cx.listener(move |this, click, window, cx| {
+                this.toggle_add_menu(target, click, window, cx)
+            }))
+            .into_any_element()
+    }
+
+    /// What that + opens, and the formats its menu opens.
+    pub(crate) fn render_add_menus(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let here = self.tools_for == target;
+        let adds =
+            (here && self.add_menu.is_open()).then(|| self.render_add_menu(cx).into_any_element());
+        let formats = (here && self.format_menu.is_open())
+            .then(|| self.render_format_menu(cx).into_any_element());
+        adds.into_iter().chain(formats).collect()
+    }
+
+    /// The emoji button of `target`'s field.
+    pub(crate) fn render_emoji_button(
         &self,
         target: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = cx.processor(move |this, room, _, cx| this.tool_row(target, room, cx));
-        fitting(&ROOMS, TOOL_ROW, row).into_any_element()
-    }
-
-    fn tool_row(&self, target: ComposeTarget, room: Room, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let Some(composer) = self.composer(target) else {
-            return div().into_any_element();
-        };
-        let in_channel = target == ComposeTarget::Channel;
-        let menus_here = self.tools_for == target;
-        let input = composer.input.read(cx);
-        let (has_text, in_code) = (!input.text().is_empty(), input.in_code_block());
-        let hint = key_hint_for(composer.replying_to().is_some(), has_text, in_code)
-            .filter(|_| room < Room::NoHint);
-        let folded = room >= Room::OnePlus;
-        let send_in_words = room < Room::Arrow;
-        // They're in the + menu too.
-        let fun = room < Room::Icons && self.fun_within_reach(target);
-        let add = match folded {
-            true => "Add, mention or format",
-            false if self.may_ask_to_play_in(target, cx) => "Add a file, poll, game or GIF",
-            false => "Add a file, poll or GIF",
-        };
-        // Under slow mode's countdown, Send rests dimmed (and does nothing).
-        let waiting = self
-            .timeline_of(target)
-            .and_then(|tl| self.slow_wait(tl.channel()))
-            .is_some();
-        let tool =
-            |id: &'static str, glyph: Icon, label: &'static str, keys: Option<&'static str>| {
-                let button = IconButton::new(id, glyph, label);
-                match keys {
-                    Some(keys) => button.shortcut(keys),
-                    None => button,
-                }
-                .build(&t)
-            };
-        let format_menu = (menus_here && self.format_menu.is_open())
-            .then(|| self.render_format_menu(cx).into_any_element());
-        // It hangs off the button that opens it.
-        let (over_add, over_format) = match folded {
-            true => (format_menu, None),
-            false => (None, format_menu),
-        };
-        let row = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .px(Theme::space(2))
-            .pt(px(4.0))
-            .pb(Theme::space(2))
-            .child(actions_button(&t, target, room < Room::Icons, cx))
-            .when(room < Room::Icons, |d| {
-                d.child(div().w(px(1.0)).h(px(16.0)).mx(Theme::space(1)).bg(c.line))
-            })
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        tool("composer-add", Icon::Add, add, None)
-                            .debug_selector(|| "composer-add".into())
-                            .on_click(cx.listener(move |this, click, window, cx| {
-                                this.toggle_add_menu(target, click, window, cx)
-                            })),
-                    )
-                    .when(menus_here && self.add_menu.is_open(), |d| {
-                        d.child(self.render_add_menu(folded, cx))
-                    })
-                    .children(over_add),
-            );
-        let row = match folded {
-            true => row,
-            false => row
-                .child(
-                    tool(
-                        "composer-mention",
-                        Icon::AtSign,
-                        "Mention someone",
-                        Some("@"),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.mention_someone(target, window, cx)
-                    })),
-                )
-                .child(
-                    tool("composer-emoji", Icon::Emoji, "Emoji", Some(":")).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.writing_in = target;
-                            this.open_emoji_picker(EmojiTarget::Composer(target), window, cx)
-                        },
-                    )),
-                )
-                .children(fun.then(|| {
-                    tool("composer-gif", Icon::Gif, "GIF", Some(keys::GIFS.shown())).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.writing_in = target;
-                            this.open_gif_picker_for(EmojiTarget::Composer(target), window, cx)
-                        }),
-                    )
-                }))
-                .children(fun.then(|| {
-                    tool("composer-sticker", Icon::Sticker, "Sticker", None).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.writing_in = target;
-                            this.open_sticker_picker(window, cx)
-                        },
-                    ))
-                }))
-                .child(
-                    div()
-                        .relative()
-                        .child(formatting_button(&t).on_click(cx.listener(
-                            move |this, click, window, cx| {
-                                this.toggle_format_menu(target, click, window, cx)
-                            },
-                        )))
-                        .children(over_format),
-                ),
-        };
-        row.child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .children(hint.map(|hint| match hint {
-                        KeyHint::CancelReply => {
-                            key_hint(keys::LEAVE_TEXT.shown(), "cancel reply", &t)
-                        }
-                        KeyHint::NewLine => key_hint(keys::NEW_LINE.shown(), "new line", &t),
-                        KeyHint::SendFromCode => key_hint(keys::SEND_NOW.shown(), "send", &t),
-                    }))
-                    .children(self.render_record_button(target, cx))
-                    .map(|d| match in_channel {
-                        true => d
-                            .children(self.render_scheduled_pill(room < Room::Icons, cx))
-                            .child(self.render_send_split("Send", send_in_words, cx)),
-                        // A reply in a thread is sent now: no Send ▾.
-                        false => d.child(send_button("Send", send_in_words, &t).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.submit_in(target, false, window, cx)
-                            }),
-                        )),
-                    })
-                    .when(waiting, |d| d.opacity(0.5)),
-            )
+        IconButton::new("composer-emoji", Icon::Emoji, "Emoji")
+            .shortcut(BEGINS_EMOJI)
+            .build(&self.theme)
+            .debug_selector(|| "composer-emoji".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.writing_in = target;
+                this.open_emoji_picker(EmojiTarget::Composer(target), window, cx)
+            }))
             .into_any_element()
     }
 
@@ -298,7 +144,7 @@ impl Shell {
 
     /// Whether GIFs and stickers have buttons of their own: in Play, by the channel's
     /// message box. They're in the + menu everywhere.
-    fn fun_within_reach(&self, target: ComposeTarget) -> bool {
+    pub(crate) fn fun_within_reach(&self, target: ComposeTarget) -> bool {
         target == ComposeTarget::Channel && self.tone_here() == Tone::Play
     }
 
@@ -318,26 +164,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// The open channel's + menu, for the pictures.
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn open_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let click = ClickEvent::default();
+        self.toggle_add_menu(ComposeTarget::Channel, &click, window, cx);
+    }
+
     /// Close the + menu; the caret goes back to its composer.
     pub(crate) fn close_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_menu.close();
         self.focus_composer_of(self.tools_for, window, cx);
-        cx.notify();
-    }
-
-    fn toggle_format_menu(
-        &mut self,
-        target: ComposeTarget,
-        click: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.tools_for = target;
-        self.writing_in = target;
-        (self.format_menu).clicked_for(target, crate::popover::pressed_at(click));
-        if self.format_menu.is_open() {
-            self.format_menu_keys.opened(window, cx);
-        }
         cx.notify();
     }
 
@@ -346,6 +183,42 @@ impl Shell {
         self.format_menu.close();
         self.focus_composer_of(self.tools_for, window, cx);
         cx.notify();
+    }
+
+    /// `menu` with what has a button elsewhere, and here only an arrow: a voice message, and the
+    /// ways to send. An order is sent as it is.
+    fn with_ways_to_send(&self, mut menu: Menu<Add>, cx: &App) -> Menu<Add> {
+        let target = self.tools_for;
+        let in_channel = target == ComposeTarget::Channel;
+        if in_channel && self.asks_agent().is_some() {
+            return menu;
+        }
+        if self.may_record_in(target) {
+            menu = menu.item(
+                MenuItem::new(Add::Voice, "Voice message")
+                    .icon(Icon::Mic)
+                    .shortcut(keys::RECORD.shown()),
+            );
+        }
+        // A reply in a thread is sent now.
+        if !in_channel {
+            return menu;
+        }
+        let scheduled = self.client.scheduled().len();
+        let is_written = !self.composer.is_blank(cx) && self.composer.command().is_none();
+        if scheduled > 0 || is_written {
+            menu = menu.separator();
+        }
+        if is_written {
+            menu = menu
+                .item(MenuItem::new(Add::Silently, "Send silently").icon(Icon::BellOff))
+                .item(MenuItem::new(Add::Later, "Send later…").icon(Icon::Pending));
+        }
+        if scheduled > 0 {
+            let says = format!("Scheduled ({scheduled})");
+            menu = menu.item(MenuItem::new(Add::Scheduled, says).icon(Icon::Message));
+        }
+        menu
     }
 
     fn add_chose(&mut self, add: Add, window: &mut Window, cx: &mut Context<Self>) {
@@ -379,6 +252,14 @@ impl Shell {
                 self.format_menu.clicked_for(target, None);
                 self.format_menu_keys.opened(window, cx);
             }
+            Add::Actions => {
+                self.writing_in = target;
+                self.toggle_actions(window, cx)
+            }
+            Add::Voice => self.record_voice_message(target, None, window, cx),
+            Add::Silently => self.submit_as(true, window, cx),
+            Add::Later => self.toggle_send_menu(SendPage::Later, None, window, cx),
+            Add::Scheduled => self.toggle_send_menu(SendPage::Scheduled, None, window, cx),
             Add::AppCommands(app) => {
                 let Some(composer) = self.composer_mut(target) else {
                     return;
@@ -414,11 +295,7 @@ impl Shell {
 
     /// The + menu: what you can add, each with its key or command, `with_tools` the ones
     /// that have no room beside it, then the apps here with their commands.
-    fn render_add_menu(
-        &self,
-        with_tools: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_add_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let mut menu = Menu::new("add-menu", "Add")
@@ -465,24 +342,28 @@ impl Shell {
                 .icon(Icon::Code)
                 .hint("```"),
         );
-        if with_tools {
-            menu = menu
-                .item(
-                    MenuItem::new(Add::Mention, "Mention someone")
-                        .icon(Icon::AtSign)
-                        .hint("@"),
-                )
-                .item(
-                    MenuItem::new(Add::Emoji, "Emoji")
-                        .icon(Icon::Emoji)
-                        .hint(":"),
-                )
-                .item(
-                    MenuItem::new(Add::Formatting, "Formatting")
-                        .icon(Icon::Bold)
-                        .hint("Aa"),
-                );
-        }
+        menu = menu
+            .item(
+                MenuItem::new(Add::Mention, "Mention someone")
+                    .icon(Icon::AtSign)
+                    .hint("@"),
+            )
+            .item(
+                MenuItem::new(Add::Emoji, "Emoji")
+                    .icon(Icon::Emoji)
+                    .hint(BEGINS_EMOJI),
+            )
+            .item(
+                MenuItem::new(Add::Formatting, "Formatting")
+                    .icon(Icon::Bold)
+                    .hint("Aa"),
+            )
+            .item(
+                MenuItem::new(Add::Actions, "Actions")
+                    .icon(Icon::Actions)
+                    .shortcut(keys::ACTIONS.shown()),
+            );
+        menu = self.with_ways_to_send(menu, cx);
         // Apps' commands are the channel's (a command isn't a reply in a thread).
         let apps = match self.tools_for {
             ComposeTarget::Channel => apps_of(self.commands_here().unwrap_or_default()),
@@ -521,7 +402,7 @@ impl Shell {
             cx,
         );
         div().absolute().top_0().left_0().child(menu::floating(
-            built,
+            built.opened(self.add_menu.opening()),
             Anchor::BottomLeft,
             point(px(0.0), px(-6.0)),
             None,
@@ -562,7 +443,7 @@ impl Shell {
             cx,
         );
         div().absolute().top_0().left_0().child(menu::floating(
-            built,
+            built.opened(self.format_menu.opening()),
             Anchor::BottomLeft,
             point(px(0.0), px(-6.0)),
             None,
@@ -570,58 +451,5 @@ impl Shell {
     }
 }
 
-/// "Aa": the formatting menu, as a quiet tool with words for its icon.
-fn formatting_button(t: &Theme) -> gpui::Stateful<gpui::Div> {
-    let c = t.colors;
-    div()
-        .id("composer-format")
-        .debug_selector(|| "composer-format".into())
-        .role(gpui::Role::Button)
-        .aria_label("Formatting")
-        .tooltip(crate::ui::tooltip::Tooltip::with_keys(
-            "Formatting · select text",
-            Some(keys::BOLD.shown()),
-            *t,
-        ))
-        .map(reachable)
-        .size(px(t.layout.icon_button))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(7.0))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .text_size(px(12.5))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(c.soft)
-        .cursor_pointer()
-        .hover(|s| s.bg(c.hover).text_color(c.text))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .child(SharedString::new_static("Aa"))
-}
-
 #[cfg(test)]
 pub(crate) mod fits;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_key_is_taught_at_a_time_and_only_when_useful() {
-        assert_eq!(key_hint_for(false, false, false), None, "nothing to do yet");
-        assert_eq!(key_hint_for(false, true, false), Some(KeyHint::NewLine));
-        assert_eq!(
-            key_hint_for(true, true, false),
-            Some(KeyHint::CancelReply),
-            "a reply's way out first"
-        );
-        assert_eq!(key_hint_for(true, false, false), Some(KeyHint::CancelReply));
-        assert_eq!(
-            key_hint_for(true, true, true),
-            Some(KeyHint::SendFromCode),
-            "in a code block Enter is a new line, so how to send comes first"
-        );
-    }
-}

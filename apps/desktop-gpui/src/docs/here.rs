@@ -18,7 +18,7 @@ use crate::avatar::{self, Paint, ProfileImages, avatar, ringed};
 use crate::icons::{Icon, icon};
 use crate::job::Jobs;
 use crate::theme::Theme;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// How large a picture is in the page's header.
 pub(super) const IN_HEADER: f32 = 22.0;
@@ -204,7 +204,7 @@ pub(super) fn row(
             .role(Role::Image)
             .aria_label(says.clone())
             .rounded(px(avatar::corner(IN_HEADER) + 4.0))
-            .tooltip(Tooltip::builder(says, *t))
+            .tip(Tooltip::builder(says, *t))
             .child(ringed(person.face(IN_HEADER, images, t), IN_HEADER, ring));
         go(face, person)
     });
@@ -228,7 +228,7 @@ pub(super) fn row(
                 .debug_selector(|| "doc-people-more".to_owned())
                 .role(Role::Label)
                 .aria_value(rest.clone())
-                .tooltip(Tooltip::builder(rest, *t))
+                .tip(Tooltip::builder(rest, *t))
                 .px(Theme::space(1))
                 .text_size(px(t.size.small))
                 .font_weight(FontWeight::MEDIUM)
@@ -299,7 +299,7 @@ pub(super) fn small_row(
     let row = div()
         .id(SharedString::from(format!("doc-open-by-{page}")))
         .debug_selector(move || selector)
-        .tooltip(Tooltip::builder(format!("Open now: {who}"), *t))
+        .tip(Tooltip::builder(format!("Open now: {who}"), *t))
         .flex_none()
         .flex()
         .items_center()

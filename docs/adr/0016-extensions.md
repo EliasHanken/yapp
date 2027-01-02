@@ -259,7 +259,8 @@ contract, and each has a golden JSON test.
   since the token is gone with the installation.
 - **The webhook address** is set by the developer with `PUT /v1/apps/{id}/webhook`
   (`{"url": "https://…"}`, or `null` for the gateway), checked as in section 6, and shown
-  only to the developer. Development webhooks (section 6) are the server's
+  only to the developer. Setting it takes the developer's password as `proof`, and their two-step
+  code if that's on (`keys.v1`); `null` doesn't. Development webhooks (section 6) are the server's
   `--dev-webhooks` flag.
 
 ### 5. Webhook signing
@@ -461,8 +462,8 @@ and answers it once, within 3 seconds, or within two minutes if it says so first
   removes them); leaving `components` out keeps them. Deleting a message removes them.
 - **A card** (`message_cards.v1`, 2026-12-22) is a component too:
   `{"type":"card","content":[…]}`, at most one a message, holding the nodes a widget has
-  (section 8) except buttons, which go beside it. It has less room than a widget: 32
-  nodes, 2,000 characters and 40 lines of text. It needs only `messages:write`, since
+  (section 8) except buttons, which go beside it. It has less room than a widget: 40
+  nodes, 3,500 characters and 40 lines of text. It needs only `messages:write`, since
   there is nothing in it to click. A message still needs text, and the text always shows
   above the card: it's what search, notifications and older apps have, and a report
   keeps the card's words and the ids on it beside it. An app that doesn't know cards skips it and shows
@@ -470,6 +471,15 @@ and answers it once, within 3 seconds, or within two minutes if it says so first
   that knows it. `GET /v1/bot/me` lists `message_cards.v1` in `features`; the
   SDK leaves the card out for a server that doesn't. Changing a card is an edit: the
   message keeps its place and marks nothing unread.
+- **Charts and rows in a card** (`message_cards.v2`, 2027-01-01) are the panels' own blocks,
+  with their checks: one chart and 30 rows a card, and no button and no running clock on a row.
+  Apps from before them skip both, which would leave a hole. So the server puts a `text` node
+  before each, marked `stands_in: true`, that says the numbers that matter: a chart's first,
+  last, lowest and highest, a list's first five rows and how many more. It's made in one place
+  (`yapp_app_content::stand_in`), never by a bot: what a bot sends with that mark is thrown
+  away. An app that draws the block leaves the sentence out. It's written once, with the
+  message, so nothing depends on who is connected with which version. The SDK leaves both
+  blocks out for a server that doesn't list the feature.
 - **Widget buttons** (M3 slice 6, section 8) are interactions too:
   `{"type":"widget_button","installation_id","widget_id","custom_id"}`, under the
   `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
@@ -812,6 +822,11 @@ that it did.
 
 - **A scope, `asks`** ("Ask people for a yes"), beside `messages:write`, since the card is a message. The host API
   goes from 1.1 to 1.2. An installed bot gets the scope only when an admin approves it (section 1.8).
+  A manifest whose `host_api` ends before 1.2, such as `~1.1` or `<1.2`, doesn't fit any more: it's refused. An app
+  that is installed with one loses its commands and panels until its developer uploads another version; its bot goes on
+  otherwise. With `^1` nothing changes.
+  The scope needs `messages:write` with it. Until an approval names the actions too, the server takes no manifest that
+  asks for it **(new, 2027-01-01)**: else a list that nobody was shown would count as approved.
 - **An agent never gets `asks`** ([ADR-0022](0022-agents.md)), whoever would allow it. An agent's command runs on
   somebody's own computer, and here any admin may say yes, in front of the whole channel. So an agent has
   [a question of its own](../plans/2026-12-29-agents-server.md#endpoints): only its owner sees the command and can say

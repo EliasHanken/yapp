@@ -8,7 +8,7 @@ mod app_support;
 #[path = "support/mod.rs"]
 mod support;
 
-use app_support::{SCOPES, manifest};
+use app_support::{SCOPES, manifest, manifest_for};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -919,6 +919,76 @@ async fn an_upgrade_asking_for_more_waits_for_approval_and_keeps_the_old_scopes(
     // Nothing left to approve.
     let r = c.approve(&alice, id, "2.0.0", &more).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}
+
+/// Nobody would be shown what they approve it to ask a yes for, as an approval names only the
+/// version and the scopes. So no such app gets in until it names the actions too.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_asks_for_a_yes_isnt_taken_yet(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let (id, asks) = ("com.example.shop", ["asks", "messages:write"]);
+    let order = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+    let refused = async |r: reqwest::Response| {
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let why = r.text().await.unwrap();
+        assert!(why.contains("scopes: asks"), "{why}");
+    };
+    for actions in ["", order] {
+        let toml = manifest_for(id, "1.0.0", &asks, actions);
+        refused(c.register(&alice, &toml).await).await;
+    }
+    let installed = c.bot_app(&alice, id, &["messages:write"], "").await;
+    let (app, installation) = (installed.installation.app_id, installed.installation.id);
+    let toml = manifest_for(id, "1.1.0", &asks, order);
+    refused(c.upload(&alice, app, &toml).await).await;
+    let now = c.installation(&alice, installation).await;
+    assert_eq!((now.version.as_str(), now.pending_upgrade), ("1.0.0", None));
+}
+
+/// An admin approved what the bot asks people a yes for, by its name (ADR-0016, 2026-12-28).
+#[sqlx::test(migrations = "./migrations")]
+async fn an_update_that_changes_an_action_waits(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let id = "com.example.shop";
+    let scopes = ["asks", "messages:write"];
+    let order = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+    let renamed = order.replace("an order", "a greeting");
+    let restart = "[[actions]]\nid = \"restart\"\ntitle = \"Restart it\"\n";
+    let installed = c.bot_app(&alice, id, &scopes, order).await.installation;
+    let upload = async |version: &str, actions: &str| {
+        let toml = manifest_for(id, version, &scopes, actions);
+        c.offers(installed.app_id, &toml).await;
+        c.installation(&alice, installed.id).await
+    };
+
+    assert_eq!(upload("1.0.1", order).await.version, "1.0.1", "the same");
+    for (version, actions, titles) in [
+        (
+            "1.1.0",
+            format!("{order}{restart}"),
+            vec!["Send an order", "Restart it"],
+        ),
+        ("1.2.0", renamed, vec!["Send a greeting"]),
+    ] {
+        let now = upload(version, &actions).await;
+        assert_eq!(now.version, "1.0.1", "it waits");
+        let waiting = now.pending_upgrade.unwrap();
+        assert_eq!(
+            (waiting.version.as_str(), waiting.scopes),
+            (version, scopes.map(String::from).to_vec())
+        );
+        let says: Vec<String> = waiting.actions.into_iter().map(|a| a.title).collect();
+        assert_eq!(says, titles);
+    }
+    let r = c.approve(&alice, installed.id, "1.2.0", &scopes).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        upload("1.3.0", "").await.version,
+        "1.3.0",
+        "asking for less"
+    );
 }
 
 /// Make `app`'s stored `version` look written by a newer server: a scope, an event and a

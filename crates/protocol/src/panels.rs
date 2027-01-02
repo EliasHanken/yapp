@@ -23,7 +23,8 @@ use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
 use crate::widgets::WidgetNode;
 
-/// One row of [`WidgetNode::Rows`]: a person in a score list, a lift, a machine, a task.
+/// One row of [`WidgetNode::Rows`], on a panel or in a card: a person in a score list, a lift, a
+/// machine, a task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PanelRow {
     /// The bot's own name for it, used once on the page: the app follows a row by it.
@@ -135,6 +136,19 @@ pub enum RowTone {
 impl RowTone {
     /// Every tone a bot may send, by its word.
     pub const WORDS: &[&str] = &["good", "busy", "warning", "bad", "off", "unsure"];
+
+    /// What it says to whoever can't see its shape; nothing for one this build doesn't know.
+    pub fn word(self) -> Option<&'static str> {
+        Some(match self {
+            RowTone::Good => "good",
+            RowTone::Busy => "busy",
+            RowTone::Warning => "something's wrong",
+            RowTone::Bad => "bad",
+            RowTone::Off => "off",
+            RowTone::Unsure => "not known",
+            RowTone::Unknown => return None,
+        })
+    }
 }
 
 /// A picture for a row, from the app's own set.

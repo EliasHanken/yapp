@@ -107,6 +107,7 @@ impl Server {
             owner_name: "Alice".to_owned(),
             channel: ChannelId::new(),
             partner: None,
+            shows_charts: true,
             pages_in: Some(PagesIn {
                 page: place,
                 everyone: false,

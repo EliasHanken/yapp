@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use crate::{Command, ConfigField, EventType, FORMAT, Limits, Manifest, ManifestId, Scope, Widget};
+use crate::{
+    Action, Command, ConfigField, EventType, FORMAT, Limits, Manifest, ManifestId, Scope, Widget,
+};
 
 /// The manifest's fields in their canonical order. Sets serialize sorted.
 #[derive(Serialize)]
@@ -25,6 +27,8 @@ struct Canonical<'a> {
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     widgets: &'a [Widget],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    actions: &'a [Action],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
     config: &'a [ConfigField],
     #[serde(skip_serializing_if = "Limits::is_empty")]
     limits: Limits,
@@ -42,6 +46,7 @@ pub(crate) fn to_json(m: &Manifest) -> String {
         events: m.events.clone(),
         commands: &m.commands,
         widgets: &m.widgets,
+        actions: &m.actions,
         config: &m.config,
         limits: m.limits,
     };

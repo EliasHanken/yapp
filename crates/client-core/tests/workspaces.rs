@@ -186,7 +186,8 @@ async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
         .create_workspace_invite(env.s.ws_b, &WorkspaceInvite::join_link(5, 24))
         .await
         .unwrap();
-    assert_eq!(carol.workspace_invites(env.s.ws_b).await.unwrap().len(), 1);
+    let listed = carol.workspace_invites(env.s.ws_b).await.unwrap();
+    assert_eq!(listed.invites.len(), 1);
 
     assert!(matches!(
         bob.join_workspace("not a link").await,
@@ -219,6 +220,7 @@ async fn an_invite_link_joins_an_existing_account_to_a_workspace(pool: PgPool) {
             .workspace_invites(env.s.ws_b)
             .await
             .unwrap()
+            .invites
             .is_empty()
     );
 }

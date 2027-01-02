@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
 use yapp_agent::acp::{Ai, End, How, Kind, Question, Session, Step, Task, TaskHow, Tells};
 use yapp_agent::alone::Alone;
+use yapp_bot::types::AgentDoingKind;
 
 use crate::made_up_ai::{MODE, MadeUp};
 use crate::made_up_console::OURS;
@@ -98,10 +99,12 @@ async fn a_turn_tells_its_plan_and_its_steps() {
         title: title.into(),
         how,
     };
-    let step = |kind, file: Option<&str>, how| {
+    let step = |kind, does: Option<AgentDoingKind>, file: Option<&str>, how| {
         Tells::Step(Step {
             id: "1".into(),
+            begins: does.is_some(),
             kind,
+            does,
             file: file.map(str::to_owned),
             how: Some(how),
             refused: false,
@@ -115,8 +118,13 @@ async fn a_turn_tells_its_plan_and_its_steps() {
                 task("Build", TaskHow::Now),
                 task("Test", TaskHow::Open),
             ]),
-            step(Some(Kind::Read), Some("/shop/lib.rs"), How::Open),
-            step(None, None, How::Done),
+            step(
+                Some(Kind::Read),
+                Some(AgentDoingKind::Reading),
+                Some("/shop/lib.rs"),
+                How::Open,
+            ),
+            step(None, None, None, How::Done),
             Tells::Helper("h".into(), true),
             Tells::Helper("h".into(), false),
             Tells::Said("There.".into()),
@@ -131,6 +139,37 @@ async fn a_turn_tells_its_plan_and_its_steps() {
         env.ai.asked("session/prompt")[0]["prompt"],
         json!([{ "type": "text", "text": "Build it" }])
     );
+    ai.end().await;
+}
+
+/// What it thinks and keeps in mind stays there: only that it does so is told.
+#[tokio::test]
+async fn that_it_thinks_and_compacts_is_told_and_not_what() {
+    let env = Env::new();
+    let text = json!({ "type": "text", "text": "secret thought" });
+    let compacts = |status: &str| {
+        json!({ "update": { "sessionUpdate": "compaction_update", "compactionId": "c",
+            "status": status, "summary": [text] } })
+    };
+    env.ai.plays(&[json!([
+        { "update": { "sessionUpdate": "agent_thought_chunk", "content": text } },
+        compacts("in_progress"),
+        { "update": { "sessionUpdate": "compaction_summary_chunk", "compactionId": "c",
+            "content": text } },
+        compacts("completed"),
+    ])]);
+    let (mut ai, ..) = env.open(None).await;
+    // Without this it may not send them.
+    let hello = &env.ai.asked("initialize")[0]["clientCapabilities"];
+    assert_eq!(hello["session"]["compaction"], json!({}));
+    let told = turn(&mut ai, "x").await;
+    assert!(!format!("{told:?}").contains("secret"), "{told:?}");
+    let [Tells::Thinks, Tells::Step(begins), Tells::Step(ends), _] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!((begins.begins, begins.how), (true, Some(How::Open)));
+    assert_eq!(begins.does, Some(AgentDoingKind::Compacting));
+    assert_eq!((&ends.id, ends.how), (&begins.id, Some(How::Done)));
     ai.end().await;
 }
 
@@ -306,6 +345,25 @@ async fn a_word_in_the_middle_goes_in_where_the_tool_can() {
     ai.end().await;
 }
 
+/// Else whoever gave the word would take it for one that never got in.
+#[tokio::test]
+async fn a_turn_ends_after_the_answer_about_a_word_in_it() {
+    let env = Env::new();
+    env.ai.can(&json!({}), true);
+    env.ai
+        .plays(&[json!([{ "word": "late" }]), json!([{ "word": "never" }])]);
+    let (mut ai, ..) = env.open(None).await;
+    ai.prompt("x").unwrap();
+    ai.steer("and y").unwrap();
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Steered(true));
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Ended(End::Done));
+    // It isn't waited for without end.
+    ai.prompt("x").unwrap();
+    ai.steer("and y").unwrap();
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Ended(End::Done));
+    ai.end().await;
+}
+
 #[tokio::test]
 async fn one_that_dies_or_speaks_nonsense_is_an_error() {
     let env = Env::new();
@@ -376,6 +434,11 @@ async fn what_began_while_it_ended_is_gone_too() {
     turn(&mut ai, "go").await;
     ai.end().await;
     let late = env.ai.late();
-    let there = nix::sys::signal::kill(nix::unistd::Pid::from_raw(late), None);
-    assert!(there.is_err(), "{late} still runs");
+    // One that was ended has its number until the system took it away.
+    let is_there = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(late), None).is_ok();
+    let since = Instant::now();
+    while is_there() && since.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!is_there(), "{late} still runs");
 }

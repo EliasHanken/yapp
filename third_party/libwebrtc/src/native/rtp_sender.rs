@@ -76,8 +76,33 @@ impl RtpSender {
             .map_err(|e| unsafe { sys_err::ffi::RtcError::from(e.what()).into() })
     }
 
+    pub fn set_active(&self, active: bool) -> Result<(), RtcError> {
+        self.sys_handle
+            .set_active(active)
+            .map_err(|e| unsafe { sys_err::ffi::RtcError::from(e.what()).into() })
+    }
+
+    pub fn hold_encoder(&self) -> EncoderHold {
+        EncoderHold(self.sys_handle.hold_encoder())
+    }
+
     pub fn set_video_encoder_backend(&self, backend: VideoEncoderBackend) {
         self.sys_handle.set_video_encoder_backend(backend.into());
+    }
+}
+
+/// YAPP patch, for tests: see [`crate::rtp_sender::RtpSender::hold_encoder`].
+#[derive(Clone)]
+pub struct EncoderHold(SharedPtr<sys_rs::ffi::EncoderHoldHandle>);
+
+impl EncoderHold {
+    /// Whether it's held up by now.
+    pub fn has_caught(&self) -> bool {
+        self.0.has_caught()
+    }
+
+    pub fn release(&self) {
+        self.0.release();
     }
 }
 

@@ -211,6 +211,11 @@ pub const TERMINAL_WATCHING: &str = "terminal.watching.v1";
 /// ([`crate::apps::BotSelfDto::features`]).
 pub const MESSAGE_CARDS: &str = "message_cards.v1";
 
+/// Charts and rows in those cards, as panels have them ([`crate::widgets::WidgetNode`]), and
+/// before each the words that stand in for it in an older app. An older server refuses a card with
+/// them, so a bot looks for this in `features` of `GET /v1/bot/me` first.
+pub const MESSAGE_CARDS_2: &str = "message_cards.v2";
+
 /// Events in channels ([`crate::channel_events`]): the routes under
 /// `/v1/channels/{id}/events`, `GET /v1/events`, `/v1/workspaces/{id}/event-settings`,
 /// `event` on messages, `may_make_events` and `everyone_makes_events` on workspaces, the
@@ -427,6 +432,11 @@ pub const VOICE_REACT: &str = "voice.react.v1";
 /// it goes on seeing the first; a server without it has no such routes.
 pub const SHARE_SECOND: &str = "share.second.v1";
 
+/// Whether sound goes along with a share, before anyone opens it: `sound` in a
+/// [`crate::share::StartShareRequest`] and in a [`crate::share::ShareDto`]. An app that knows it
+/// says nothing of sound to a server without it, which would never say it back.
+pub const SHARE_SOUND: &str = "share.sound.v1";
+
 /// A workspace's docs ([`crate::docs`]): their routes under `/v1/workspaces/{id}/docs` and
 /// `/v1/docs/{id}`. A server without it has none of them, and an app offers no Docs there.
 pub const DOCS: &str = "docs.v1";
@@ -500,6 +510,15 @@ pub const AGENTS_READERS: &str = "agents.readers.v1";
 /// `GET /v1/bot/me`.
 pub const AGENTS_TAB: &str = "agents.tab.v1";
 
+/// Agents say what kind of work they do ([`crate::agent_doing`]), and the frame `agent.doing`, which
+/// reaches only connections that name this. Listed where [`AGENTS`] is, and for agents in `features`
+/// of `GET /v1/bot/me`.
+pub const AGENTS_DOING: &str = "agents.doing.v1";
+
+/// What works without signing in asks for your password to be made, and is listed
+/// ([`crate::keys`]). A server that has this answers an app that doesn't ask with words for people.
+pub const KEYS: &str = "keys.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -548,6 +567,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_HOST,
     ROOMS,
     MESSAGE_CARDS,
+    MESSAGE_CARDS_2,
     LINK_CARDS,
     CHANNEL_REPOSITORY,
     OFFICIAL_APPS,
@@ -583,6 +603,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_TABLE,
     GAMES_PROGRAM,
     SHARE_SECOND,
+    SHARE_SOUND,
     DOCS,
     DOCS_TREE,
     DOCS_ACCESS,
@@ -601,6 +622,8 @@ pub const FEATURES: &[&str] = &[
     VOICE_ASK,
     APPS_ANSWER,
     AGENTS_TAB,
+    AGENTS_DOING,
+    KEYS,
     ACCOUNT_COMMENTS,
 ];
 
@@ -608,7 +631,8 @@ pub const FEATURES: &[&str] = &[
 /// yet, or isn't to do it, so it mustn't name them.
 ///
 /// `calls.direct.v1` is here because it's switched off: the app can go direct, but nobody
-/// has tried it between two real computers. This is its only switch. While it's here the app
+/// has tried it between two real computers. This is its only switch in what we ship; to try it,
+/// a debug build of the app names it too with `YAPP_TEST_DIRECT=on`. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
 pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];

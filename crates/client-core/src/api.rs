@@ -1518,11 +1518,9 @@ impl Api {
     pub(crate) async fn workspace_invites(
         &self,
         workspace: WorkspaceId,
-    ) -> Result<Vec<InviteDto>, ApiError> {
-        let body: ListInvitesResponse = self
-            .get_json(&format!("/v1/workspaces/{workspace}/invites"))
-            .await?;
-        Ok(body.invites)
+    ) -> Result<ListInvitesResponse, ApiError> {
+        self.get_json(&format!("/v1/workspaces/{workspace}/invites"))
+            .await
     }
 
     pub(crate) async fn revoke_workspace_invite(

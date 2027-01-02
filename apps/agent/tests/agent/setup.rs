@@ -13,6 +13,7 @@ use sqlx::PgPool;
 use yapp_agent::config::Config;
 use yapp_agent::own::Own;
 use yapp_bot::{BotToken, Client};
+use yapp_domain::ChannelId;
 use yapp_server::app::{AppState, Config as Settings, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{seed_basic_with_hash, server_pool};
@@ -82,6 +83,17 @@ impl Env {
 
     pub fn at(&self) -> String {
         format!("http://{}", self.server.addr)
+    }
+
+    /// The same, for what goes between the two.
+    pub fn address(&self) -> std::net::SocketAddr {
+        self.server.addr
+    }
+
+    /// How many agents do something in the channel, by what people are told.
+    pub fn agents_at_work(&self) -> usize {
+        let general = ChannelId::from_uuid(self.general.parse().unwrap());
+        self.server.state().hub.agents_doing_in(general).len()
     }
 
     /// A new code for the agent that's there.
@@ -194,7 +206,7 @@ impl Env {
             version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"members:read\"]\n";
         let app = self.ask("/v1/apps", &json!({ "manifest": manifest })).await;
         let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0",
-            "scopes": ["members:read"] });
+            "scopes": ["members:read"], "proof": { "password": PW } });
         let apps = format!("/v1/workspaces/{}/apps", self.ws);
         self.ask(&apps, &install).await["token"].clone()
     }
@@ -499,7 +511,9 @@ fn the_address_and_the_programs_are_looked_at_first() {
     let said = words(&run.output().unwrap());
     assert!(said.contains("On the PATH of this terminal is"), "{said}");
     let within = shop.join("yapp-agent");
-    fs::copy(OURS, &within).unwrap();
+    // By a program of its own, for the same reason as in `makes_program`.
+    let copied = Command::new("cp").arg(OURS).arg(&within).status().unwrap();
+    assert!(copied.success());
     refused(
         &within,
         &shop,

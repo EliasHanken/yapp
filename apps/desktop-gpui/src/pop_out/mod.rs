@@ -6,7 +6,8 @@
 //! - `placing.rs`: where tiles stand on a display and how big they are, as plain sums.
 //! - `tile.rs`: what a tile's window draws, and what can be done to it.
 //! - `place_menu.rs`: the menu on the place where a share was.
-//! - `ports.rs`: what is needed from the system; `mac.rs` has the Mac's.
+//! - `ports.rs`: what is needed from the system; `mac.rs` has the Mac's, and `windows.rs`
+//!   Windows', for now only in debug builds.
 //! - here: the tiles that are out, kept by the shell. It opens and closes their windows,
 //!   hands them the pictures your call already receives, and says what size each camera
 //!   is drawn at.
@@ -26,6 +27,8 @@ pub(crate) mod rules;
 #[cfg(test)]
 mod shell_tests;
 mod tile;
+#[cfg(all(windows, any(debug_assertions, test)))]
+pub(crate) mod windows;
 
 use std::time::Duration;
 
@@ -423,7 +426,7 @@ impl Shell {
 
     /// `target`'s place in the call view as while it's popped out, without a window: for the
     /// app without one (`look.rs`).
-    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    #[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
     pub(crate) fn pretend_popped_out(&mut self, target: Target, cx: &mut Context<Self>) {
         let width = opens_at(target, &PopOutPrefs::default());
         self.pop_outs.out.push(Out {
@@ -668,6 +671,9 @@ impl Shell {
                 cx.notify();
             }
             TileEvent::LetGo => self.pop_out_let_go(target, cx),
+            TileEvent::Carried { by, done } => self.pop_out_carried(target, by, done, cx),
+            // The system may have moved it, and its display has more or less room now.
+            TileEvent::Rescaled => self.pop_outs_put_again(cx),
             TileEvent::Sized { width, done } => self.pop_out_sized(target, width, done, cx),
             TileEvent::NextCorner => self.pop_out_next_corner(target, cx),
             // Later: the tile's own window is being updated.
@@ -678,6 +684,30 @@ impl Shell {
                 self.pop_outs_ask(cx);
             }
         }
+    }
+
+    /// `target`'s tile is dragged, where YAPP moves it itself: the point `by` of it comes
+    /// under the pointer, and once that is `done` it was let go there.
+    fn pop_out_carried(
+        &mut self,
+        target: Target,
+        by: Point<Pixels>,
+        done: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let out = self.pop_outs.find(target);
+        let Some(opened) = out.and_then(|out| out.opened.as_ref()) else {
+            return;
+        };
+        let carry = opened.floating.carry.clone();
+        // Outside of any update: the system tells GPUI of a moved window at once.
+        cx.spawn(async move |shell, cx| {
+            carry(by);
+            if done {
+                let _ = shell.update(cx, |shell, cx| shell.pop_out_let_go(target, cx));
+            }
+        })
+        .detach();
     }
 
     /// `target`'s tile was dragged somewhere and let go: it goes to the nearest corner
@@ -908,7 +938,7 @@ impl Shell {
                 .aria_label(SharedString::from(format!("{named}, popped out. Put back")))
                 .map(reachable)
                 .cursor_pointer()
-                .hover(|s| s.border_color(c.accent))
+                .hover(|s| s.border_color(c.text))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(put_back)
                 .child(icon(

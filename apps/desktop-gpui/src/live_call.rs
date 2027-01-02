@@ -19,6 +19,7 @@ use yapp_client_core::call::{ShareFrame, ShareId};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::ShareDto;
 
+use crate::call_box::bar_ground;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::room_row::all_of;
@@ -27,9 +28,11 @@ use crate::shell::Shell;
 use crate::sidebar::Sits;
 use crate::stage::{TileAction, TileId};
 use crate::theme::Theme;
+use crate::ui::cut;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::note::note;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::watchers::SHOWS_SHORT;
 use crate::watching::share_name;
 
@@ -323,7 +326,7 @@ impl Shell {
                 this.tile_does(TileId::Share(share), TileAction::Watch, window, cx);
             }));
         match self.client.says_who_watches() {
-            true => watch.tooltip(Tooltip::builder(SHOWS_SHORT, t)),
+            true => watch.tip(Tooltip::builder(SHOWS_SHORT, t)),
             false => watch,
         }
     }
@@ -383,7 +386,7 @@ impl Shell {
             .overflow_hidden()
             .bg(c.rail)
             .child(video)
-            .children(rounded_off(t.radius.md, c.panel, &t))
+            .children(rounded_off(t.radius.md, bar_ground(&t), &t))
             .child(whose)
             .child(div().absolute().top(px(4.0)).right(px(4.0)).child(fold));
         Some(
@@ -402,13 +405,11 @@ impl Shell {
     /// Why there are no faces: the server is away, most likely.
     fn render_nobody_shown(&self, call: ChannelId) -> AnyElement {
         let t = self.theme;
-        div()
+        note(self.nobody_shown(call), &t)
             .debug_selector(|| "live-call-nobody-shown".to_owned())
             .px(px(8.0))
             .min_w_0()
             .text_size(px(t.size.caption))
-            .text_color(t.colors.muted)
-            .child(self.nobody_shown(call))
             .into_any_element()
     }
 }
@@ -429,5 +430,5 @@ pub(crate) fn rounded_off(corner: f32, under: Hsla, t: &Theme) -> [Div; 2] {
     let line = (over().inset_0().border_1())
         .border_color(t.colors.line)
         .rounded(px(corner));
-    [cover, line]
+    [cut::from(cover, under, COVER), line]
 }

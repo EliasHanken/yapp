@@ -80,9 +80,18 @@ pub const CAPTURE_UNTIL_PICKED: &str = if cfg!(target_os = "macos") {
 pub const SEARCH: Key = Key::new(&["mod-k"], "Find anything, do anything", SHELL, || {
     Box::new(shell::ToggleSearch)
 });
-pub const ACTIONS: Key = Key::new(&["mod-j"], "Actions for what you write", SHELL, || {
-    Box::new(shell::ToggleActions)
-});
+pub const ASK_AI: Key = Key::new(
+    &["mod-j"],
+    "Ask an agent, or back to the chat",
+    SHELL,
+    || Box::new(shell::ToggleAi),
+);
+pub const ACTIONS: Key = Key::new(
+    &["mod-shift-j"],
+    "Actions for what you write",
+    SHELL,
+    || Box::new(shell::ToggleActions),
+);
 pub const SETTINGS: Key = Key::new(&["mod-,"], "Settings", SHELL, || {
     Box::new(shell::OpenSettings)
 });
@@ -137,6 +146,7 @@ pub const FIND_SETTING: Key = Key::new(
 
 const ANYWHERE: &[Key] = &[
     SEARCH,
+    ASK_AI,
     ACTIONS,
     SETTINGS,
     BACK,
@@ -976,7 +986,7 @@ const fn in_docs(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, docs::LIST_CONTEXT, action)
 }
 
-/// A chart on a panel.
+/// A chart on a panel or in a message.
 const fn in_chart(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, panels::CHART_CONTEXT, action)
 }

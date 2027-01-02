@@ -87,6 +87,8 @@ fn sheet_by(cx: &mut TestAppContext, page: WelcomeDto, opened_by: OpenedBy) -> S
                 WelcomeEvent::Close => "close",
                 WelcomeEvent::OpenChannel(_) => "open",
                 WelcomeEvent::Agreed => "agreed",
+                WelcomeEvent::StartRoom => "start a room",
+                WelcomeEvent::Search => "search",
             });
         })
         .detach();
@@ -154,7 +156,10 @@ fn rules_come_first_and_agreeing_goes_on_to_what_to_do(cx: &mut TestAppContext) 
     assert!(s.until(|s| s.agreed_now));
     s.cx.run_until_parked();
     let three = "Three things to do first";
-    assert_eq!(s.headings(), ["Welcome to Night Owls", three]);
+    assert_eq!(
+        s.headings(),
+        ["Welcome to Night Owls", three, "New to YAPP?"]
+    );
     assert_eq!(*s.said.lock().unwrap(), ["agreed"], "it stays open");
     a11y_tree::tree(s.cx).labelled("Read the rules, You agreed just now, done");
 
@@ -162,7 +167,10 @@ fn rules_come_first_and_agreeing_goes_on_to_what_to_do(cx: &mut TestAppContext) 
     s.press("Read the rules again");
     assert_eq!(s.headings(), ["The rules"], "said once");
     s.press("Back to Welcome");
-    assert_eq!(s.headings(), ["Welcome to Night Owls", three]);
+    assert_eq!(
+        s.headings(),
+        ["Welcome to Night Owls", three, "New to YAPP?"]
+    );
 
     s.press("Go to #plans");
     assert_eq!(*s.said.lock().unwrap(), ["agreed", "open"]);
@@ -285,8 +293,25 @@ fn one_with_nothing_for_you_goes_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_screen_reader_gets_what_it_says(cx: &mut TestAppContext) {
+    let page = WelcomeDto {
+        // The same line twice is two lines.
+        rules: "Be kind.\n\nNo spam.\nBe kind.".into(),
+        rules_changed_at: Some(time::macros::datetime!(2026-12-18 12:00 UTC)),
+        ..page()
+    };
+    let s = sheet(cx, page);
+    let tree = a11y_tree::tree(s.cx);
+    tree.explains(&["No spam.", "Updated 18 Dec"]);
+    assert_eq!(tree.times_said("Be kind."), 2);
+    assert!(!tree.has("Note", ""), "an empty line says nothing");
+}
+
+#[gpui::test]
 fn one_you_opened_yourself_stays_though_its_empty(cx: &mut TestAppContext) {
     let s = sheet(cx, WelcomeDto::default());
+    // How to begin in YAPP is the page then.
+    assert!(a11y_tree::tree(s.cx).has("List", "New to YAPP?"));
     assert!(s.said.lock().unwrap().is_empty());
 }
 
@@ -348,5 +373,44 @@ fn someone_silenced_by_rules_can_read_them_from_the_call(cx: &mut TestAppContext
     let (_, cx) = cx.add_window_view(|_, _| Silenced);
     let tree = a11y_tree::tree(cx);
     tree.labelled("Rules to agree to");
+    tree.explains(&["Agree to the rules of Games to speak."]);
     tree.labelled("Read the rules");
+}
+
+#[gpui::test]
+fn the_help_for_someone_new_comes_last_and_leads_there(cx: &mut TestAppContext) {
+    let agreed = WelcomeDto {
+        must_accept: false,
+        accepted_version: 2,
+        ..page()
+    };
+    let mut s = sheet(cx, agreed);
+    s.press("Search");
+    assert_eq!(*s.said.lock().unwrap(), ["search"]);
+    let (sheet, room) = (s.sheet.clone(), ChannelId::new());
+    sheet.update(s.cx, |sheet, cx| {
+        sheet.rooms = vec![(room, "hangout".into())];
+        cx.notify();
+    });
+    s.press("Go to hangout");
+    assert_eq!(*s.said.lock().unwrap(), ["search", "open"]);
+}
+
+#[gpui::test]
+fn while_rules_wait_theres_only_the_rules(cx: &mut TestAppContext) {
+    let mut waits = WelcomeDto {
+        must_accept: true,
+        rules: "Be kind.".into(),
+        rules_version: 1,
+        ..page()
+    };
+    let s = sheet(cx, waits.clone());
+    let helps = |cx: &mut gpui::VisualTestContext| a11y_tree::tree(cx).has("List", "New to YAPP?");
+    assert!(!helps(s.cx));
+    waits.must_accept = false;
+    waits.accepted_version = 1;
+    waits.suggested.clear();
+    s.sheet
+        .update(s.cx, |sheet, cx| sheet.pretend_page(waits, cx));
+    assert!(helps(s.cx), "under the rules you agreed to");
 }

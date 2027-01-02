@@ -113,10 +113,8 @@ const NOT_MEASURED: &str = "not measured";
 fn path(path: Option<CallPath>) -> &'static str {
     match path {
         Some(CallPath::Relay) => "through the server",
-        Some(CallPath::Direct { same_network: true }) => "direct, on the same network",
-        Some(CallPath::Direct {
-            same_network: false,
-        }) => "direct",
+        // Not where the two are: a VPN between two homes looks like one network.
+        Some(CallPath::Direct { .. }) => "direct, not through the server",
         None => NOT_MEASURED,
     }
 }
@@ -327,10 +325,10 @@ mod tests {
         );
         assert!(!report.contains(&mira.to_string()), "{report}");
         assert_eq!(path(None), "not measured");
-        assert_eq!(
-            path(Some(CallPath::Direct { same_network: true })),
-            "direct, on the same network"
-        );
+        for same_network in [true, false] {
+            let direct = Some(CallPath::Direct { same_network });
+            assert_eq!(path(direct), "direct, not through the server");
+        }
     }
 
     #[test]

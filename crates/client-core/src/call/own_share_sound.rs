@@ -5,7 +5,7 @@
 #[cfg(feature = "testing")]
 use tokio::sync::mpsc;
 
-use super::{CallCommand, Calls};
+use super::{CallCommand, Calls, ShareSlot};
 use crate::client::ClientHandle;
 
 /// What the sound that can go with a share is the sound of.
@@ -43,6 +43,14 @@ pub struct OwnShareSound {
 impl Calls {
     pub(super) fn own_share_sound(&self) -> Option<OwnShareSound> {
         self.lock().own_share_sound.clone()
+    }
+
+    /// Whether the server is told that sound goes along with your share in `slot`: it's in the
+    /// call now, and the server is one that knows of it. Only the first can have any.
+    pub(crate) fn share_has_sound(&self, slot: ShareSlot) -> bool {
+        let sound = self.own_share_sound();
+        let on = sound.is_some_and(|sound| sound.state == ShareSoundState::On);
+        on && !slot.is_second() && self.company.server_has_share_sound()
     }
 
     /// Returns whether it changed: nothing does without a share that has a sound.

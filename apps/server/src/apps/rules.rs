@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use uuid::Uuid;
-use yapp_app_manifest::Scope;
+use yapp_app_manifest::{Action, Manifest, Scope};
 use yapp_domain::Username;
 use yapp_protocol::apps::Approval;
 
@@ -49,9 +49,11 @@ pub enum Upgrade {
     NeedsApproval,
 }
 
-/// [`Upgrade`] for an installation approved for `approved`, offered `offered`.
-pub fn upgrade(approved: &BTreeSet<Scope>, offered: &BTreeSet<Scope>) -> Upgrade {
-    if offered.is_subset(approved) {
+/// [`Upgrade`] for an installation offered `offered`. An admin approved its `scopes`, and what it
+/// asks people a yes for by id and title: an action that's new, or called something else now,
+/// waits for one too. None in `actions`: this server can't read what was approved.
+pub fn upgrade(scopes: &BTreeSet<Scope>, actions: &[Action], offered: &Manifest) -> Upgrade {
+    if offered.scopes().is_subset(scopes) && offered.actions().iter().all(|a| actions.contains(a)) {
         Upgrade::Automatic
     } else {
         Upgrade::NeedsApproval
@@ -97,6 +99,17 @@ mod tests {
         scopes.iter().copied().collect()
     }
 
+    fn manifest(scopes: &[&str], actions: &[(&str, &str)]) -> Manifest {
+        let mut toml = format!(
+            "manifest = 1\nid = \"com.example.shop\"\nname = \"Shop\"\nversion = \"1.0.0\"\n\
+             host_api = \"^1\"\nscopes = {scopes:?}\n"
+        );
+        for (id, title) in actions {
+            toml += &format!("[[actions]]\nid = \"{id}\"\ntitle = \"{title}\"\n");
+        }
+        Manifest::from_toml(&toml).unwrap()
+    }
+
     fn approval(version: &str, scopes: &[&str]) -> Approval {
         Approval {
             version: version.into(),
@@ -124,17 +137,33 @@ mod tests {
 
     #[test]
     fn an_upgrade_is_automatic_only_within_what_was_approved() {
-        let approved = set(&[Scope::MessagesRead, Scope::MessagesWrite]);
-        assert_eq!(upgrade(&approved, &approved), Upgrade::Automatic);
+        let approved = manifest(&["messages:read", "messages:write"], &[]);
+        let upgrade = |offered| upgrade(approved.scopes(), &[], &manifest(offered, &[]));
         assert_eq!(
-            upgrade(&approved, &set(&[Scope::MessagesRead])),
+            upgrade(&["messages:read", "messages:write"]),
             Upgrade::Automatic
         );
-        assert_eq!(upgrade(&approved, &set(&[])), Upgrade::Automatic);
+        assert_eq!(upgrade(&["messages:read"]), Upgrade::Automatic);
+        assert_eq!(upgrade(&[]), Upgrade::Automatic);
         assert_eq!(
-            upgrade(&approved, &set(&[Scope::MessagesRead, Scope::MembersRead])),
+            upgrade(&["messages:read", "members:read"]),
             Upgrade::NeedsApproval
         );
+    }
+
+    #[test]
+    fn an_upgrade_waits_when_an_action_is_new_or_called_something_else() {
+        let (order, restart) = (("order", "Send an order"), ("restart", "Restart it"));
+        let approved = manifest(&["asks", "messages:write"], &[order, restart]);
+        let to = |actions: &[_]| {
+            let offered = manifest(&["asks", "messages:write"], actions);
+            upgrade(approved.scopes(), approved.actions(), &offered)
+        };
+        assert_eq!(to(&[restart, order]), Upgrade::Automatic);
+        assert_eq!(to(&[order]), Upgrade::Automatic);
+        assert_eq!(to(&[order, ("more", "More")]), Upgrade::NeedsApproval);
+        assert_eq!(to(&[("order", "Send a greeting")]), Upgrade::NeedsApproval);
+        assert_eq!(to(&[("order", "Restart it")]), Upgrade::NeedsApproval);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Settings › About and updates. Updates first (beta slice 3): their state, "Check now" or
 //! "Restart to update", when the last check was, and the channel followed. Then which app
 //! this is (beta slice 0), with "What's new" to see this version's notes again (beta slice
-//! 9), and which server it talks to, so a bug report can say both.
+//! 9), and which server it talks to, so a bug report can say both. Last, the licences of what
+//! YAPP is built with (`licences.rs`).
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -14,12 +15,13 @@ use yapp_client_core::updater::Channel;
 use yapp_client_core::updater::Platform;
 use yapp_client_core::updater::swap::CodeRequirement;
 
-use super::{SettingsEvent, SettingsPanel};
+use super::{SettingsEvent, SettingsPanel, helper_text};
 use crate::form;
 use crate::segmented::{segment, segmented};
 use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::update_notice::{meant, restart_button};
@@ -82,6 +84,7 @@ impl SettingsPanel {
             &self.client.connection(),
         );
         let updates = self.render_updates(cx).into_any_element();
+        let licences = self.render_licences(cx);
         let about = lines.into_iter().map(|(heading, text)| {
             div()
                 .id(heading)
@@ -93,10 +96,11 @@ impl SettingsPanel {
                 .flex_col()
                 .gap(px(4.0))
                 .child(section_label(heading, &t))
-                .child(div().text_color(c.text).child(text))
+                .child(note(text, &t).text_color(c.text))
                 .when(heading == "Version", |d| {
                     d.child(
-                        div().pt(Theme::space(1)).child(
+                        // In a row, or it's as wide as the page.
+                        div().flex().pt(Theme::space(1)).child(
                             secondary_button("whats-new", "What's new", &t)
                                 .debug_selector(|| "whats-new".to_owned())
                                 .track_focus(&self.whats_new)
@@ -110,7 +114,8 @@ impl SettingsPanel {
                 })
                 .into_any_element()
         });
-        let sections: Vec<AnyElement> = std::iter::once(updates).chain(about).collect();
+        let sections = std::iter::once(updates).chain(about).chain([licences]);
+        let sections: Vec<AnyElement> = sections.collect();
         div()
             .flex()
             .flex_col()
@@ -128,12 +133,7 @@ impl SettingsPanel {
         let restart_failed = updates.and_then(|u| u.restart_error().map(str::to_owned));
         let checked =
             (updates.and_then(|u| u.checked_at())).map(|at| last_checked(&TimeZone::system(), at));
-        let quiet = |text: gpui::SharedString| {
-            div()
-                .text_size(px(t.size.small))
-                .text_color(c.muted)
-                .child(text)
-        };
+        let quiet = |text: gpui::SharedString| helper_text(text, &t);
         let restart = (line.action == Some(UpdateAction::Restart))
             .then_some(updates)
             .flatten()
@@ -336,7 +336,21 @@ mod tests {
         cx.update(|_, cx| testing::say(UpdateStatus::UpToDate, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("about-checked").is_some());
-        assert!(a11y_tree::tree(cx).has("Status", "YAPP is up to date."));
+        let tree = a11y_tree::tree(cx);
+        assert!(tree.has("Status", "YAPP is up to date."));
+        tree.explains(&[&format!("YAPP {}", app_version())]);
+        let notes = tree.with_role("Note").into_iter();
+        let mut notes = notes.filter_map(|n| n.label.as_deref());
+        assert!(notes.any(|n| n.starts_with("Last checked ")));
+    }
+
+    #[gpui::test]
+    fn whats_new_is_as_wide_as_its_words_like_other_buttons(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+        let part = cx.debug_bounds("about-Version").expect("drawn");
+        let button = cx.debug_bounds("whats-new").expect("drawn");
+        assert_eq!(button.left(), part.left());
+        assert!(button.size.width < part.size.width / 2.0, "{button:?}");
     }
 
     #[test]

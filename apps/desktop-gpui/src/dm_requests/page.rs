@@ -41,8 +41,9 @@ use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{empty_state, moves_row, not_connected};
 use crate::ui::focus::reachable;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::keys_to::KeysTo;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
@@ -159,6 +160,8 @@ pub struct RequestsPage {
     /// Whether your call's picture is beside it.
     beside_call: bool,
     scroll: ScrollHandle,
+    /// Where their list is scrolled to.
+    list_scroll: ScrollHandle,
     pub(super) focus: FocusHandle,
     /// The message requests' rows as last listed, for the keys to go to.
     pub(super) rows: Vec<(ChannelId, FocusHandle)>,
@@ -196,6 +199,7 @@ impl RequestsPage {
             keys_to: None,
             images: ProfileImages::default(),
             scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             load: None,
         };
@@ -499,7 +503,6 @@ impl RequestsPage {
             let add = cx.listener(|_, _, _, cx| cx.emit(RequestsEvent::AddFriend));
             return top::header(&t, |button| button.on_click(add)).into_any_element();
         }
-        let c = t.colors;
         let me = self.client.user_id();
         let reading = self
             .reading
@@ -514,8 +517,6 @@ impl RequestsPage {
             .flex()
             .items_center()
             .gap(Theme::space(1))
-            .border_b_1()
-            .border_color(c.line)
             .when(reading.is_some(), |d| {
                 // From For you, the back key goes there.
                 let key = self
@@ -554,6 +555,10 @@ impl RequestsPage {
         let t = self.theme;
         let nobody = self.requests.is_empty() && self.friend_requests.is_empty();
         if nobody && self.sent.is_empty() {
+            let then = "What waits for your answer shows here once you are.";
+            if let Some(page) = not_connected(&self.client, then, &t) {
+                return page.into_any_element();
+            }
             let (title, detail) = match self.friends_offered {
                 true => (
                     "No requests",
@@ -616,11 +621,13 @@ impl RequestsPage {
         };
         let inside = inside.flex().flex_col().gap(Theme::space(4));
         div()
+            .on_children_prepainted(follow(&self.list_scroll))
             .id("requests")
+            .debug_selector(|| "requests".into())
             .flex_1()
             .min_h_0()
             .child(inside.children(sections))
-            .scrolls(&self.theme)
+            .scrolls_with(&self.list_scroll, &self.theme)
             .into_any_element()
     }
 
@@ -644,7 +651,7 @@ impl RequestsPage {
             .when(heading, |d| {
                 d.child(section_label(title, &t).px(Theme::space(1)).py(px(2.0)))
             })
-            .children(rows)
+            .children((rows.into_iter().enumerate()).map(|(i, row)| in_view((id, i), row)))
             .into_any_element()
     }
 
@@ -812,7 +819,7 @@ impl RequestsPage {
                 .gap(Theme::space(3))
                 .px(Theme::space(4))
                 .pt(if head {
-                    px(t.layout.message_group_gap / 2.0)
+                    px(t.layout.message_group_gap)
                 } else {
                     px(1.0)
                 })
@@ -1197,6 +1204,7 @@ mod tests {
         o.cx.update(|_, cx| {
             o.view.update(cx, |p, cx| {
                 p.requests.clear();
+                p.client.pretend_online();
                 cx.notify()
             })
         });
@@ -1208,6 +1216,21 @@ mod tests {
         assert_eq!(offered, ["Choose who can write to you"]);
         click(&mut o, "requests-who");
         assert_eq!(*o.heard.borrow(), ["who"]);
+    }
+
+    #[gpui::test]
+    fn without_a_connection_it_doesnt_say_nobody_waits(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let away = yapp_client_core::ConnectionState::Offline { retry_in_ms: 0 };
+        o.view.update(o.cx, |p, cx| {
+            p.requests.clear();
+            p.client.pretend_connection(away);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+        let tree = a11y_tree::tree(o.cx);
+        assert!(tree.has("Status", "Not connected"));
+        assert!(!tree.has("Status", "No message requests"));
     }
 
     #[gpui::test]
@@ -1339,6 +1362,7 @@ mod tests {
             o.view.update(cx, |p, cx| {
                 p.requests.clear();
                 p.friend_requests.clear();
+                p.client.pretend_online();
                 cx.notify()
             })
         });

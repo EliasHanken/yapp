@@ -21,6 +21,7 @@ use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::problem::problem;
 use crate::ui::property_row::{property_list, property_row};
@@ -134,11 +135,12 @@ impl AppsPage {
 
     fn render_offers(&self, ours: &OfficialAppsResponse, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let c = t.colors;
         let rows: Vec<AnyElement> = (ours.apps.iter().enumerate())
             .map(|(ix, app)| match Offer::of(app) {
                 Ok(offer) => self.render_offer(ix, offer, ours.running, cx),
-                Err(why) => div().text_color(c.muted).child(why).into_any_element(),
+                Err(why) => (problem(why, &t).id(("from-yapp-unread", ix)))
+                    .text_color(t.colors.muted)
+                    .into_any_element(),
             })
             .collect();
         div()
@@ -282,8 +284,12 @@ impl AppsPage {
         self.busy = true;
         self.notice = None;
         let (client, workspace) = (self.client.clone(), self.workspace);
-        let job = (self.rt)
-            .spawn(async move { client.install_app(workspace, app, approval).await.map(drop) });
+        let job = (self.rt).spawn(async move {
+            client
+                .install_app(workspace, app, approval, None)
+                .await
+                .map(drop)
+        });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -309,7 +315,7 @@ fn not_running(t: &Theme) -> Div {
         .flex_col()
         .items_start()
         .gap(Theme::space(1))
-        .child(div().text_color(c.muted).child(NOT_RUNNING))
+        .child(note(NOT_RUNNING, t))
         .child(
             crate::form::link("from-yapp-guide", "How to start them", c.accent_text, t)
                 .on_click(|_, _, cx| cx.open_url(GUIDE)),

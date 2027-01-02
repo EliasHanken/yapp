@@ -5,6 +5,7 @@
 //! What the AI wrote is [`Theirs`] from the moment it comes in: cleaned, short, and never like a line
 //! of the program's own, or like what somebody else said.
 
+pub mod asks;
 mod ended;
 pub mod shown;
 mod theirs;

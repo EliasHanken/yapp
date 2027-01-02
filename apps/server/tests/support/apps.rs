@@ -5,7 +5,8 @@
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_app_manifest::Manifest;
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     InstallAppResponse, InstallationDto, ListInstallationsResponse, RegisterAppResponse,
 };
@@ -33,7 +34,8 @@ pub const SCOPES: [&str; 2] = ["messages:read", "messages:write"];
 
 impl Ctx {
     /// Register the app `id` as `token`'s person, asking for `scopes` (and `more`), and
-    /// install it into `ws_a` with all of them approved.
+    /// install it into `ws_a` with all of them approved. One that asks people for a yes isn't
+    /// taken yet: it's registered without, and what it asks is stored directly.
     pub async fn bot_app(
         &self,
         token: &str,
@@ -41,16 +43,46 @@ impl Ctx {
         scopes: &[&str],
         more: &str,
     ) -> InstallAppResponse {
-        let r = self
-            .register(token, &manifest_for(id, "1.0.0", scopes, more))
-            .await;
+        let whole = manifest_for(id, "1.0.0", scopes, more);
+        let without: Vec<&str> = scopes.iter().copied().filter(|s| *s != "asks").collect();
+        let asks = without.len() < scopes.len();
+        let taken = match asks {
+            true => manifest_for(id, "1.0.0", &without, ""),
+            false => whole.clone(),
+        };
+        let r = self.register(token, &taken).await;
         assert_eq!(r.status(), StatusCode::OK, "register {id}");
         let app: RegisterAppResponse = r.json().await.unwrap();
+        if asks {
+            let whole = Manifest::from_toml(&whole).unwrap();
+            let sql = "UPDATE app_versions SET manifest = $2, scopes = $3 WHERE app_id = $1";
+            let stored = sqlx::query(sql)
+                .bind(app.app.id.as_uuid())
+                .bind(whole.to_canonical_json())
+                .bind(scopes);
+            stored.execute(&self.pool).await.unwrap();
+        }
         let r = self
             .install(token, self.s.ws_a, app.app.id, "1.0.0", scopes)
             .await;
         assert_eq!(r.status(), StatusCode::OK, "install {id}");
         r.json().await.unwrap()
+    }
+
+    /// Its developer's new version of `app`, past the check that takes none yet that asks people
+    /// for a yes.
+    pub async fn offers(&self, app: AppId, toml: &str) {
+        let sql = "SELECT developer_id FROM apps WHERE id = $1";
+        let developer: uuid::Uuid = sqlx::query_scalar(sql)
+            .bind(app.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        let (developer, official) = (UserId::from_uuid(developer), Default::default());
+        let manifest = Manifest::from_toml(toml).unwrap();
+        yapp_server::apps::registry::upload_read(&self.pool, developer, app, &official, &manifest)
+            .await
+            .unwrap();
     }
 
     /// Register an app from `toml` as `token`'s person, made an instance admin first, so
@@ -119,7 +151,7 @@ impl Ctx {
         self.post_json(
             token,
             &format!("/v1/workspaces/{ws}/apps"),
-            &json!({ "app_id": app, "version": version, "scopes": scopes }),
+            &json!({ "app_id": app, "version": version, "scopes": scopes, "proof": { "password": super::support::PW } }),
         )
         .await
     }
@@ -145,7 +177,11 @@ impl Ctx {
     }
 
     pub async fn act(&self, token: &str, id: InstallationId, what: &str) -> reqwest::Response {
-        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &json!({}))
+        let body = match what {
+            "token" | "link" => json!({ "proof": { "password": super::support::PW } }),
+            _ => json!({}),
+        };
+        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &body)
             .await
     }
 

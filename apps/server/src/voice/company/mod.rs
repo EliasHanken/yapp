@@ -42,7 +42,7 @@ pub(super) fn watch(
     let whose = (req.user_id, ShareSlot::of(req.second));
     Ok(state
         .hub
-        .watch_share(user, session, req.channel_id, turn, whose)?)
+        .watch_share(user, session, req.channel_id, turn, whose, req.up_to)?)
 }
 
 /// `session`'s device shares the sound of a program in the call `req` names. Not found

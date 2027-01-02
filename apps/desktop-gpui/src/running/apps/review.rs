@@ -312,6 +312,8 @@ mod tests {
             needs_newer_server: false,
             official: false,
             made_by: None,
+            needs_token: false,
+            sends_to: None,
         }
     }
 
@@ -325,6 +327,7 @@ mod tests {
                 "members:read".into(),
                 "messages:write".into(),
             ],
+            actions: Vec::new(),
         }));
         let review = Review::upgrade(&i).unwrap();
         assert_eq!(review.version, "1.2.0");

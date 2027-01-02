@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::http::{JoinVoiceResponse, ReclaimVoiceRequest};
-use yapp_protocol::share::{MediaSource, ShareDto};
+use yapp_protocol::share::{MediaSource, ShareDto, ShareSlot};
 
 use super::{Room, company, refused, rights, room_if_readable};
 use crate::app::AppState;
@@ -166,8 +166,12 @@ pub async fn reclaim(
         turn: asked,
         self_mute: req.self_mute || !may.speak,
         self_deaf: req.self_deaf,
-        sharing: [req.sharing, req.second_share].map(|share| {
-            let share = share.filter(|_| may.share_screen)?;
+        sharing: ShareSlot::BOTH.map(|slot| {
+            let share = match slot {
+                ShareSlot::First => req.sharing,
+                ShareSlot::Second => req.second_share,
+            };
+            let share = share.filter(|_| may.share_screen)?.in_slot(slot);
             let since = share.since.min(now);
             Some(ShareDto { since, ..share })
         }),
@@ -193,7 +197,7 @@ pub async fn reclaim(
     let states = state.hub.voice_states(&[channel]);
     // Last, as when joining.
     let direct = match call && features.direct_calls {
-        true => direct_calls::offer(state, user, session, channel).await,
+        true => direct_calls::offer(state, user, session, channel, false).await,
         false => None,
     };
     Ok(JoinVoiceResponse {

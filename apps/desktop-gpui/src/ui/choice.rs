@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// A choice called `name`, with a ring round the chosen one; `round` is the ring's corner.
 /// The caller puts it in a radio group and gives it what's inside.
@@ -27,7 +27,7 @@ pub(crate) fn choice(
         .aria_label(SharedString::from(name.clone()))
         .aria_toggled(chosen.into())
         .map(reachable)
-        .tooltip(Tooltip::builder(name, *t))
+        .tip(Tooltip::builder(name, *t))
         .flex_none()
         .p(px(2.0))
         .rounded(px(round))
