@@ -150,7 +150,7 @@ fn a_page_may_load_just_what_it_may_in_yapp() {
     let theirs = window.split("const POLICY: &str = \"").nth(1).unwrap();
     let theirs = theirs.split("\";").next().unwrap();
     let plain = |policy: &str| {
-        let words = policy.replace("\\\n", " ").replace(" game:", "");
+        let words = policy.replace('\\', " ").replace(" game:", "");
         words.split_whitespace().collect::<Vec<_>>().join(" ")
     };
     assert_eq!(plain(POLICY), plain(theirs));
