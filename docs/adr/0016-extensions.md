@@ -810,7 +810,7 @@ let people follow a log as it's written, on a sheet of a panel's page.
 ## Amendment 2026-12-28: a bot asks, a person says yes
 
 **Decided. Built so far:** the card's types and its fingerprint (`yapp_protocol::asks`), the manifest's scope and actions, and
-the server's making, showing and ending of an ask. Nobody can answer one yet, and no app shows the card. From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
+the whole of the server's side. No app shows the card yet, so no bot is told that it can ask (`asks.v1`). From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
 2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't write it before the code,
 with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
 approved plan or changes it. The founder said yes to all of those on 2026-12-30.
@@ -917,10 +917,11 @@ To someone who can't read the channel there is no such ask (`404`). Someone who 
 why.
 
 **Locks, then questions.** The answer holds the workspace (`FOR SHARE`, which a change of role, a removal, a ban and a
-time-out wait for), the channel, the app, the installation and the ask, always in that order, and asks only then. Being
-kept out of one channel doesn't wait for any of these today. An answer at that same moment counts as given just before,
-and the question at the take finds it. Time is `clock_timestamp()`. `now()` is when the transaction began, and one that
-waited for a lock would say yes after the end.
+time-out wait for), the channel, the app, the installation and the ask, always in that order, and asks only then.
+Being kept out of one channel doesn't wait for any of these today. An answer at that same moment counts as given just
+before, and the question at the take finds it. The session is looked at again too, and one that ended while the answer
+waited gives `401`. It isn't held: signing out never waits for an answer. Time is `clock_timestamp()`. `now()` is when
+the transaction began, and one that waited for a lock would say yes after the end.
 
 **Deleting an ask's message holds its app before the ask.** The bot may hear of the delete, and storing that event needs
 the app. Pausing, killing, uninstalling and a new version hold the app and then want its asks.
@@ -956,6 +957,7 @@ the app. Pausing, killing, uninstalling and a new version hold the app and then 
 | Somebody makes a new token for the bot **(new)**: whoever held the old one may have asked | Stopped | Void |
 | The message is deleted: by a moderator, or by the bot while nobody has answered | Gone, with its text | Void |
 | A backup is restored: `scripts/restore.sh` does it before the server starts | Stopped | Void |
+| The channel turns private with the bot outside, the bot is put out or may no longer post, or the last who may answer leaves | Goes on. Nobody can answer while it's so, and then it runs out | Void, if the bot tries to take it while it's so |
 
 - **An uninstalled app's asks stay on their cards**, as its messages do. Installed again, it's a new bot and can't
   take a yes given to the old one.

@@ -127,6 +127,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::DocCommentDeleted => "doc_comment_deleted",
         AuditAction::AppVoiceAllowed => "app_voice_allowed",
         AuditAction::AppVoiceStopped => "app_voice_stopped",
+        AuditAction::AskAnswered => "ask_answered",
         AuditAction::Unknown => "unknown",
     }
 }
