@@ -18,8 +18,8 @@ use crate::shell::Shell;
 #[cfg(test)]
 mod tests;
 
-/// How long a message may be on its way before its row says so.
-const GRACE_MS: i64 = 500;
+/// How long a message, or a reaction, may be on its way before its row says so.
+pub(crate) const GRACE_MS: i64 = 500;
 /// A clock that was set back may put the end of the wait years off.
 const AT_MOST: Duration = Duration::from_secs(60);
 

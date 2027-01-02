@@ -89,6 +89,7 @@ fn view(from: &UserDto, body: &str) -> MessageView {
         attachments: Vec::new(),
         reply_to: None,
         reactions: Vec::new(),
+        reactions_wait: Vec::new(),
         gif: None,
         call: None,
         thread_root: None,

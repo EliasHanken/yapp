@@ -415,6 +415,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::LockdownSuggested { .. }
                         | ClientEvent::HeldChanged { .. }
                         | ClientEvent::ReadChanged { .. }
+                        | ClientEvent::ReactionRefused { .. }
                         | ClientEvent::MutesChanged
                         | ClientEvent::UserChanged { .. }
                         | ClientEvent::PresenceChanged
@@ -849,6 +850,7 @@ mod tests {
             attachments: Vec::new(),
             reply_to: None,
             reactions: Vec::new(),
+            reactions_wait: Vec::new(),
             gif: None,
             call: None,
             thread_root: None,

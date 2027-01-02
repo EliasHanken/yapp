@@ -495,6 +495,7 @@ mod tests {
                 edited: false,
                 attachments: Vec::new(),
                 reactions: Vec::new(),
+                reactions_wait: Vec::new(),
                 reply_to: None,
                 gif: None,
                 call: None,

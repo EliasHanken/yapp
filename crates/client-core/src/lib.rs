@@ -132,6 +132,7 @@ pub mod updater;
 mod voice;
 mod voice_host;
 mod voice_messages;
+mod waiting;
 pub mod waves;
 pub mod webhooks;
 mod welcome;

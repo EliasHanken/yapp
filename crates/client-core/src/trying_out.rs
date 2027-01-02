@@ -175,6 +175,7 @@ impl ClientHandle {
     pub fn stop_trying_out(&self) {
         *self.shared.api.trying_out().lock() = None;
         self.shared.outbox_wake.notify_one();
+        self.shared.waits.wake.notify_one();
         self.shared.inbox.try_again();
     }
 

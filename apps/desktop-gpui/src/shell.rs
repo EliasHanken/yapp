@@ -1288,6 +1288,9 @@ impl Shell {
                 }
                 self.mind_what_is_heard(cx);
             }
+            Some(ClientEvent::ReactionRefused { emoji, on, why, .. }) => {
+                self.show_problem(crate::reactions::refused(&emoji, on, &why));
+            }
             Some(ClientEvent::ReadChanged {
                 channel_id,
                 marked_unread,

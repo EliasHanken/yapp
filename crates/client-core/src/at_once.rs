@@ -4,8 +4,10 @@
 //! What you changed is kept in memory beside the cache, never in it: what the cache holds
 //! is always the server's word, and what's shown is that with your changes over it. So a
 //! refusal goes back by forgetting the change, whatever others did meanwhile stays, and a
-//! restart leaves nothing half done. The answer, or the live news of your own change, is
-//! stored before the change is forgotten, so nothing flickers in between.
+//! restart leaves nothing half done. What waits for a connection (`waiting`, #1249) is the one
+//! kind that's on the disk: it's only here until it's kept there. The answer, or the live
+//! news of your own change, is stored before the change is forgotten, so nothing flickers in
+//! between.
 //!
 //! Only for what can be taken back: never deleting, permissions, or removing people.
 
@@ -14,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::ReactionDto;
 
-use crate::cache::Mute;
+use crate::cache::{Mute, Waiting, Wanted};
 use crate::error::Result;
 
 /// Your changes to the server's things of one kind that it hasn't answered: to `K`, for it
@@ -189,6 +191,8 @@ pub(crate) struct OverTheCache {
 /// in between is in what's read, and counts once all the same; taken after, neither would
 /// have it, and what you did would flicker.
 pub(crate) struct Over {
+    /// What waits for the server on the disk.
+    waiting: Vec<Waiting>,
     reactions: Vec<((MessageId, ReactionEmoji), bool)>,
     mutes: Vec<(ChannelId, Mute)>,
 }
@@ -196,6 +200,7 @@ pub(crate) struct Over {
 impl OverTheCache {
     pub(crate) fn now(&self) -> Over {
         Over {
+            waiting: Vec::new(),
             reactions: self.reactions.now(),
             mutes: self.mutes.now(),
         }
@@ -203,13 +208,32 @@ impl OverTheCache {
 }
 
 impl Over {
+    /// With what's `waiting`, which is read before what it's laid over, as these are.
+    pub(crate) fn and_waiting(self, waiting: Vec<Waiting>) -> Self {
+        Over { waiting, ..self }
+    }
+
+    /// Your reactions on `message` that wait, and since when.
+    pub(crate) fn wait_on(&self, message: MessageId) -> Vec<(ReactionEmoji, i64)> {
+        let here = |w: &Waiting| match &w.wanted {
+            Wanted::Reaction { message: on, .. } if *on != message => None,
+            Wanted::Reaction { emoji, .. } => Some((emoji.clone(), w.since_ms)),
+        };
+        self.waiting.iter().filter_map(here).collect()
+    }
+
     /// `message`'s reactions, `held` as the server last said.
     pub(crate) fn reactions_on(
         &self,
         message: MessageId,
         mut held: Vec<ReactionDto>,
     ) -> Vec<ReactionDto> {
-        for ((on, emoji), yours) in &self.reactions {
+        let waiting = self.waiting.iter().map(|w| match &w.wanted {
+            Wanted::Reaction { message, emoji, on } => (message, emoji, on),
+        });
+        // What you did last comes last, and isn't on the disk yet.
+        let newer = self.reactions.iter().map(|((m, emoji), on)| (m, emoji, on));
+        for (on, emoji, yours) in waiting.chain(newer) {
             if *on == message {
                 with_yours(&mut held, emoji, *yours);
             }

@@ -675,18 +675,26 @@ fn a_dot_on_a_message_repeats_the_last_reaction(cx: &mut TestAppContext) {
     let party = yapp_domain::ReactionEmoji::parse("🎉").expect("an emoji");
     o.cx.simulate_keystrokes("escape");
     o.shell(|s, _, cx| {
-        s.last_reaction = Some(party);
+        s.last_reaction = Some(party.clone());
         cx.notify();
     });
     o.cx.simulate_keystrokes(".");
     assert!(o.shell(|s, _, _| !s.quick_reactions.is_open()));
-    // Offline, so the reaction itself can't arrive: that it was asked for is said.
-    assert!(o.until(|s| s.composer_notice.is_some()));
+    // Offline, so it waits.
+    let waiting = |s: &mut Shell| -> Vec<(yapp_domain::ReactionEmoji, i64)> {
+        let list = s.list.as_mut().expect("the chat");
+        let rows = 0..list.len();
+        rows.filter_map(|ix| list.row(ix))
+            .flat_map(|row| row.reactions_wait)
+            .collect()
+    };
+    assert!(o.until(|s| !waiting(s).is_empty()));
+    let first = o.shell(|s, _, _| waiting(s));
+    assert!(first.len() == 1 && first[0].0 == party, "{first:?}");
     // Held, it isn't asked for again.
-    o.shell(|s, _, _| s.composer_notice = None);
     o.goes_on(".", 2);
     o.run_jobs();
-    assert!(o.shell(|s, _, _| s.composer_notice.is_none()));
+    assert_eq!(o.shell(|s, _, _| waiting(s)), first);
 }
 
 /// How a dialog opens here: with nothing of this computer's, and nobody asked.

@@ -360,6 +360,7 @@ mod tests {
             attachments: Vec::new(),
             reply_to: None,
             reactions: Vec::new(),
+            reactions_wait: Vec::new(),
             gif: None,
             poll: None,
             event: None,
