@@ -571,6 +571,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              DROP TABLE channel_sections;
              DROP TABLE channel_opened; DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         DROP INDEX messages_choice;
          ALTER TABLE messages DROP COLUMN agent_choice;
              PRAGMA user_version = 17;",
         )
@@ -871,6 +872,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              DROP TABLE channel_sections;
              DROP TABLE channel_opened; DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         DROP INDEX messages_choice;
          ALTER TABLE messages DROP COLUMN agent_choice;
              PRAGMA user_version = 18;",
         )

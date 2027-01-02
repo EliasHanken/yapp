@@ -163,6 +163,9 @@ impl Shell {
         let job_tab = (!collapsed && in_channel && !being_edited && work.is_none())
             .then(|| self.render_job_tab(&row, cx))
             .flatten();
+        let build_it = (!collapsed && in_channel && !being_edited)
+            .then(|| self.render_build_it(&row, cx))
+            .flatten();
         let answers = (!collapsed && in_channel)
             .then(|| row.id.and_then(|m| self.render_answers_under(m, cx)))
             .flatten();
@@ -402,6 +405,7 @@ impl Shell {
                             })
                             .children(components)
                             .children(job_tab)
+                            .children(build_it)
                             .children(answers)
                             .children(poll)
                             .children(event)

@@ -36,6 +36,8 @@ pub const LOW: f32 = 26.0;
 pub const LOW_CORNER: f32 = 8.0;
 /// Between the strip's edge and the chosen one, in a [`segmented_low`].
 const INSET: f32 = 3.0;
+/// The keyboard's ring in it, which lies between its edge and the pill.
+const LOW_RING: f32 = 2.0;
 
 /// What a button in a message field lies on, and the strip of a [`segmented_low`].
 pub fn low_ground(t: &Theme) -> Hsla {
@@ -88,14 +90,21 @@ pub fn low_segment(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(LOW_CORNER - INSET))
+        .rounded(px(LOW_CORNER))
+        .border(px(LOW_RING))
+        .border_color(gpui::transparent_black())
         .text_size(px(t.size.small))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .text_color(ink(t)[usize::from(chosen)])
-        .when(chosen, |d| d.child(here().top(px(INSET)).bottom(px(INSET))))
+        .when(chosen, |d| {
+            let sides = px(-LOW_RING);
+            let ends = px(INSET - LOW_RING);
+            d.child(here().left(sides).right(sides).top(ends).bottom(ends))
+        })
         .when(!chosen, |d| d.hover(|s| s.text_color(c.text)))
-        .focus_visible(|s| s.shadow(ring_around(&c)))
+        // No shadow: that fills what it's around, and would lie over the pill.
+        .focus_visible(|s| s.border_color(c.focus_ring))
         .child(words(label, chosen, ink(t)))
         .when(chosen, |d| d.takes_found_keys())
 }
@@ -141,7 +150,7 @@ pub fn segment(
     t: &Theme,
 ) -> Stateful<Div> {
     let label = label.into();
-    choice(id, label.clone(), (chosen, ink(t)[1]), t)
+    choice(id, label.clone(), chosen, [ink(t)[1], t.colors.act], t)
         .flex_1()
         .flex()
         .justify_center()
@@ -161,7 +170,7 @@ pub fn shape_segment(
     t: &Theme,
 ) -> Stateful<Div> {
     let ink = [t.colors.soft, t.colors.text];
-    choice(id, label, (chosen, ink[1]), t)
+    choice(id, label, chosen, [ink[1], t.colors.selected], t)
         .aria_description(hint)
         .tip(Tooltip::builder(format!("{label}: {hint}"), *t))
         .flex()
@@ -182,11 +191,12 @@ fn ink(t: &Theme) -> [Hsla; 2] {
 }
 
 /// A choice in the strip, for the caller to fill, that the keyboard reaches. Chosen, its words
-/// are in `lit`.
+/// are in `lit`, on the strip's pill of `fill`.
 fn choice(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    (chosen, lit): (bool, Hsla),
+    chosen: bool,
+    [lit, fill]: [Hsla; 2],
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
@@ -213,7 +223,8 @@ fn choice(
                 .hover(|s| s.bg(c.hover).text_color(c.text)),
         })
         .focus_visible(|s| match chosen {
-            true => s.shadow(ring_around(&c)),
+            // The ring fills what it's around, so the pill is drawn over it again.
+            true => s.shadow(ring_around(&c)).bg(fill),
             false => s.border_color(c.focus_ring),
         })
         .when(chosen, |d| d.takes_found_keys())

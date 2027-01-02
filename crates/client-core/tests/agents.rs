@@ -141,7 +141,7 @@ async fn an_orders_choice_stays_with_it(pool: PgPool) {
     let atlas = MakeAgentRequest {
         name: "Atlas".into(),
         computer_label: None,
-        scopes: vec!["messages:read".into()],
+        scopes: vec!["messages:read".into(), "messages:write".into()],
         password: support::PW.to_owned(),
         code: None,
     };
@@ -168,8 +168,13 @@ async fn an_orders_choice_stays_with_it(pool: PgPool) {
         effort: Some("low".into()),
     };
     let text = "@atlas is it blue?";
-    let order = alice.send_order(general, text, Vec::new(), SendOptions::default(), choice);
-    order.await.unwrap();
+    // It goes at once: there's no Undo that could bring the words back without their choice.
+    let held = SendOptions {
+        hold: Some(std::time::Duration::from_secs(30)),
+        ..SendOptions::default()
+    };
+    let order = alice.send_order(general, text, Vec::new(), held, choice);
+    assert_eq!(order.await.unwrap().undo_until, None);
     let state = || {
         let all = alice.open_channel(general).unwrap();
         let its = all.rows(0..1).unwrap().remove(0);
@@ -197,5 +202,51 @@ async fn an_orders_choice_stays_with_it(pool: PgPool) {
             its["body"].as_str()
         ),
         (Some("ask"), Some("low"), Some(text))
+    );
+
+    // A plan waits for its "Build it", and no longer once that was said.
+    offers(&["ask", "plan", "build"]).await;
+    let chosen = |way| AgentChoice {
+        way: Some(way),
+        ..AgentChoice::default()
+    };
+    let newest = || {
+        let all = alice.open_channel(general).unwrap();
+        let count = all.len();
+        all.rows(count - 1..count).unwrap().remove(0)
+    };
+    let order = alice.send_order(
+        general,
+        "@atlas paint it",
+        Vec::new(),
+        SendOptions::default(),
+        chosen(AgentWay::Plan),
+    );
+    order.await.unwrap();
+    assert!(eventually(support::PATIENCE, || async { newest().id.is_some() }).await);
+    let order = newest().id.unwrap();
+    let plan = serde_json::json!({ "client_message_id": yapp_domain::ClientMessageId::new(),
+        "body": "I'd paint it.\n1. Paint it", "reply_to": order });
+    let said = support::http().post(at(&path)).bearer_auth(token);
+    let said = said.json(&plan).send().await.unwrap();
+    assert!(said.status().is_success(), "{}", said.text().await.unwrap());
+    let is_here = || async { newest().body.starts_with("I'd paint") };
+    assert!(eventually(support::PATIENCE, is_here).await);
+    let plan = newest().id.unwrap();
+    assert!(alice.is_open_plan(order, plan));
+    assert!(
+        !alice.is_open_plan(plan, order),
+        "nothing was asked with that"
+    );
+    let yes = SendOptions {
+        reply_to: Some(plan),
+        ..SendOptions::default()
+    };
+    let build = chosen(AgentWay::Build);
+    let yes = alice.send_order(general, "@atlas Build it", Vec::new(), yes, build);
+    yes.await.unwrap();
+    assert!(
+        !alice.is_open_plan(order, plan),
+        "also while it's on its way"
     );
 }

@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::Context;
-use yapp_client_core::TakeBack;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::composer::{Answer, Chip};
+use yapp_client_core::{AgentChoice, TakeBack};
 use yapp_domain::ClientMessageId;
 
 use crate::composer::ComposeTarget;
@@ -79,17 +79,8 @@ impl Shell {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(Ok(TakeBack::Taken(text))) => {
-                        this.landings.words_stay(timeline);
-                        let text = match this.composer_showing(timeline) {
-                            Some(ComposeTarget::Channel) => this.as_written(&text),
-                            _ => &text,
-                        };
-                        let back = this.put_back_unsent(timeline, text, NOT_SENT, cx);
-                        this.put_back_answer(timeline, answered);
-                        if back {
-                            this.show_toast("Not sent: back in the composer", None, cx);
-                        }
+                    Ok(Ok(TakeBack::Taken(text, choice))) => {
+                        this.comes_back(timeline, &text, choice, answered, cx);
                     }
                     Ok(Ok(TakeBack::TooLate)) => this.show_toast("Already sent", None, cx),
                     Ok(Ok(TakeBack::ChannelGone)) => {
@@ -105,6 +96,49 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// `text`, which was taken back, is in the message box of `timeline` again, as an answer to what
+    /// was `answered`. An order comes with the `choice` that it was sent with, or it's said that it
+    /// doesn't: without that it could do more.
+    pub(crate) fn comes_back(
+        &mut self,
+        timeline: Timeline,
+        text: &str,
+        choice: Option<AgentChoice>,
+        answered: Option<Answer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.landings.words_stay(timeline);
+        let order = choice.map(|choice| (choice, self.order_to(timeline.channel(), text)));
+        let words = match &order {
+            Some((_, Some((_, words)))) => words,
+            Some((_, None)) => text,
+            None => match self.composer_showing(timeline) {
+                Some(ComposeTarget::Channel) => self.as_written(text),
+                _ => text,
+            },
+        };
+        let back = self.put_back_unsent(timeline, words, NOT_SENT, cx);
+        self.put_back_answer(timeline, answered);
+        if !back {
+            // They're to copy, and in the field again once YAPP closes.
+            if let Some((AgentChoice { way: Some(way), .. }, Some((agent, _)))) = &order {
+                self.begun_again(timeline.channel(), &[(agent.id, *way)]);
+            }
+            return;
+        }
+        let says = match order {
+            Some((choice, Some((agent, _)))) => {
+                self.choice_comes_back(timeline.channel(), agent, choice, cx);
+                "Not sent: back in the composer"
+            }
+            Some((_, None)) => {
+                "Not sent: back in the composer, without what you chose for the agent"
+            }
+            None => "Not sent: back in the composer",
+        };
+        self.show_toast(says, None, cx);
     }
 
     /// The message taken back, or not sent, was `answered`: it is again, unless another
