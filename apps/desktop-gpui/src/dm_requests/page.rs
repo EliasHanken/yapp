@@ -98,6 +98,14 @@ impl Answer {
         }
     }
 
+    /// The name of its button for `r`: each request has one.
+    fn spoken(self, r: &DmRequestDto, me: UserId) -> String {
+        match (self, block_target(r, me)) {
+            (Answer::Block, Some(user)) => format!("Block {}", shown_name(user)),
+            _ => format!("{} the request from {}", self.label(), names(r, me)),
+        }
+    }
+
     /// What didn't happen, before the reason.
     fn failed(self) -> &'static str {
         match self {
@@ -439,9 +447,10 @@ impl RequestsPage {
         avatar::avatar(user, ready, PICTURE)
     }
 
-    /// Accept · Ignore · Block for `id`; `place` tells the list's buttons from the bar's.
-    fn answers(&self, id: ChannelId, place: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+    /// Accept · Ignore · Block for `r`; `place` tells the list's buttons from the bar's.
+    fn answers(&self, r: &DmRequestDto, place: &'static str, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
+        let (id, me) = (r.id, self.client.user_id());
         let waiting = self.busy();
         div()
             .flex_none()
@@ -458,6 +467,7 @@ impl RequestsPage {
                     Answer::Block => button::danger_button(key, "Block", &t),
                 };
                 button
+                    .aria_label(SharedString::from(answer.spoken(r, me)))
                     .debug_selector(move || name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // Not also a click on the request around it.
@@ -734,7 +744,7 @@ impl RequestsPage {
                             .child(preview),
                     ),
             )
-            .child(self.answers(id, "request-list", cx))
+            .child(self.answers(r, "request-list", cx))
             .into_any_element()
     }
 
@@ -913,7 +923,7 @@ impl RequestsPage {
                             .text_size(px(t.size.small)),
                     ),
             )
-            .child(self.answers(r.id, "request-bar", cx))
+            .child(self.answers(r, "request-bar", cx))
     }
 }
 
@@ -1193,7 +1203,12 @@ mod tests {
             })
             .expect("Mira's request");
         assert!(item.accepts("Click"));
-        for answer in ["Accept", "Ignore", "Block"] {
+        // Each answer names whose request it's for.
+        for answer in [
+            "Accept the request from Mira",
+            "Ignore the request from Mira",
+            "Block Mira",
+        ] {
             assert_eq!(tree.labelled(answer).role, "Button", "{answer}");
         }
     }

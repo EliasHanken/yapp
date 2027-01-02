@@ -261,15 +261,19 @@ impl WebhooksPage {
                     .flex()
                     .gap(Theme::space(2))
                     .child(
-                        secondary_button(("webhook-renew", ix), "New URL", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
-                        ),
+                        secondary_button(("webhook-renew", ix), "New URL", &t)
+                            .aria_label(SharedString::from(format!("New URL for {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(
-                        danger_button(("webhook-delete", ix), "Delete", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
-                        ),
+                        danger_button(("webhook-delete", ix), "Delete", &t)
+                            .aria_label(SharedString::from(format!("Delete {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
+                            ),
                     ),
             )
     }

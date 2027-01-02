@@ -833,6 +833,10 @@ impl RunPanel {
                             true => invite_who::SOMEONE_NEW,
                             false => invite_who::WITH_AN_ACCOUNT,
                         };
+                        let whose = match inv.creates_accounts {
+                            true => "someone new",
+                            false => "people with an account",
+                        };
                         let maker = inv
                             .created_by
                             .as_ref()
@@ -844,6 +848,7 @@ impl RunPanel {
                             inv.max_uses,
                             expires_label(inv.expires_at.unix_timestamp() - now_s)
                         );
+                        let revoke = format!("Revoke the link for {whose}, {detail}");
                         div()
                             .flex()
                             .items_center()
@@ -864,6 +869,7 @@ impl RunPanel {
                                         "Revoke",
                                         &t,
                                     )
+                                    .aria_label(SharedString::from(revoke))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| this.revoke_link(&invite, cx),
                                     ))
