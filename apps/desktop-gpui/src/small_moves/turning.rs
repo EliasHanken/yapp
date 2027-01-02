@@ -48,27 +48,33 @@ struct Words {
     down: Moving,
 }
 
-/// The words now, last, and those that are leaving. Nothing at all before the first.
+/// The words now and those that are leaving.
 #[derive(Default)]
-pub(crate) struct Turns(Vec<Words>);
+pub(crate) struct Turns {
+    /// Those now are last. Nothing at all before the first.
+    words: Vec<Words>,
+    /// Those before, whose room the line has until the new ones are there.
+    before: Option<SharedString>,
+}
 
 impl Turns {
     /// These are the words from now on. The first ones stand there at once.
     pub(crate) fn say(&mut self, words: &str, now: Instant) {
-        if self.0.last().is_some_and(|last| last.words == words) {
+        if self.words.last().is_some_and(|last| last.words == words) {
             return;
         }
-        for old in &mut self.0 {
+        for old in &mut self.words {
             old.seen.go(0.0, LEAVING, now);
             old.down.go(-FAR, LEAVING, now);
         }
-        let (seen, down) = match self.0.is_empty() {
+        self.before = self.words.last().map(|last| last.words.clone());
+        let (seen, down) = match self.words.is_empty() {
             true => (1.0, 0.0),
             false => (0.0, FAR),
         };
-        let back = self.0.iter().position(|old| old.words == words);
+        let back = self.words.iter().position(|old| old.words == words);
         let mut new = match back {
-            Some(at) => self.0.remove(at),
+            Some(at) => self.words.remove(at),
             None => Words {
                 words: words.to_owned().into(),
                 seen: Moving::share(seen, now),
@@ -77,15 +83,16 @@ impl Turns {
         };
         new.seen.go(1.0, WORDS, now);
         new.down.go(0.0, WORDS, now);
-        self.0.push(new);
-        let too_many = self.0.len().saturating_sub(MOST);
-        self.0.drain(..too_many);
+        self.words.push(new);
+        let too_many = self.words.len().saturating_sub(MOST);
+        self.words.drain(..too_many);
     }
 
     /// The last ones stand there at once, for who wants less motion.
     pub(crate) fn stand(&mut self, now: Instant) {
-        self.0.drain(..self.0.len().saturating_sub(1));
-        for last in &mut self.0 {
+        self.words.drain(..self.words.len().saturating_sub(1));
+        self.before = None;
+        for last in &mut self.words {
             last.seen.stand(1.0, now);
             last.down.stand(0.0, now);
         }
@@ -93,22 +100,21 @@ impl Turns {
 
     /// Lets go of what has left. Whether anything still moves.
     pub(crate) fn goes_on(&mut self, now: Instant) -> bool {
-        (self.0).retain(|one| one.seen.goal() > 0.0 || one.seen.moves(now));
-        (self.0.iter()).any(|one| one.seen.moves(now) || one.down.moves(now))
+        (self.words).retain(|one| one.seen.goal() > 0.0 || one.seen.moves(now));
+        (self.words.iter()).any(|one| one.seen.moves(now) || one.down.moves(now))
     }
 
     /// The words, how much of them is seen, and how far down they are. Those that stay are last.
     pub(crate) fn seen(&self, now: Instant) -> impl Iterator<Item = (&SharedString, f32, f32)> {
         let seen = move |one: &Words| one.seen.at(now).clamp(0.0, 1.0);
-        (self.0.iter()).map(move |one| (&one.words, seen(one), one.down.at(now)))
+        (self.words.iter()).map(move |one| (&one.words, seen(one), one.down.at(now)))
     }
 
     /// How wide the line is on its way from the words before to those now.
     fn wide(&self, now: Instant, window: &Window) -> Option<Pixels> {
-        let [.., before, last] = self.0.as_slice() else {
-            return None;
-        };
-        let (from, to) = (width(&before.words, window), width(&last.words, window));
+        let last = self.words.last().filter(|last| last.seen.moves(now))?;
+        let before = self.before.as_ref()?;
+        let (from, to) = (width(before, window), width(&last.words, window));
         let wide = between(from.into(), to.into(), last.seen.at(now));
         Some(px(wide.max(0.0).ceil()))
     }
@@ -139,7 +145,7 @@ impl RenderOnce for Turning {
         let right = self.at_the_right;
         let kept = kept.read(cx);
         let wide = kept.wide(now, window).filter(|_| !right);
-        let last = kept.0.len() - 1;
+        let last = kept.words.len() - 1;
         let lines = kept.seen(now).enumerate().map(|(at, (words, seen, down))| {
             let line = match (at == last, right) {
                 (true, _) => div().relative().truncate(),
@@ -204,7 +210,7 @@ mod tests {
         for word in ["a", "b", "c", "d"] {
             turns.say(word, on_its_way);
         }
-        assert_eq!(turns.0.len(), MOST);
+        assert_eq!(turns.words.len(), MOST);
     }
 
     #[test]
@@ -215,5 +221,26 @@ mod tests {
         turns.stand(t);
         assert!(!turns.goes_on(t));
         assert_eq!(shown(&turns, t), [("Editing".into(), 1.0, 0.0)]);
+    }
+
+    /// The old are gone before the new are there. What's beside them doesn't hop then.
+    #[gpui::test]
+    fn the_line_has_its_room_until_the_new_words_are_there(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let t = Instant::now();
+        let mut turns = says("Read", t);
+        turns.say("Writing the start page", t);
+        let mut before = None::<Pixels>;
+        for ms in (0..=600).step_by(8) {
+            let now = t + Duration::from_millis(ms);
+            turns.goes_on(now);
+            let wide = cx.update(|window, _| {
+                let whole = width(&turns.words.last().expect("words").words, window);
+                turns.wide(now, window).unwrap_or(whole)
+            });
+            let hop = before.map_or(px(0.0), |before| (wide - before).abs());
+            assert!(hop < px(16.0), "{hop:?} at once after {ms} ms");
+            before = Some(wide);
+        }
     }
 }
