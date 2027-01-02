@@ -1264,8 +1264,8 @@ async fn the_migration_ends_nothing(pool: PgPool) {
 
 /// What the operator's page says to ask before the update, for one of the two who's banned.
 async fn the_list_beforehand_is_what_ends(pool: PgPool, bob: bool, expected: &[(&str, &str)]) {
-    const PAGE: &str = include_str!("../../../docs/self-hosting.md");
-    let sql = PAGE.split("```sql\n").nth(1).unwrap();
+    let page = include_str!("../../../docs/self-hosting.md").replace("\r\n", "\n");
+    let sql = page.split("```sql\n").nth(1).unwrap();
     let sql = sql.split("```").next().unwrap();
     let Before { s, .. } = before_a_token_said_whose(&pool).await;
     let (banned, other) = if bob {
