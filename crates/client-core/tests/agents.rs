@@ -10,6 +10,7 @@ use support::{Env, eventually, server_config};
 use yapp_client_core::cache::DeliveryState;
 use yapp_client_core::{AgentChoice, ClientError, ConnectionState, SendOptions};
 use yapp_protocol::agent_offer::AgentWay;
+use yapp_protocol::agent_stops::AgentStopHow;
 use yapp_protocol::agents::{AgentMay, LinkAgentRequest, MakeAgentRequest};
 use yapp_server::app::Config;
 
@@ -117,6 +118,52 @@ async fn a_server_without_agents_says_so(pool: PgPool) {
     assert!(!alice.server_has_agents() && !alice.server_agents_write());
     let none = alice.agents(env.s.ws_a).await;
     assert!(matches!(none, Err(ClientError::ServerOutdated)), "{none:?}");
+    assert!(!alice.server_agents_stop());
+    let none = alice.stop_my_agents().await;
+    assert!(matches!(none, Err(ClientError::ServerOutdated)), "{none:?}");
+}
+
+/// Both stops, as the app presses them, and what it can say of each.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn agents_are_stopped_all_at_once(pool: PgPool) {
+    let config = Config {
+        mcp: true,
+        ..server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    for c in [&alice, &bob] {
+        let up = eventually(support::PATIENCE, || async {
+            c.connection() == ConnectionState::Online
+        });
+        assert!(up.await && c.server_agents_stop());
+    }
+    let ws = env.s.ws_a;
+    alice.set_workspace_ai_tools(ws, true).await.unwrap();
+    let atlas = MakeAgentRequest {
+        name: "Atlas".into(),
+        computer_label: None,
+        scopes: vec!["messages:read".into()],
+        password: support::PW.to_owned(),
+        code: None,
+    };
+    alice.make_agent(ws, atlas).await.unwrap();
+    assert_eq!(alice.my_agents().await.unwrap()[0].stop, None);
+    let stopped = alice.stop_my_agents().await.unwrap();
+    assert_eq!(stopped[0].stop.as_ref().unwrap().how, AgentStopHow::Asked);
+    assert_eq!(alice.my_agents().await.unwrap()[0].stop, stopped[0].stop);
+    assert!(bob.stop_my_agents().await.unwrap().is_empty());
+    assert_eq!(bob.agents_here(ws).await.unwrap().stopped, None);
+
+    let here = alice.stop_agents_here(ws).await.unwrap().stopped.unwrap();
+    let seen = bob.agents_here(ws).await.unwrap();
+    assert_eq!(seen.stopped.as_ref(), Some(&here));
+    assert_eq!(here.by.unwrap().id, alice.user().id);
+    // Somebody pressed it again, so the first is no more the one to end.
+    let again = alice.stop_agents_here(ws).await.unwrap().stopped.unwrap();
+    assert!(alice.agents_go_on(ws, here.stop).await.is_err());
+    let on = alice.agents_go_on(ws, again.stop).await.unwrap();
+    assert_eq!(on.stopped, None);
 }
 
 /// What you choose goes with the order, and stays with it when it's sent again after a refusal: as an

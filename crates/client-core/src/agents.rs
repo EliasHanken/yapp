@@ -6,8 +6,9 @@ use std::sync::atomic::Ordering;
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use yapp_domain::{ChannelId, DocId, UserId, WorkspaceId};
+use yapp_domain::{AgentStopId, ChannelId, DocId, UserId, WorkspaceId};
 use yapp_protocol::agent_offer::AgentWay;
+use yapp_protocol::agent_stops::{AgentsGoOnRequest, MyAgentDto, MyAgentsResponse};
 use yapp_protocol::agents::{
     AgentDto, AgentMay, AgentsResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
     MakeAgentRequest,
@@ -120,10 +121,75 @@ impl ClientHandle {
 
     /// The agents in `workspace`, whoever's they are, oldest first.
     pub async fn agents(&self, workspace: WorkspaceId) -> Result<Vec<AgentDto>, ClientError> {
+        Ok(self.agents_here(workspace).await?.agents)
+    }
+
+    /// [`Self::agents`], with whether they're all stopped there, since when and by whom. Nobody is told
+    /// when a program answers a stop, so ask again while somebody looks.
+    pub async fn agents_here(&self, workspace: WorkspaceId) -> Result<AgentsResponse, ClientError> {
         let path = format!("/v1/workspaces/{workspace}/agents");
         let all: AgentsResponse = self.shared.api.get_json(&path).await?;
         self.know_agents(all.agents.iter().map(|agent| agent.bot.id));
+        Ok(all)
+    }
+
+    /// Whether agents can be stopped all at once there (`agents.stop.v1`), as
+    /// [`Self::server_has_agents`].
+    pub fn server_agents_stop(&self) -> bool {
+        self.shared.server_agents_stop.load(Ordering::Relaxed)
+    }
+
+    fn needs_agents_stop(&self) -> Result<(), ClientError> {
+        match self.server_agents_stop() {
+            true => Ok(()),
+            false => Err(ClientError::ServerOutdated),
+        }
+    }
+
+    /// Stop all your agents on this server, in every workspace. What they were on ends, what waits is
+    /// dropped, and new orders are taken as always. The answer says of each only what's known: that it
+    /// was asked to.
+    pub async fn stop_my_agents(&self) -> Result<Vec<MyAgentDto>, ClientError> {
+        self.needs_agents_stop()?;
+        let path = "/v1/agents/stop";
+        let all: MyAgentsResponse = self.shared.api.ask_json(Method::POST, path, &()).await?;
         Ok(all.agents)
+    }
+
+    /// Your agents on this server, and how each took the last [`Self::stop_my_agents`]. Ask again while
+    /// somebody looks, as with [`Self::agents_here`].
+    pub async fn my_agents(&self) -> Result<Vec<MyAgentDto>, ClientError> {
+        self.needs_agents_stop()?;
+        let all: MyAgentsResponse = self.shared.api.get_json("/v1/agents/stop").await?;
+        Ok(all.agents)
+    }
+
+    /// Stop all agents in `workspace`, whoever's they are. None begins anything there until
+    /// [`Self::agents_go_on`]. Both are for who may manage apps.
+    pub async fn stop_agents_here(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<AgentsResponse, ClientError> {
+        self.needs_agents_stop()?;
+        let path = format!("/v1/workspaces/{workspace}/agents/stop");
+        Ok(self.shared.api.ask_json(Method::POST, &path, &()).await?)
+    }
+
+    /// Turn the agents in `workspace` on again after `stop`, the one that somebody saw. If another came
+    /// since, it's refused, and they stay stopped.
+    pub async fn agents_go_on(
+        &self,
+        workspace: WorkspaceId,
+        stop: AgentStopId,
+    ) -> Result<AgentsResponse, ClientError> {
+        self.needs_agents_stop()?;
+        let path = format!("/v1/workspaces/{workspace}/agents/go-on");
+        let request = AgentsGoOnRequest { stop };
+        Ok(self
+            .shared
+            .api
+            .ask_json(Method::POST, &path, &request)
+            .await?)
     }
 
     /// Whether `user` is an agent, as far as the server told since this began.

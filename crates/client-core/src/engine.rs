@@ -18,15 +18,16 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    ACCOUNT_COMMENTS, AGENTS, AGENTS_DOING, AGENTS_TAB, AGENTS_WAYS, AGENTS_WRITE, ANSWER_KEPT,
-    APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT,
-    CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
-    DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
-    GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_SCORE, GAMES_TOGETHER, INBOX, KEYS, LINK_CARDS, LOOK,
-    MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
-    READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST,
-    VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    ACCOUNT_COMMENTS, AGENTS, AGENTS_DOING, AGENTS_STOP, AGENTS_TAB, AGENTS_WAYS, AGENTS_WRITE,
+    ANSWER_KEPT, APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN,
+    CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
+    DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM,
+    FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_SCORE, GAMES_TOGETHER, INBOX, KEYS,
+    LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
+    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
+    TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE,
+    VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME,
+    WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -209,6 +210,8 @@ pub(crate) struct Shared {
     pub(crate) server_keys: std::sync::atomic::AtomicBool,
     /// Whether you may choose what yours does with an order (`agents.ways.v1`).
     pub(crate) server_agents_ways: std::sync::atomic::AtomicBool,
+    /// Whether agents can be stopped all at once (`agents.stop.v1`).
+    pub(crate) server_agents_stop: std::sync::atomic::AtomicBool,
     /// Whether it has docs live (`docs.live.v1`).
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
     /// And comments on them (`docs.comments.v1`).
@@ -790,6 +793,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_agents_write.store(
                 ready.features.iter().any(|f| f == AGENTS_WRITE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_agents_stop.store(
+                ready.features.iter().any(|f| f == AGENTS_STOP),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_agents_ways.store(

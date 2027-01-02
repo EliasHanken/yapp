@@ -1139,6 +1139,7 @@ impl ClientHandle {
             agents: Default::default(),
             server_agents_write: Default::default(),
             server_agents_ways: Default::default(),
+            server_agents_stop: Default::default(),
             server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
