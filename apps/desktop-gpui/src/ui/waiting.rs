@@ -1,6 +1,7 @@
 //! An empty shape where something is on its way: as large as what comes, so nothing jumps,
 //! and never like what's drawn for "there is none" (#835). What comes soon shows no sign of
-//! loading at all: the shape is only a gap until [`SLOW`] has passed.
+//! loading at all: the shape is only a gap until [`SLOW`] has passed. What comes as a list or a
+//! chat has a shape of its own ([`shapes`]).
 
 use std::panic::Location;
 use std::time::Duration;
@@ -12,6 +13,8 @@ use gpui::{
 };
 
 use crate::theme::Theme;
+
+pub(crate) mod shapes;
 
 /// What comes sooner than this comes without a word.
 pub const SLOW: Duration = Duration::from_millis(150);
@@ -33,6 +36,12 @@ impl Awaited {
         .detach();
         Awaited { slow: false }
     }
+}
+
+/// Whether `id`, which is being drawn, is awaited for longer than [`SLOW`]. It's drawn again then.
+fn is_slow(id: ElementId, window: &mut Window, cx: &mut App) -> bool {
+    let awaited = window.use_keyed_state(id, cx, |_, cx| Awaited::new(cx));
+    awaited.read(cx).slow
 }
 
 /// The place of `what` ("Loading their bio…", for a screen reader), `width` by `height`,
@@ -61,8 +70,7 @@ pub struct Waiting {
 
 impl RenderOnce for Waiting {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let awaited = window.use_keyed_state(self.id.clone(), cx, |_, cx| Awaited::new(cx));
-        let slow = awaited.read(cx).slow;
+        let slow = is_slow(self.id.clone(), window, cx);
         let (width, height) = self.size;
         div()
             .id(self.id)
@@ -110,8 +118,7 @@ impl Loading {
 
 impl RenderOnce for Loading {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let awaited = window.use_keyed_state(self.id.clone(), cx, |_, cx| Awaited::new(cx));
-        let slow = awaited.read(cx).slow;
+        let slow = is_slow(self.id.clone(), window, cx);
         div()
             .id(self.id)
             .text_color(self.theme.colors.muted)

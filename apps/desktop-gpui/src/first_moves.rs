@@ -4,10 +4,10 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
-use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::{ChannelKind, ChannelMedium, Power, Seq};
 
 use crate::first_day::{Follows, ways};
@@ -19,6 +19,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, low_empty_state, moves_row};
+use crate::ui::waiting::shapes::{self, coming};
 use crate::voice;
 use crate::workspace_icon::picture_of;
 
@@ -106,6 +107,15 @@ impl Shell {
     /// In place of the messages, while there are none.
     pub(crate) fn render_no_messages(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let place = self.empty_place();
+        if let (Place::Arriving, Some(channel)) = (place, self.channel)
+            && self.is_hearing()
+        {
+            let id = SharedString::from(format!("messages-of-{channel}"));
+            let many = self.newest_told().get();
+            let many = usize::try_from(many).unwrap_or(usize::MAX);
+            let shape = move |t: &Theme| shapes::messages(many, t);
+            return coming(id, "Loading messages…", shape, &self.theme).into_any_element();
+        }
         let (glyph, title, hint) = self.words_for(place);
         let facts = Facts {
             place,
@@ -196,14 +206,14 @@ impl Shell {
     }
 
     fn empty_place(&self) -> Place {
-        let Some(open) = self.channel else {
+        if self.channel.is_none() {
             let none = self.channels_in_workspace().is_empty() && !self.workspaces.is_empty();
             return if none {
                 Place::NoChannels
             } else {
                 Place::Nothing
             };
-        };
+        }
         if let Some(ch) = self.current_channel() {
             return match (ch.medium, ch.kind) {
                 _ if ch.contiguous_seq < ch.latest_seq => Place::Arriving,
@@ -212,11 +222,19 @@ impl Shell {
                 _ => Place::Channel,
             };
         }
-        let direct = self.directs.iter().find(|d| d.id == open);
-        match direct.is_some_and(|d| d.latest_seq > Seq::ZERO) {
+        match self.newest_told() > Seq::ZERO {
             true => Place::Arriving,
             false => Place::Conversation,
         }
+    }
+
+    /// The newest message the server told of in the open chat, which has no more than that.
+    fn newest_told(&self) -> Seq {
+        let channel = self.current_channel().map(|ch| ch.latest_seq);
+        let direct = || self.directs.iter().find(|d| Some(d.id) == self.channel);
+        channel
+            .or_else(|| direct().map(|d| d.latest_seq))
+            .unwrap_or(Seq::ZERO)
     }
 
     /// Its icon, title and line.
@@ -249,11 +267,7 @@ impl Shell {
             Place::Arriving => (
                 Icon::Pending,
                 "No messages to show yet".to_owned(),
-                match self.connection {
-                    ConnectionState::Online => "They come as soon as the server sends them.",
-                    _ => "They come once you're back online.",
-                }
-                .to_owned(),
+                "They come once you're back online.".to_owned(),
             ),
             Place::NoChannels => (
                 Icon::Channel,

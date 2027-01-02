@@ -554,6 +554,8 @@ pub struct Shell {
     pub(crate) connection: ConnectionState,
     /// It was lost only just, which isn't shown yet (`connection.rs`).
     pub(crate) short_drop: Option<crate::connection::ShortDrop>,
+    /// It was lost for longer than that, and isn't back.
+    pub(crate) cut_off: bool,
     /// Where you left off, kept on this device: each workspace's channel and the details
     /// panel (`coming_back.rs`).
     pub(crate) left_at: yapp_client_core::LeftAt,
@@ -827,6 +829,7 @@ impl Shell {
             // What it really is comes once this listens (`Shell::follow_connection`).
             connection: ConnectionState::Connecting,
             short_drop: None,
+            cut_off: false,
             client,
             fixture,
             signing_out: false,
