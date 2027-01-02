@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_domain::{AppId, GameId, GameLabel, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::*;
 use yapp_protocol::http::{AuditAction, ErrorCode, RateLimitKind, UserDto};
 use yapp_protocol::keys::Proof;
@@ -77,6 +77,7 @@ fn installation() -> InstallationDto {
         made_by: None,
         needs_token: false,
         sends_to: None,
+        games: Vec::new(),
     }
 }
 
@@ -129,6 +130,10 @@ fn an_app_without_a_token_says_so_and_no_other_says_anything() {
     assert_eq!(serde_json::to_value(&app).unwrap().get("needs_token"), None);
     app.needs_token = true;
     app.sends_to = Some("bots.example.com".into());
+    app.games = vec![AppGameDto {
+        id: GameId::from_uuid(Uuid::from_u128(0x01900000_0000_7000_8000_000000000031)),
+        name: GameLabel::parse("Lantern").unwrap(),
+    }];
     check("app_installation_needs_token", &app);
 }
 

@@ -22,6 +22,7 @@
 #include <string>
 
 #include "api/audio/audio_processing.h"
+#include "api/audio/builtin_audio_processing_builder.h"
 #include "rust/cxx.h"
 
 namespace livekit_ffi {
@@ -90,5 +91,11 @@ class CaptureProcessorForwarder : public webrtc::CustomProcessing {
  private:
   std::shared_ptr<CaptureProcessorSlot> slot_;
 };
+
+// YAPP patch: gives `builder` an echo canceller that takes the two sides of
+// what's played as two from the start. Left alone, it takes them for one until
+// they've differed for a while. Then it begins anew, and the echo comes through
+// until it has learned the room again.
+void cancel_echo_of_two_sides(webrtc::BuiltinAudioProcessingBuilder& builder);
 
 }  // namespace livekit_ffi

@@ -42,6 +42,20 @@ fn the_question_says_whose_it_is_and_promises_only_what_yapp_keeps() {
     let ours = whose(true).about();
     assert!(ours.contains("comes with YAPP and its program runs on this server"));
     assert!(!ours.contains("work out"));
+    // The app names `games.names.v1`, so it has to say this before a yes.
+    for about in [&theirs, &ours] {
+        assert!(about.contains("panel may show your name"), "{about}");
+        // A press on a panel says who pressed, as on every panel.
+        assert!(
+            about.contains("If you press a button on that panel, the program is told who you are."),
+            "{about}"
+        );
+    }
+    assert!(theirs.contains("or read your name on its panel"));
+    for official in [true, false] {
+        let detail = forget_ask("Small Blocks", None, official).detail;
+        assert!(detail.contains("Its panel doesn't show your name any more."));
+    }
     // Nobody can say whose it is: then it's a stranger's.
     let me = UserId::new();
     let unknown = Whose::of(&game("Lantern"), None, me);
