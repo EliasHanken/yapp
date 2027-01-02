@@ -318,6 +318,8 @@ fn the_playout_thread_allocates_nothing() {
     let mut voice = voices.voice("ann", plays_at(100));
     let mut frame = [0; 2 * FRAME];
     let said = speech(1, -20.0, 1.0);
+    // On macOS a lock makes room for itself the first time it's taken, and the voice has one.
+    voice.process(RATE as i32, 1, &mut frame[..FRAME]);
     let (allocations, first) = counting::during(|| {
         for (n, said) in said.chunks(FRAME).enumerate() {
             // Still, moving, off and on again.
