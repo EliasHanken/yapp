@@ -93,11 +93,17 @@ async fn people(owner: &Session, place: &WorkspaceDto) -> Result<Vec<UserId>> {
 /// Fill the workspace called `place`, whose owner is `owner`. False when it's done already.
 pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result<bool> {
     let api = Api::new(server)?;
+    let name = owner.to_owned();
     let (owner, place) = sign_in(&api, owner, place).await?;
     if place.channels.iter().any(|c| c.name == STATES) {
         return Ok(false);
     }
-    let fill = Fill { api, owner, place };
+    let fill = Fill {
+        api,
+        owner,
+        name,
+        place,
+    };
     fill.channel(PRIVATE, ChannelKind::Private).await?;
     fill.good_ones().await?;
     fill.with_lines().await?;
@@ -124,6 +130,8 @@ pub async fn take_out(server: &str, owner: &str, place: &str, title: &str) -> Re
 struct Fill {
     api: Api,
     owner: Session,
+    /// Whose session that is.
+    name: String,
     place: WorkspaceDto,
 }
 
@@ -228,7 +236,7 @@ impl Fill {
         let upload = ManifestUpload { manifest };
         let made: RegisterAppResponse = self.owner.post(&["v1", "apps"], &upload).await?;
         let path = ["v1", "workspaces", &self.place.id.to_string(), "apps"];
-        let ask: InstallAppRequest = as_asked(&made.app)?;
+        let ask: InstallAppRequest = as_asked(&made.app, &self.name)?;
         let added: InstallAppResponse = self.owner.post(&path, &ask).await?;
         Ok(App {
             id: added.installation.id,

@@ -15,7 +15,7 @@ use super::*;
 use crate::motion::frames::a_second;
 
 /// A tab of Forge, an agent of `owner`, for the job that `order` began.
-fn job(order: MessageId, owner: UserId) -> PanelDto {
+pub(super) fn job(order: MessageId, owner: UserId) -> PanelDto {
     PanelDto {
         bot: UserDto {
             bot: true,
@@ -49,7 +49,7 @@ fn with_a_job<'a>(cx: &'a mut TestAppContext, role: Role, yours: bool) -> (Opene
     (o, channel)
 }
 
-fn arrives(o: &mut Opened<'_>, message: MessageDto) {
+pub(super) fn arrives(o: &mut Opened<'_>, message: MessageDto) {
     let channel_id = message.channel_id;
     let kept = o.cache.apply_messages(vec![message]);
     o.rt.block_on(kept).expect("kept");
@@ -92,7 +92,8 @@ fn the_message_about_a_job_leads_to_its_tab(cx: &mut TestAppContext) {
     let open = |o: &mut Opened<'_>| {
         let tree = a11y_tree::tree(o.cx);
         let buttons = tree.with_role("Button").into_iter();
-        let named = buttons.filter(|b| b.label.as_deref() == Some("Open the tab Dark theme"));
+        let named =
+            buttons.filter(|b| b.label.as_deref() == Some("Open Dark theme beside the chat"));
         named.count()
     };
     assert_eq!(open(&mut o), 0, "there's no tab");
@@ -101,7 +102,8 @@ fn the_message_about_a_job_leads_to_its_tab(cx: &mut TestAppContext) {
     assert_eq!(open(&mut o), 1);
     let button = o.cx.debug_bounds("open-job-tab").expect("the button");
     o.cx.simulate_click(button.center(), Modifiers::default());
-    assert!(tabs(&mut o)[1].1, "it's open");
+    assert!(o.shell(|s, _, _| s.panel_beside_the_chat().is_some()));
+    assert!(tabs(&mut o)[0].1, "the chat is still there");
 }
 
 /// What a page of a job says besides how it stands.
@@ -297,10 +299,12 @@ fn nothing_is_drawn_once_all_is_in_its_place(cx: &mut TestAppContext) {
     };
     let (mut o, _) = with_a_job(cx, Role::Member, true);
     // After a change the app asks for the tabs again, at a moment of its own, and each answer draws
-    // once, on any panel. Something that moves draws 60 times a second.
+    // once, on any panel. So does the clock that keeps "just now" true, as a minute starts: in a
+    // minute's last second it does so every second here, where time passes faster than by the
+    // clock it goes by. Something that moves draws 60 times a second.
     let rests = |o: &mut Opened<'_>| {
         drawn(o);
-        (0..6).map(|_| drawn(o)).sum::<usize>() <= 6
+        (0..6).all(|_| drawn(o) <= 5)
     };
     for less_motion in [false, true] {
         o.cx.update(|_, cx| cx.set_reduce_motion(less_motion));
@@ -354,6 +358,7 @@ fn the_ball_of_a_job_does_what_its_page_says() {
             sent_at: now,
             quiet_since: quiet.then_some(now),
             ahead: time::Duration::ZERO,
+            job: None,
         };
         assert_eq!(doing(&tab, None, yours, now), None, "nothing is known");
         let later = doing(&tab, Some(&page), yours, now + time::Duration::MINUTE);
@@ -548,4 +553,18 @@ fn who_manages_the_channel_says_which_agents_may(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(!says(&mut o, "Tabs from agents"));
+}
+
+/// Whoever's job it is, is an agent, and that's what its tab calls it.
+#[gpui::test]
+fn the_tab_of_a_job_says_that_its_from_an_agent(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    let tree = a11y_tree::tree(o.cx);
+    let has = |role: &str, label: &str| {
+        let all = tree.with_role(role);
+        all.iter().any(|one| one.label.as_deref() == Some(label))
+    };
+    assert!(has("Button", "Forge (agent), about this app"));
+    assert!(has("Region", "Dark theme, from Forge, an agent"));
 }

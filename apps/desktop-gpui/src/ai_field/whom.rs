@@ -30,7 +30,7 @@ impl Whom {
         kept.map(|kept| &kept.agent)
     }
 
-    fn before(&self, channel: ChannelId) -> Option<&UserDto> {
+    pub(super) fn before(&self, channel: ChannelId) -> Option<&UserDto> {
         self.0.get(&channel).map(|kept| &kept.agent)
     }
 
@@ -76,13 +76,14 @@ impl Shell {
     pub(super) fn why_cant_ask(&self) -> Option<String> {
         let asked = self.asks_agent()?;
         let channel = self.channel?;
-        let yours = self.ai_field.yours.get(&self.workspace_of(channel)?)?;
+        let workspace = self.workspace_of(channel)?;
+        self.agents_here.of(workspace)?;
         let known = self.channel_people.contains_key(&channel);
         if !known || self.asked_here().is_some() {
             return None;
         }
         let name = shown_name(asked);
-        let is_off = (yours.iter()).any(|agent| agent.bot.id == asked.id && agent.off);
+        let is_off = (self.agents_here.one(workspace, asked.id)).is_some_and(|agent| agent.off);
         Some(match is_off {
             true => format!("{name} is switched off"),
             false => format!("{name} doesn't read {} now", self.channel_as_said()),

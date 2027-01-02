@@ -61,7 +61,7 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `text` | `#0a0a0b` | `#f5f5f7` | Body text |
 | `soft` | `#47474d` | `#bcbcc2` | Rows not chosen, quiet icons |
 | `muted` | `#5f5f66` | `#9b9ba3` | Labels, hints, times |
-| `faint` | `#84848c` | `#6e6e76` | A hint that only repeats what is taught elsewhere: the resting box's "/ commands" (held to 3:1) |
+| `faint` | `#84848c` | `#6e6e76` | A hint that only repeats what is taught elsewhere: a command's usage after the caret (held to 3:1) |
 | `act` | `#000000` | `#ffffff` | The one main action, and what's switched on or chosen: Send, Save, a switch, a tick |
 | `on_act` | `#ffffff` | `#000000` | Words on that |
 | `accent` | `#4250d6` | `#8a98ff` | New, or for you. Marks without words: dots, the line over new messages |
@@ -442,7 +442,8 @@ a community's icon only what's for you is a number, where the rest is a dot.
   - Not known yet never looks like none: no initials for someone with a picture, no "no
     roles", no default colour. Its place is kept, empty, at the size of what comes
     (`ui::waiting`).
-  - What comes within 150 ms comes without a sign of loading.
+  - What comes within 150 ms comes without a sign of loading, also where there's only a word:
+    `ui::waiting` has both the empty place and "Loading…" (`loading`).
   - What's remembered is only for looking at. What someone may do, and every button that
     acts, goes by what the server just said.
   - A form filled from what was remembered takes the newest where nothing was typed, and

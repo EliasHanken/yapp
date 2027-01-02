@@ -158,7 +158,10 @@ fn reach(own: &Own) -> Result<(Client, Config, String)> {
     let config = Config::read(own)?;
     let token = BotToken::from_file(&own.token())?;
     let words = token.expose().to_owned();
-    Ok((Client::new(config.server.as_str(), token)?, config, words))
+    // It can't do an order by less than its person set for the whole console, so it doesn't say that it
+    // knows of a choice, and gets none.
+    let client = Client::new(config.server.as_str(), token)?;
+    Ok((client, config, words))
 }
 
 /// Each `.git` that was there further down at the start, if a new one is to be looked for.

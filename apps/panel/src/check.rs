@@ -113,6 +113,10 @@ pub async fn try_out(
                 .to_owned(),
         );
     }
+    if panel.game.is_some() {
+        let note = "The game's program wasn't tried: it only makes sense at a table.";
+        report.notes.push(note.to_owned());
+    }
     let meant = panel.run.join(" ");
     if !report.no_answer && is_other(&meant, &program.line()) {
         let line = program.line();
@@ -280,6 +284,7 @@ mod tests {
             kind: Kind::Panel,
             run: ["sh", "-c", script].map(str::to_owned).to_vec(),
             every: Some(Duration::from_secs(60)),
+            game: None,
         };
         let stop = Stop::default();
         try_out(&panel, folder.path(), None, &[], &stop).await.1

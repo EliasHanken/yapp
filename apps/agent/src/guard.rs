@@ -365,9 +365,7 @@ impl Guard {
 
     /// Whether an order may go in now: settings can have turned up since.
     pub fn is_right(&self) -> bool {
-        self.wrong_from_the_start().is_none()
-            && no_settings_of_its_own(&self.folder, &self.home).is_ok()
-            && self.new_git().is_none()
+        self.wrong_from_the_start().is_none() && self.new_git().is_none()
     }
 
     /// Why nothing runs once a `.git` turned up further down, and what the channel hears. If the
@@ -393,10 +391,10 @@ impl Guard {
         self.rests = Rests(None);
         let now = match self.picture(Instant::now() + LOOKS) {
             Ok(Some(now)) => now,
-            Ok(None) => return (self.another_top_git(), Vec::new()),
-            Err(shut) => return (self.another_top_git().or(Some(shut)), Vec::new()),
+            Ok(None) => return (self.wrong_at_the_top(), Vec::new()),
+            Err(shut) => return (self.wrong_at_the_top().or(Some(shut)), Vec::new()),
         };
-        let shut = self.another_top_git().or_else(|| self.is_new(&now));
+        let shut = self.wrong_at_the_top().or_else(|| self.is_new(&now));
         let came = self.gits.as_ref().into_iter();
         let came = came.flat_map(|before| now.came_since(before)).cloned();
         let came = came.collect();
@@ -415,10 +413,7 @@ impl Guard {
         if let Some(why) = self.wrong_from_the_start() {
             return Err((why, NOT_RIGHT));
         }
-        if let Err(why) = no_settings_of_its_own(&self.folder, &self.home) {
-            return Err((why.to_string(), SETTINGS));
-        }
-        if let Some(shut) = self.another_top_git() {
+        if let Some(shut) = self.wrong_at_the_top() {
             return Err(shut);
         }
         // In a console Claude Code may be waiting for us here as well.
@@ -466,8 +461,17 @@ impl Guard {
         Some((why, OTHER_GIT))
     }
 
+    /// What [`Self::picture`] leaves out: settings for Claude Code in the folder itself or above it, and
+    /// its own `.git`.
+    fn wrong_at_the_top(&self) -> Option<Shut> {
+        match no_settings_of_its_own(&self.folder, &self.home) {
+            Err(why) => Some((why.to_string(), SETTINGS)),
+            Ok(()) => self.another_top_git(),
+        }
+    }
+
     fn looks(&self, until: Instant) -> Result<Option<Gits>, Shut> {
-        if let Some(shut) = self.another_top_git() {
+        if let Some(shut) = self.wrong_at_the_top() {
             return Err(shut);
         }
         let now = self.picture(until)?;
@@ -625,7 +629,7 @@ impl Guard {
             true => Level::Builder,
             false => Level::Careful,
         };
-        if !abilities::on(level).contains(&tool)
+        if !abilities::on(level).contains(&abilities::by_its_name(tool))
             && !OURS.iter().chain(self.more).any(|name| tool == ours(name))
         {
             return no("This tool isn't on the agent's list. Do without it.");
@@ -1275,6 +1279,7 @@ mod tests {
         }
         for tool in [
             "Agent",
+            "Task",
             "WebFetch",
             "PowerShell",
             "EndConversation",
@@ -1708,7 +1713,7 @@ mod tests {
                 "mode": MODE, "cwd": guard.folder }),
             )
         };
-        for tool in ["Agent", "WebSearch", "WebFetch"] {
+        for tool in ["Agent", "Task", "WebSearch", "WebFetch"] {
             assert_eq!(asks(&builder, tool), Verdict::GoesOn, "{tool}");
             assert!(matches!(asks(&careful, tool), Verdict::No(_)), "{tool}");
         }

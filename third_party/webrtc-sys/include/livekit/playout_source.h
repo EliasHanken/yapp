@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "api/audio/audio_frame.h"
 #include "api/scoped_refptr.h"
@@ -70,15 +71,21 @@ class PlayoutMix {
   std::shared_ptr<PlayoutSourceSlot> playout_source() const;
   // Whether someone is received, here someone silent. No one is at first.
   void set_received(bool received) const;
+  // Someone more is received, who says what `source` gives, through `processor`
+  // as a track's would go. Until the mix goes.
+  void add_voice(rust::Box<PlayoutSourceWrapper> source,
+                 std::shared_ptr<PlayoutProcessorSink> processor) const;
   // The next 10 ms, channels interleaved.
   rust::Vec<int16_t> mix(size_t num_channels) const;
 
  private:
   class Silent;
+  class Spoken;
 
   const webrtc::scoped_refptr<PlayoutMixer> mixer_;
   const std::shared_ptr<PlayoutSourceSlot> slot_;
   const std::unique_ptr<Silent> silent_;
+  mutable std::vector<std::unique_ptr<webrtc::AudioMixer::Source>> voices_;
   mutable bool received_ = false;
   mutable webrtc::AudioFrame frame_;
 };

@@ -110,14 +110,16 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
             .into_any_element();
     };
     let key = keys::BACK_IN_PAGES.here(cx);
+    let around = view.around_inner_page(cx);
+    let around = around.unwrap_or_else(|| label.into());
     header
         .flex()
         .items_center()
         .gap(Theme::space(1))
         .text_size(px(t.size.title))
         .child(out_of(
-            back_button(id("back"), label, Some(key), &t).track_focus(&frame.inner.back),
-            label,
+            back_button(id("back"), &around, Some(key), &t).track_focus(&frame.inner.back),
+            around,
             cx.listener(|this: &mut V, _, _, cx| this.go_back(cx)),
             &t,
         ))

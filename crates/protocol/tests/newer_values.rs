@@ -554,3 +554,15 @@ fn who_changes_a_doc_on_a_newer_server_may_be_unknown() {
     let access: DocAccessResponse = decode(newer);
     assert_eq!(access.changers, DocChangers::Unknown);
 }
+
+#[test]
+fn how_a_step_of_a_job_stands_on_a_newer_server_may_be_unknown() {
+    use yapp_protocol::agent_tabs::StepStands;
+    use yapp_protocol::panels::PanelAnswer;
+    let page = golden_with("panel_page_job", "/job/steps/0/how", "postponed".into());
+    let PanelAnswer::Page { job: Some(job), .. } = decode(page) else {
+        panic!("still a page with its job")
+    };
+    assert_eq!(job.steps[0].how, StepStands::Unknown);
+    assert_eq!(job.steps[1].how, StepStands::Unfinished);
+}

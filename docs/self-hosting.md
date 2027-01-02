@@ -207,9 +207,9 @@ Before you turn it on:
   hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
   as everywhere.
 - **Someone's own data:** the export of an account has the pages they wrote in or an agent of theirs
-  made, and their comments, as far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
-  with an account leaves pages and comments. They stay under "Deleted account", as messages do that
-  somebody leaves behind.
+  made, and their comments, as far as they can read them then, and none of it while docs are switched off. Whoever deletes their
+  account can have their comments go with their messages, if the app's box says so. Pages stay either way, under
+  "Deleted account", as do messages and comments that somebody leaves behind.
 - **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in
   the bin, each with up to 250 old versions, and pictures in pages are files as those in messages
   are. The edits of a week are kept too, 4 MB a page at most. Pages that are open take up to about
@@ -305,6 +305,26 @@ YAPP_MEDIA_API_SECRET=...                      # and its secret: only ever in th
 Set all four or none of them; the server refuses to start with only some. The secret
 is read only from the environment, never from a flag, so it doesn't show up in process
 lists.
+
+**A shared screen may use at most 20 Mbit/s**, for each person who watches it. Your server sends all
+of that, so it's the setting that matters most if you pay for data. Set another number with
+`YAPP_MAX_SHARE_MBIT` in `yapp.env` (or `--max-share-mbit`), and restart the server:
+
+| | Largest picture of a share | At most, for each person watching |
+|---|---|---|
+| `20` (as it comes) | 4K, 30 a second | 9 GB an hour |
+| `12` | 1440p, 60 a second | 5.4 GB |
+| `10` | 1080p, 60 a second | 4.5 GB |
+| `6` | 1080p, coarser when much of it moves | 2.7 GB |
+
+- So far the app sends 1080p with at most 10 Mbit/s whatever you allow beyond that: the choice of a
+  larger picture comes later.
+- Text and anything that stands still use far less than that. A second screen shared by the same
+  person is always 1080p with at most 3 Mbit/s, on top of the first.
+- It holds for calls that people join from then on. A call that's on goes on as it was.
+- The app is told the number and keeps to it. LiveKit has no limit for one track, so it doesn't
+  check: somebody who changed their app could send more, as they could before. Apps from before this
+  setting don't know it, and send up to 6.
 
 LiveKit must void the tokens of someone the server takes out, or they could rejoin with
 a token they still hold for up to ten minutes. Turn that on in LiveKit's config:
@@ -633,14 +653,20 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin call-answers --since
 People can turn on two-step sign-in (a code from an authenticator app after the
 password) in Settings › Account. Someone who lost both their phone and their recovery
 codes can't sign in. Once you're sure it's really them, since this is a way into their
-account, turn it off for them; the server log records it by account id:
+account, turn it off for them; the server log records it by account id. As with a recovery code,
+this signs out every device of theirs, removes their passkeys and ends what they made that works
+without signing in: AI tokens, bots' tokens, and webhooks' addresses. Their agents lose their
+computers, and need linking again. The other bots and the webhooks are silent until somebody who
+manages them makes a new token or address. It ends their recovery codes too, also one you made for
+them, and they save new ones in Settings › Account. Their password stays, and is what they sign in
+with; if they should set a new one, make them a recovery code (below) instead of this:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
 ```
 
-Someone who forgot their password uses one of their recovery codes. If they have none left,
-you can make them one:
+Someone who forgot their password uses one of their recovery codes. The others they have stay
+usable. If they have none left, you can make them one:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin recovery-code <username>'
@@ -655,7 +681,8 @@ person, not where others can read it.
 They enter it in the app under **Forgot password?** and choose a new password. It works once, for
 24 hours. It ends sooner if you make another, or if they change their password, save new recovery
 codes or get back in with a recovery code of their own. Using it does what every recovery code
-does: they're signed out everywhere, two-step sign-in is turned off and their passkeys are removed.
+does: they're signed out everywhere, two-step sign-in is turned off, their passkeys are removed, and
+what they made that works without signing in ends, as with `two-factor-off`.
 The recovery codes they had end too, and the app asks them to save new ones. The code is shown only
 there, so don't run the command where its output is kept.
 
@@ -841,6 +868,45 @@ community adds Chess under From YAPP. If they don't, set them up first. If you d
 
 Server 0.0.12 brings [Docs](#docs), which is off until you turn it on. The app shows it from 0.0.11.
 From server 0.0.13 every member may write in Docs. Pages that were there before stay with those who manage the workspace.
+
+Server 0.0.15 ends, once, as it first starts, the bots' tokens, link codes and webhook addresses in a community that
+were made by somebody who is banned from it; a new ban does that from then on. So a bot or a webhook may go quiet
+after the update. It stays where it is, with its messages: the community's log says which one, and an
+admin makes a new token or address for it. Bans that were lifted before change nothing.
+
+To see which ones before you update, ask the database (`sudo -u postgres psql yapp`) while the older server still
+runs. It only reads, and leaves out link codes, which run out by themselves:
+
+```sql
+WITH bots AS (
+  SELECT i.workspace_id, i.bot_id, COALESCE(i.token_holder,
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action IN ('app_token_rotated', 'app_linked')
+       AND l.target_user_id = i.bot_id AND l.workspace_id = i.workspace_id
+     ORDER BY l.id DESC LIMIT 1), i.installed_by) AS maker
+  FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id
+  JOIN apps a ON a.id = i.app_id WHERE NOT a.official
+), hooks AS (
+  SELECT w.workspace_id, w.bot_id, COALESCE(w.secrets_holder,
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action = 'webhook_regenerated'
+       AND l.target_user_id = w.bot_id AND l.workspace_id = w.workspace_id
+     ORDER BY l.id DESC LIMIT 1), w.created_by) AS maker
+  FROM webhooks w
+), theirs AS (
+  SELECT 'bot' AS what, * FROM bots UNION ALL SELECT 'webhook', * FROM hooks
+)
+SELECT s.name AS community, t.what, u.display_name
+FROM theirs t
+JOIN workspace_bans b ON b.workspace_id = t.workspace_id AND b.user_id = t.maker
+JOIN workspaces s ON s.id = t.workspace_id
+JOIN users u ON u.id = t.bot_id
+ORDER BY 1, 2, 3;
+```
+
+From server 0.0.16 the same ends when an account is deleted, 7 days after they asked for it, and so do the invites
+they made. As it first starts it does that once for the accounts deleted before. An admin makes a new token or
+address for what should go on.
 
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:

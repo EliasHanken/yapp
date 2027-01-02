@@ -9,6 +9,7 @@ use yapp_domain::{
     WorkspaceId,
 };
 
+use crate::agent_offer::AgentWay;
 use crate::look::LookDto;
 use crate::panels::PageProblem;
 use crate::profile::StatusTextDto;
@@ -72,6 +73,10 @@ pub struct LoginResponse {
     /// account may have added one. Only to apps with `passkeys.v1`, which say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passkeys_removed: bool,
+    /// A recovery code was used: how many bots' tokens and webhooks' addresses this person made
+    /// ended with it, without their agents. Only to apps with `keys.v1`, which say so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bots_and_webhooks_ended: u64,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -85,6 +90,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("deletion_cancelled", &self.deletion_cancelled)
             .field("two_factor_turned_off", &self.two_factor_turned_off)
             .field("passkeys_removed", &self.passkeys_removed)
+            .field("bots_and_webhooks_ended", &self.bots_and_webhooks_ended)
             .finish()
     }
 }
@@ -831,6 +837,20 @@ pub struct PostMessageRequest {
     /// server without `inbox.v1` refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_read_seq: Option<Seq>,
+    /// For an order to one agent of your own: what it does with it, of what it offers in this channel
+    /// ([`AgentDto::ways`](crate::agents::AgentDto::ways)). The agent's program is told, and nobody
+    /// else: it's on no message that the server sends to people, no edit changes it and no forwarded
+    /// copy has it. Any other message with it is refused. A server without `agents.ways.v1` refuses
+    /// the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<AgentWay>,
+    /// The same for the model, by its id. Without it, the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The same for how hard it thinks: the id of one of that model's
+    /// [`efforts`](crate::agent_offer::AgentModelDto::efforts). Without it, the model's usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// A GIF picked from the server's GIF provider, to send: its id, and the search that
@@ -967,6 +987,10 @@ pub struct MessageDto {
     /// every copy of the message, and gone once deleted. Older apps ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<Box<crate::play_cards::PlayCardDto>>,
+    /// What its author, a bot, asks a yes for (`asks.v1`). On every copy of the message, and gone
+    /// once deleted. Older apps show the text, which says to update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<crate::asks::AskDto>>,
     /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
     /// Left out means "this doesn't say", as for `reactions`: live frames for new and
     /// edited messages leave it out, and `link_card.changed` follows.
@@ -1461,6 +1485,8 @@ pub enum AuditAction {
     AppEnabled,
     /// The bot's token was replaced. The token itself is never recorded.
     AppTokenRotated,
+    /// The bot's token was ended by whoever made it, and it's silent until it has a new one.
+    AppTokenEnded,
     /// The bot's maker linked a computer to it, which has a new token ([`crate::making`]).
     AppLinked,
     AppUninstalled,
@@ -1497,6 +1523,9 @@ pub enum AuditAction {
     WebhookCreated,
     WebhookRegenerated,
     WebhookDeleted,
+    /// A webhook's address was ended by whoever has it: it posts nothing until it has a new one.
+    /// The same `target` and `detail`.
+    WebhookEnded,
     /// A workspace's AI tools were turned on or off (ADR-0020). Turning them off revoked
     /// every member's AI token for it.
     AiToolsEnabled,
@@ -1626,6 +1655,10 @@ pub enum AuditAction {
     /// `target` is the bot, `detail` the room. Only those who can read the room see it.
     AppVoiceAllowed,
     AppVoiceStopped,
+    /// Somebody answered an app's bot that asked for a yes (`asks.v1`); `target` is the bot, and
+    /// `detail` the answer, the action's title and the card's fingerprint. Only those who can read
+    /// the channel see it.
+    AskAnswered,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1909,6 +1942,11 @@ pub struct MediaGrantDto {
     /// from older servers don't say, and are the microphone's.
     #[serde(default = "crate::share::sources_before_sharing")]
     pub sources: Vec<crate::share::MediaSource>,
+    /// The most each screen you share may use, in kilobits a second, as whoever runs the
+    /// server set it. Your app keeps to it: the media server doesn't know of it. Missing from
+    /// an older server, which has no such setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_max_kbps: Option<u32>,
 }
 
 impl std::fmt::Debug for MediaGrantDto {
@@ -1920,6 +1958,7 @@ impl std::fmt::Debug for MediaGrantDto {
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
             .field("sources", &self.sources)
+            .field("share_max_kbps", &self.share_max_kbps)
             .finish()
     }
 }

@@ -5,10 +5,12 @@
 //! may come packed ([`sent`]).
 //! What a game itself keeps is the window's to store; which stores there are, and forgetting
 //! them, is in [`stores`]. Playing where others see it is in [`seats`], what the players' pages
-//! say to each other in [`talk`] and [`table`], and hearing in which web views games may be
+//! say to each other in [`talk`] and [`table`], what a game says of how it goes in [`scores`],
+//! and hearing in which web views games may be
 //! played in [`word`].
 
 pub(crate) mod known;
+pub(crate) mod scores;
 pub(crate) mod seats;
 pub(crate) mod sent;
 mod stores;
@@ -274,6 +276,9 @@ async fn fetch_list(sh: &Shared) -> Result<()> {
 
 /// Say how it goes with `game` from now on.
 fn now(sh: &Shared, game: GameId, now: GameNow) {
+    if !now.is_on() {
+        sh.game_scores.over(game);
+    }
     // Before the event that follows, so whoever hears it finds the seats as they are.
     sh.game_seats.game_is(game, now);
     change(sh, game, |playing| {

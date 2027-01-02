@@ -18,7 +18,7 @@ const PICTURE_ROWS: [&str; 6] = [
 ];
 
 /// General with `pictures`, one a message from Mira, and those here.
-fn with_pictures<'a>(
+pub(super) fn with_pictures<'a>(
     cx: &'a mut TestAppContext,
     pictures: &[&str],
 ) -> (Opened<'a>, Vec<MessageDto>) {

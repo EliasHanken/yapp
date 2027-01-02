@@ -129,6 +129,7 @@ use yapp_protocol::http::MediaEngine;
 
 pub use headless::{Headless, Hear, Pace, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
 pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
+pub use share::ShareSize;
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 #[cfg(feature = "testing")]
@@ -144,6 +145,8 @@ pub struct LiveKitEngine {
     audio: Audio,
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
+    /// How large shares are sent, where the server allows it.
+    share_size: ShareSize,
     /// What the camera opens, if this engine has one.
     cameras: Option<Cameras>,
     /// Makes everyone equally loud. Here rather than in a call, so a call that connects
@@ -171,6 +174,7 @@ impl LiveKitEngine {
         LiveKitEngine {
             audio: Audio::Devices,
             screens: capture::platform(),
+            share_size: ShareSize::default(),
             cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
             share_ear: None,
@@ -185,6 +189,7 @@ impl LiveKitEngine {
         LiveKitEngine {
             audio: Audio::Headless(audio),
             screens: Arc::new(TestPattern::default()),
+            share_size: ShareSize::default(),
             cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
             share_ear: None,
@@ -225,6 +230,13 @@ impl LiveKitEngine {
         self.screens = screens;
         self
     }
+
+    /// Shares are sent in `size` at most, where the server allows it, and no larger than somebody
+    /// watching can use. Nothing in the app asks for another than the default yet.
+    pub fn with_share_size(mut self, size: ShareSize) -> Self {
+        self.share_size = size;
+        self
+    }
 }
 
 impl fmt::Debug for LiveKitEngine {
@@ -236,6 +248,7 @@ impl fmt::Debug for LiveKitEngine {
         f.debug_struct("LiveKitEngine")
             .field("audio", &audio)
             .field("screens", &self.screens)
+            .field("share_size", &self.share_size)
             .field("cameras", &self.cameras)
             .field("share_ear", &self.share_ear.is_some())
             .finish()

@@ -19,6 +19,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// What each choice is called, what it means, its icon, and its element id.
 pub(crate) fn requests_from_text(
@@ -149,10 +150,9 @@ impl SettingsPanel {
             return None;
         }
         let t = self.theme;
-        let c = t.colors;
         let card = section(&t, NAME);
         let card = match self.privacy.requests_from.as_ref()? {
-            Remote::Loading => card.child(div().text_color(c.muted).child("Loading…")),
+            Remote::Loading => card.child(loading("Loading…", &t)),
             Remote::Failed(why) => card.child(load_failed(
                 why.clone(),
                 retry_button("friend-requests-retry", &t)

@@ -100,6 +100,21 @@ async fn a_held_message_waits_out_its_hold_even_on_reconnect() {
     assert_eq!(due[0].client_message_id, key);
 }
 
+/// What's shown of it knows until when, and no longer once it's let go or picked.
+#[tokio::test]
+async fn a_row_says_until_when_its_held() {
+    let (_dir, cache, ch, me) = cache_with_channel().await;
+    let held = || cache.open_channel(ch).unwrap().rows(0..1).unwrap()[0].held_until_ms;
+    let key = ClientMessageId::new();
+    (cache.enqueue_held(ch, key, body("oops"), me, 100, 5_100))
+        .await
+        .unwrap();
+    assert_eq!(held(), Some(5_100));
+    // The app was closed meanwhile, and starts again.
+    cache.release_holds(200).await.unwrap();
+    assert_eq!(held(), None);
+}
+
 #[tokio::test]
 async fn taken_back_during_its_hold_it_is_gone_with_its_text_given_back() {
     let (_dir, cache, ch, me) = cache_with_channel().await;
@@ -271,4 +286,82 @@ async fn a_restart_during_the_hold_sends_it(pool: PgPool) {
         })
         .await
     );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_goes_at_once_takes_what_was_held_before_it_along(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let first = alice
+        .send_with(ch, "see the plan", Vec::new(), held(30))
+        .await
+        .unwrap()
+        .message;
+    let asked = alice.send_at_once(ch, "@atlas build it", Vec::new(), held(30));
+    assert_eq!(asked.await.unwrap().undo_until, None);
+    let both = ["see the plan", "@atlas build it"];
+    assert!(
+        eventually(T, || async {
+            bodies(&bob, ch).ends_with(&both.map(String::from))
+        })
+        .await
+    );
+    assert_eq!(alice.take_back(ch, first).await.unwrap(), TakeBack::TooLate);
+}
+
+/// Offline nothing goes, so there's nothing to take the Undo away for.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn offline_what_was_held_can_still_be_taken_back(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    env.stop_server().await;
+    assert!(
+        eventually(T, || async {
+            alice.connection() != ConnectionState::Online
+        })
+        .await
+    );
+    let plan = alice.send_with(ch, "see the plan", Vec::new(), held(30));
+    let first = plan.await.unwrap().message;
+    let asked = alice.send_at_once(ch, "@atlas build it", Vec::new(), held(30));
+    asked.await.unwrap();
+    assert!(alice.is_held(first));
+    let taken = alice.take_back(ch, first).await.unwrap();
+    assert_eq!(taken, TakeBack::Taken("see the plan".into()));
+}
+
+/// A reply that's only in a thread waits for nobody in the channel, and nobody there for it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_reply_held_in_a_thread_keeps_its_undo(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ch = env.s.a_general;
+    alice.send_message(ch, "the start page").await.unwrap();
+    let sent = || {
+        let view = alice.open_channel(ch).unwrap();
+        let rows = view.rows(0..view.len()).unwrap();
+        rows.last().and_then(|row| row.id)
+    };
+    assert!(eventually(T, || async { sent().is_some() }).await);
+    let root = sent();
+    let in_thread = |also| SendOptions {
+        thread_root: root,
+        also_in_channel: also,
+        ..held(30)
+    };
+    let said = |text, also| alice.send_with(ch, text, Vec::new(), in_thread(also));
+    let both = said("in both", true).await.unwrap().message;
+    let reply = said("only here", false).await.unwrap().message;
+    let asked = alice.send_at_once(ch, "@atlas build it", Vec::new(), held(30));
+    asked.await.unwrap();
+    assert!(alice.is_held(reply) && !alice.is_held(both));
+    let next = alice.send_at_once(ch, "go on", Vec::new(), in_thread(false));
+    next.await.unwrap();
+    assert!(!alice.is_held(reply), "it's in the way there");
 }

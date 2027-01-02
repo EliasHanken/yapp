@@ -47,7 +47,7 @@ use crate::sent::Sent;
 use crate::share::open_shares::OpenShares;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, hear_everyone};
-use crate::share::{OwnSound, Sharer, slot_of, source_of};
+use crate::share::{OwnSound, Sends, Sharer, slot_of, source_of};
 use crate::signalling;
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
@@ -164,6 +164,7 @@ impl LiveKitCall {
         let LiveKitEngine {
             audio,
             screens,
+            share_size,
             cameras,
             voices,
             share_ear,
@@ -339,7 +340,12 @@ impl LiveKitCall {
         let own_sound = OwnSound::new(events_for_share.clone());
         let sharers = ShareSlot::BOTH.map(|slot| {
             let sound = (slot == ShareSlot::First).then(|| own_sound.clone());
-            Sharer::new(slot, screens.clone(), sound, events_for_share.clone())
+            let sends = Sends {
+                slot,
+                size: share_size,
+                most_bitrate: pass.share_max_kbps.map(|kbps| u64::from(kbps) * 1000),
+            };
+            Sharer::new(sends, screens.clone(), sound, events_for_share.clone())
         });
         let aside = Aside::new(
             room.clone(),
@@ -631,6 +637,10 @@ impl Call for LiveKitCall {
         let room = self.room.clone();
         let switching = self.sharers[slot.index()].switch(room, target, hide_app);
         Box::pin(switching)
+    }
+
+    fn share_up_to(&self, lines: u32) {
+        self.sharers[ShareSlot::First.index()].up_to(lines);
     }
 
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
@@ -1417,6 +1427,8 @@ pub(crate) mod reconnect_tests;
 mod relay;
 #[cfg(test)]
 mod reused_place_tests;
+#[cfg(test)]
+mod share_size_tests;
 #[cfg(test)]
 mod share_sound_tests;
 #[cfg(test)]

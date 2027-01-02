@@ -30,6 +30,7 @@ use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::ComponentDto;
 
 use crate::app::AppState;
+use crate::apps::agents::{offers, orders};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
@@ -116,26 +117,30 @@ pub(crate) fn count(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(
 /// `GET /v1/bot/me`.
 pub fn me(state: &AppState, bot: &BotPrincipal) -> Result<BotSelfDto, AppError> {
     count(state, bot, Use::Read)?;
-    Ok(bot.to_dto())
+    Ok(bot.to_dto(state.config.asks))
 }
 
-/// A page of `channel`'s history.
+/// A page of `channel`'s history, so many messages at most. `knows_ways`: its program knows that an
+/// order may come with a choice.
 pub async fn history(
     state: &AppState,
     bot: &BotPrincipal,
     channel: ChannelId,
-    page: Page,
-    limit: u16,
+    (page, limit): (Page, u16),
+    knows_ways: bool,
 ) -> Result<BotHistoryResponse, AppError> {
     count(state, bot, Use::Read)?;
     require(bot, Scope::MessagesRead)?;
-    may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
+    let mut conn = state.pool.acquire().await?;
+    may_read(&mut conn, bot, channel).await?;
+    offers::reads(&mut conn, bot, knows_ways).await?;
+    drop(conn);
     let (messages, has_more) =
         messaging::history(&state.pool, bot.user.id, channel, page, limit).await?;
-    Ok(BotHistoryResponse {
-        messages: bot_messages(&mut *state.pool.acquire().await?, &messages).await?,
-        has_more,
-    })
+    let mut conn = state.pool.acquire().await?;
+    let mut messages = bot_messages(&mut conn, &messages).await?;
+    orders::on(&mut conn, bot, knows_ways, &mut messages).await?;
+    Ok(BotHistoryResponse { messages, has_more })
 }
 
 /// Show an agent as typing, as a person is. Any other bot has no use for it: it answers at once,
@@ -358,6 +363,9 @@ pub(crate) fn bot_message(m: &MessageDto, author_is_bot: bool) -> BotMessageDto 
         edited_at: m.edited_at,
         deleted: m.deleted,
         forwarded: m.forwarded.is_some(),
+        way: None,
+        model: None,
+        effort: None,
         components: m.components.clone(),
     }
 }

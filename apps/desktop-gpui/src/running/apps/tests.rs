@@ -1,19 +1,27 @@
 //! The Apps page as assistive technology gets it: an installed app's card with its
 //! state and actions, and a review naming what's approved.
 
-use gpui::{Context, TestAppContext};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use gpui::{Context, TestAppContext, VisualTestContext};
 use time::macros::datetime;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
-use yapp_protocol::apps::{AppDto, Approval, DeliveryDto, InstallationDto, PendingUpgradeDto};
+use yapp_protocol::apps::{
+    AppActionDto, AppDto, Approval, DeliveryDto, InstallationDto, PendingUpgradeDto,
+};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::official::OfficialAppsResponse;
 
-use super::AppsPage;
 use super::handover::Handover;
 use super::review::Review;
+use super::{AppsEvent, AppsPage};
 use crate::a11y_tree;
-use crate::form::testing::ClosesWindow;
+use crate::confirm::Confirmation;
+use crate::form::testing::{ClosesWindow, client_served, run_jobs_until};
+use crate::password_sheet::testing::{again, give, says as sheet_says};
 use crate::remote::Remote;
 use crate::theme::Theme;
 
@@ -40,6 +48,7 @@ pub(super) fn poll() -> InstallationDto {
             version: "1.2.0".into(),
             scopes: vec!["commands".into(), "members:read".into()],
             actions: Vec::new(),
+            needs_newer_server: false,
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
         last_delivery: Some(DeliveryDto {
@@ -49,6 +58,8 @@ pub(super) fn poll() -> InstallationDto {
         needs_newer_server: false,
         official: false,
         made_by: None,
+        needs_token: false,
+        sends_to: None,
     }
 }
 
@@ -162,7 +173,8 @@ fn yapps_own_bot_says_what_it_may_do_beside_its_one_button(cx: &mut TestAppConte
         offer.approval,
         Approval {
             version: "1.0.0".into(),
-            scopes: vec!["commands".into(), "messages:write".into()]
+            scopes: vec!["commands".into(), "messages:write".into()],
+            actions: Vec::new(),
         }
     );
     assert!(offer.may.contains("Post messages") && offer.may.contains("slash commands"));
@@ -182,7 +194,10 @@ fn yapps_own_bot_says_what_it_may_do_beside_its_one_button(cx: &mut TestAppConte
     let tree = a11y_tree::tree(cx);
     assert_eq!(tree.buttons_in(row), ["Remove Who's in?"]);
     let there = "Who's in? (Official bot), version 1.0.0, On";
-    assert_eq!(tree.buttons_in(there), ["Disable", "Remove"]);
+    assert_eq!(
+        tree.buttons_in(there),
+        ["Disable Who's in?", "Remove Who's in?"]
+    );
 }
 
 /// The app the page offers.
@@ -298,7 +313,12 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
 
     let tree = a11y_tree::tree(cx);
     tree.labelled("Poll (bot), version 1.0.0, On");
-    for action in ["Disable", "New token", "Uninstall", "Review"] {
+    for action in [
+        "Disable Poll",
+        "New token for Poll",
+        "Uninstall Poll",
+        "Review version 1.2.0 of Poll",
+    ] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }
     tree.labelled("Choose a manifest…");
@@ -334,6 +354,47 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
     );
 }
 
+/// An app that's a game's program is paused and goes on, in those words.
+#[gpui::test]
+fn a_game_is_paused_and_goes_on(cx: &mut TestAppContext) {
+    let (chess, poll) = (poll(), poll());
+    let mut game = crate::games::shell_tests::game("Chess");
+    game.program = Some(chess.app_id);
+    let listed = vec![chess.clone(), poll];
+    let (view, cx, _held) = page(cx, move |p| {
+        p.client.pretend_games(vec![game]);
+        p.installations = Remote::Loaded(listed);
+    });
+    let tree = a11y_tree::tree(cx);
+    let buttons = tree.with_role("Button");
+    let called = |label: &str| {
+        let label = Some(label);
+        let same = buttons.iter().filter(|b| b.label.as_deref() == label);
+        same.count()
+    };
+    assert_eq!((called("Pause Poll"), called("Disable Poll")), (1, 1));
+    let does = "Pause: everyone who plays Poll here gets up, and nobody can play it here until \
+                you press Go on.";
+    tree.explains(&[does]);
+
+    let mut paused = chess.clone();
+    paused.enabled = false;
+    view.update(cx, |p, cx| {
+        assert_eq!(
+            p.switched(&paused),
+            "Poll is paused: nobody can play it here, and its bot answers nobody, until you press \
+             Go on."
+        );
+        assert_eq!(p.switched(&chess), "Poll goes on.");
+        p.installations = Remote::Loaded(vec![paused]);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(cx);
+    assert!(tree.has("Button", "Go on with Poll"));
+    tree.labelled("Poll (bot), version 1.0.0, Paused");
+    assert_eq!(tree.times_said(does), 0, "it's paused already");
+}
+
 #[gpui::test]
 fn a_new_token_says_who_gets_it_and_that_its_shown_once(cx: &mut TestAppContext) {
     let (view, cx, _held) = page(cx, |p| p.installations = Remote::Loaded(vec![]));
@@ -342,6 +403,82 @@ fn a_new_token_says_who_gets_it_and_that_its_shown_once(cx: &mut TestAppContext)
         "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as .yapp/bot-token. It's \
          shown only now; New token makes another.",
     ]);
+}
+
+/// The approval is for what's on this card, so all of it is there, by sight and by ear.
+#[gpui::test]
+fn a_review_names_what_the_app_asks_a_yes_for(cx: &mut TestAppContext) {
+    let action = |id: &str, title: &str| AppActionDto {
+        id: id.into(),
+        title: title.into(),
+    };
+    let mut waits = poll();
+    waits.manifest["actions"] = serde_json::json!([{"id": "greet", "title": "Say hello"},
+        {"id": "stop", "title": "Stop it"}]);
+    let pending = waits.pending_upgrade.as_mut().unwrap();
+    pending.actions = vec![
+        action("greet", "Delete it all"),
+        action("restart", "Restart it"),
+    ];
+    let review = Review::upgrade(&waits);
+    let (view, cx, _held) = page(cx, move |p| {
+        p.installations = Remote::Loaded(vec![waits]);
+        p.review = review;
+    });
+    let tree = a11y_tree::tree(cx);
+    assert!(tree.has("List", "It will ask for a yes to"));
+    for line in [
+        "Delete it all, greet, changed, before: Say hello",
+        "Restart it, restart, new",
+    ] {
+        assert!(tree.has("ListItem", line), "{line}");
+    }
+    assert!(tree.has("Note", "No longer asks for a yes to: Stop it"));
+    assert_eq!(tree.labelled("Approve upgrade").role, "Button");
+
+    // One the server can't read in full isn't all there, so there's nothing to press.
+    view.update(cx, |p, cx| {
+        p.review.as_mut().unwrap().needs_newer_server = true;
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(cx);
+    assert!(says(&tree, "Whoever runs the server has to update it"));
+    assert!(!says(&tree, "Approve upgrade"));
+    tree.labelled("Cancel");
+}
+
+#[gpui::test]
+fn an_upgrade_is_approved_by_keyboard(cx: &mut TestAppContext) {
+    let review = Review::upgrade(&poll());
+    let (view, cx, _held) = page(cx, |p| {
+        p.installations = Remote::Loaded(vec![]);
+        p.review = review;
+    });
+    a11y_tree::tree(cx);
+    // The review stands in Install's place, and Approve is its first button.
+    cx.update(|window, cx| window.focus_next(cx));
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert!(view.update(cx, |p, _| p.busy), "Enter approves");
+}
+
+/// A bot of YAPP's own is added with one press, so its row says it all.
+#[test]
+fn an_offer_names_what_it_asks_a_yes_for() {
+    let mut app = whos_in();
+    app.manifest["scopes"] = serde_json::json!(["asks", "commands", "messages:write"]);
+    app.manifest["actions"] = serde_json::json!([{"id": "start", "title": "Start the game"}]);
+    let offer = super::from_yapp::Offer::of(&app).unwrap();
+    assert_eq!(
+        offer.asks.as_deref(),
+        Some("For a yes to: Start the game (start)")
+    );
+    assert_eq!(offer.approval.actions[0].title, "Start the game");
 }
 
 /// The chat's commands follow at once, also when the answer got lost: the change may
@@ -359,6 +496,7 @@ fn adding_or_removing_an_app_looks_for_the_open_channels_commands(cx: &mut TestA
             let approval = Approval {
                 version: "1.0.0".into(),
                 scopes: vec![],
+                actions: Vec::new(),
             };
             p.add(yapp_domain::AppId::new(), approval, "Added".into(), cx)
         },
@@ -385,6 +523,8 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
         view.update(cx, |p, cx| {
             let made = InstallationDto {
                 made_by: maker,
+                needs_token: false,
+                sends_to: None,
                 pending_upgrade: None,
                 scopes: scopes.iter().map(|s| s.to_string()).collect(),
                 ..poll()
@@ -399,8 +539,8 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
     };
     let me = view.read_with(cx, |p, _| p.client.user_id());
     let ticked = |on: &str| Some((super::making::WRITES.to_owned(), on.to_owned()));
-    let theirs = "Disable, New token, Uninstall".to_owned();
-    let yours = "Disable, How to start it: Poll, Uninstall".to_owned();
+    let theirs = "Disable Poll, New token for Poll, Uninstall Poll".to_owned();
+    let yours = "Disable Poll, How to start it: Poll, Uninstall Poll".to_owned();
     assert_eq!(made_by(cx, None, &["widgets"]), (theirs.clone(), None));
     let other = Some(UserId::new());
     assert_eq!(made_by(cx, other, &["widgets"]), (theirs, ticked("False")));
@@ -505,4 +645,248 @@ fn going_back_while_its_being_made_looks_again(cx: &mut TestAppContext) {
     };
     assert_eq!(reloads_after(false), 0);
     assert_eq!(reloads_after(true), 1);
+}
+
+/// Once a letter was left for each line of what it does, beside its name and Remove.
+#[gpui::test]
+fn what_yapps_own_bot_does_has_the_rows_whole_width(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| p.from_yapp = offered(true, vec![whos_in()]));
+    view.update(cx, |p, cx| {
+        p.installations = Remote::Loaded(vec![installed(&whos_in_as(p))]);
+        cx.notify();
+    });
+    for wide in [280.0, 900.0] {
+        cx.simulate_resize(gpui::size(gpui::px(wide), gpui::px(600.0)));
+        cx.run_until_parked();
+        let says = cx.debug_bounds("from-yapp-says").expect("drawn");
+        assert!(says.size.width > gpui::px(wide * 0.8), "{wide}: {says:?}");
+        let remove = cx.debug_bounds("from-yapp-remove").expect("drawn");
+        assert!(remove.right() < gpui::px(wide), "{wide}: {remove:?}");
+    }
+}
+
+/// The page on a server that takes "right" for the password, and what that was sent.
+struct Asking<'a> {
+    view: gpui::Entity<AppsPage>,
+    _closes: ClosesWindow,
+    rt: tokio::runtime::Runtime,
+    cx: &'a mut VisualTestContext,
+    client: ClientHandle,
+    sent: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    asked: Rc<RefCell<Vec<Confirmation>>>,
+    _dir: tempfile::TempDir,
+}
+
+fn asking(cx: &mut TestAppContext, listed: InstallationDto) -> Asking<'_> {
+    let sent: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+    let log = sent.clone();
+    let (list, app) = (listed.clone(), whos_in());
+    let (rt, client, dir) = client_served(move |request| {
+        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
+        let answer = match (request.method.as_str(), request.path.as_str()) {
+            ("GET", _) => (
+                404,
+                r#"{"error":{"code":"not_found","message":"-"}}"#.to_owned(),
+            ),
+            ("POST", "/v1/apps") => {
+                let made = serde_json::json!({"app": app, "webhook_secret": "yapp_whsec_not-real"});
+                (201, made.to_string())
+            }
+            _ if body["proof"]["password"] != "right" => (
+                403,
+                r#"{"error":{"code":"wrong_password","message":"-"}}"#.to_owned(),
+            ),
+            (_, path) if path.ends_with("/token") => (200, r#"{"token":"yapp_b_x"}"#.to_owned()),
+            _ => {
+                let made = serde_json::json!({"installation": list, "token": "yapp_b_x"});
+                (201, made.to_string())
+            }
+        };
+        if request.method == "POST" {
+            log.lock().unwrap().push((request.path, body));
+        }
+        async move { answer }
+    });
+    client.pretend_server_has_keys(true);
+    cx.update(crate::keys::bind_keys);
+    let (handle, shown) = (crate::job::Jobs::on(rt.handle()), client.clone());
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let friends = (WorkspaceId::new(), "Friends".into());
+        let mut page = AppsPage::new(handle, shown, Theme::load(false), friends, cx);
+        page.installations = Remote::Loaded(vec![listed]);
+        page
+    });
+    let asked: Rc<RefCell<Vec<Confirmation>>> = Rc::default();
+    let hears = asked.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &AppsEvent, _| {
+            if let AppsEvent::Confirm(question) = event {
+                hears.borrow_mut().push(question.clone());
+            }
+        })
+        .detach();
+    });
+    Asking {
+        _closes: ClosesWindow::of(cx),
+        view,
+        cx,
+        rt,
+        client,
+        sent,
+        asked,
+        _dir: dir,
+    }
+}
+
+impl Asking<'_> {
+    /// What the page asked, given `password`: once it's answered `done`.
+    fn question(&mut self) -> Confirmation {
+        self.cx.run_until_parked();
+        self.asked.borrow_mut().pop().expect("a question")
+    }
+
+    fn until(&mut self, mut done: impl FnMut(&AppsPage) -> bool) {
+        let view = self.view.clone();
+        let came = run_jobs_until(&self.rt, self.cx, |cx| {
+            view.read_with(cx, |p, _| !p.busy && done(p))
+        });
+        let notice = self.view.read_with(self.cx, |p, _| p.notice.clone());
+        assert!(came, "{notice:?}");
+    }
+
+    fn sent_to(&self) -> Vec<String> {
+        let sent = self.sent.lock().unwrap();
+        let last = |path: &String| path.rsplit('/').next().unwrap_or_default().to_owned();
+        sent.iter().map(|(path, _)| last(path)).collect()
+    }
+}
+
+/// Registering it worked and the password was wrong: it isn't registered again, and its webhook
+/// secret comes with the token.
+#[gpui::test]
+fn installing_takes_your_password_and_registers_once(cx: &mut TestAppContext) {
+    let mut o = asking(cx, poll());
+    let manifest = "manifest = 1\nid = \"com.example.poll\"\nname = \"Poll\"\n\
+                    version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"commands\"]\n";
+    let read = super::review::read_manifest(manifest).expect("a manifest");
+    o.view.update(o.cx, |p, cx| {
+        p.review = Some(Review::register(&read, manifest.into()));
+        p.approve(cx);
+    });
+    assert!(o.sent.lock().unwrap().is_empty(), "it asks first");
+    let question = o.question();
+    assert_eq!(question.ask.title, "Install Poll in Friends?");
+
+    let sheet = give(&question, "wrong", &o.rt, &o.client, o.cx);
+    o.until(|p| p.handover.is_some());
+    let says = sheet_says(&sheet, o.cx);
+    assert_eq!(says.as_deref(), Some("That password is wrong."));
+    o.view.read_with(o.cx, |p, _| {
+        // Cancel now leaves the review, and the secret to copy.
+        assert!(p.review.is_some());
+        let handover = p.handover.as_ref().unwrap();
+        assert!(handover.has_webhook_secret() && !handover.has_token());
+        let notice = p.notice.clone().unwrap().unwrap();
+        assert!(
+            notice.contains("registered, and not installed yet"),
+            "{notice}"
+        );
+    });
+
+    again(&sheet, "right", o.cx);
+    o.until(|p| p.handover.as_ref().is_some_and(Handover::has_token));
+    o.view.read_with(o.cx, |p, _| {
+        assert!(p.review.is_none());
+        assert!(p.handover.as_ref().unwrap().has_webhook_secret());
+    });
+    assert_eq!(o.sent_to(), ["apps", "apps", "apps"]);
+    let sent = o.sent.lock().unwrap();
+    let registered = sent.iter().filter(|(path, _)| path == "/v1/apps").count();
+    assert_eq!(registered, 1);
+}
+
+#[gpui::test]
+fn one_without_a_token_says_where_it_sends_before_it_gets_one(cx: &mut TestAppContext) {
+    let mut silent = poll();
+    silent.needs_token = true;
+    silent.sends_to = Some("poll.example.org".into());
+    let mut o = asking(cx, silent.clone());
+    let tree = a11y_tree::tree(o.cx);
+    tree.labelled("Poll (bot), version 1.0.0, On, needs a new token");
+    o.view
+        .update(o.cx, |p, cx| p.ask_for_new_token(&silent, cx));
+    let question = o.question();
+    let detail = &question.ask.detail;
+    assert!(
+        detail.contains("poll.example.org") && !detail.contains("stops working"),
+        "{detail}"
+    );
+    let sheet = give(&question, "wrong", &o.rt, &o.client, o.cx);
+    let cx = &mut *o.cx;
+    assert!(run_jobs_until(&o.rt, cx, |cx| sheet_says(&sheet, cx).is_some()));
+    o.view.read_with(o.cx, |p, _| {
+        assert!(p.notice.is_none() && p.handover.is_none())
+    });
+    again(&sheet, "right", o.cx);
+    o.until(|p| p.handover.is_some());
+    assert_eq!(o.sent_to(), ["token", "token"]);
+}
+
+/// A file picked before the password was asked for is read while it is: what comes up then isn't
+/// what the sheet named.
+#[gpui::test]
+fn a_review_that_comes_late_isnt_what_the_password_was_for(cx: &mut TestAppContext) {
+    let manifest = |id: &str, name: &str| {
+        format!(
+            "manifest = 1\nid = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"\n\
+             host_api = \"^1\"\nscopes = [\"commands\"]\n"
+        )
+    };
+    let poll_text = manifest("com.example.poll", "Poll");
+    let read = super::review::read_manifest(&poll_text).expect("a manifest");
+    for registered in [false, true] {
+        let mut o = asking(cx, poll());
+        o.view.update(o.cx, |p, cx| {
+            p.instance_admin = true;
+            p.review = Some(Review::register(&read, poll_text.clone()));
+            p.approve(cx);
+        });
+        let question = o.question();
+        let sheet = registered.then(|| {
+            let sheet = give(&question, "wrong", &o.rt, &o.client, o.cx);
+            o.until(|p| p.handover.is_some());
+            sheet
+        });
+        let before = o.sent_to();
+
+        let other = manifest("com.example.other", "Other");
+        o.view.update(o.cx, |p, cx| p.bring(other, cx));
+        o.until(|p| p.review.as_ref().is_some_and(|r| r.name == "Other"));
+        let _sheet = match sheet {
+            Some(sheet) => {
+                again(&sheet, "right", o.cx);
+                sheet
+            }
+            None => give(&question, "right", &o.rt, &o.client, o.cx),
+        };
+        o.until(|p| matches!(&p.notice, Some(Err(why)) if why.contains("Poll wasn't installed")));
+        assert_eq!(o.sent_to(), before, "nothing more was asked for");
+        o.view.read_with(o.cx, |p, _| {
+            assert!(p.review.is_some(), "the other one can be looked at");
+            assert_eq!(p.handover.is_some(), registered);
+        });
+    }
+}
+
+/// An upgrade makes no token.
+#[gpui::test]
+fn an_upgrade_takes_no_password(cx: &mut TestAppContext) {
+    let o = asking(cx, poll());
+    o.view.update(o.cx, |p, cx| {
+        p.review = Review::upgrade(&poll());
+        p.approve(cx);
+        assert!(p.busy);
+    });
+    o.cx.run_until_parked();
+    assert!(o.asked.borrow().is_empty());
 }

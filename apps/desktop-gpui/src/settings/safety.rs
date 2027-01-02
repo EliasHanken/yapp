@@ -17,6 +17,7 @@ use crate::theme::Theme;
 use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::note::note;
+use crate::ui::waiting::loading;
 
 impl SettingsPanel {
     pub(super) fn load_blocked(&mut self, cx: &mut Context<Self>) {
@@ -109,9 +110,8 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let list = match &self.blocked {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(load_failed(
                 e.clone(),
                 retry_button("blocked-retry", &t).on_click(
@@ -142,7 +142,7 @@ impl SettingsPanel {
         let c = t.colors;
         let list =
             match &self.rate_limits {
-                None | Some(Remote::Loading) => div().text_color(c.muted).child("Loading…"),
+                None | Some(Remote::Loading) => div().child(loading("Loading…", &t)),
                 Some(Remote::Failed(e)) => div().child(load_failed(
                     e.clone(),
                     retry_button("rate-limits-retry", &t).on_click(cx.listener(
@@ -173,8 +173,14 @@ impl SettingsPanel {
                                 .flex()
                                 .justify_between()
                                 .gap(Theme::space(3))
-                                .child(div().flex_1().child(what))
-                                .child(div().flex_none().text_color(c.muted).child(when))
+                                .child(div().flex_1().min_w_0().child(what))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "rate-limit-when".to_owned())
+                                        .flex_none()
+                                        .text_color(c.muted)
+                                        .child(when),
+                                )
                         }),
                     )
                 }

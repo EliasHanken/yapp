@@ -96,6 +96,8 @@ struct Received {
 /// A call that is up, and what it was last told.
 struct Live {
     room: ChannelId,
+    /// How many lines of your share it was told to send at most.
+    share_up_to: u32,
     /// Which stay there it's for ([`crate::voice::Voices::stay`]): the next gets a call of its own.
     stay: u64,
     call: Box<dyn Call>,
@@ -1088,6 +1090,11 @@ impl Driver {
             live.watching.remove(&of);
             live.call.unwatch(&of.user.to_string(), of.slot);
             sh.calls.frames.close(of);
+            sh.calls.narrow.forget(of);
+        }
+        let up_to = company::your_share_up_to(sh);
+        if known && std::mem::replace(&mut live.share_up_to, up_to) != up_to {
+            live.call.share_up_to(up_to);
         }
         if !known {
             for (of, Received { volume, .. }) in &mut live.watching {
@@ -1292,12 +1299,26 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 /// Where the engine hands the frames of the share `of`, from now on: the app is told of them.
-fn frames_of(sh: &Shared, of: ShareId) -> ShareFrames {
+fn frames_of(sh: &Arc<Shared>, of: ShareId) -> ShareFrames {
     let watch = sh.calls.frames.open(of);
     let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
-    ShareFrames::new(move |frame| {
+    let narrow = sh.calls.narrow.clone();
+    let frames = ShareFrames::new(move |frame| {
+        if narrow.came(of, &frame) {
+            let _ = events.send(ClientEvent::ShareMadeSmaller { share: of });
+        }
         if slots.put(of, watch, frame) {
             let _ = events.send(ClientEvent::ShareFrame { share: of });
+        }
+    });
+    // The call holds on to this, and must not to the client.
+    let sh = Arc::downgrade(sh);
+    frames.heard_stopping(move || {
+        let Some(sh) = sh.upgrade() else { return };
+        let asked = sh.calls.shown_up_to(of).is_some();
+        if (sh.calls.narrow).stopped(of, asked, std::time::Instant::now()) {
+            tracing::info!("a large shared screen kept stopping: asking for a smaller one");
+            sh.calls.command(CallCommand::Follow);
         }
     })
 }
@@ -1384,6 +1405,7 @@ async fn connect(
         url: pass.url,
         token: pass.token,
         microphone: pass.sources.contains(&MediaSource::Microphone),
+        share_max_kbps: pass.share_max_kbps,
     };
     let connecting = engine.connect(pass, controls, volumes.clone(), devices.clone(), events);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
@@ -1403,6 +1425,7 @@ async fn connect(
             switch_failed(sh, DeviceKind::Output, output.err().map(|e| e.to_string()));
             Ok(Live {
                 room,
+                share_up_to: super::share::USUAL_LINES,
                 stay,
                 call,
                 events: receiver,

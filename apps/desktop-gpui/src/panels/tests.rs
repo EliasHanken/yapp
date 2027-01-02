@@ -3,7 +3,9 @@
 //! are made up here; nothing connects.
 
 mod adding;
+mod beside;
 mod chart;
+mod ended;
 mod in_chat;
 mod jobs;
 mod lines;
@@ -114,6 +116,7 @@ fn page(rev: u64, content: Vec<WidgetNode>) -> PanelAnswer {
         sent_at: now,
         quiet_since: None,
         now: Some(now),
+        job: None,
     }
 }
 
@@ -314,6 +317,7 @@ fn an_old_page_stays_and_says_what_it_is(cx: &mut TestAppContext) {
         rev: 2,
         sent_at: OffsetDateTime::now_utc(),
         quiet_since: Some(OffsetDateTime::now_utc()),
+        made: Default::default(),
     };
     answers(&mut o, Ok(quiet));
     assert!(says(&mut o, "This is what was true then."));

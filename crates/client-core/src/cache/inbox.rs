@@ -670,6 +670,7 @@ mod tests {
                 also_in_channel: false,
                 silent: false,
                 held_until_ms: Some(i64::MAX),
+                choice: None,
                 post_title: None,
             };
             (self
@@ -837,6 +838,7 @@ mod tests {
             also_in_channel: false,
             silent: false,
             held_until_ms: None,
+            choice: None,
             post_title: None,
         };
         (f.cache.enqueue_text(f.channel, key, draft, f.me.clone(), 1))

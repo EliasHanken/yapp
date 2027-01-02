@@ -168,7 +168,10 @@ impl Shell {
                 self.forget_image_failure(cx);
                 cx.notify();
             }
-            (FileAction::Open, _) => self.open_image_viewer(file.clone(), window, cx),
+            (FileAction::Open, _) => {
+                let pane = shown.map_or(ComposeTarget::Channel, |(pane, _)| pane);
+                self.open_image_viewer_from(file.clone(), pane, window, cx)
+            }
             (FileAction::Watch(_), _) => {
                 if let Some((pane, row)) = shown {
                     self.watch_or_pause(row, pane, file, window, cx);

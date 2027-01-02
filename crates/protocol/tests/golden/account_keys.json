@@ -1,0 +1,30 @@
+{
+  "bots": [
+    {
+      "computer": "ADA-LAPTOP",
+      "heard_at": "2026-12-29T18:00:00Z",
+      "installation_id": "00000000-0000-0000-0000-000000000015",
+      "made_at": "2026-12-28T09:15:00Z",
+      "name": "Thursday",
+      "workspace": "Friends",
+      "workspace_id": "00000000-0000-0000-0000-000000000002"
+    },
+    {
+      "agent": true,
+      "computer": "ATTIC",
+      "installation_id": "00000000-0000-0000-0000-000000000016",
+      "made_at": "2026-12-28T09:15:00Z",
+      "name": "claude",
+      "workspace": "Friends",
+      "workspace_id": "00000000-0000-0000-0000-000000000002"
+    }
+  ],
+  "webhooks": [
+    {
+      "made_at": "2026-12-28T09:15:00Z",
+      "name": "Deploys",
+      "webhook_id": "00000000-0000-0000-0000-00000000001f",
+      "workspace_id": "00000000-0000-0000-0000-000000000002"
+    }
+  ]
+}

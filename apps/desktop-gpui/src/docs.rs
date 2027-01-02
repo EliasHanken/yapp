@@ -15,6 +15,7 @@
 
 mod access;
 mod adding;
+mod beside;
 mod cells;
 mod changes;
 mod comments;
@@ -75,6 +76,7 @@ pub(crate) use self::page::{
     PAGE_CONTEXT, PreviousDoc, RenameDoc,
 };
 use self::page::{DocsAsk, NOT_IN_IT};
+pub(crate) use self::pictures::still;
 use crate::attachments::LocalFile;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
@@ -95,6 +97,10 @@ pub(crate) struct Docs {
     pages: HashMap<Whose, (Entity<DocsPage>, Subscription)>,
     /// Whose has the main area, if not something else does.
     open: Option<Whose>,
+    /// Beside the chat.
+    beside: Option<beside::Beside>,
+    /// The one that was there, until it's back in its card.
+    leaves: Option<beside::Beside>,
     everywhere: Rc<Everywhere>,
 }
 
@@ -183,6 +189,12 @@ impl Shell {
         docs.pages.get(&docs.open?).map(|(page, _)| page)
     }
 
+    /// The page that's in front of you: in the main area, or beside the chat.
+    pub(crate) fn docs_in_sight(&self) -> Option<&Entity<DocsPage>> {
+        let beside = || Some(&self.docs.as_ref()?.beside.as_ref()?.page);
+        self.docs_page().or_else(beside)
+    }
+
     /// Something is being written that's gone if it isn't saved, also where you left it to go to
     /// a channel. Not in a page people write in together: that's kept as it's written.
     pub(crate) fn has_unsaved_doc(&self, cx: &App) -> bool {
@@ -193,7 +205,10 @@ impl Shell {
     fn unsaved_docs<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = Whose> + 'a {
         let pages = self.docs.iter().flat_map(|docs| &docs.pages);
         let unsaved = pages.filter(|(_, (page, _))| page.read(cx).has_unsaved(cx));
-        unsaved.map(|(whose, _)| *whose)
+        let beside = self.docs.iter().flat_map(Docs::beside_ones);
+        let beside = beside.filter(|one| one.page.read(cx).has_unsaved(cx));
+        let beside = beside.map(|one| Some(one.workspace));
+        unsaved.map(|(whose, _)| *whose).chain(beside)
     }
 
     fn is_in_workspace(&self, id: WorkspaceId) -> bool {
@@ -212,7 +227,7 @@ impl Shell {
 
     /// Something about a page that's open for typing together may be new; `None` for any.
     pub(crate) fn live_doc_changed(&self, doc: Option<DocId>, cx: &mut Context<Self>) {
-        if let Some(page) = self.docs_page() {
+        if let Some(page) = self.docs_in_sight() {
             page.update(cx, |p, cx| p.live_doc_changed(doc, cx));
         }
         self.see_doc_mentions(cx);
@@ -225,7 +240,7 @@ impl Shell {
             return;
         }
         if let Some(doc) = self
-            .docs_page()
+            .docs_in_sight()
             .and_then(|page| page.read(cx).reads_now(cx))
         {
             self.client.saw_doc_mentions(doc, None);
@@ -234,7 +249,7 @@ impl Shell {
 
     /// Others opened docs in `workspace`, or left them.
     pub(crate) fn docs_open_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        if let Some(page) = self.docs_page() {
+        if let Some(page) = self.docs_in_sight() {
             page.update(cx, |p, cx| p.docs_open_changed(workspace, cx));
         }
     }
@@ -249,7 +264,7 @@ impl Shell {
         self.has_doc_copies = !copies.is_empty();
         let new = copies.iter().find(|copy| Some(copy.doc) == new);
         let new = new.map(|copy| (copy.doc, copy.title.clone()));
-        let page = self.docs_page().cloned();
+        let page = self.docs_in_sight().cloned();
         if let Some(page) = &page {
             page.update(cx, |p, cx| p.copies_are(copies, cx));
         }
@@ -266,14 +281,14 @@ impl Shell {
 
     /// Someone's name or picture may be another.
     pub(crate) fn doc_user_changed(&self, user: UserId, cx: &mut Context<Self>) {
-        if let Some(page) = self.docs_page() {
+        if let Some(page) = self.docs_in_sight() {
             page.update(cx, |p, cx| p.user_changed(user, cx));
         }
     }
 
     /// Which docs there are in `workspace`, or who sees them, changed.
     pub(crate) fn doc_list_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        if let Some(page) = self.docs_page() {
+        if let Some(page) = self.docs_in_sight() {
             page.update(cx, |p, cx| p.list_changed(workspace, cx));
         }
     }
@@ -281,7 +296,8 @@ impl Shell {
     pub(crate) fn retheme_docs(&self, cx: &mut Context<Self>) {
         if let Some(docs) = &self.docs {
             let theme = self.theme;
-            for (page, _) in docs.pages.values() {
+            let beside = docs.beside_ones().map(|one| &one.page);
+            for page in docs.pages.values().map(|(page, _)| page).chain(beside) {
                 page.update(cx, |p, cx| p.set_theme(theme, cx));
             }
         }
@@ -295,6 +311,7 @@ impl Shell {
         // A server on an older version for a moment doesn't cost anyone what they wrote.
         if !self.client.server_has_docs() {
             self.close_docs(cx);
+            self.doc_beside_leaves(cx);
             return cx.notify();
         }
         self.docs_go_by_where_you_are(cx);
@@ -325,16 +342,18 @@ impl Shell {
 
     /// The connection is back: what the list missed is fetched.
     pub(crate) fn docs_connected(&self, cx: &mut Context<Self>) {
-        if let Some(page) = self.docs_page() {
+        if let Some(page) = self.docs_in_sight() {
             page.update(cx, |p, cx| p.connected_again(cx));
         }
     }
 
     fn tell_docs_where(&self, cx: &mut Context<Self>) {
-        let whose = self.docs.as_ref().and_then(|docs| docs.open).flatten();
+        let beside = |docs: &Docs| docs.beside.as_ref().map(|one| one.workspace);
+        let docs = self.docs.as_ref();
+        let whose = docs.and_then(|docs| docs.open.unwrap_or_else(|| beside(docs)));
         let place = self.workspaces.iter().find(|w| Some(w.id) == whose);
         let place = place.map(|w| (w.id, w.name.clone()));
-        if let Some(page) = self.docs_page() {
+        if let Some(page) = self.docs_in_sight() {
             page.update(cx, |p, cx| p.set_place(place, cx));
         }
     }
@@ -392,29 +411,47 @@ impl Shell {
             self.close_menus();
             self.close_pages(cx);
         }
-        let docs = self.docs.get_or_insert_with(|| Docs {
-            pages: HashMap::new(),
-            open: None,
-            everywhere: Rc::new(Everywhere {
-                reads: RefCell::new(self.client.doc_reads()),
-                hides_tree: Cell::new(self.client.hides_docs_tree()),
-                ..Everywhere::default()
-            }),
-        });
-        docs.open = Some(whose);
-        docs.pages.entry(whose).or_insert_with(|| {
-            let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-            let everywhere = docs.everywhere.clone();
-            let page = cx.new(|cx| DocsPage::new(rt, client, theme, whose, everywhere, cx));
-            let sub = cx.subscribe_in(&page, window, Self::docs_ask);
-            (page, sub)
-        });
+        // The same page isn't open twice.
+        self.doc_beside_leaves(cx);
+        self.forget_leaving_doc(cx);
+        self.docs_kept().open = Some(whose);
+        if self.docs_page().is_none() {
+            let made = self.new_docs_page(whose, window, cx);
+            self.docs_kept().pages.insert(whose, made);
+        }
         if let Some(page) = self.docs_page().cloned() {
             page.update(cx, show);
             self.tell_docs_where(cx);
             window.focus(&page.focus_handle(cx), cx);
         }
         cx.notify();
+    }
+
+    fn docs_kept(&mut self) -> &mut Docs {
+        self.docs.get_or_insert_with(|| Docs {
+            pages: HashMap::new(),
+            open: None,
+            beside: None,
+            leaves: None,
+            everywhere: Rc::new(Everywhere {
+                reads: RefCell::new(self.client.doc_reads()),
+                hides_tree: Cell::new(self.client.hides_docs_tree()),
+                ..Everywhere::default()
+            }),
+        })
+    }
+
+    fn new_docs_page(
+        &mut self,
+        whose: Whose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<DocsPage>, Subscription) {
+        let everywhere = self.docs_kept().everywhere.clone();
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let page = cx.new(|cx| DocsPage::new(rt, client, theme, whose, everywhere, cx));
+        let asks = cx.subscribe_in(&page, window, Self::docs_ask);
+        (page, asks)
     }
 
     fn docs_ask(
@@ -427,6 +464,7 @@ impl Shell {
         let page = page.downgrade();
         match ask {
             DocsAsk::BackToForYou => self.back_to_activity(window, cx),
+            DocsAsk::BackToChat => self.close_page_beside(window, cx),
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
             DocsAsk::Person(name, at) => self.open_mention_card(name, *at, window, cx),
             DocsAsk::Someone(someone) => self.show_someone(someone, window, cx),
@@ -457,7 +495,7 @@ impl Shell {
             DocsAsk::LeftWriting => {
                 self.docs_go_by_where_you_are(cx);
                 // Its community is gone, and the channel has the main area again.
-                if !self.docs_open() {
+                if self.docs_in_sight().is_none() {
                     self.focus_composer(window, cx);
                 }
             }

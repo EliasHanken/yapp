@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, ImageSource, Img, ImgResourceLoader,
     InteractiveElement as _, IntoElement as _, ParentElement as _, RenderImage, Resource, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, WeakEntity,
-    div, img, px,
+    div, img, prelude::FluentBuilder as _, px,
 };
 use image::codecs::webp::WebPDecoder;
 use tokio::sync::Semaphore;
@@ -25,6 +25,7 @@ use yapp_protocol::http::ImageInfo;
 use super::reader::COLUMN;
 use crate::attachments::damaged_in_place;
 use crate::avatar::render_image;
+use crate::beside_chat::Landing;
 use crate::gif_play::{self, Playing};
 use crate::icons::{Icon, icon};
 use crate::job::Job;
@@ -103,7 +104,30 @@ fn made(file: &Path) -> Option<RenderImage> {
     if may_move(&bytes) {
         return None;
     }
-    let picture = yapp_rendition::upright(&bytes)
+    smaller(&bytes)
+}
+
+/// Picture `id` of `doc` as it's shown outside of its page: as big as there, and one that moves stands
+/// still. Nothing for one that can't be read.
+pub(crate) async fn still(
+    client: ClientHandle,
+    doc: DocId,
+    id: DocPictureId,
+) -> Result<Option<RenderImage>, ClientError> {
+    let _turn = AT_ONCE.acquire().await;
+    let file = client.doc_picture(doc, id).await?;
+    let made = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&file.path)
+            .inspect_err(|e| log::warn!("reading a doc's picture: {e}"))
+            .ok()?;
+        smaller(&bytes)
+    });
+    Ok(made.await.ok().flatten())
+}
+
+/// The picture in these `bytes`, as big as it's drawn.
+fn smaller(bytes: &[u8]) -> Option<RenderImage> {
+    let picture = yapp_rendition::upright(bytes)
         .inspect_err(|e| log::warn!("making a doc's picture smaller: {e}"))
         .ok()?;
     let whole @ (w, h) = picture.dimensions();
@@ -138,6 +162,8 @@ pub(crate) struct DocPictures {
     /// Where that is: its tone says whether pictures that move wait for you.
     workspace: Option<WorkspaceId>,
     all: HashMap<DocPictureId, Fetched>,
+    /// One may be on its way here from a card in the chat.
+    landing: Landing,
 }
 
 impl DocPictures {
@@ -152,6 +178,7 @@ impl DocPictures {
                 doc: None,
                 workspace: None,
                 all: HashMap::new(),
+                landing: Landing::of(cx),
             }
         })
     }
@@ -165,6 +192,13 @@ impl DocPictures {
     pub(crate) fn let_go(&mut self, cx: &mut App) {
         self.doc = None;
         self.keep_only(&HashSet::new(), cx);
+    }
+
+    /// Picture `id` is here already, from `file`.
+    #[cfg(feature = "drawing-bench")]
+    pub(super) fn has_for_bench(&mut self, id: DocPictureId, size: ImageInfo, file: PathBuf) {
+        let here = Fetched::Here(size, Drawn::File(file, Playing::default()));
+        self.all.insert(id, here);
     }
 
     #[cfg(test)]
@@ -323,7 +357,9 @@ impl DocPictures {
                     .relative()
                     .w(px(width))
                     .max_w_full()
+                    .when(self.landing.is_empty_for(id), |d| d.opacity(0.0))
                     .child(picture)
+                    .child(self.landing.place_of(id))
                     .children(play)
                     .into_any_element()
             }

@@ -35,7 +35,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
-use crate::ui::pill::{self, Count, bot_tag, spoken};
+use crate::ui::pill::{self, Count, agent_tag, bot_tag, spoken, spoken_agent};
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui_font::{ui_font, width_of};
@@ -56,6 +56,7 @@ const SOFT_END: f32 = 20.0;
 /// Our line's height, and what the bot keeps of it: its picture and tag, without its name.
 const LINE_HEIGHT: f32 = 24.0;
 const BOT_WIDTH: f32 = 66.0;
+const AGENT_WIDTH: f32 = 80.0;
 const OFFICIAL_WIDTH: f32 = 100.0;
 /// The bot's picture in our line.
 const PICTURE: f32 = 18.0;
@@ -258,6 +259,13 @@ impl Shell {
 
     /// How wide a page's column is, by what was drawn last.
     pub(super) fn page_room(&self) -> f32 {
+        let beside = self
+            .panel_beside_the_chat()
+            .and(self.width_beside_the_chat());
+        if let Some(beside) = beside {
+            return (beside - crate::ui::sheet::AROUND).min(self.page_width())
+                - 2.0 * f32::from(Theme::space(4));
+        }
         let room = match f32::from(self.panels.room.get()) {
             0.0 => self.room_of_the_channel(),
             room => room,
@@ -293,7 +301,7 @@ impl Shell {
         };
         let over = panel.job.as_ref().map(|job| job.over);
         let work = over.zip(page);
-        let work = work.and_then(|(over, page)| Work::read(&page.content, over));
+        let work = work.and_then(|(over, page)| Work::of(page, over));
         let files_open = open.work.files_open;
         let of_work = work.as_ref().map(|work| work.blocks(files_open));
         let blocks = match (&of_work, page) {
@@ -381,7 +389,11 @@ impl Shell {
         };
         let bot = cards::name(&panel.bot);
         let official = self.workspace_apps.official(panel.bot.id);
-        let kind = if official { "an Official bot" } else { "a bot" };
+        let kind = match (official, panel.job.is_some()) {
+            (true, _) => "an Official bot",
+            (false, true) => "an agent",
+            (false, false) => "a bot",
+        };
         let region = SharedString::from(format!("{}, from {bot}, {kind}", panel.title));
         Some(
             div()
@@ -587,15 +599,24 @@ impl Shell {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c.text)
             .child(panel.title.clone());
+        // Only an agent has jobs.
+        let (tag, tagged) = match panel.job {
+            Some(_) => (agent_tag(official, &t), spoken_agent(official)),
+            None => (bot_tag(official, &t), spoken(official)),
+        };
+        let least = match (official, &panel.job) {
+            (true, _) => OFFICIAL_WIDTH,
+            (false, Some(_)) => AGENT_WIDTH,
+            (false, None) => BOT_WIDTH,
+        };
         let by = div()
             .id("panel-bot")
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
-                "{name} {}, about this app",
-                spoken(official)
+                "{name} {tagged}, about this app"
             )))
             .map(crate::ui::focus::reachable)
-            .min_w(px(if official { OFFICIAL_WIDTH } else { BOT_WIDTH }))
+            .min_w(px(least))
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -612,7 +633,7 @@ impl Shell {
             }))
             .children(picture)
             .child(div().min_w_0().truncate().child(name))
-            .child(bot_tag(official, &t));
+            .child(tag);
         let line = |d: gpui::Div| d.h(px(LINE_HEIGHT)).flex().items_center();
         let names = line(div())
             .max_w_full()
@@ -633,6 +654,11 @@ impl Shell {
             .pt(px(8.0))
             .text_size(px(t.size.small))
             .text_color(c.muted)
+            .children(self.panel_beside_the_chat().is_some().then(|| {
+                icon_button("panel-back", Icon::Previous, "Back to the chat", &t)
+                    .debug_selector(|| "panel-back".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.close_page_beside(window, cx)))
+            }))
             .child(
                 // Without room for the time on this line, it's on the next, which isn't seen.
                 div()

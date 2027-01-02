@@ -11,6 +11,7 @@ use jiff::tz::TimeZone;
 use yapp_client_core::cache::{DeliveryState, MessageView, ThreadSummary};
 use yapp_domain::{MessageId, UserId};
 
+use crate::beside_chat::{Card, Face, Left, Line};
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::message_list::moment_label;
@@ -33,6 +34,17 @@ pub fn deleted_line(t: &Theme) -> gpui::Div {
         .italic()
         .child(icon(Icon::Delete, 14.0, t.colors.muted))
         .child(DELETED)
+}
+
+/// How much is seen of a line whose thread is open.
+const QUIET: f32 = 0.6;
+
+/// The dot of a line with replies you haven't read.
+const DOT: f32 = 8.0;
+
+/// So many things `wide`, each with the line's gap after it.
+fn room_for(things: usize, wide: f32) -> gpui::Pixels {
+    (px(wide) + Theme::space(2)) * things as f32
 }
 
 /// How many repliers the line names.
@@ -212,6 +224,35 @@ impl Shell {
             false => label,
         });
         let (count, rest) = line.split_once(" · ").unwrap_or((line.as_str(), ""));
+        let card = Card::Thread(local_id);
+        let left = self.beside.left_of(&card);
+        let face = Face {
+            fill: c.panel,
+            round: px(t.radius.md),
+            picture: None,
+            draws: Some(
+                Line {
+                    glyph: Some(Icon::Thread),
+                    words: SharedString::from(line.clone()),
+                    left: Theme::space(2),
+                    between: room_for(repliers.len(), FACE) + room_for(usize::from(unread), DOT),
+                    size: px(t.size.small),
+                }
+                .draws(&t),
+            ),
+        };
+        let lies = self.beside.cards.lies(pane, card, face);
+        // People read it while its thread is open too: it's only quieter.
+        let words_show = match left {
+            Left::All => 1.0,
+            Left::Outline(shows) => QUIET * shows,
+        };
+        let content = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .opacity(words_show);
         Some(
             div()
                 .id(("thread-summary", local_id as u64 as usize))
@@ -226,15 +267,13 @@ impl Shell {
                 .mt(px(4.0))
                 .self_start()
                 .max_w_full()
-                .flex()
-                .items_center()
-                .gap(Theme::space(2))
+                .relative()
                 .px(Theme::space(2))
                 .py(px(3.0))
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
-                .bg(c.panel)
+                .when(left == Left::All, |d| d.bg(c.panel))
                 .cursor_pointer()
                 .text_size(px(t.size.small))
                 .hover(|s| s.bg(c.hover))
@@ -242,35 +281,35 @@ impl Shell {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.open_thread(&opened, window, cx)),
                 )
-                .child(icon(Icon::Thread, 14.0, c.soft))
-                .when(unread, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .size(px(8.0))
-                            .rounded_full()
-                            .bg(c.accent_strong),
-                    )
-                })
-                .children(faces)
                 .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.accent_text)
-                        .child(count.to_owned()),
+                    content
+                        .child(icon(Icon::Thread, 14.0, c.soft))
+                        .when(unread, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(DOT))
+                                    .rounded_full()
+                                    .bg(c.accent_strong),
+                            )
+                        })
+                        .children(faces)
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c.accent_text)
+                                .child(count.to_owned()),
+                        )
+                        .child(div().min_w_0().truncate().text_color(c.muted).child(
+                            if rest.is_empty() {
+                                String::new()
+                            } else {
+                                format!("· {rest}")
+                            },
+                        )),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(c.muted)
-                        .child(if rest.is_empty() {
-                            String::new()
-                        } else {
-                            format!("· {rest}")
-                        }),
-                )
+                .child(lies)
                 .into_any_element(),
         )
     }
@@ -463,6 +502,7 @@ mod tests {
             body: "b".into(),
             created_at_ms: 0,
             state,
+            held_until_ms: None,
             edited: false,
             attachments: Vec::new(),
             reply_to: None,
