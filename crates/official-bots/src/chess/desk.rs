@@ -26,7 +26,7 @@ use super::engine::{Computer, Engines, Nobody, Opponent, Silent};
 use super::game::{Game, Refused};
 use super::position::{Move, Piece, Side};
 use super::settings::{People, names};
-use super::words::{Asks, Gives, No, OneOfThem, Tells, Times, View};
+use super::words::{Against, Asks, Gives, No, OneOfThem, Tells, Times, View};
 
 /// So many who pressed *Play* are remembered over a stop, any others are asked again. And so
 /// many of those who have to be asked: with more, everybody is.
@@ -206,6 +206,11 @@ impl Ended {
                 None => Looks::NotYet,
             }),
         }
+    }
+
+    /// Its players may hear of it: it's written, or that takes too long.
+    fn is_told(&self, now: OffsetDateTime) -> bool {
+        self.kept || now - self.at >= TELL_ANYWAY
     }
 }
 
@@ -794,21 +799,18 @@ impl Desk {
         }
     }
 
-    /// A game against `computer` for whoever sits there, unless they have one.
+    /// A game against `computer` for whoever sits there, unless they have one. Until it's told how
+    /// the last one ended they still do, or one seat's quick games would fill all places.
     fn sits_down(&mut self, seat: Seat, computer: Computer, now: OffsetDateTime) {
         let before = self.game_of(seat);
-        let before = before.and_then(|(at, side)| Some((self.games[at].as_mut()?, side)));
-        let before = match before {
-            Some((going, _)) if going.ended.is_none() => return,
-            before => before.and_then(|(going, side)| Some((going.ended.as_mut()?, side))),
-        };
+        let before = before.and_then(|(at, _)| self.games[at].as_ref());
+        if before.is_some_and(|going| going.ended.is_none_or(|ended| !ended.is_told(now))) {
+            return;
+        }
         let opponent = match self.engines.sit(computer) {
             Ok(opponent) => opponent,
             Err(nobody) => return self.word(seat, &Tells::No(No::from(nobody))),
         };
-        if let Some((ended, side)) = before {
-            ended.looks[side as usize] = Looks::Seen;
-        }
         let Some((table, someone)) = self.someone(seat) else {
             return;
         };
@@ -821,6 +823,12 @@ impl Desk {
         let Some(place) = self.free_place(now) else {
             return self.word(seat, &Tells::No(No::from(Nobody::AllBusy)));
         };
+        // Its end may just have moved aside.
+        if let Some((at, side)) = self.game_of(seat)
+            && let Some(ended) = self.games[at].as_mut().and_then(|g| g.ended.as_mut())
+        {
+            ended.looks[side as usize] = Looks::Seen;
+        }
         self.not_ready(|at, id| (at, id) == (channel, &player.id));
         self.unsure
             .retain(|one| *one != (channel, player.id.clone()));
@@ -968,6 +976,25 @@ impl Desk {
             })
     }
 
+    /// Who plays which computer at `table`, if no two play each other there.
+    fn plays_a_computer_at(&self, table: GameTableId) -> Option<Against> {
+        let people = self.tables.get(&table).map(|t| t.people.as_slice());
+        let mut first = None;
+        for someone in people.unwrap_or_default() {
+            let going = self.game_of((table, someone.seat));
+            let going = going.and_then(|(place, _)| self.games[place].as_ref());
+            let Some(going) = going.filter(|g| g.ended.is_none()) else {
+                continue;
+            };
+            let (_, computer) = going.computer()?;
+            first.get_or_insert(Against {
+                seat: someone.seat,
+                name: computer.name(),
+            });
+        }
+        first
+    }
+
     fn is_asked(&self, table: GameTableId, someone: &Someone) -> bool {
         let table = self.tables.get(&table);
         table.is_some_and(|t| self.is_unsure(t.channel, &someone.player))
@@ -1087,7 +1114,10 @@ impl Desk {
             {
                 Tells::Over
             }
-            () if self.plays_at(seat.0) => Tells::Full,
+            () if self.plays_at(seat.0) => match self.plays_a_computer_at(seat.0) {
+                Some(against) => Tells::Against(against),
+                None => Tells::Full,
+            },
             () if self.free_at(seat.0).count() >= 2 => Tells::Busy,
             () => Tells::Waiting,
         }
@@ -1193,9 +1223,7 @@ impl Going {
             theirs.filter_map(|p| p.took).map(letter).collect()
         };
         let millis = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
-        let end = self
-            .ended
-            .filter(|ended| ended.kept || now - ended.at >= TELL_ANYWAY);
+        let end = self.ended.filter(|ended| ended.is_told(now));
         let over = game.ended().is_some();
         let mine = !over && game.turn() == you;
         let computer = self.computer().map(|(_, computer)| computer);

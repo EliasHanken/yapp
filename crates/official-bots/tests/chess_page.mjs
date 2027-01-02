@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ LINES, PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
-const { LINES, PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
+const names = "{ LINES, PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, nextOfFive, reach, premoveTyped, Places, grainPicture }";
+const { LINES, PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, nextOfFive, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
   `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("grain.js")}\n${read("places.js")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
@@ -87,8 +87,8 @@ const tests = {
     assert.deepEqual(state.five, [], "a server without an engine");
     state.hear({ computers: five });
     assert.deepEqual(state.five, five);
-    state.against("nobody");
-    state.against("pip");
+    state.playsOne("nobody");
+    state.playsOne("pip");
     assert.deepEqual(it.said.splice(0), [{ computer: "pip" }]);
     state.hear({ no: { why: "computers_busy" } });
     assert.equal(state.note, "All five are busy. Try again soon");
@@ -243,6 +243,41 @@ const tests = {
     late.here(at(3), PEOPLE);
     late.hear("full");
     assert.equal(late.wentOn, false);
+  },
+  "whoever comes to a table where a computer is played reads who plays which"() {
+    const late = new State(() => {}, () => 0);
+    const five = [{ id: "pip", name: "Pip" }];
+    late.here(at(2), PEOPLE);
+    late.hear({ computers: five });
+    late.hear({ against: { seat: 1, name: "Pip" } });
+    assert.deepEqual([late.where, late.taken], ["full", "Ada plays Pip at this table already"]);
+    assert.deepEqual(late.five, five, "and can play one too");
+    late.hear({ against: { seat: 9, name: "Moss" } });
+    assert.equal(late.taken, "Somebody plays Moss at this table already", "before they're heard of");
+    late.hear("full");
+    assert.equal(late.taken, "Two are playing at this table already");
+    assert.deepEqual(late.five, five);
+
+    // Their own game isn't theirs any more, and it isn't two who play now.
+    const { state } = page({ ply: 2, moves: ["e4", "e5"] });
+    state.here(null);
+    state.here(at(2), PEOPLE);
+    state.hear({ against: { seat: 1, name: "Pip" } });
+    const words = "Your earlier game can't be found again, and Ada plays Pip here";
+    assert.deepEqual([state.wentOn, state.taken, state.news], [true, words, [`${words}.`]]);
+    // How a game ended is read first.
+    const over = page({ over: true, end: { why: "mate", winner: "w", loser: "b" } }).state;
+    over.hear({ against: { seat: 2, name: "Pip" } });
+    assert.ok(over.game);
+    over.act("again");
+    assert.deepEqual([over.game, over.taken], [null, "Bo plays Pip at this table already"]);
+  },
+  "up and down go through the five, and all else is the board's"() {
+    assert.deepEqual([0, 1, 4].map((one) => nextOfFive("ArrowDown", one, 5)), [1, 2, 0]);
+    assert.deepEqual([0, 1, 4].map((one) => nextOfFive("ArrowUp", one, 5)), [4, 0, 3]);
+    for (const key of ["ArrowLeft", "ArrowRight", "Enter", "e"]) assert.equal(nextOfFive(key, 1, 5), null, key);
+    assert.equal(nextOfFive("ArrowDown", -1, 5), null, "none of them has the keys");
+    assert.equal(nextOfFive("ArrowDown", -1, 0), null);
   },
   "the page says things in one place, and gives its state no other way out"() {
     assert.equal(read("page.js").match(/yapp\.(say|now)\(/g).length, 1);

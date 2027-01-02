@@ -3,8 +3,9 @@
 use serde_json::{Value, json};
 use yapp_domain::{ChannelId, GameTableId};
 
-use super::super::desk::{Desk, Event, PlayerId, Someone, Word};
+use super::super::desk::{Desk, Event, MOST_GAMES, PlayerId, Someone, Word};
 use super::super::engine::{Engines, MOST, Silent};
+use super::super::live::Live;
 use super::super::position::{Move, Position};
 use super::super::words::Tells;
 use super::engine::engines;
@@ -72,6 +73,37 @@ impl Room {
             channel: self.channel,
             people: seats.iter().map(someone).collect(),
         });
+    }
+
+    /// Two people play at a table of their own.
+    fn two_elsewhere(&mut self) {
+        let table = GameTableId::new();
+        let people = [ADA, BO].map(|seat| Someone {
+            seat,
+            player: PlayerId::guest(table, seat),
+            name: format!("Guest {seat}"),
+        });
+        let (channel, people) = (self.channel, people.to_vec());
+        let here = Event::Here {
+            table,
+            channel,
+            people,
+        };
+        // Said at another table, so it isn't kept here.
+        drop(self.desk.handle(here, self.now));
+    }
+
+    /// How the games ended is written by now.
+    fn is_written(&mut self) {
+        let (_, ends) = self.desk.live(self.now);
+        let words = self.desk.kept(&ends, self.now);
+        self.hear(words);
+    }
+
+    /// What `seat` heard last.
+    fn heard_last(&self, seat: u8) -> &Value {
+        let mut theirs = self.heard.iter().rev().filter(|(to, _)| *to == seat);
+        &theirs.next().unwrap().1
     }
 
     fn says(&mut self, seat: u8, m: Value) {
@@ -168,9 +200,7 @@ fn the_other_has_white_the_next_time() {
     let first = room.game()["you"].clone();
     room.one_each();
     room.says(ADA, json!("give_up"));
-    let (_, ends) = room.desk.live(room.now);
-    let words = room.desk.kept(&ends, room.now);
-    room.hear(words);
+    room.is_written();
     assert_eq!(room.game()["end"]["why"], "gave_up");
     room.says(ADA, json!({"computer": "moss"}));
     assert_eq!(room.game()["ply"], 0);
@@ -224,9 +254,7 @@ fn a_game_whose_engine_fails_is_called_off() {
     }
     assert!(room.thinks(None));
     assert_eq!(room.game()["over"], true);
-    let (_, ends) = room.desk.live(room.now);
-    let words = room.desk.kept(&ends, room.now);
-    room.hear(words);
+    room.is_written();
     assert_eq!(room.game()["end"]["winner"], Value::Null);
 }
 
@@ -319,6 +347,7 @@ fn a_guest_who_gets_up_leaves_the_computer_to_others() {
     room.sit(&[ADA]);
     assert_eq!(room.game()["over"], false);
     room.says(ADA, json!("give_up"));
+    room.is_written();
     room.sit_as(&[BO], |seat| PlayerId::guest(table, seat));
     room.says(BO, json!({"computer": "pip"}));
     room.happens(Event::Away);
@@ -333,4 +362,110 @@ fn what_a_page_hears_of_them_is_as_it_reads_it() {
     let five = Tells::Computers(vec![super::super::engine::Computer::Crumb.into()]);
     let said = r#"{"computers":[{"id":"crumb","name":"Crumb"}]}"#;
     assert_eq!(five.to_json(), said);
+}
+
+/// Else one seat's quick games would fill the places of the whole community, one end after another.
+#[test]
+fn the_next_game_waits_until_its_told_how_the_last_one_ended() {
+    let mut room = Room::with_pip();
+    room.says(ADA, json!("give_up"));
+    for _ in 0..3 {
+        room.says(ADA, json!({"computer": "moss"}));
+    }
+    assert_eq!(room.game()["computer"], "pip");
+    assert_eq!(room.desk.games.iter().flatten().count(), 1);
+    room.is_written();
+    room.says(ADA, json!({"computer": "moss"}));
+    assert_eq!(room.game()["computer"], "moss");
+
+    // It isn't written at all: told anyway after a while, and then the next one is free too.
+    room.says(ADA, json!("give_up"));
+    room.says(ADA, json!({"computer": "quill"}));
+    assert_eq!(room.game()["computer"], "moss");
+    room.wait(11);
+    room.says(ADA, json!({"computer": "quill"}));
+    assert_eq!(room.game()["computer"], "quill");
+}
+
+#[test]
+fn where_theres_no_room_for_another_game_the_last_ones_end_stays_to_be_read() {
+    let mut room = Room::with_pip();
+    room.says(ADA, json!("give_up"));
+    room.is_written();
+    // The last of them takes the place her end was at.
+    for _ in 0..MOST_GAMES {
+        room.two_elsewhere();
+    }
+    room.says(ADA, json!({"computer": "moss"}));
+    assert_eq!(room.heard_last(ADA)["no"]["why"], "computers_busy");
+    room.says(ADA, json!("hi"));
+    assert_eq!(room.game()["computer"], "pip");
+    assert_eq!(room.heard_last(ADA)["game"]["end"]["why"], "called_off");
+}
+
+#[test]
+fn whoever_plays_another_has_seen_how_the_last_one_ended() {
+    let mut room = Room::with_pip();
+    room.says(ADA, json!("give_up"));
+    room.is_written();
+    room.says(ADA, json!({"computer": "moss"}));
+    // Nobody else has to see the first one's end, and no computer ever does.
+    assert_eq!(room.desk.games.iter().flatten().count(), 1);
+    room.says(ADA, json!("give_up"));
+    room.is_written();
+    room.says(ADA, json!("again"));
+    assert_eq!(room.heard_last(ADA), "waiting");
+    assert_eq!(room.desk.games.iter().flatten().count(), 0);
+}
+
+/// She pressed *Play* and waits for somebody. That's answered by the computer, so how its game
+/// ended is there to be read.
+#[test]
+fn whoever_was_ready_for_somebody_reads_how_it_ended_against_a_computer() {
+    let mut room = Room::new(engines("well"));
+    room.sit(&[ADA]);
+    room.says(ADA, json!("again"));
+    assert_eq!(room.desk.ready.len(), 1);
+    room.says(ADA, json!({"computer": "pip"}));
+    room.says(ADA, json!("give_up"));
+    room.is_written();
+    assert_eq!(room.heard_last(ADA)["game"]["end"]["why"], "called_off");
+}
+
+/// A game of hers can't be read any more, so she's asked before the next. A computer is an answer
+/// too, and a computer is never asked.
+#[test]
+fn whoever_lost_a_game_and_plays_a_computer_isnt_asked_again() {
+    let mut room = Room::with_pip();
+    room.one_each();
+    let (live, _) = room.desk.live(room.now);
+    let mut live = serde_json::to_value(live).unwrap();
+    live["games"][0]["game"] = json!("?");
+    let live = Live::read(&live, room.now).unwrap().unwrap();
+    let chance = fastrand::Rng::with_seed(1);
+    room.desk = Desk::read(live, &Default::default(), room.now, chance).unwrap();
+    room.desk.has_engines(engines("well"));
+    let asked: Vec<_> = room.desk.unsure.iter().map(|(_, id)| id.as_str()).collect();
+    assert_eq!(asked, ["player-1"]);
+    room.happens(Event::There);
+    room.sit(&[ADA]);
+    assert_eq!(room.heard_last(ADA), "over");
+    room.says(ADA, json!({"computer": "moss"}));
+    assert_eq!(room.game()["computer"], "moss");
+    assert!(room.desk.unsure.is_empty());
+}
+
+#[test]
+fn a_third_hears_who_plays_which_computer() {
+    let mut room = Room::with_pip();
+    room.sit(&[ADA, BO]);
+    let pip = json!({"against": {"seat": 1, "name": "Pip"}});
+    assert_eq!(*room.heard_last(BO), pip);
+    // Two can each play one, and a third hears of one of them.
+    room.says(BO, json!({"computer": "moss"}));
+    room.sit(&[ADA, BO, 3]);
+    assert_eq!(*room.heard_last(3), pip);
+    room.says(ADA, json!("give_up"));
+    let moss = json!({"against": {"seat": 2, "name": "Moss"}});
+    assert_eq!(*room.heard_last(3), moss);
 }

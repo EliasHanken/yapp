@@ -8,6 +8,8 @@ use yapp_domain::{ChannelId, GameTableId};
 use super::super::desk::{Event, PlayerId, Someone, Word};
 use super::super::engine::Engines;
 use super::super::live::{BROKEN, LIVE, older_key};
+#[cfg(unix)]
+use super::super::run::PAUSE;
 use super::super::run::play;
 use super::super::settings::settings_key;
 use super::{Duration, SECOND};
@@ -552,6 +554,7 @@ async fn a_computer_plays_its_side_of_a_game() {
     // Once how the first one ended is told.
     let mut heard = runs.hears(3 * SECOND).await;
     runs.events.send(asks).await.unwrap();
+    let began = std::time::Instant::now();
     // The one this engine knows by heart, by whoever's turn it is.
     for (ply, typed) in ["e2e4", "e7e5", "g1f3", "b8c6"].into_iter().enumerate() {
         let m = json!({"move": {"typed": typed, "ply": ply}}).to_string();
@@ -568,4 +571,6 @@ async fn a_computer_plays_its_side_of_a_game() {
             heard.push(word.unwrap().unwrap().m);
         }
     }
+    // Two of them are its own, and nobody could follow one that comes at once.
+    assert!(began.elapsed() >= 2 * PAUSE, "{:?}", began.elapsed());
 }
