@@ -77,6 +77,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         link_cards: None,
     }
