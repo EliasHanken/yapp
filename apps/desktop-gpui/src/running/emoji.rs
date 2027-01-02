@@ -21,6 +21,7 @@ use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// A custom emoji in the list, with its image if here.
 pub(super) type Listed = (CustomEmojiDto, Option<PathBuf>);
@@ -90,7 +91,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match emoji {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().child(note("No custom emoji yet.", &t))

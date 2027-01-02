@@ -170,6 +170,27 @@ impl Env {
         panic!("it never said {part}: {last:?}");
     }
 
+    /// Alice's agent `name` as she sees it, with what she may choose.
+    #[cfg(target_os = "macos")]
+    pub async fn offer(&self, name: &str) -> Value {
+        let at = format!(
+            "http://{}/v1/workspaces/{}/agents",
+            self.server.addr, self.ws
+        );
+        let all = send("GET", &at, &self.session, None).await;
+        let mut all = all["agents"].as_array().unwrap().iter();
+        let its = all.find(|one| one["bot"]["username"] == name);
+        its.unwrap().clone()
+    }
+
+    /// Alice deletes `page`.
+    pub async fn deletes(&self, page: &str) {
+        let at = format!("http://{}/v1/docs/{page}", self.server.addr);
+        let http = panel_helper::http::client(Duration::from_secs(20)).unwrap();
+        let answer = http.delete(at).bearer_auth(&self.session).send().await;
+        assert!(answer.unwrap().status().is_success());
+    }
+
     /// Alice says who sees `page`: everybody in the community, or those of `people` by their ids.
     pub async fn is_seen_by(&self, page: &str, everyone: bool, people: &[String]) {
         let at = format!("http://{}/v1/docs/{page}/access", self.server.addr);

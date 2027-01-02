@@ -54,6 +54,7 @@ use crate::text_input::{Cancel, Navigate, PastedFiles};
 use crate::theme::Theme;
 use crate::theme::contrast::{Need, darkened_under};
 use crate::ui::empty_state::drawn_empty_state;
+use crate::ui::waiting::loading;
 
 /// Everything has to be sent for so long before it says "Saved": while someone types, one word
 /// stays there and doesn't flicker.
@@ -765,7 +766,7 @@ impl Together {
                 "The page opens as soon as the server answers.",
             ),
             (_, None) => {
-                let loading = div().text_color(t.colors.muted).child("Loading…");
+                let loading = loading("Loading…", &t);
                 return Some(loading.into_any_element());
             }
         };

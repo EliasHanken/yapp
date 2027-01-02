@@ -44,7 +44,7 @@ use crate::apps::bot::{self, AgentOrBot, BotPrincipal};
 use crate::apps::limits::Use;
 use crate::apps::panels::{Place, Whose};
 use crate::apps::{
-    api, directory, installs, interactions, panels, registry, secrets, storage, widgets,
+    api, directory, installs, interactions, panels, registry, secrets, storage, tokens, widgets,
 };
 use crate::auth::AuthedSession;
 use crate::error::{AppError, ErrorFacts};
@@ -503,6 +503,15 @@ pub async fn bot_me(
     api::me(&state, &bot).map(Json)
 }
 
+/// `DELETE /v1/bot/token`: the token it asks with ends. For agents too.
+pub async fn bot_gives_up_token(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+) -> Result<StatusCode, AppError> {
+    to_the_end(async move { tokens::give_up(&state, &bot).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `GET /v1/bot/members`.
 pub async fn bot_members(
     State(state): State<AppState>,
@@ -527,12 +536,14 @@ pub async fn bot_readers(
 pub async fn bot_history(
     State(state): State<AppState>,
     AgentOrBot(bot): AgentOrBot,
+    features: ClientFeatures,
     Path(channel): Path<String>,
     query: Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<BotHistoryResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
-    api::history(&state, &bot, channel, q.page()?, q.limit())
+    let page = (q.page()?, q.limit());
+    api::history(&state, &bot, channel, page, features.agents_ways)
         .await
         .map(Json)
 }

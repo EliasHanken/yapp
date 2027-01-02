@@ -47,6 +47,7 @@ use crate::ui::pill;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::steady_button;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{self, GoBack, back_button, out_of};
 
 pub(crate) const LIST_CONTEXT: &str = "Events";
@@ -581,7 +582,7 @@ impl EventsPage {
     }
 
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
+        let t = self.theme;
         let now = OffsetDateTime::now_utc();
         let nothing = self.listed.as_ref().is_none_or(|all| all.is_empty());
         let then = "What's coming up shows here once you are.";
@@ -590,8 +591,7 @@ impl EventsPage {
             (Some(page), _) => page.into_any_element(),
             (_, None) => div()
                 .p(Theme::space(4))
-                .text_color(c.muted)
-                .child("Loading…")
+                .child(loading("Loading…", &t))
                 .into_any_element(),
             (_, Some(all)) if all.is_empty() => {
                 let how = match self.may_make {
@@ -756,19 +756,14 @@ impl EventsPage {
 
     /// Everyone going, by name and picture.
     fn render_people(&mut self, event: &EventDto, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (t, c) = (self.theme, self.theme.colors);
+        let t = self.theme;
         let count = event.dates.first().map_or(0, |d| d.going_count);
         if count == 0 || event.cancelled {
             return None;
         }
         let people = match &self.inside.as_ref()?.people {
             Remote::Loading => {
-                return Some(
-                    div()
-                        .text_color(c.muted)
-                        .child("Loading…")
-                        .into_any_element(),
-                );
+                return Some(loading("Loading…", &t).into_any_element());
             }
             Remote::Failed(why) => return Some(problem(why.clone(), &t).into_any_element()),
             Remote::Loaded(people) => people.clone(),

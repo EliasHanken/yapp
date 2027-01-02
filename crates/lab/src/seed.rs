@@ -723,6 +723,9 @@ pub fn words(text: &str) -> PostMessageRequest {
         poll: None,
         silent: false,
         thread_read_seq: None,
+        way: None,
+        model: None,
+        effort: None,
     }
 }
 

@@ -49,6 +49,9 @@ fn message() -> BotMessageDto {
         edited_at: None,
         deleted: false,
         forwarded: false,
+        way: None,
+        model: None,
+        effort: None,
     }
 }
 
@@ -92,6 +95,15 @@ fn golden_bot_api() {
         "bot_message_forwarded",
         &BotMessageDto {
             forwarded: true,
+            ..message()
+        },
+    );
+    check(
+        "bot_message_order",
+        &BotMessageDto {
+            way: Some(yapp_protocol::agent_offer::AgentWay::Plan),
+            model: Some("haiku".into()),
+            effort: Some("low".into()),
             ..message()
         },
     );

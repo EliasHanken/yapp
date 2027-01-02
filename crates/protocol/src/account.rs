@@ -8,7 +8,8 @@
 //!
 //! Deletion: `POST /v1/account/delete` takes your password and your username typed,
 //! revokes every session at once and answers when the account will go; signing in
-//! before then cancels it (`LoginResponse::deletion_cancelled`).
+//! before then cancels it (`LoginResponse::deletion_cancelled`). A server with
+//! [`ACCOUNT_COMMENTS`](crate::version::ACCOUNT_COMMENTS) deletes comments in docs too.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -26,6 +27,11 @@ pub struct DeleteAccountRequest {
     /// Also delete every message you wrote, after the account is gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delete_messages: bool,
+    /// And every comment they wrote in docs: only with `delete_messages`, only if the app said
+    /// so before they asked, and only to a server with
+    /// [`ACCOUNT_COMMENTS`](crate::version::ACCOUNT_COMMENTS). Others refuse it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_comments: bool,
 }
 
 impl std::fmt::Debug for DeleteAccountRequest {
@@ -34,6 +40,7 @@ impl std::fmt::Debug for DeleteAccountRequest {
             .field("password", &Redacted)
             .field("username", &self.username)
             .field("delete_messages", &self.delete_messages)
+            .field("delete_comments", &self.delete_comments)
             .finish()
     }
 }

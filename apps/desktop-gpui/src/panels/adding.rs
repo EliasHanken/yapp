@@ -30,6 +30,7 @@ use crate::ui::load_failed::retry_button;
 use crate::ui::note::note;
 use crate::ui::pill::{bot_tag, spoken};
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// A bot's picture.
 const PICTURE: f32 = 24.0;
@@ -622,11 +623,7 @@ impl Render for AddPanel {
         let title = SharedString::from(format!("Add a panel to {}", self.place.name));
         let offered = std::mem::replace(&mut self.offered, Remote::Loading);
         let body = match &offered {
-            Remote::Loading => vec![
-                says("add-panel-loading", "Loading…".to_owned())
-                    .text_color(c.muted)
-                    .into_any_element(),
-            ],
+            Remote::Loading => vec![loading("Loading…", &t).into_any_element()],
             Remote::Failed(why) => vec![
                 problem(why.clone(), &t).into_any_element(),
                 div().flex().child(self.render_retry(cx)).into_any_element(),

@@ -937,7 +937,7 @@ class Trial:
             time.sleep(1)
             early, counts = window.value("state()"), window.ask("talked")
             self.check("what it says at once arrives, as it said it", window.all("talk") == ['{"say":{"to":"program","m":{"hello":"first"}}}'], window.lines)
-            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "lead", "me", "now", "people", "program", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
+            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "lead", "me", "now", "people", "program", "say", "score"] and counts and counts["waiting"] > 0 and not counts["let_go"]
             self.check("before it listens it hears nothing, and all of it waits", waits, (early, counts))
             time.sleep(max(0, 6 - early["since"] / 1000) if isinstance(early, dict) else 6)
             late, counts = window.value("state()"), window.ask("talked")
@@ -952,6 +952,10 @@ class Trial:
                      {"say": {"to": "lead", "m": None}}, {"now": {"m": {"x": 1.5}}}]
             now = window.value("state()")
             self.check("then it hears at once, and says to whom it likes", said(window)[1:] == right and isinstance(now, dict) and now["heard"][-1][:2] == [None, 9], (window.all("talk"), now))
+            window.run("yapp.score('4 of 6 tries'); yapp.score(7); yapp.score(); 'ok'")
+            time.sleep(0.5)
+            scores = [word["score"]["text"] for word in said(window) if "score" in word]
+            self.check("how it goes is told the app as text, and nothing takes it back", scores == ["4 of 6 tries", "7", ""], window.all("talk"))
             two = [{"seat": 1, "name": "Ada"}, {"seat": 2, "name": berries}]
             window.tell("hear " + json.dumps({"here": {"me": 2, "lead": 1, "people": two, "program": True}}, separators=(",", ":"), ensure_ascii=False))
             time.sleep(0.5)
@@ -995,7 +999,7 @@ class Trial:
             alone = isinstance(frame, dict) and frame["has"] == "undefined" and not counts["passed"] and window.all("talk") == []
             self.check("a frame has no yapp, and a right word it posts is nobody's", alone, (frame, counts, window.all("talk")))
             posted, counts = step("rude.long()")
-            self.check("too long: none gets through", posted in (3, 4) and counts["too_long"] == posted and not counts["passed"] and window.all("talk") == [], (posted, counts))
+            self.check("too long: none gets through", posted in (4, 5) and counts["too_long"] == posted and not counts["passed"] and window.all("talk") == [], (posted, counts))
             posted, counts = step("rude.longest()")
             sizes = [len(json.dumps(word.get("say", word.get("now"))["m"])) for word in said(window)]
             self.check("as long as it may be: whole", counts["passed"] == 2 and sizes == [16 << 10, 1 << 10], (counts, sizes))

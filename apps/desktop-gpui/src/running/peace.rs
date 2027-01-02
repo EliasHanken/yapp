@@ -34,6 +34,7 @@ use crate::ui::in_view::{in_view, in_view_with};
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 /// How long a time-out lasts, in minutes, with its label.
 pub const TIME_OUT_FOR: [(u32, &str); 4] = [
@@ -519,7 +520,7 @@ impl RunPanel {
                     ),
             });
         let timeouts = self.peace.timeouts.as_ref().map(|list| match list {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().child(note("No one is timed out.", &t))
@@ -543,7 +544,7 @@ impl RunPanel {
                             .child(
                                 super::person_row(
                                     &to.user,
-                                    None,
+                                    self.client.is_agent(id),
                                     None,
                                     None,
                                     &self.images,
@@ -558,6 +559,7 @@ impl RunPanel {
                                         &t,
                                     )
                                     .aria_label(format!("Lift {}'s time-out", shown_name(&to.user)))
+                                    .debug_selector(|| "lift-timeout".to_owned())
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| {
                                             this.lift_timeout(id, cx)
@@ -588,7 +590,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match held {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => div().child(note("Nothing is held.", &t)),
             Remote::Loaded(list) => {
@@ -674,7 +676,7 @@ impl RunPanel {
                 .child(input.clone())
         };
         let body = match filter {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(f) if f.entries.is_empty() => div().child(note(
                 "No words yet. Messages with a word here are blocked, or held for a moderator.",

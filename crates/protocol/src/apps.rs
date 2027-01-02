@@ -104,13 +104,17 @@ pub struct WebhookDto {
     pub url: Option<String>,
 }
 
-/// What an admin approves: the exact version and scopes they were shown. The server
+/// What an admin approves: the exact version, scopes and actions they were shown. The server
 /// refuses (`manifest_changed`) if the app's latest version differs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub version: String,
     pub scopes: Vec<String>,
+    /// All that the version asks people a yes for, each by its id and title. The server refuses
+    /// (`conflict`) an approval that leaves them out: an older app's, which can't show them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<AppActionDto>,
 }
 
 /// `POST /v1/workspaces/{id}/apps` (owner and admins): install an app.
@@ -135,9 +139,16 @@ pub struct PendingUpgradeDto {
     /// All that this version asks people a yes for (`asks.v1`), new or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<AppActionDto>,
+    /// This server can't read all of it, as a newer one stored it: it can't be approved until the
+    /// server is updated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_newer_server: bool,
 }
 
 /// Something an app may ask people a yes for: one of its manifest's `[[actions]]`.
+///
+/// An approval names all of it. Another field has to be compared by the server's `check_approval`
+/// too, and an app from before it, which can't show it, mustn't get past that.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppActionDto {
     pub id: String,

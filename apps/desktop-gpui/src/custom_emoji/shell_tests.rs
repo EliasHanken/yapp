@@ -110,9 +110,9 @@ fn by_key_a_links_words_are_as_theyre_read(cx: &mut TestAppContext) {
         let mut o = general(cx, body);
         let link = o.shell(|s, _, _| {
             let row = s.list.as_mut().and_then(|list| list.row(0));
-            s.only_link(&row.expect("the message"))
+            s.links_of(&row.expect("the message"))
         });
-        let words = link.map(|(words, _)| words);
+        let words = link.into_iter().next().map(|(words, _)| words);
         assert_eq!(words.as_deref(), says, "{body}");
     }
 }

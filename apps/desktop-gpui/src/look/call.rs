@@ -318,6 +318,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             shell.client.watch_share(sharer);
             shell.client.pretend_share_frame(sharer, desktop());
             shell.share_frame_came(sharer.into(), cx);
+            shell.share_made_smaller = call.smaller.then(|| sharer.into());
             if call.second {
                 let second = ShareId::new(sharer, ShareSlot::Second);
                 shell.client.watch_share(second);

@@ -199,6 +199,9 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 fn the_list_says_it_is_loading_then_offers_each_app(cx: &mut TestAppContext) {
     let p = page(cx, |_, _| {});
+    a11y_tree::tree(p.cx);
+    p.cx.executor().advance_clock(crate::ui::waiting::SLOW);
+    p.cx.run_until_parked();
     let tree = a11y_tree::tree(p.cx);
     assert_eq!(tree.labelled("Loading your apps…").role, "Status");
 

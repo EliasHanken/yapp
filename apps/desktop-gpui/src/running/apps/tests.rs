@@ -9,7 +9,9 @@ use gpui::{Context, TestAppContext, VisualTestContext};
 use time::macros::datetime;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
-use yapp_protocol::apps::{AppDto, Approval, DeliveryDto, InstallationDto, PendingUpgradeDto};
+use yapp_protocol::apps::{
+    AppActionDto, AppDto, Approval, DeliveryDto, InstallationDto, PendingUpgradeDto,
+};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::official::OfficialAppsResponse;
 
@@ -46,6 +48,7 @@ pub(super) fn poll() -> InstallationDto {
             version: "1.2.0".into(),
             scopes: vec!["commands".into(), "members:read".into()],
             actions: Vec::new(),
+            needs_newer_server: false,
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
         last_delivery: Some(DeliveryDto {
@@ -170,7 +173,8 @@ fn yapps_own_bot_says_what_it_may_do_beside_its_one_button(cx: &mut TestAppConte
         offer.approval,
         Approval {
             version: "1.0.0".into(),
-            scopes: vec!["commands".into(), "messages:write".into()]
+            scopes: vec!["commands".into(), "messages:write".into()],
+            actions: Vec::new(),
         }
     );
     assert!(offer.may.contains("Post messages") && offer.may.contains("slash commands"));
@@ -350,6 +354,47 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
     );
 }
 
+/// An app that's a game's program is paused and goes on, in those words.
+#[gpui::test]
+fn a_game_is_paused_and_goes_on(cx: &mut TestAppContext) {
+    let (chess, poll) = (poll(), poll());
+    let mut game = crate::games::shell_tests::game("Chess");
+    game.program = Some(chess.app_id);
+    let listed = vec![chess.clone(), poll];
+    let (view, cx, _held) = page(cx, move |p| {
+        p.client.pretend_games(vec![game]);
+        p.installations = Remote::Loaded(listed);
+    });
+    let tree = a11y_tree::tree(cx);
+    let buttons = tree.with_role("Button");
+    let called = |label: &str| {
+        let label = Some(label);
+        let same = buttons.iter().filter(|b| b.label.as_deref() == label);
+        same.count()
+    };
+    assert_eq!((called("Pause Poll"), called("Disable Poll")), (1, 1));
+    let does = "Pause: everyone who plays Poll here gets up, and nobody can play it here until \
+                you press Go on.";
+    tree.explains(&[does]);
+
+    let mut paused = chess.clone();
+    paused.enabled = false;
+    view.update(cx, |p, cx| {
+        assert_eq!(
+            p.switched(&paused),
+            "Poll is paused: nobody can play it here, and its bot answers nobody, until you press \
+             Go on."
+        );
+        assert_eq!(p.switched(&chess), "Poll goes on.");
+        p.installations = Remote::Loaded(vec![paused]);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(cx);
+    assert!(tree.has("Button", "Go on with Poll"));
+    tree.labelled("Poll (bot), version 1.0.0, Paused");
+    assert_eq!(tree.times_said(does), 0, "it's paused already");
+}
+
 #[gpui::test]
 fn a_new_token_says_who_gets_it_and_that_its_shown_once(cx: &mut TestAppContext) {
     let (view, cx, _held) = page(cx, |p| p.installations = Remote::Loaded(vec![]));
@@ -358,6 +403,82 @@ fn a_new_token_says_who_gets_it_and_that_its_shown_once(cx: &mut TestAppContext)
         "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as .yapp/bot-token. It's \
          shown only now; New token makes another.",
     ]);
+}
+
+/// The approval is for what's on this card, so all of it is there, by sight and by ear.
+#[gpui::test]
+fn a_review_names_what_the_app_asks_a_yes_for(cx: &mut TestAppContext) {
+    let action = |id: &str, title: &str| AppActionDto {
+        id: id.into(),
+        title: title.into(),
+    };
+    let mut waits = poll();
+    waits.manifest["actions"] = serde_json::json!([{"id": "greet", "title": "Say hello"},
+        {"id": "stop", "title": "Stop it"}]);
+    let pending = waits.pending_upgrade.as_mut().unwrap();
+    pending.actions = vec![
+        action("greet", "Delete it all"),
+        action("restart", "Restart it"),
+    ];
+    let review = Review::upgrade(&waits);
+    let (view, cx, _held) = page(cx, move |p| {
+        p.installations = Remote::Loaded(vec![waits]);
+        p.review = review;
+    });
+    let tree = a11y_tree::tree(cx);
+    assert!(tree.has("List", "It will ask for a yes to"));
+    for line in [
+        "Delete it all, greet, changed, before: Say hello",
+        "Restart it, restart, new",
+    ] {
+        assert!(tree.has("ListItem", line), "{line}");
+    }
+    assert!(tree.has("Note", "No longer asks for a yes to: Stop it"));
+    assert_eq!(tree.labelled("Approve upgrade").role, "Button");
+
+    // One the server can't read in full isn't all there, so there's nothing to press.
+    view.update(cx, |p, cx| {
+        p.review.as_mut().unwrap().needs_newer_server = true;
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(cx);
+    assert!(says(&tree, "Whoever runs the server has to update it"));
+    assert!(!says(&tree, "Approve upgrade"));
+    tree.labelled("Cancel");
+}
+
+#[gpui::test]
+fn an_upgrade_is_approved_by_keyboard(cx: &mut TestAppContext) {
+    let review = Review::upgrade(&poll());
+    let (view, cx, _held) = page(cx, |p| {
+        p.installations = Remote::Loaded(vec![]);
+        p.review = review;
+    });
+    a11y_tree::tree(cx);
+    // The review stands in Install's place, and Approve is its first button.
+    cx.update(|window, cx| window.focus_next(cx));
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert!(view.update(cx, |p, _| p.busy), "Enter approves");
+}
+
+/// A bot of YAPP's own is added with one press, so its row says it all.
+#[test]
+fn an_offer_names_what_it_asks_a_yes_for() {
+    let mut app = whos_in();
+    app.manifest["scopes"] = serde_json::json!(["asks", "commands", "messages:write"]);
+    app.manifest["actions"] = serde_json::json!([{"id": "start", "title": "Start the game"}]);
+    let offer = super::from_yapp::Offer::of(&app).unwrap();
+    assert_eq!(
+        offer.asks.as_deref(),
+        Some("For a yes to: Start the game (start)")
+    );
+    assert_eq!(offer.approval.actions[0].title, "Start the game");
 }
 
 /// The chat's commands follow at once, also when the answer got lost: the change may
@@ -375,6 +496,7 @@ fn adding_or_removing_an_app_looks_for_the_open_channels_commands(cx: &mut TestA
             let approval = Approval {
                 version: "1.0.0".into(),
                 scopes: vec![],
+                actions: Vec::new(),
             };
             p.add(yapp_domain::AppId::new(), approval, "Added".into(), cx)
         },
@@ -523,6 +645,24 @@ fn going_back_while_its_being_made_looks_again(cx: &mut TestAppContext) {
     };
     assert_eq!(reloads_after(false), 0);
     assert_eq!(reloads_after(true), 1);
+}
+
+/// Once a letter was left for each line of what it does, beside its name and Remove.
+#[gpui::test]
+fn what_yapps_own_bot_does_has_the_rows_whole_width(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| p.from_yapp = offered(true, vec![whos_in()]));
+    view.update(cx, |p, cx| {
+        p.installations = Remote::Loaded(vec![installed(&whos_in_as(p))]);
+        cx.notify();
+    });
+    for wide in [280.0, 900.0] {
+        cx.simulate_resize(gpui::size(gpui::px(wide), gpui::px(600.0)));
+        cx.run_until_parked();
+        let says = cx.debug_bounds("from-yapp-says").expect("drawn");
+        assert!(says.size.width > gpui::px(wide * 0.8), "{wide}: {says:?}");
+        let remove = cx.debug_bounds("from-yapp-remove").expect("drawn");
+        assert!(remove.right() < gpui::px(wide), "{wide}: {remove:?}");
+    }
 }
 
 /// The page on a server that takes "right" for the password, and what that was sent.

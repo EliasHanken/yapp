@@ -115,6 +115,12 @@ enum End {
 
 impl Table for Talks {
     fn said(&mut self, said: Said) {
+        // For your line in the channel, not for the table: it takes no connection to one.
+        if let Said::Score { text } = &said {
+            let sh = &self.line.sh;
+            let stay = sh.game_seats.stay_of(self.game);
+            return sh.game_scores.says(self.game, stay, text);
+        }
         self.line.wanted.notify_one();
         // One that has a program now, and hadn't as it opened, closes in a moment ([`Line::heard`]).
         let to_program = matches!(
@@ -140,7 +146,7 @@ impl Table for Talks {
             Said::Say { .. } => waits.say(line),
             Said::Now { .. } => waits.now((), line),
             Said::Afresh => return self.line.tell_who_is_here(&mut now),
-            Said::Listens => return,
+            Said::Score { .. } | Said::Listens => return,
         };
         if kept.is_err() {
             now.waits = None;

@@ -1,0 +1,39 @@
+{
+  "files": {
+    "more": 2,
+    "named": [
+      {
+        "is": "changed",
+        "lines": {
+          "gone": 1,
+          "new": 3
+        },
+        "name": "src/settings.js",
+        "why": "Asks which look you want"
+      }
+    ],
+    "others": true
+  },
+  "how": "working",
+  "made": [
+    {
+      "doc": "00000000-0000-0000-0000-000000000028",
+      "picture": "00000000-0000-0000-0000-000000000029",
+      "says": "The settings with a dark theme"
+    },
+    {
+      "doc": "00000000-0000-0000-0000-00000000002a"
+    }
+  ],
+  "sentence": "Customers can pick Light or Dark.",
+  "steps": [
+    {
+      "how": "past",
+      "title": "Make the dark colours"
+    },
+    {
+      "how": "now",
+      "title": "Run the tests"
+    }
+  ]
+}

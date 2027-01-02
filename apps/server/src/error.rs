@@ -36,6 +36,10 @@ pub enum AppError {
     /// The community turned playing together off (`games.together.v1`).
     #[error("games are turned off in this community's channels")]
     GamesOff,
+    /// Whoever runs the community paused this game there. `forbidden`, as above: an app shows
+    /// the words of such a refusal, and takes a `conflict` here for a full channel.
+    #[error("this game is paused here")]
+    GamePaused,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
     /// It has as many accounts as it takes (`--max-accounts`). `conflict`, whose message apps
@@ -69,7 +73,9 @@ pub enum AppError {
     InvalidManifest(String),
     #[error("another app already uses that manifest id")]
     AppIdTaken,
-    #[error("the app has changed since you looked: review its version and scopes again")]
+    #[error(
+        "the app isn't as you saw it: look again at its version, what it may do and what it asks a yes for"
+    )]
     ManifestChanged,
     #[error("this app is switched off on this server")]
     AppKilled,
@@ -258,9 +264,10 @@ impl AppError {
             AppError::UnsupportedMediaType(_) => ErrorCode::InvalidRequest,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
             AppError::WrongPassword => ErrorCode::WrongPassword,
-            AppError::Forbidden | AppError::LimitedHere(_) | AppError::GamesOff => {
-                ErrorCode::Forbidden
-            }
+            AppError::Forbidden
+            | AppError::LimitedHere(_)
+            | AppError::GamesOff
+            | AppError::GamePaused => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
             AppError::InvalidRecovery => ErrorCode::InvalidRecovery,
             AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
@@ -326,6 +333,7 @@ impl AppError {
             | AppError::Forbidden
             | AppError::LimitedHere(_)
             | AppError::GamesOff
+            | AppError::GamePaused
             | AppError::PrivateOnly
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)

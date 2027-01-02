@@ -8,6 +8,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, Level, MessageId, Power, ReportId, UserId, WorkspaceId};
+use yapp_protocol::asks::{AskCard, AskCardDto};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::reports::{
@@ -205,6 +206,8 @@ struct Reported {
     components: Option<Json<Vec<ComponentDto>>>,
     /// What its event is about; the text above names it.
     about: Option<String>,
+    /// What it asks a yes for, of which the text says nothing.
+    ask: Option<Json<AskCard>>,
     sent_at: OffsetDateTime,
     workspace: Option<Uuid>,
 }
@@ -214,11 +217,12 @@ impl Reported {
         self.components.as_ref().map_or(&[], |c| &c.0)
     }
 
-    /// Everything it said: its text, and under it the words on its card, or what its
-    /// event is about.
+    /// Everything it said: its text, and under it the words on its card, what its event is
+    /// about, or what it asks a yes for.
     fn words(&self) -> String {
         let card = components::card_words(self.components());
-        [Some(self.body.clone()), card, self.about.clone()]
+        let ask = (self.ask.as_ref()).and_then(|ask| ask.0.known().map(AskCardDto::words));
+        [Some(self.body.clone()), card, self.about.clone(), ask]
             .into_iter()
             .flatten()
             .enumerate()
@@ -244,7 +248,8 @@ async fn reported_message(
     sqlx::query_as(
         "SELECT m.author_id AS author, m.body, m.components, m.created_at AS sent_at, \
          c.workspace_id AS workspace, \
-         (SELECT e.text FROM channel_events e WHERE e.message_id = m.id) AS about \
+         (SELECT e.text FROM channel_events e WHERE e.message_id = m.id) AS about, \
+         (SELECT k.card FROM app_asks k WHERE k.message_id = m.id) AS ask \
          FROM messages m JOIN channels c ON c.id = m.channel_id \
          WHERE m.id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL",
     )
