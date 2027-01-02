@@ -7,6 +7,7 @@ use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use tokio::sync::watch;
 use yapp_domain::{AttachmentId, ChannelId};
 use yapp_picture_notes::{self as picture, without_notes};
@@ -14,6 +15,7 @@ use yapp_protocol::http::AttachmentDto;
 use yapp_video_file::{self as video, Video};
 
 use crate::client::ClientHandle;
+use crate::counted::counted;
 use crate::error::{ClientError, Result};
 
 /// A file whose notes can't be taken out, as it was when that was found out: what the person
@@ -29,7 +31,7 @@ pub struct StuckFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoingUp {
     pub size: u64,
-    /// Nothing tells how much of a file has gone while it goes: it's none, and then all.
+    /// As much as this device has handed on. The server may not have all of that yet.
     pub sent: u64,
     /// The server has it, as this.
     pub there: Option<AttachmentId>,
@@ -251,7 +253,19 @@ impl ClientHandle {
         }
         let mut uploaded = Vec::with_capacity(paths.len());
         for (nth, path) in paths.iter().enumerate() {
-            let file = self.upload_file(channel, path, approved).await?;
+            let tell = tells.clone();
+            let counts = move |bytes: Bytes| {
+                // Without its notes it may be smaller than the file is here.
+                let size = bytes.len() as u64;
+                counted(bytes, move |sent| {
+                    tell.send_modify(|files| {
+                        if let Some(going) = files.get_mut(nth) {
+                            (going.size, going.sent) = (size, sent);
+                        }
+                    });
+                })
+            };
+            let file = (self.upload_file(channel, path, approved, counts)).await?;
             tells.send_modify(|files| {
                 if let Some(going) = files.get_mut(nth) {
                     going.is_there(&file);

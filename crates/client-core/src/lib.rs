@@ -31,6 +31,7 @@ pub mod chart;
 mod client;
 pub mod commands;
 pub mod composer;
+mod counted;
 pub mod crash_reports;
 mod custom_emoji;
 mod declines;

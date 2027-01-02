@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use sqlx::PgPool;
+use support::proxy::FaultProxy;
 use support::{Env, eventually};
 use yapp_client_core::{
     ClientError, ClientHandle, ConnectionState, GoingUp, ProfileImage, Stickers,
@@ -115,6 +116,45 @@ async fn each_file_is_told_of_once_the_server_has_it(pool: PgPool) {
         there: Some(file.id),
     });
     assert!(told.borrow().iter().copied().eq(now));
+}
+
+/// On a line that stops on the way, some of it has gone and the rest hasn't.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_file_tells_how_much_of_it_has_gone(pool: PgPool) {
+    const UPLOAD: &str = "/attachments?name=long.txt";
+    let env = Env::new(pool).await;
+    let line = FaultProxy::start(env.addr).await;
+    let alice = env.client_via(&line, "alice").await;
+    assert!(
+        eventually(T, || async {
+            alice.connection() == ConnectionState::Online
+        })
+        .await
+    );
+    // More than a line can hold that nobody reads from.
+    let bytes: Vec<u8> = (0..24 << 20).map(|nth| (nth / 7) as u8).collect();
+    let size = bytes.len() as u64;
+    let files = [file(&env, "long.txt", &bytes)];
+    let (tells, mut told) = tokio::sync::watch::channel(vec![GoingUp::of(size)]);
+
+    line.hold_requests(Some(UPLOAD));
+    let (sender, channel) = (alice.clone(), env.s.a_general);
+    let sent =
+        tokio::spawn(async move { (sender.upload_telling(channel, &files, &[], &tells)).await });
+    let some = tokio::time::timeout(T, told.wait_for(|files| files[0].sent > 0)).await;
+    let some = some.expect("it goes").unwrap()[0];
+    assert!(some.sent < size && some.size == size, "{some:?}");
+    assert_eq!(some.there, None);
+
+    line.hold_requests(None);
+    let sent = sent.await.unwrap().unwrap();
+    let all = told.borrow()[0];
+    assert_eq!((all.sent, all.there), (size, Some(sent[0].id)));
+    let bob = online(&env, "bob").await;
+    assert!(
+        arrives(&alice, &bob, &env, &sent[0]).await == bytes,
+        "whole"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -98,16 +98,20 @@ impl Pieces {
         }
     }
 
-    /// As many have come as `file` says. The last one is there when the server has it all.
-    fn follow(&mut self, file: &GoingUp, now: Instant) {
-        let came = match file.there {
+    /// How many of `file`'s have come. The last one has when the server has it all.
+    fn of(file: &GoingUp) -> usize {
+        match file.there {
             Some(_) => PIECES,
             None => {
                 let share = file.sent as f64 / file.size.max(1) as f64;
                 ((share * PIECES as f64) as usize).min(PIECES - 1)
             }
-        };
-        let new = came.saturating_sub(self.came);
+        }
+    }
+
+    /// As many have come as `file` says.
+    fn follow(&mut self, file: &GoingUp, now: Instant) {
+        let new = Pieces::of(file).saturating_sub(self.came);
         let next = NEXT.min(ALL_BEGIN / new.max(1) as u32);
         for (nth, piece) in self.shown.iter_mut().skip(self.came).take(new).enumerate() {
             piece.go(1.0, motion::COLOUR, now + next * nth as u32);
@@ -348,7 +352,15 @@ impl Shell {
     /// Draws again as the pictures `told` of get on.
     fn follow_pictures(&self, mut told: watch::Receiver<Vec<GoingUp>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            let pieces = |files: &[GoingUp]| files.iter().map(Pieces::of).collect::<Vec<_>>();
+            let mut came = pieces(&told.borrow());
             while told.changed().await.is_ok() {
+                // It's told far more often than there's a piece to show.
+                let now = pieces(&told.borrow_and_update());
+                if now == came {
+                    continue;
+                }
+                came = now;
                 let drawn = this.update(cx, |_, cx| cx.notify());
                 if drawn.is_err() {
                     return;
