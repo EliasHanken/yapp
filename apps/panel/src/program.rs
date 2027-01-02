@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::FutureExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::contract::Asked;
@@ -46,6 +46,8 @@ pub struct Stop {
     asked: Arc<watch::Sender<bool>>,
     /// Held while a program runs.
     busy: Arc<Mutex<()>>,
+    /// Held while one that stays does ([`crate::game`]).
+    stays: Arc<Mutex<()>>,
     /// What a program leaves behind ends with it.
     ends_all: bool,
 }
@@ -75,13 +77,22 @@ impl Stop {
         self.asked.send_replace(true);
         tokio::select! {
             _ = &mut work => {}
-            _ = self.busy.lock() => {}
+            _ = async { tokio::join!(self.busy.lock(), self.stays.lock()) } => {}
             () = interrupted() => {}
         }
         None
     }
 
-    async fn asked(&self) {
+    /// Held for as long as a program that stays is there.
+    pub(crate) async fn stays(&self) -> MutexGuard<'_, ()> {
+        self.stays.lock().await
+    }
+
+    pub(crate) fn is_asked(&self) -> bool {
+        *self.asked.borrow()
+    }
+
+    pub(crate) async fn asked(&self) {
         // It can't fail while there's a sender, which is here.
         let _ = self.asked.subscribe().wait_for(|asked| *asked).await;
     }
@@ -166,6 +177,15 @@ impl Program {
         Program { stop, ..self }
     }
 
+    pub(crate) fn stop(&self) -> &Stop {
+        &self.stop
+    }
+
+    /// Start it, for who keeps it.
+    pub(crate) fn start(&self) -> Result<BotProcess, Failure> {
+        BotProcess::spawn(&mut self.command()).map_err(|e| Failure::DidntStart(self.why_not(&e)))
+    }
+
     /// What it's started with.
     pub fn line(&self) -> String {
         self.run.join(" ")
@@ -186,12 +206,10 @@ impl Program {
             None => (self.alone().await?, limit),
         };
         let busy = self.stop.busy.lock().await;
-        let mut command = self.command();
         let line = asked
             .line()
             .map_err(|e| Failure::DidntStart(e.to_string()))?;
-        let mut process =
-            BotProcess::spawn(&mut command).map_err(|e| Failure::DidntStart(self.why_not(&e)))?;
+        let mut process = self.start()?;
         let (input, output, errors) = process.pipes();
         let (mut wrote, mut said) = (Wrote::default(), End::default());
         let give = async {
@@ -204,7 +222,7 @@ impl Program {
             tokio::join!(give, wrote.read(output), said.read(errors));
         };
         let ended = self.until_it_ends(&mut process, hear, limit).await;
-        if *self.stop.asked.borrow() {
+        if self.stop.is_asked() {
             // Nothing more is done here.
             drop(busy);
             std::future::pending::<()>().await;
@@ -386,10 +404,10 @@ impl Wrote {
 
 /// The end of what a program wrote.
 #[derive(Default)]
-struct End(VecDeque<u8>);
+pub(crate) struct End(VecDeque<u8>);
 
 impl End {
-    async fn read(&mut self, from: Option<impl AsyncRead + Unpin>) {
+    pub(crate) async fn read(&mut self, from: Option<impl AsyncRead + Unpin>) {
         let Some(mut from) = from else { return };
         let mut part = vec![0; 1024];
         while let Ok(n @ 1..) = from.read(&mut part).await {
@@ -399,7 +417,7 @@ impl End {
         }
     }
 
-    fn text(mut self) -> String {
+    pub(crate) fn text(mut self) -> String {
         let text = String::from_utf8_lossy(self.0.make_contiguous());
         text.trim().to_owned()
     }
