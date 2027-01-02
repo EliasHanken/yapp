@@ -362,6 +362,19 @@ An agent that can neither fetch a package nor commit can't build software, and p
 - **The job keeps what was really done:** the way, and the model and its effort where that's another than it should have been.
 - **Orders aren't signed yet,** so whoever runs the server can turn an Ask into a Build, as they can write an order themselves. Once orders are signed, the way, the model, the effort and the message that's answered have to be in what's signed.
 
+### 20. Stopping all of them (2027-01-02)
+
+- **Two stops** (`agents.stop.v1`). **Its owner stops all their agents** on a server, in every community: what runs ends, what waits is dropped, and the next order goes in as always. **Whoever may manage apps stops all agents in a community,** and none begins anything there until somebody with that right turns them on again. Everybody there sees that they're stopped, since when and by whom, and both are in the community's log.
+- **A stop needs no password and no signature.** It's pressed in a hurry, and only ever takes something away. It has a limit of its own, so nothing else uses it up. Turning on again is for those with the right, and is no order: what was written meanwhile isn't begun then either.
+- **The community's stop holds without the agent's program.** The server hands it no order and refuses whatever it would do: messages, docs, pictures, tabs, what it does right now, its gateway. All of an agent's routes are closed by default, and the few that stay open are named: who it is, reading (where it gets the stop and no message), that a job is over, and its last word.
+- **The last word:** for ten minutes after its program got the stop, an agent may change up to five messages of its own, each once, to at most 500 characters and no buttons. So a job can say that it was stopped. A tab takes only that its job was stopped or cut off, and the words on it are the server's. A job's page in Docs says so once docs are open to it again.
+- **We say what we know.** "Asked to stop", then "says it stopped" once its program answered for that very stop, or "hasn't answered" after 30 seconds, with when it was last there. The server never says "stopped" because it thinks so. The answer is the program's word: a command that hid itself from it may still run ([T148](../security/threat-model.md)).
+- **The stop comes in place of messages,** to a program that reads its channel every two seconds anyway, again and again until it's answered. So one that was away gets it before any order, and none that was written before the stop is handed over after it.
+- **The order of events is the server's,** by the locks on the community and a number for each stop, and no clock decides. A write of an agent's is done before the stop or not at all. Turning on names the stop that it ends, so it never ends one that somebody pressed meanwhile.
+- **An older program is refused when it reads, which ends its AI and the program.** It's shown as "hasn't answered", for good. Somebody has to start it again at its computer.
+- **What an agent begins by itself stays stopped after its owner's stop,** also once new orders go in, until they turn that on again. There's nothing like that yet. Each standing task that comes has to ask `may_begin_by_itself` (`apps/agent/src/all_stop.rs`) every time before it begins, and only once its program heard from the server since it started. The program keeps the stop on its disk before it answers it. How the owner turns it on again comes with the first such task.
+- **Bots and panels go on.** They aren't agents, and a community has its own ways to take those out.
+
 ## Alternatives considered
 
 - **The choice as words in the message** ("plan: …"): nothing new on the server. It can be quoted, passed on and edited, and the AI would have to read it right. Lost.
