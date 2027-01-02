@@ -1435,6 +1435,9 @@ pub enum ErrorCode {
     /// An agent named words of a page that don't stand there, or more than once: `near` says what
     /// comes nearest. Read it again. `409`.
     WordsChanged,
+    /// Agents are stopped ([`crate::agent_stops`]), all in the workspace or this one until its program
+    /// is started anew (a bot token). `403`.
+    AgentsStopped,
     /// An agent wants a task of a page that somebody else has: the message says who. `409`.
     TaskTaken,
     /// A bot can't play in this voice room now ([`crate::bot_voice`]): nobody is there. `409`.
@@ -1648,6 +1651,9 @@ pub enum AuditAction {
     AgentLetIn,
     /// An agent was taken out of a page: the same.
     AgentTakenOut,
+    /// Somebody stopped all agents (`agents.stop.v1`), or turned them on again.
+    AgentsStopped,
+    AgentsTurnedOn,
     /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
     /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
     DocCommentDeleted,

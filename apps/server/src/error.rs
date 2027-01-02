@@ -83,6 +83,9 @@ pub enum AppError {
     AppPaused,
     #[error("this app is disabled")]
     AppDisabled,
+    /// Said to an agent's program alone.
+    #[error("agents are stopped here")]
+    AgentsStopped,
     #[error("that's an app's bot: uninstall the app instead")]
     UninstallApp,
     /// The app is installed where that conflicts; the message says where.
@@ -282,6 +285,7 @@ impl AppError {
             AppError::AppKilled => ErrorCode::AppKilled,
             AppError::AppPaused => ErrorCode::AppPaused,
             AppError::AppDisabled => ErrorCode::AppDisabled,
+            AppError::AgentsStopped => ErrorCode::AgentsStopped,
             AppError::UninstallApp => ErrorCode::UninstallApp,
             AppError::AppInstalled(_) => ErrorCode::AppInstalled,
             AppError::MissingScope(_) => ErrorCode::MissingScope,
@@ -364,9 +368,10 @@ impl AppError {
             | AppError::UninstallApp
             | AppError::AppPaused
             | AppError::AppInstalled(_) => StatusCode::CONFLICT,
-            AppError::AppKilled | AppError::AppDisabled | AppError::MissingScope(_) => {
-                StatusCode::FORBIDDEN
-            }
+            AppError::AppKilled
+            | AppError::AppDisabled
+            | AppError::AgentsStopped
+            | AppError::MissingScope(_) => StatusCode::FORBIDDEN,
             AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::InteractionExpired | AppError::RecoveryCodesExpired => StatusCode::GONE,
             AppError::PollClosed

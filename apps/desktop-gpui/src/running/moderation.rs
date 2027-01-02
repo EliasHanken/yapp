@@ -519,6 +519,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AgentTakenOut => {
             format!("{actor} took an agent out of a doc: {}", entry.detail)
         }
+        AuditAction::AgentsStopped => format!("{actor} stopped all agents"),
+        AuditAction::AgentsTurnedOn => format!("{actor} turned the agents on again"),
         // Custom roles: the detail is the role, and what was turned on or off.
         AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
         AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),

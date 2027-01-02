@@ -346,6 +346,7 @@ async fn read(
         connected: r.connected,
         heard_at: r.heard_at,
         off: !r.enabled,
+        stop: None,
         computer_label: (r.computer_label).filter(|_| r.owner_id == viewer.as_uuid()),
         places: places.remove(&r.bot_id).unwrap_or_default(),
         scopes: r.scopes,

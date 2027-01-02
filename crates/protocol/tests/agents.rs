@@ -9,9 +9,11 @@ use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId,
+    AgentStopId, ChannelId, DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId,
+    Seq, WorkspaceId,
 };
 use yapp_protocol::agent_offer::*;
+use yapp_protocol::agent_stops::*;
 use yapp_protocol::agent_tabs::*;
 use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
@@ -64,6 +66,7 @@ fn agent() -> AgentDto {
         connected: true,
         heard_at: Some(datetime!(2026-12-28 20:52:00 UTC)),
         off: false,
+        stop: None,
         computer_label: Some("The one in the attic".into()),
         places: vec![AgentPlaceDto {
             doc_id: Some(doc(11)),
@@ -125,6 +128,7 @@ fn golden_agents() {
         connected: false,
         heard_at: None,
         off: true,
+        stop: None,
         computer_label: None,
         places: Vec::new(),
         scopes: Vec::new(),
@@ -138,7 +142,8 @@ fn golden_agents() {
         ..agent()
     };
     let agents = vec![agent(), off];
-    check("agents_response", &AgentsResponse { agents });
+    let stopped = None;
+    check("agents_response", &AgentsResponse { agents, stopped });
     check(
         "let_agent_in_request",
         &LetAgentInRequest {
@@ -191,6 +196,73 @@ fn golden_agents() {
             AuditAction::AgentTakenOut,
         ],
     );
+}
+
+#[test]
+fn golden_stopping_agents() {
+    let id = AgentStopId::from_uuid(Uuid::from_u128(40));
+    let asked_at = datetime!(2027-01-02 12:00:00 UTC);
+    let stop = AgentStopDto {
+        id,
+        how: AgentStopHow::SaysStopped,
+        asked_at,
+        answered_at: Some(datetime!(2027-01-02 12:00:03 UTC)),
+    };
+    let stopped = AgentsStoppedDto {
+        stop: id,
+        since: asked_at,
+        by: Some(user(1, "ada", "Ada")),
+    };
+    let here = AgentDto {
+        stop: Some(stop),
+        ..agent()
+    };
+    let agents = AgentsResponse {
+        agents: vec![here],
+        stopped: Some(stopped),
+    };
+    check("agents_response_stopped", &agents);
+    let mine = MyAgentDto {
+        workspace_id: WorkspaceId::from_uuid(Uuid::from_u128(5)),
+        bot: user(2, "claude", "Claude"),
+        connected: false,
+        heard_at: Some(datetime!(2026-12-28 20:52:00 UTC)),
+        stop: Some(AgentStopDto {
+            id,
+            how: AgentStopHow::NoAnswer,
+            asked_at,
+            answered_at: None,
+        }),
+    };
+    check(
+        "my_agents_response",
+        &MyAgentsResponse { agents: vec![mine] },
+    );
+    check("agents_go_on_request", &AgentsGoOnRequest { stop: id });
+    check(
+        "bot_stop",
+        &BotStopDto {
+            id,
+            at: asked_at,
+            by_owner: false,
+            by: Some("Ada".into()),
+            lasts: true,
+            up_to: Seq::try_from(41).unwrap(),
+        },
+    );
+    check(
+        "audit_actions_agents_stopped",
+        &[AuditAction::AgentsStopped, AuditAction::AgentsTurnedOn],
+    );
+    let refused = serde_json::to_value(ErrorCode::AgentsStopped).unwrap();
+    assert_eq!(refused, json!("agents_stopped"));
+}
+
+/// Whatever else a newer server says, it's not that an agent stopped.
+#[test]
+fn another_word_for_how_it_took_a_stop_isnt_that_it_stopped() {
+    let how: AgentStopHow = serde_json::from_value(json!("was_ended")).unwrap();
+    assert_eq!(how, AgentStopHow::Unknown);
 }
 
 #[test]

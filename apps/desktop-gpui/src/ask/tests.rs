@@ -810,6 +810,7 @@ fn your_agents_come_first_and_those_of_others_last() {
         connected,
         heard_at: None,
         off: false,
+        stop: None,
         computer_label: None,
         places: vec![],
         scopes: vec![],

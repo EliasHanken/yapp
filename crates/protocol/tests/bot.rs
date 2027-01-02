@@ -79,6 +79,7 @@ fn golden_bot_api() {
                 },
             ],
             has_more: false,
+            stop: None,
         },
     );
     check(

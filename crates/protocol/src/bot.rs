@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, ProfileImageId, Seq, UserId};
 
 use crate::agent_offer::AgentWay;
+use crate::agent_stops::BotStopDto;
 use crate::interactions::ComponentDto;
 
 /// Who wrote a message: enough to tell people from bots. Names come from the member list
@@ -75,6 +76,10 @@ pub struct BotMessageDto {
 pub struct BotHistoryResponse {
     pub messages: Vec<BotMessageDto>,
     pub has_more: bool,
+    /// For an agent whose program names [`AGENTS_STOP`](crate::version::AGENTS_STOP): it's stopped, so
+    /// there are no messages, whatever was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<BotStopDto>,
 }
 
 /// `POST /v1/bot/channels/{id}/messages` (`messages:write`). `client_message_id` makes a

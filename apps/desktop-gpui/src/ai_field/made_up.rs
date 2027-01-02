@@ -29,6 +29,7 @@ pub(crate) fn agent(name: &str, owner: UserId, connected: bool) -> AgentDto {
         connected,
         heard_at: None,
         off: false,
+        stop: None,
         computer_label: None,
         places: Vec::new(),
         scopes: Vec::new(),

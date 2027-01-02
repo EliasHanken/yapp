@@ -107,6 +107,10 @@ id_type!(
     RoleId
 );
 id_type!(
+    /// One press that stopped agents, for each of them or for all in a workspace.
+    AgentStopId
+);
+id_type!(
     /// A user, scoped to one instance.
     UserId
 );

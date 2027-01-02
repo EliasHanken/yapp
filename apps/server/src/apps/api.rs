@@ -140,7 +140,11 @@ pub async fn history(
     let mut conn = state.pool.acquire().await?;
     let mut messages = bot_messages(&mut conn, &messages).await?;
     orders::on(&mut conn, bot, knows_ways, &mut messages).await?;
-    Ok(BotHistoryResponse { messages, has_more })
+    Ok(BotHistoryResponse {
+        messages,
+        has_more,
+        stop: None,
+    })
 }
 
 /// Show an agent as typing, as a person is. Any other bot has no use for it: it answers at once,

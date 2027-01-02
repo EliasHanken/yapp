@@ -542,6 +542,11 @@ pub const KEYS: &str = "keys.v1";
 /// names it in [`FEATURES_HEADER`]: one that doesn't is told of no order with a choice.
 pub const AGENTS_WAYS: &str = "agents.ways.v1";
 
+/// All agents can be stopped at once ([`crate::agent_stops`]): your own, or all in a workspace. Listed
+/// where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`. An agent names it in
+/// [`FEATURES_HEADER`]: one that doesn't has what it reads refused instead, which ends its work.
+pub const AGENTS_STOP: &str = "agents.stop.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -656,6 +661,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_SCORE,
     AGENTS_WAYS,
     GAMES_NAMES,
+    AGENTS_STOP,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

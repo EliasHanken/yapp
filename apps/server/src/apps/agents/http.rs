@@ -94,7 +94,10 @@ async fn list(
 ) -> Result<Json<AgentsResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let agents = super::list(&state, session.user.id, workspace).await?;
-    Ok(Json(AgentsResponse { agents }))
+    Ok(Json(AgentsResponse {
+        agents,
+        stopped: None,
+    }))
 }
 
 async fn make(

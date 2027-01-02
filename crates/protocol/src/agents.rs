@@ -41,6 +41,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, DocChange, DocEditId, DocId, InstallationId, Known};
 
 use crate::agent_offer::{AgentModelDto, AgentWay};
+use crate::agent_stops::{AgentStopDto, AgentsStoppedDto};
 use crate::http::{Redacted, UserDto};
 use crate::making::LinkCodeDto;
 
@@ -106,6 +107,9 @@ pub struct MadeAgentResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentsResponse {
     pub agents: Vec<AgentDto>,
+    /// Somebody stopped them all, and they begin nothing ([`crate::agent_stops`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<AgentsStoppedDto>,
 }
 
 /// An agent, as whoever asks may see it.
@@ -126,6 +130,9 @@ pub struct AgentDto {
     /// Somebody switched it off, so it does nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// How it took the last stop of all agents here, while that holds or wasn't answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<AgentStopDto>,
     /// For its owner alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_label: Option<String>,

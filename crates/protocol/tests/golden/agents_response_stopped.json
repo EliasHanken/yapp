@@ -1,0 +1,76 @@
+{
+  "agents": [
+    {
+      "bot": {
+        "display_name": "Claude",
+        "id": "00000000-0000-0000-0000-000000000002",
+        "username": "claude"
+      },
+      "channel": "00000000-0000-0000-0000-000000000003",
+      "computer": "Mac mini",
+      "computer_label": "The one in the attic",
+      "connected": true,
+      "deep_model": "opus",
+      "heard_at": "2026-12-28T20:52:00Z",
+      "installation_id": "00000000-0000-0000-0000-000000000015",
+      "models": [
+        {
+          "efforts": [
+            {
+              "id": "low",
+              "name": "Low"
+            },
+            {
+              "id": "high",
+              "name": "High"
+            }
+          ],
+          "id": "opus",
+          "name": "Opus",
+          "usual_effort": "high"
+        },
+        {
+          "id": "haiku",
+          "name": "Haiku"
+        }
+      ],
+      "owner": {
+        "display_name": "Ada",
+        "id": "00000000-0000-0000-0000-000000000001",
+        "username": "ada"
+      },
+      "places": [
+        {
+          "doc_id": "00000000-0000-0000-0000-00000000000b",
+          "may": "read"
+        }
+      ],
+      "quick_model": "haiku",
+      "scopes": [
+        "docs:read",
+        "docs:write"
+      ],
+      "stop": {
+        "answered_at": "2027-01-02T12:00:03Z",
+        "asked_at": "2027-01-02T12:00:00Z",
+        "how": "says_stopped",
+        "id": "00000000-0000-0000-0000-000000000028"
+      },
+      "usual_model": "opus",
+      "ways": [
+        "ask",
+        "plan",
+        "build"
+      ]
+    }
+  ],
+  "stopped": {
+    "by": {
+      "display_name": "Ada",
+      "id": "00000000-0000-0000-0000-000000000001",
+      "username": "ada"
+    },
+    "since": "2027-01-02T12:00:00Z",
+    "stop": "00000000-0000-0000-0000-000000000028"
+  }
+}
