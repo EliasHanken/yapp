@@ -1133,6 +1133,7 @@ impl ClientHandle {
             server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
+            server_deletes_comments: Default::default(),
             server_two_factor: Default::default(),
             server_doc_pictures: Default::default(),
             passkeys,
@@ -2645,7 +2646,9 @@ impl ClientHandle {
     }
 
     /// Ask for this account to be deleted, with its `password` and its `username` typed
-    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards.
+    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards, and
+    /// `delete_comments` with them its comments in docs: only if whoever asks was told so,
+    /// where [`ClientHandle::server_deletes_comments`].
     /// Every session ends at once, this one too: call [`ClientHandle::logout`] next to
     /// delete what this device holds. The account goes at the time returned, unless
     /// someone signs in to it before then. Refused while it owns a workspace or apps,
@@ -2655,11 +2658,13 @@ impl ClientHandle {
         password: &str,
         username: &str,
         delete_messages: bool,
+        delete_comments: bool,
     ) -> Result<OffsetDateTime> {
         let req = yapp_protocol::account::DeleteAccountRequest {
             password: password.to_owned(),
             username: username.trim().to_owned(),
             delete_messages,
+            delete_comments,
         };
         let resp = self
             .shared
