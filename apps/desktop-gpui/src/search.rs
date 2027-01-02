@@ -379,7 +379,8 @@ pub struct SearchOverlay {
     hits: Vec<Hit>,
     /// What the server added to what was found here.
     arrivals: Arrivals,
-    /// The one Enter opens. None once the action chosen is gone, until you choose again.
+    /// The one Enter opens. None once the action or message chosen is gone, until you choose
+    /// again.
     selected: Option<usize>,
     /// Where the results are scrolled to.
     scroll: ScrollHandle,
@@ -1102,8 +1103,8 @@ fn shown_name(person: &UserDto) -> &str {
 }
 
 /// Put the server's message hits in place of the cached ones, and say which of them are new.
-/// They're last, so every other hit stays where it was. The choice stays on what it was on; on
-/// a message that's gone, or on the first of all, it's the first.
+/// They're last, so every other hit stays where it was. The choice stays on what it was on, for
+/// that's what's lit as Enter is pressed; on a message that's gone, there is none.
 fn take_server_messages(
     hits: &mut Vec<Hit>,
     selected: &mut Option<usize>,
@@ -1113,14 +1114,10 @@ fn take_server_messages(
     let cached = hits.split_off(messages);
     hits.extend(found);
     by_channel::sort(&mut hits[messages..]);
-    *selected = selected.map(|ix| {
-        let Some(nth) = ix.checked_sub(messages).filter(|_| ix > 0) else {
-            return ix;
-        };
-        let chosen = cached.get(nth).and_then(Hit::said);
-        let now = |h: &Hit| chosen.is_some() && h.said() == chosen;
-        hits.iter().position(now).unwrap_or(0)
-    });
+    let chosen = selected.and_then(|ix| cached.get(ix.checked_sub(messages)?));
+    if let Some(chosen) = chosen.map(Hit::said) {
+        *selected = hits.iter().position(|hit| hit.said() == chosen);
+    }
     Arrivals::between(&cached, &hits[messages..])
 }
 
