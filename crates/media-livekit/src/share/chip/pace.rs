@@ -193,6 +193,20 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_jumps_as_after_a_sleep_holds_up_nothing() {
+        let mut pace = Pace::new(FULL_HD, 60, 2_000_000);
+        let hours = |hours, ms| Duration::from_secs(hours * 3_600) + Duration::from_millis(ms);
+        assert!(pace.takes(hours(1, 0), true));
+        pace.went(150_000);
+        assert!(!pace.takes(hours(1, 16), false), "a large one went out before it");
+        assert!(pace.takes(hours(9, 0), false), "it's long gone");
+        pace.went(4_000);
+        assert!(pace.takes(hours(9, 16), false));
+        // Back a little, should a clock ever do that: as if no time had passed.
+        assert!(pace.takes(hours(9, 0), false));
+    }
+
+    #[test]
     fn a_picture_alone_gets_more_but_not_a_whole_second() {
         let mut pace = Pace::new(FULL_HD, 60, 6_000_000);
         assert_eq!(pace.allow(6_000_000, 60.0), 6_000_000);
