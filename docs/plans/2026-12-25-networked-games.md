@@ -297,8 +297,15 @@ name the program can learn. So Ada sits at the table only after the question, an
 
 **As built** (#698), stricter than the above in four places:
 - **The program gets a seat and, after a yes, a number. Never a name.** Who has one is for the server to fill in, in panels
-  (#699). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
+  (#699, below). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
   name on. A yes brings no names to the pages either (section 9.1).
+- **In panels, as built** (#699): the program writes the number where a person's id goes, in a row, among people or for who a
+  button is pressed for. The server keeps the page as it's written and puts the person there each time somebody reads it, so
+  the program never gets a name back. It does that for the numbers of that app in that community, and only for somebody who
+  can read that channel, and who said yes in an app whose question says that a panel may name them (`games.names.v1`). Anybody
+  else, and whoever took it back, reads as "Someone else" in a row, and as somebody not in the channel among people. As
+  somebody takes it back, whoever has such a page open is told to read it anew. Not in messages yet. **A press on a panel tells the program who
+  pressed,** as on every panel: beside their own row, that's the number and the name together. The question says so.
 - **But for a page that comes with the server** (chess): there page, program and server are one party, so the page shows
   who sits there, as in a game without a program. The program still hears seats and numbers alone. The app says
   which package the open window plays, and the server compares it with the page in its own program each time it would
@@ -433,8 +440,14 @@ run = ["python3", "game.py"]
 - **Its line lives as long as it does,** so the server knows at once when it stops, and the helper keeps nothing of the game.
   Started again, after 1 s and up to a minute if it goes on stopping, it hears every table anew.
 - **When all stops,** its input closes, and on Mac and Linux it gets the system's sign too. It has 3 seconds to save.
-- **Not yet:** the right `games` for an app made in YAPP, starting both from YAPP itself (which asks before it starts a
-  program, and knows of one), a game without a panel, and the new name.
+- **The right `games` for an app made in YAPP:** once a game names the app, its card on the page Apps has a box, "**Run
+  Lantern, and hear what people do in it**", for whoever may approve apps (`POST /v1/installations/{id}/games`). It names
+  every game, and the app sends which it named: if others name the app by then, the server refuses and they look again. The
+  yes is to the app, so it holds for games that name it later too, and the card says so. Without a game that names it there's
+  no box, and the server refuses. To take it back the app is uninstalled, as with its other box.
+- **Started with Start in YAPP** both begin and stop together. The question before shows the two programs, and comes again
+  when one of them is another.
+- **Not yet:** a game without a panel, and the new name.
 
 ## 7. Full screen, its own window, and the pointer
 
@@ -610,15 +623,17 @@ The question, word for word, as built (#699). It asks for less than was planned:
 
 > **May Small Blocks know you again next time?**
 > Small Blocks is made by Bo. Tove added its program here, and YAPP doesn't run it. It can keep what it's told, and whoever
-> runs it could work out who you are if they see you play. If you say yes, it gets a number that stands for you in this
-> community. What it keeps for you is there again on your other computers. Either way it gets what you do in the game, and
-> never your name, picture or address.
+> runs it could work out who you are if they see you play, or read your name on its panel. If you say yes, it gets a number
+> that stands for you in this community. What it keeps for you is there again on your other computers, and its panel may show
+> your name, such as in a list of the best: YAPP puts it there. From the game the program gets what you do in
+> it, and never your name, picture or address. If you press a button on that panel, the program is told who you are.
 > **[ Yes, know me ]  [ Play as a guest ]**  Not now
 > *As a guest you're somebody new each time.*
 
 - **For a game that comes with YAPP:** "Chess comes with YAPP and its program runs on this server. If you say yes, it gets a
-  number that stands for you in this community, and what it keeps for you is there again on your other computers. Its
-  program never gets your name, picture or address."
+  number that stands for you in this community, what it keeps for you is there again on your other computers, and its panel may
+  show your name, such as in a list of the best. From the game its program never gets your name, picture or address. If
+  you press a button on that panel, the program is told who you are."
 - **Where its bot may read messages,** one more line: "Its bot can also read messages in the channels it's in."
 - **It comes as you press Play in a channel,** once for a program in a community, and nothing runs before the answer. *Just
   me* asks nothing, and in a conversation everybody is a guest.
@@ -635,7 +650,7 @@ left, and since when; and in the game's list while you play. **Forget me here** 
 
 > **Should Small Blocks forget you in Kitchen?**
 > You get up from its table, and a game that's going on may count as lost. Small Blocks is asked to delete what it has about
-> you here. YAPP can't check that it does. If you play again, you start as somebody new.
+> you here. YAPP can't check that it does. Its panel doesn't show your name any more. If you play again, you start as somebody new.
 
 For YAPP's own games the third sentence isn't there. The game's window closes, and what it kept on this computer goes.
 
@@ -739,6 +754,25 @@ Bo has an idea and an AI, and has never written code. **It goes like panels, wit
 | **6. For all** | **Ask for a look** sends it to whoever runs the server, with what it wants written by us (9.6). Status: *waiting, look at this, approved* | A no carries one line back |
 | **7. An update** | The same button. The page needs a new look; the program changes whenever Bo wants. "3 people play the old version" | A program that doesn't fit the page: Bo's program is told the page's version and should say so |
 | **8. Errors** | The game's page: running or not, who plays now (a number, not names), the last errors of the page and the program for a day, each with **Copy for your AI** | **Tell the maker** from a player sends the page's last error, never what was typed |
+
+**As built** (#702, step 3): `yapp-panel play` in the game's folder says an address on this computer. Its page opens
+players, shows who is at the table and how it goes for them, and has the buttons: a line that's 50 or 150 ms late, one in
+five of `now` lost, and *Drop the line*, which plays what happens when somebody's Wi-Fi goes for a moment. The game gets
+the same `yapp`, limits and rules for what it may load as in YAPP, and its program runs beside it if the folder's note has
+one. The folder is read anew each time a player is opened or loaded again, so a change is there at once. What's wrong is
+said on that page and in the terminal. What's wrong with the program stays there until it has run well for ten seconds,
+also when the page is opened anew. What the game or its program wrote stands there in quotes, short and on one line, since
+Bo gives it to an AI.
+
+It isn't a wall: the page runs in Bo's own browser, as any page does. The game has an address of its own, apart from the
+page with the buttons, and its rules name only that one. Calls, and leaving the page for another, are stopped by a header
+that only Chromium knows (tried in Chromium 159): **in Firefox and Safari a game can still do both.** All players share
+what the page saves, as they're in one browser, and the page with the buttons says so.
+
+**As built** (#702, steps 1 and 2): *A game* stands beside *A panel* and *A bot that answers* where the server has games. It
+asks for a name alone. The two questions aren't there: the AI asks what the game is, and a game that needs a program of its
+own can't be made here yet, which the text says. The server hears nothing of it: step 5 and 6 are later, and until then
+whoever runs the server adds the folder. The example in the text is [Last Match](../../examples/last-match).
 
 **Keeping it on.** Bo's game has a program, so its page in YAPP asks one thing more: **Where should it run?** Three cards,
 each with the signs of its systems (in the drawings from our own set, not these).

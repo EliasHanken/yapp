@@ -40,7 +40,7 @@ mod program;
 
 pub use program::{
     OTHERS, OURS, PROGRAM_SAYS, PROGRAM_SENDS, PROGRAM_WAITS, Program, ProgramHere, ProgramOver,
-    Served, Whose,
+    Served, TO_ONE_SEAT, Whose,
 };
 
 /// How many tables may have more than one person, on the whole server. One person alone says

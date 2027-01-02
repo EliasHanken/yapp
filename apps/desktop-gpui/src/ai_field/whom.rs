@@ -43,7 +43,7 @@ impl Whom {
         }
     }
 
-    fn set(&mut self, channel: ChannelId, agent: UserDto, client: &ClientHandle) {
+    pub(super) fn set(&mut self, channel: ChannelId, agent: UserDto, client: &ClientHandle) {
         client.set_asks_in(channel, Some(&agent));
         self.0.insert(channel, Kept { agent, on: true });
     }
@@ -96,6 +96,7 @@ impl Shell {
             return;
         };
         let says = format!("Asking {}", shown_name(&agent));
+        self.ai_field.told = None;
         self.ai_field.whom.set(channel, agent, &self.client);
         self.say(says, gpui::accesskit::Live::Polite, cx);
     }

@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::*;
+use crate::at_rest;
 use crate::paged::leaving::testing::escape_from_each_field;
 use crate::reach_tests::wrongs;
 use crate::role_look::tests::{a_role, built_ins};
@@ -72,6 +73,26 @@ fn the_sounds_and_adding_one_can_be_walked(cx: &mut TestAppContext) {
         from_the_top(&mut p);
         assert_eq!(wrongs(p.cx), Vec::<String>::new(), "{inside:?}");
     }
+}
+
+#[gpui::test]
+fn every_page_rests(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    at_rest::watch(&p.view, p.cx);
+    p.pretend_look();
+    p.view.update(p.cx, |p, cx| {
+        p.pretend_members([Role::Owner, Role::Member].map(member).to_vec(), cx);
+        let apps = p.setup.apps.clone().expect("the owner's");
+        apps.update(cx, |page, cx| page.pretend_installed(cx));
+        let roles = p.setup.roles.clone().expect("the owner's");
+        roles.update(cx, |page, cx| page.pretend_loaded(built_ins(), cx));
+    });
+    let mut wrong = Vec::new();
+    for tab in RunPage::GROUPS.concat() {
+        p.view.update(p.cx, |p, cx| p.select_tab(tab, cx));
+        wrong.extend(at_rest::wrongs(p.cx, &format!("running it, {tab:?}"), &[]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Enough people for the page to have a search.

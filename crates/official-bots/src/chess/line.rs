@@ -22,6 +22,7 @@ use yapp_bot::{Bot, Client, Error, Result};
 use yapp_domain::{ChannelId, GameLabel, GameTableId};
 
 use super::desk::{Event, PlayerId, Someone, Word};
+use super::engine::Engines;
 use super::run::{Keeps, play};
 use crate::OfficialBot;
 
@@ -60,7 +61,7 @@ async fn at_its_tables(client: Client, mut stops: watch::Receiver<()>) {
                 _ = stops.changed() => Ok(()),
             }
         };
-        sits(&client, line).await;
+        sits(&client, Engines::of_this_server().await, line).await;
         tokio::select! {
             _ = stops.changed() => return,
             () = tokio::time::sleep(AGAIN) => {}
@@ -70,7 +71,7 @@ async fn at_its_tables(client: Client, mut stops: watch::Receiver<()>) {
 
 /// Until `line` can't come again, or the games are a later program's. What isn't kept yet by
 /// then is kept before this returns.
-pub(super) async fn sits<L>(keeps: &impl Keeps, line: L)
+pub(super) async fn sits<L>(keeps: &impl Keeps, engines: Engines, line: L)
 where
     L: AsyncFnOnce(mpsc::Sender<Happens>, mpsc::Receiver<Says>) -> Result<()>,
 {
@@ -102,7 +103,7 @@ where
             }
         }
     };
-    let mut plays = std::pin::pin!(play(keeps, for_desk, from_desk, lets_go));
+    let mut plays = std::pin::pin!(play(keeps, for_desk, from_desk, lets_go, engines));
     let ended = tokio::select! {
         ended = line(to_us, to_them) => ended,
         () = &mut plays => return,

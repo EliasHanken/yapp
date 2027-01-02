@@ -15,6 +15,7 @@ mod images;
 mod inbox;
 mod link_cards;
 mod order;
+mod orders;
 mod people;
 mod play_cards;
 mod played;
@@ -66,7 +67,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 43;
+const SCHEMA_VERSION: i64 = 44;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -314,6 +315,8 @@ impl Draft {
 pub struct SearchHit {
     pub channel_id: ChannelId,
     pub local_id: i64,
+    /// `None` for one that isn't sent yet.
+    pub id: Option<MessageId>,
     pub author: UserDto,
     pub created_at_ms: i64,
     /// Matching excerpt with the match wrapped in `[` and `]` (for a word search), or
@@ -585,10 +588,21 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             Ok(())
         }
         42 => {
-            // v43: the pages opened last, to read without a connection (#1249).
+            // v43: whether a plan was answered is asked for as it's drawn. Few messages are in
+            // the index.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE INDEX messages_choice ON messages (reply_to) WHERE agent_choice IS NOT NULL;
+                 PRAGMA user_version = 43;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        43 => {
+            // v44: the pages opened last, to read without a connection (#1249).
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(doc_pages::TABLE)?;
-            tx.pragma_update(None, "user_version", 43)?;
+            tx.pragma_update(None, "user_version", 44)?;
             tx.commit()?;
             Ok(())
         }
@@ -2391,7 +2405,7 @@ impl Cache {
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))
              AND (?5 IS NULL OR m.created_at_ms >= ?5)";
         const ROW: &str = "m.thread_root, m.seq, m.created_at_ms, u.id, u.username, \
-             u.display_name, u.avatar_id, u.bot, m.event";
+             u.display_name, u.avatar_id, u.bot, m.event, m.id";
         let filtered = query.from.is_some() || query.channel.is_some() || query.since_ms.is_some();
         let indexed = query.text.chars().count() >= 3;
         if !indexed && !filtered {
@@ -2445,6 +2459,7 @@ impl Cache {
                     snippet: if indexed { text } else { plain_snippet(&text) },
                     in_thread,
                     event: channel_events::event_from(r.get(11)?),
+                    id: opt_uuid_at(r, 12)?.map(MessageId::from_uuid),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

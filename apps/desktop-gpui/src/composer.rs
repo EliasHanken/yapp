@@ -20,6 +20,7 @@ use yapp_domain::{InstallationId, MessageBody, MessageId};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crate::ai_field::Sends;
 use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
 use crate::drafts::left_of;
@@ -95,6 +96,11 @@ impl ComposerState {
             stays_open: false,
             drawn: Default::default(),
         }
+    }
+
+    /// How it was drawn last.
+    pub(crate) fn drawn(&self) -> &shape::Drawn {
+        &self.drawn
     }
 
     pub(crate) fn model(&self) -> &Composer {
@@ -388,24 +394,24 @@ impl Shell {
         let files = self
             .composer(target)
             .map_or(0, |c| c.model().attachments().len());
-        let text = match self.as_sent(target, text, files > 0 || gif.is_some()) {
-            Ok(text) => text,
+        let sends = match self.as_sent(target, text, files > 0 || gif.is_some()) {
+            Ok(sends) => sends,
             Err(why) => {
                 self.show_problem_in(target, format!("Not sent: {why}"));
                 return cx.notify();
             }
         };
-        match sending(&text, files, gif.is_some()) {
+        match sending(&sends.text, files, gif.is_some()) {
             // Asked for by name (Send silently), so say why nothing happened.
             Sending::Nothing if silent => {
                 self.show_problem_in(target, "Write a message first, then send it silently");
                 cx.notify();
             }
             Sending::Nothing => {}
-            Sending::Queued => self.queue_text(target, timeline, text, silent, window, cx),
+            Sending::Queued => self.queue_text(target, timeline, sends, silent, window, cx),
             Sending::Now => {
                 // Check the text first, so a bad draft costs no upload.
-                if let Err(e) = MessageBody::parse_optional(&text) {
+                if let Err(e) = MessageBody::parse_optional(&sends.text) {
                     self.show_problem_in(target, format!("Can't send: {e}"));
                     cx.notify();
                     return;
@@ -416,7 +422,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                self.send_now(target, timeline, text, gif, silent, window, cx);
+                self.send_now(target, timeline, sends, gif, silent, window, cx);
             }
         }
     }
@@ -426,7 +432,7 @@ impl Shell {
         &mut self,
         target: ComposeTarget,
         timeline: Timeline,
-        text: String,
+        Sends { text, choice }: Sends,
         silent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -468,11 +474,15 @@ impl Shell {
         };
         let client = self.client.clone();
         let channel = timeline.channel();
+        let begun = match asks {
+            true => self.begun_in(channel),
+            false => Vec::new(),
+        };
         let job = self.rt.spawn(async move {
             match asks {
                 true => {
                     client
-                        .send_at_once(channel, &text, Vec::new(), options)
+                        .send_order(channel, &text, Vec::new(), options, choice)
                         .await
                 }
                 false => client.send_with(channel, &text, Vec::new(), options).await,
@@ -498,6 +508,7 @@ impl Shell {
                     Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
                 s.put_back_unsent(timeline, &draft, NOT_SENT, cx);
+                s.begun_again(channel, &begun);
                 // Keep answering, unless another reply was begun or the composer moved
                 // on meanwhile (a reply answers a message in its own timeline).
                 if let Some(composer) = s.composer_showing(timeline).and_then(|t| s.composer_mut(t))
@@ -518,7 +529,7 @@ impl Shell {
         &mut self,
         target: ComposeTarget,
         timeline: Timeline,
-        text: String,
+        Sends { text, choice }: Sends,
         gif: Option<DraftGif>,
         silent: bool,
         window: &mut Window,
@@ -539,6 +550,7 @@ impl Shell {
         let goes = self.goes(target);
         self.sending.insert(timeline);
         self.words_leave(target, goes, &text, true, cx);
+        let tells = self.pictures_leave(target, goes, cx);
         self.note_asked(target, &text);
         let asks = target == ComposeTarget::Channel && self.asks_agent().is_some();
         self.drop_problem_in(target);
@@ -556,7 +568,7 @@ impl Shell {
         let sent_gif = gif.clone();
         let job = self.rt.spawn(async move {
             let uploaded = client
-                .upload_attachments(channel, &files, &approved)
+                .upload_telling(channel, &files, &approved, &tells)
                 .await?;
             match gif {
                 Some(gif) => {
@@ -565,7 +577,11 @@ impl Shell {
                 }
                 None => {
                     let sent = match asks {
-                        true => client.send_at_once(channel, &text, uploaded, options).await,
+                        true => {
+                            client
+                                .send_order(channel, &text, uploaded, options, choice)
+                                .await
+                        }
                         false => client.send_with(channel, &text, uploaded, options).await,
                     };
                     sent.map(drop)
@@ -583,6 +599,8 @@ impl Shell {
                 if !matches!(result, Ok(Ok(()))) {
                     s.landings.words_stay(timeline);
                 }
+                let went = matches!(result, Ok(Ok(())));
+                (s.pictures_sent).sending_ends(timeline, went, cx.background_executor().now());
                 match result {
                     Ok(Ok(())) => {
                         let sent = Sent {

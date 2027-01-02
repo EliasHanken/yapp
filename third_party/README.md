@@ -53,6 +53,12 @@ webrtc-sys (C++ glue and its cxx bridges):
 - `webrtc.cpp`: libwebrtc's log comes from `LS_INFO` up, not `LS_VERBOSE`. With that it
   writes every packet of a data channel out as text, what's in it too, whether or not
   anybody reads the log: a data channel was about seven times slower for it.
+- `capture_processing.{h,cpp}`: `cancel_echo_of_two_sides`, for the factory and the
+  standalone module. libwebrtc's echo canceller takes what's played for one channel until
+  the two sides have differed for two seconds on end, and then begins anew: until it has
+  learned the room again, the echo comes through, at about -30 dBFS for a tenth of a second and
+  quieter for a second or so (#1320). Now it takes them for two from the start
+  (`detect_stereo_content` off). Test: `crates/media-livekit/tests/echo_of_two_sides.rs`.
 - `capture_frames_processed` (`capture_processing`) and `playout_frames_mixed`
   (`playout_processing`): how many 10 ms frames were captured and mixed so far in the
   process. On Windows the threads that do so can end while the device module says they
@@ -294,6 +300,12 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
 - **And** there: `LocalVideoTrack::limit_to` changes the most bits and pictures a second a track
   has while it's sent; upstream sets them only as it's published. Our shares change their size on
   the way (`crates/media-livekit/src/share/sizing.rs`). Not offered yet.
+- **And** in `src/room/participant/remote_participant.rs` (`asks_in_turn`): what's asked of
+  someone's track (its size, its layer, paused or not, repairs) goes out in the order it was
+  asked. Upstream sends each in a task of its own, so of two close together the older could
+  arrive last: a small tile that had just asked for a key frame was left with the largest
+  picture. `a_small_camera_ends_small_after_…` in
+  `crates/media-livekit/src/call/camera_layer_tests.rs`. Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

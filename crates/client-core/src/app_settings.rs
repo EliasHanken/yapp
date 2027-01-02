@@ -43,6 +43,7 @@ const FOR_THE_APP: &[&str] = &[
     "voice.output_device",
     "voice.even_voices",
     "voice.quieter_shares",
+    "voice.places",
     // The camera and its effects.
     "video.camera_settings",
     CAMERA_EFFECT,

@@ -70,7 +70,8 @@ impl Drawn {
         self.is_narrower(if offers_ai { NARROW } else { NARROW_ALONE })
     }
 
-    fn is_narrower(&self, than: f32) -> bool {
+    /// Once it was drawn: less than `than` wide.
+    pub(crate) fn is_narrower(&self, than: f32) -> bool {
         let wide = f32::from(self.wide.get());
         wide > 0.0 && wide < than
     }
@@ -94,7 +95,10 @@ impl Shell {
         let c = self.theme.colors;
         let is_dark = c.bg.l < 0.5;
         let asks = in_channel && self.asks_agent().is_some();
-        let files = (!composer.model().attachments().is_empty())
+        let of = self.timeline_of(target);
+        let mut files = composer.model().attachments().iter();
+        let files = files
+            .any(|file| !self.pictures_sent.has(of, &file.path))
             .then(|| self.render_pending_files(target, cx).into_any_element());
         let typo = self.render_typo_line(target, cx);
         let voice = self.render_voice_message_draft(target, cx);
@@ -208,7 +212,7 @@ impl Shell {
             move |at, window, _| {
                 let wide = at.size.width + px(EDGE + 8.0);
                 if beside.replace(wide) != wide {
-                    window.request_animation_frame();
+                    crate::wake::again(window);
                 }
             },
             |_, _, _, _| {},
@@ -233,7 +237,7 @@ impl Shell {
         let whole = canvas(
             move |at, window, _| {
                 if whole.replace(at.size.width) != at.size.width {
-                    window.request_animation_frame();
+                    crate::wake::again(window);
                 }
             },
             |_, _, _, _| {},

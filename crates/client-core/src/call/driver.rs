@@ -31,6 +31,7 @@ mod watching;
 use super::announce::{Announcer, Answer, Claim, Outcome, Refusal};
 use super::camera::{RecentSpeakers, TileSize};
 use super::listening::Listening;
+use super::one_call;
 use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
@@ -40,7 +41,7 @@ use super::{
     ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareId, ShareSoundState,
     ShareStarted, ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker,
     app_in_shares, company, delay, devices, effects, even_voices, microphone, noise, person_volume,
-    quieter_shares, share, share_volume, stats, terminals,
+    quieter_shares, share, share_volume, stats, terminals, voice_places,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -140,6 +141,8 @@ struct Live {
     camera_previewing: Option<SelfView>,
     /// The revision of your camera effect it was last given ([`effects::revision`]).
     look_rev: Option<u64>,
+    /// Goes last, once it has hung up: then another client's call may open the microphone.
+    _line: one_call::Line,
 }
 
 /// One of your shares in a call that is up.
@@ -543,6 +546,7 @@ impl Driver {
                         | ClientEvent::BlocksChanged
                         | ClientEvent::EvenVoicesChanged
                         | ClientEvent::QuieterSharesChanged
+                        | ClientEvent::VoicePlacesChanged
                         | ClientEvent::SoundboardPrefsChanged
                         | ClientEvent::RoomBellsChanged
                         // Sounds may have been turned on or off in the call's workspace.
@@ -1373,6 +1377,10 @@ async fn connect(
     if sh.voice.joining() == Some(room) {
         return Err(NoCall::Joining);
     }
+    // You're in a call of another server's, or its client is about to hear that you left.
+    let Some(line) = sh.calls.one_call().line(sh).await else {
+        return Err(NoCall::Moved);
+    };
     let started = Instant::now();
     // Known before anyone is heard: someone you've blocked is muted from the start.
     let (pass, ()) = tokio::join!(voice::media_grant(sh), blocks_read(sh));
@@ -1448,6 +1456,7 @@ async fn connect(
                 cameras: HashMap::new(),
                 camera_previewing: None,
                 look_rev: None,
+                _line: line,
             })
         }
         Ok(Err(e @ CallError::Devices(_))) => {
@@ -1634,7 +1643,7 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
 
 /// Whether you hear nothing of the call: by choice, or while you record.
 pub(crate) fn deafened(sh: &Shared) -> bool {
-    sh.voice.choice().self_deaf || sh.calls.quiet.now() == Some(CallQuiet::Everything)
+    sh.voice.choice().self_deaf || sh.calls.one_call().quiet().now() == Some(CallQuiet::Everything)
 }
 
 /// Done once it's known whom you've blocked: at once, but for the first call on a new
@@ -1658,6 +1667,7 @@ fn controls(sh: &Shared) -> CallControls {
         noise_suppression: noise::chosen(sh),
         even_voices: even_voices::chosen(sh),
         quieter_shares: quieter_shares::chosen(sh),
+        voice_places: voice_places::used(sh),
     }
 }
 

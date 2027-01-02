@@ -1,9 +1,10 @@
 //! ⌘K / Ctrl+K: channels by name, people, every action (`palette`), the settings, and
 //! messages, which come last so the rest stays put as they arrive. Cached messages match
 //! at once as you type; once you pause, the server's search (every channel you can read)
-//! replaces them while online. Before you type it shows where you were last, so ⌘K Enter
-//! goes back there, and what fits right now.
+//! replaces them while online. They're listed channel by channel (`by_channel`). Before you
+//! type it shows where you were last, so ⌘K Enter goes back there, and what fits right now.
 
+mod by_channel;
 mod filters;
 #[cfg(test)]
 mod shell_tests;
@@ -21,7 +22,7 @@ use std::time::Duration;
 use yapp_client_core::panels::PanelKey;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState, ParsedQuery, SearchScope};
 use yapp_domain::{ChannelId, MessageId, Seq, Standing, UserId};
-use yapp_protocol::http::UserDto;
+use yapp_protocol::http::{MessageDto, SearchResponse, UserDto};
 
 use crate::avatar::{self, ProfileImages};
 use crate::form;
@@ -35,6 +36,7 @@ use crate::ui::focus::reachable;
 use crate::ui::note::note;
 use crate::ui::problem::not_yet;
 use crate::ui::row::Row;
+use crate::ui::say::politely;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::shortcut;
@@ -49,6 +51,7 @@ use crate::settings::find::{self, Found};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::theme::contrast::over;
+use by_channel::{Arrivals, Which};
 use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
@@ -204,6 +207,7 @@ enum Hit {
     Choice(Choice),
     Message {
         channel: ChannelEntry,
+        which: Which,
         target: Target,
         author: UserDto,
         sent_at_ms: i64,
@@ -298,6 +302,8 @@ fn arrange(hits: &mut Vec<Hit>) {
     hits.retain(|h| !matches!(h, Hit::Person(p) if talking_to.contains(&p.id)));
     // Stable, so each group keeps the order it was found in.
     hits.sort_by_key(Hit::group);
+    let messages = hits.partition_point(|h| h.group() < Group::Messages);
+    by_channel::sort(&mut hits[messages..]);
 }
 
 /// The group whose header goes above hit `ix`, each hit being in `group`: set when it's
@@ -339,7 +345,10 @@ enum ServerSearch {
     /// Not connected: only what's on this computer is found.
     OnlyHere,
     Waiting,
-    Done,
+    /// Answered; there may be `more` messages than are listed.
+    Done {
+        more: bool,
+    },
     Failed(String),
 }
 
@@ -369,7 +378,10 @@ pub struct SearchOverlay {
     /// People you could message, once fetched.
     people: Vec<UserDto>,
     hits: Vec<Hit>,
-    /// The one Enter opens. None once the action chosen is gone, until you choose again.
+    /// What the server added to what was found here.
+    arrivals: Arrivals,
+    /// The one Enter opens. None once the action or message chosen is gone, until you choose
+    /// again.
     selected: Option<usize>,
     /// Where the results are scrolled to.
     scroll: ScrollHandle,
@@ -442,6 +454,7 @@ impl SearchOverlay {
             at_rest: false,
             people: Vec::new(),
             hits: Vec::new(),
+            arrivals: Arrivals::default(),
             selected: Some(0),
             scroll: ScrollHandle::new(),
             brings_choice: false,
@@ -521,6 +534,7 @@ impl SearchOverlay {
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
         self.at_rest = false;
+        self.arrivals = Arrivals::default();
         // What's found now is another list, and the first of it is chosen.
         self.brings_choice = true;
         if self.offer_choices(cx) {
@@ -575,6 +589,7 @@ impl SearchOverlay {
                     let (text, highlight) = parse_snippet(&h.snippet);
                     Some(Hit::Message {
                         channel,
+                        which: h.id.map_or(Which::Waiting(h.local_id), Which::Sent),
                         target: Target::of_cached(&h),
                         author: h.author,
                         sent_at_ms: h.created_at_ms,
@@ -734,36 +749,7 @@ impl SearchOverlay {
                     return;
                 }
                 match result {
-                    Ok(Ok(page)) => {
-                        this.server = ServerSearch::Done;
-                        let found: Vec<Hit> = page
-                            .messages
-                            .into_iter()
-                            .filter_map(|m| {
-                                let sent_at_ms = unix_ms(m.created_at);
-                                // The server doesn't know `when:`; its hits are the
-                                // newest, so the recent ones are among them.
-                                if since.is_some_and(|since| sent_at_ms < since) {
-                                    return None;
-                                }
-                                let channel = this.channel(m.channel_id)?;
-                                // A reply only in a thread opens there (ADR-0015).
-                                let target = Target::of_server(&m)?;
-                                // As it shows: no markup, a code block's fences gone.
-                                let shown = yapp_client_core::format::rendered(&m.body).text;
-                                let (text, highlight) = excerpt(&shown, &words);
-                                Some(Hit::Message {
-                                    channel,
-                                    target,
-                                    author: m.author,
-                                    sent_at_ms,
-                                    text,
-                                    highlight,
-                                })
-                            })
-                            .collect();
-                        take_server_messages(&mut this.hits, &mut this.selected, found);
-                    }
+                    Ok(Ok(page)) => this.answered(page, &words, since),
                     Ok(Err(ClientError::Network(_)))
                         if this.client.connection() != ConnectionState::Online =>
                     {
@@ -777,6 +763,44 @@ impl SearchOverlay {
                 cx.notify();
             });
         }));
+    }
+
+    /// The server's answer to a search for `words`: its messages, in place of the cached ones.
+    fn answered(&mut self, page: SearchResponse, words: &str, since: Option<i64>) {
+        let in_time = |m: &MessageDto| since.is_none_or(|since| unix_ms(m.created_at) >= since);
+        // Older ones than these are too old as well, if one of them is.
+        let more = page.has_more && page.messages.iter().all(in_time);
+        let fitting = page.messages.iter().filter(|m| in_time(m)).count();
+        let found = page.messages.into_iter().filter_map(|m| {
+            // The server doesn't know `when:`; its hits are the newest, so the recent ones
+            // are among them.
+            if !in_time(&m) {
+                return None;
+            }
+            let channel = self.channel(m.channel_id)?;
+            // A reply only in a thread opens there (ADR-0015).
+            let target = Target::of_server(&m)?;
+            // As it shows: no markup, a code block's fences gone.
+            let shown = yapp_client_core::format::rendered(&m.body).text;
+            let (text, highlight) = excerpt(&shown, words);
+            Some(Hit::Message {
+                channel,
+                which: Which::Sent(m.id),
+                target,
+                sent_at_ms: unix_ms(m.created_at),
+                author: m.author,
+                text,
+                highlight,
+            })
+        });
+        let found: Vec<Hit> = found.collect();
+        // One whose channel isn't known here isn't listed.
+        let more = more || found.len() < fitting;
+        self.server = ServerSearch::Done { more };
+        let chosen = self.selected;
+        self.arrivals = take_server_messages(&mut self.hits, &mut self.selected, found);
+        // It may have gone down, out of sight.
+        self.brings_choice |= self.selected != chosen;
     }
 
     /// There's a connection again: ask for what was only looked for here.
@@ -1007,6 +1031,7 @@ impl SearchOverlay {
                     },
                 )
             }));
+        // Its channel's name stands over it.
         let place = channel.place();
         div()
             .id(("search-hit", ix))
@@ -1038,14 +1063,7 @@ impl SearchOverlay {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(c.muted)
-                                    .child(place),
-                            )
+                            .child(div().flex_1())
                             .children(end.map(|end| {
                                 div()
                                     .flex_none()
@@ -1090,12 +1108,23 @@ fn shown_name(person: &UserDto) -> &str {
     }
 }
 
-/// Put the server's message hits in place of the cached ones. They're last, so every
-/// other hit stays where it was, and so does the selection unless it was on a message.
-fn take_server_messages(hits: &mut Vec<Hit>, selected: &mut Option<usize>, found: Vec<Hit>) {
-    hits.retain(|h| !matches!(h, Hit::Message { .. }));
-    *selected = selected.map(|ix| if ix < hits.len() { ix } else { 0 });
+/// Put the server's message hits in place of the cached ones, and say which of them are new.
+/// They're last, so every other hit stays where it was. The choice stays on what it was on, for
+/// that's what's lit as Enter is pressed; on a message that's gone, there is none.
+fn take_server_messages(
+    hits: &mut Vec<Hit>,
+    selected: &mut Option<usize>,
+    found: Vec<Hit>,
+) -> Arrivals {
+    let messages = hits.partition_point(|h| h.group() < Group::Messages);
+    let cached = hits.split_off(messages);
     hits.extend(found);
+    by_channel::sort(&mut hits[messages..]);
+    let chosen = selected.and_then(|ix| cached.get(ix.checked_sub(messages)?));
+    if let Some(chosen) = chosen.map(Hit::said) {
+        *selected = hits.iter().position(|hit| hit.said() == chosen);
+    }
+    Arrivals::between(&cached, &hits[messages..])
 }
 
 /// Put `fitting` in place of the actions in `hits`, which are listed by `group`. The choice
@@ -1152,7 +1181,7 @@ impl SearchOverlay {
         let query = ParsedQuery::parse(self.input.read(cx).text());
         let filtered = Filter::ALL.into_iter().any(|f| f.is_set(&query));
         let title = match self.server {
-            ServerSearch::Done => "No matches",
+            ServerSearch::Done { .. } => "No matches",
             _ => "No matches on this computer",
         };
         let hint = match (filtered, &self.server) {
@@ -1197,7 +1226,9 @@ impl Render for SearchOverlay {
             (ServerSearch::NotAsked, true) if self.query_len < MIN_QUERY_CHARS => Some(format!(
                 "Type at least {MIN_QUERY_CHARS} characters to search messages"
             )),
-            (ServerSearch::Done | ServerSearch::NotAsked | ServerSearch::OnlyHere, true) => None,
+            (ServerSearch::Done { .. } | ServerSearch::NotAsked | ServerSearch::OnlyHere, true) => {
+                None
+            }
         };
         // Over what's found: it may be more than fits.
         let only_here = (matches!(self.server, ServerSearch::OnlyHere) && !self.hits.is_empty())
@@ -1223,14 +1254,21 @@ impl Render for SearchOverlay {
                 false => Hit::group,
             };
             if let Some(group) = header_above(&self.hits, i, group) {
+                let headline = (group == Group::Messages)
+                    .then(|| self.headline())
+                    .flatten();
+                let title = headline.clone().unwrap_or_else(|| group.title().into());
                 rows.push(
-                    section_label(group.title(), &t)
+                    section_label(title, &t)
                         .px(Theme::space(2))
                         .pt(Theme::space(if i == 0 { 1 } else { 3 }))
                         .pb(Theme::space(1))
+                        .id(("search-group", i))
+                        .when_some(headline, |d, said| politely(d.role(Role::Status), said))
                         .into_any_element(),
                 );
             }
+            rows.extend(self.channel_heading(i));
             if brings_choice && self.selected == Some(i) {
                 // The first one comes with all that's above it.
                 let above = usize::from(only_here.is_some()) + rows.len();
@@ -1242,7 +1280,7 @@ impl Render for SearchOverlay {
                 .role(Role::ListItem)
                 .aria_selected(Some(i) == self.selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
-            rows.push(row.into_any_element());
+            rows.push(self.comes(hit.said(), row, self.arrivals.of(hit)));
         }
         // The field and the filters under it take Tab; the keys for the list keep working.
         form::trap_focus(div().id("search"), &self.scope)
@@ -1385,6 +1423,7 @@ mod tests {
         let cached = yapp_client_core::cache::SearchHit {
             channel_id: ChannelId::new(),
             local_id: 7,
+            id: None,
             author: person("mira"),
             created_at_ms: 0,
             snippet: "zebra".into(),
@@ -1412,6 +1451,7 @@ mod tests {
     fn message(text: &str) -> Hit {
         Hit::Message {
             channel: general(),
+            which: Which::Sent(MessageId::new()),
             target: Target::Local(1),
             author: person("mira"),
             sent_at_ms: 0,
@@ -1673,7 +1713,7 @@ mod tests {
         let mut selected = Some(2);
         take_server_messages(&mut hits, &mut selected, vec![]);
         assert_eq!(kinds(&hits), ["# general", "Open settings"]);
-        assert_eq!(selected, Some(0), "the message it was on is gone");
+        assert_eq!(selected, None, "the message it was on is gone");
     }
 
     #[test]

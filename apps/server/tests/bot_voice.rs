@@ -4,20 +4,10 @@
 //! way in.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/bot_gateway.rs"]
-mod bot_gateway;
-#[path = "support/media.rs"]
-mod media;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod roles;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/voice.rs"]
-mod voice;
+use crate::shared::app_support as apps;
+use crate::shared::bot_gateway;
+use crate::shared::media;
+use crate::shared::support;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

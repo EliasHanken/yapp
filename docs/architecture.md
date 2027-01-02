@@ -70,7 +70,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet, in a window of its own or as a picture for the app ([ADR-0021](adr/0021-web-games.md)) | web-game |
 | `apps/agent` | AGPL-3.0-only | `yapp-agent`: joins a person's own Claude Code to YAPP as their agent, with walls around it. In no release yet (docs/plans/2026-12-29-agents-console.md) | yapp-bot, domain, mcp-lines, panel, server-address |
-| `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md) | yapp-bot, app-content, domain, helper-program, protocol, quiet-start, server-address |
+| `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md), and lets a web game be tried without a server | yapp-bot, app-content, domain, helper-program, protocol, quiet-start, server-address, web-game |
 | `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
@@ -90,7 +90,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/agent-orders` | Apache-2.0 OR MIT | Signs what an agent's owner writes to it, and checks that on the agent's computer ([signed orders](security/signed-orders.md)). Nothing uses it yet | domain, server-address |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
-| `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels, and the guide to them for people's AI | domain, protocol |
+| `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels, and the guides to panels, bots and web games for people's AI | domain, protocol, web-game |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
 | `crates/yapp-bot-voice` | Apache-2.0 OR MIT | For bots that play sound in a voice room, and never hear it: one stereo sound through LiveKit, sent evenly, and coming back when the connection is lost | yapp-bot, domain, protocol |
 | `crates/lab` | the repository's | Seeds the test lab and the showcase (`scripts/lab.sh`, `scripts/showcase.sh`) through the public API, and is their made-up people | domain, protocol |

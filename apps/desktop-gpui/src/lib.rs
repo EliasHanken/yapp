@@ -27,6 +27,8 @@ mod aside;
 mod ask;
 #[cfg(test)]
 mod at_once_tests;
+#[cfg(test)]
+mod at_rest;
 mod at_work;
 mod attachments;
 mod avatar;
@@ -138,6 +140,7 @@ mod idle;
 mod image_viewer;
 mod image_zoom;
 mod in_browser;
+mod in_pieces;
 mod in_sight;
 mod invite_offer;
 mod job;

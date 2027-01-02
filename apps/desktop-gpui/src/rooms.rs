@@ -120,6 +120,7 @@ impl Shell {
             };
         }
         let client = self.client.clone();
+        let press = client.pressed_to_join();
         let job = self
             .rt
             .spawn(async move { client.start_room(ws, private).await });
@@ -131,7 +132,10 @@ impl Shell {
                     Ok(Ok(room)) => {
                         this.reload_workspaces();
                         this.select_channel(room, cx);
-                        this.join_voice(room, cx);
+                        // Not if you've gone to a call on another server meanwhile.
+                        if this.client.still_to_join(press) {
+                            this.join_voice(room, cx);
+                        }
                     }
                     Ok(Err(e)) => this.show_failure(Some(WHAT), &e, cx),
                     Err(e) => this.show_problem(format!("{WHAT}: {e}")),
@@ -231,6 +235,8 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+mod press_tests;
 #[cfg(test)]
 pub(crate) mod shell_tests;
 

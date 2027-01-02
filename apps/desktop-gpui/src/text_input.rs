@@ -843,6 +843,11 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Whether something was done to the text that can be undone or redone.
+    pub(crate) fn has_history(&self) -> bool {
+        self.history.can_undo() || self.history.can_redo()
+    }
+
     /// What shows while it's empty.
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = text.into();
@@ -1449,7 +1454,7 @@ impl Element for TextElement {
         let comes = (input.placeholder_seen).is_some_and(|seen| seen.moves(now));
         if comes && input.content.is_empty() {
             color = color.opacity(input.placeholder_at(now));
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let short_hint = is_short_hint(input);
         if short_hint {

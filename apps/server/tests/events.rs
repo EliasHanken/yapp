@@ -3,11 +3,8 @@
 //! sent, dead-lettered, and never in the way of a post.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/hooks.rs"]
-mod hooks;
-#[path = "support/mod.rs"]
+use crate::shared::hooks;
+#[path = "support/own.rs"]
 mod support;
 
 use std::net::SocketAddr;

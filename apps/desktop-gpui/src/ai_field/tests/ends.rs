@@ -213,6 +213,32 @@ fn the_line_under_it_fits_a_long_name(cx: &mut TestAppContext) {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// Where there's no room for both, only how it goes is seen, as a whole. Two halves tell nobody
+/// anything.
+#[gpui::test]
+fn with_little_room_who_sees_it_makes_way(cx: &mut TestAppContext) {
+    let (mut o, [channel, _]) = with_agents(cx, &["Atlas", "Forge"]);
+    o.press(AI);
+    let atlas = asked_id(&mut o);
+    works_as(&mut o, channel, atlas, AgentDoingKind::Reading);
+    let (mut whole, mut both, mut alone) = (None, 0, 0);
+    for window in (600..=1600).rev().step_by(40) {
+        o.cx.simulate_resize(size(px(window as f32), px(800.0)));
+        settles(&mut o);
+        let goes = o.cx.debug_bounds("how-it-goes").expect("drawn");
+        let sees = o.cx.debug_bounds("who-sees").expect("drawn");
+        let whole = *whole.get_or_insert(goes.size.width);
+        match sees.top() < goes.bottom() {
+            true => {
+                both += 1;
+                assert!(goes.size.width >= whole - px(1.0), "{window}: {goes:?}");
+            }
+            false => alone += 1,
+        }
+    }
+    assert!(both > 0 && alone > 0, "{both} {alone}");
+}
+
 /// A text of some lines goes over to AI without a jump, as an empty field does.
 #[gpui::test]
 fn with_some_lines_it_is_one_shape_too(cx: &mut TestAppContext) {

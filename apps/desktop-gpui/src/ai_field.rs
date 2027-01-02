@@ -16,6 +16,8 @@
 //! An agent doesn't read threads, and a command, a form or a voice message isn't an order. There
 //! the field is for the chat.
 
+mod begun;
+mod build_it;
 mod layout;
 mod light;
 #[cfg(any(test, feature = "drawing-bench"))]
@@ -23,19 +25,22 @@ pub(crate) mod made_up;
 mod menu;
 mod mood;
 mod sent;
+mod speed;
 mod step_in;
 mod stop;
 #[cfg(test)]
 mod tests;
 mod trip;
+mod ways;
 mod whom;
 
 pub(crate) use layout::PILLS;
 pub(crate) use mood::JobEnd;
 pub(crate) use stop::ROUND;
+pub(crate) use ways::Sends;
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -44,7 +49,8 @@ use gpui::{
     ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{ChannelId, UserId, mentions_bot};
+use yapp_client_core::ChosenFor;
+use yapp_domain::{ChannelId, MessageId, UserId, mentions_bot};
 use yapp_protocol::agents::AgentDto;
 
 use crate::agent_word::{self, Whose};
@@ -72,6 +78,16 @@ pub(crate) struct AiField {
     menu: ContextMenu<()>,
     /// Your agents at work here whose work wasn't in sight as it was drawn last.
     out_of_sight: HashSet<UserId>,
+    /// How fast it is.
+    speeds: ContextMenu<()>,
+    /// What you chose for each of your agents.
+    chosen: HashMap<UserId, ChosenFor>,
+    /// Which fields do no more than what's in them was begun as.
+    begun: begun::Begun,
+    /// What you may send again though it goes as more than you chose.
+    told: Option<ways::Told>,
+    /// Plans you said yes to just now.
+    building: HashSet<MessageId>,
     /// Where the ball of whoever is asked is.
     seat: trip::Seat,
     sent: sent::Sent,
@@ -91,7 +107,7 @@ pub(crate) struct AiField {
     /// The channel and the agent that the empty field's words are for.
     said: (Option<ChannelId>, Option<UserId>),
     /// Whoever is asked is at work for as long as it's measured.
-    #[cfg(feature = "drawing-bench")]
+    #[cfg(any(test, feature = "drawing-bench"))]
     pub(crate) works_on: bool,
 }
 
@@ -101,6 +117,11 @@ impl AiField {
             whom: whom::Whom::default(),
             menu: ContextMenu::new(cx),
             out_of_sight: HashSet::new(),
+            speeds: ContextMenu::new(cx),
+            chosen: HashMap::new(),
+            begun: Default::default(),
+            told: None,
+            building: HashSet::new(),
             seat: trip::Seat::default(),
             sent: Default::default(),
             held: Default::default(),
@@ -111,7 +132,7 @@ impl AiField {
             typed: None,
             you: None,
             said: (None, None),
-            #[cfg(feature = "drawing-bench")]
+            #[cfg(any(test, feature = "drawing-bench"))]
             works_on: false,
         }
     }
@@ -169,20 +190,20 @@ impl Shell {
 
     /// `text` as `target`'s field sends it, or why it can't.
     pub(crate) fn as_sent(
-        &self,
+        &mut self,
         target: ComposeTarget,
         text: String,
         files: bool,
-    ) -> Result<String, String> {
+    ) -> Result<Sends, String> {
         let to = self
             .asks_agent()
             .filter(|_| target == ComposeTarget::Channel);
         match to {
-            Some(agent) if files || !text.trim().is_empty() => match self.why_cant_ask() {
+            Some(_) if files || !text.trim().is_empty() => match self.why_cant_ask() {
                 Some(why) => Err(why),
-                None => Ok(order(&agent.username, &text)),
+                None => self.ordered(text),
             },
-            _ => Ok(text),
+            _ => Ok(text.into()),
         }
     }
 
@@ -248,8 +269,9 @@ impl Shell {
             if self.asks_agent().is_some() {
                 self.say("Writing to people", gpui::accesskit::Live::Polite, cx);
             }
+            self.ai_field.told = None;
             self.ai_field.whom.back_to_chat(channel, &self.client);
-            self.ai_field.menu.dismiss();
+            self.close_ai_menus();
         }
         self.composer.stays_open = true;
         self.writing_in = ComposeTarget::Channel;
@@ -283,24 +305,33 @@ impl Shell {
     /// Another channel is open: its field is as it was left, at once.
     pub(crate) fn ai_field_elsewhere(&mut self, cx: &mut Context<Self>) {
         self.ai_field.turned = None;
+        self.ai_field.told = None;
         self.ai_field.sent.forget();
-        self.ai_field.menu.dismiss();
+        self.close_ai_menus();
         if let Some(channel) = self.channel {
             self.ai_field.whom.recall(channel, &self.client);
         }
         self.look_at_agents(cx);
     }
 
+    fn close_ai_menus(&mut self) {
+        self.ai_field.menu.dismiss();
+        self.ai_field.speeds.dismiss();
+    }
+
     /// Before each draw: a closed menu gives the keys back, and the empty field says whom it's
     /// for.
     pub(crate) fn settle_ai_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let asked = self.asks_agent().map(|agent| agent.id);
-        if asked.is_none() {
-            self.ai_field.menu.dismiss();
+        match asked {
+            Some(agent) => self.recall_chosen(agent),
+            None => self.close_ai_menus(),
         }
+        self.settle_begun(cx);
         self.follow_asked(cx);
         self.settle_stops();
         self.ai_field.menu.settle(window, cx);
+        self.ai_field.speeds.settle(window, cx);
         let now = (self.channel, asked);
         if self.ai_field.said != now && !self.has_form(ComposeTarget::Channel) {
             let is_here = self.ai_field.said.0 == now.0;
@@ -421,7 +452,7 @@ impl Shell {
     /// asked first. One that says nothing of it shows itself as typing from its owner's word
     /// until its answer, and is just working.
     fn agent_does(&self, agent: UserId) -> Option<(State, SharedString)> {
-        #[cfg(feature = "drawing-bench")]
+        #[cfg(any(test, feature = "drawing-bench"))]
         if self.ai_field.works_on {
             return Some((State::Working, "Working".into()));
         }

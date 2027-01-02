@@ -25,18 +25,18 @@ use std::ptr::{self, NonNull};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
-    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyMute, kAudioDevicePropertyNominalSampleRate,
-    kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
-    kAudioDevicePropertyVolumeScalar, kAudioDeviceTransportTypeBluetooth,
-    kAudioDeviceTransportTypeBluetoothLE, kAudioDeviceTransportTypeBuiltIn,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput,
-    kAudioStreamPropertyVirtualFormat,
+    kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyMute,
+    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams,
+    kAudioDevicePropertyTransportType, kAudioDevicePropertyVolumeScalar,
+    kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+    kAudioDeviceTransportTypeBuiltIn, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeOutput, kAudioStreamPropertyVirtualFormat,
 };
 use objc2_core_audio_types::AudioStreamBasicDescription;
 use objc2_core_foundation::{CFRetained, CFString};
 
-use yapp_client_core::call::DeviceConnection;
+use yapp_client_core::call::{DeviceConnection, PlaysOn};
 
 use crate::playout::{Output, Shape};
 
@@ -78,6 +78,29 @@ fn connected_by(kind: u32) -> DeviceConnection {
             DeviceConnection::Bluetooth
         }
         _ => DeviceConnection::Other,
+    }
+}
+
+/// Where the sound of the output `device` comes out, where that's sure.
+pub(crate) fn plays_on(device: AudioObjectID) -> PlaysOn {
+    let source = address(
+        kAudioDevicePropertyDataSource,
+        kAudioObjectPropertyScopeOutput,
+    );
+    comes_out(connection(device), value(device, &source))
+}
+
+/// The Mac's own speakers and its socket say which they are: newer Macs have an output for each,
+/// older ones a single one that changes. A Bluetooth speaker can pass for headphones, and what a
+/// USB device says wasn't seen on any yet.
+fn comes_out(connection: DeviceConnection, source: Option<u32>) -> PlaysOn {
+    // IOAudioTypes.h: kIOAudioOutputPortSubTypeInternalSpeaker and its like for headphones.
+    const SPEAKER: u32 = u32::from_be_bytes(*b"ispk");
+    const HEADPHONES: u32 = u32::from_be_bytes(*b"hdpn");
+    match (connection, source) {
+        (DeviceConnection::BuiltIn, Some(HEADPHONES)) => PlaysOn::Headphones,
+        (DeviceConnection::BuiltIn, Some(SPEAKER)) => PlaysOn::Speakers,
+        _ => PlaysOn::NotKnown,
     }
 }
 
@@ -316,6 +339,21 @@ mod tests {
             (0, DeviceConnection::Other),
         ] {
             assert_eq!(connected_by(kind), connection, "{kind:#x}");
+        }
+    }
+
+    #[test]
+    fn only_the_macs_own_socket_is_surely_headphones() {
+        let (speaker, headphones) = (Some(0x6973_706B), Some(0x6864_706E));
+        let built_in = DeviceConnection::BuiltIn;
+        assert_eq!(comes_out(built_in, headphones), PlaysOn::Headphones);
+        assert_eq!(comes_out(built_in, speaker), PlaysOn::Speakers);
+        assert_eq!(comes_out(built_in, None), PlaysOn::NotKnown);
+        assert_eq!(comes_out(built_in, Some(1)), PlaysOn::NotKnown);
+        for connection in [DeviceConnection::Bluetooth, DeviceConnection::Other] {
+            for source in [speaker, headphones, None] {
+                assert_eq!(comes_out(connection, source), PlaysOn::NotKnown);
+            }
         }
     }
 

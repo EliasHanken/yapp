@@ -63,6 +63,7 @@ const CONTROLS: CallControls = CallControls {
     noise_suppression: NoiseSuppression::Off,
     even_voices: true,
     quieter_shares: true,
+    voice_places: false,
 };
 
 fn samples(n: usize) -> Duration {

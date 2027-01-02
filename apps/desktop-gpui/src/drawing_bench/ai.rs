@@ -8,10 +8,11 @@ use time::OffsetDateTime;
 use yapp_client_core::Appearance;
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::agent_doing::{AgentDoing, AgentDoingDto, AgentDoingKind};
+use yapp_protocol::agent_offer::AgentWay;
 use yapp_protocol::agents::AgentDto;
 
 use super::ball::{an_hour, save, with_pictures};
-use crate::ai_field::made_up::agent;
+use crate::ai_field::made_up::{agent, offering};
 use crate::ai_field::tint_of;
 use crate::appearance::choose;
 use crate::ball::Pattern;
@@ -41,6 +42,8 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
         .find(|one| Pattern::of(one.bot.id) == Pattern::Even && tint_of(one.bot.id) == 0)
         .expect("there's always another");
     atlas.computer_label = Some("Mac mini".into());
+    let atlas = offering(atlas, channel);
+    client.pretend_server_agents_ways(true);
     let bot = atlas.bot.id;
     let agents = vec![atlas, agent("Forge", me, false)];
     for (theme, how) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
@@ -146,6 +149,7 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
     for (theme, how) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         chat.cx.update(|cx| choose(how, cx));
         moods(&mut chat, folder, theme, channel, bot)?;
+        ways(&mut chat, folder, theme, &agents)?;
     }
     // The field remembers whom you asked last, so it's the same ones there.
     narrow(folder, fixture, &agents)?;
@@ -264,6 +268,48 @@ fn moods(
     Ok(())
 }
 
+/// Ask, Plan and Build, and how fast.
+fn ways(
+    chat: &mut super::Chat,
+    folder: &Path,
+    theme: &str,
+    agents: &[AgentDto],
+) -> Result<(), String> {
+    let window = chat.window;
+    let picture = |chat: &mut super::Chat, name: &str| {
+        let to = folder.join(format!("field-{theme}-{name}.png"));
+        save(&mut chat.cx, window.into(), &to)
+    };
+    chat.frames(1, |_, shell, window, cx| shell.turn_to_ai(true, window, cx))?;
+    for (word, way) in [
+        ("build", AgentWay::Build),
+        ("ask", AgentWay::Ask),
+        ("plan", AgentWay::Plan),
+    ] {
+        chat.frames(1, |_, shell, _, cx| shell.choose_way(way, cx))?;
+        goes_on(chat, 90)?;
+        picture(chat, &format!("9-{word}-on-its-way"))?;
+        goes_on(chat, 1500)?;
+        picture(chat, &format!("9-{word}"))?;
+    }
+    chat.frames(1, |_, shell, window, cx| shell.open_speeds_menu(window, cx))?;
+    goes_on(chat, 800)?;
+    picture(chat, "9-fast-or-deep")?;
+    // Its owner hasn't said yet which is which.
+    let mut agents = agents.to_vec();
+    (agents[0].quick_model, agents[0].deep_model) = (None, None);
+    chat.frames(1, move |_, shell, _, cx| {
+        shell.pretend_agents(agents.clone(), cx)
+    })?;
+    goes_on(chat, 800)?;
+    picture(chat, "9-models")?;
+    chat.frames(1, |_, shell, window, cx| {
+        shell.turn_to_ai(false, window, cx)
+    })?;
+    goes_on(chat, 1000)?;
+    Ok(())
+}
+
 /// What the light costs, a minute of each, as the app's own timers have it drawn.
 fn costs(chat: &mut super::Chat, channel: ChannelId, bot: UserId) -> Result<(), String> {
     use AgentDoingKind as Kind;
@@ -324,6 +370,7 @@ fn narrow(folder: &Path, fixture: &Path, agents: &[AgentDto]) -> Result<(), Stri
     let channel = places.iter().flat_map(|w| &w.channels).next();
     let channel = channel.ok_or("a fixture without a channel")?.id;
     let window = chat.window;
+    client.pretend_server_agents_ways(true);
     for (name, how) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         chat.cx.update(|cx| choose(how, cx));
         let agents = agents.to_vec();

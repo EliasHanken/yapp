@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use yapp_protocol::http::MediaEngine;
 
-use super::devices::{self, AudioDevice, AudioDevices, DeviceChoice};
+use super::devices::{self, AudioDevice, AudioDevices, DeviceChoice, PlaysOn};
 use super::{CallPath, CallState, CallStats, NoiseFrames, PersonDelay, Reception, VoiceDelays};
 use crate::client::ClientHandle;
 use crate::voice;
@@ -102,6 +102,12 @@ fn render(facts: &Facts) -> String {
     let devices = &facts.devices;
     line("Microphone", &device(&devices.input, &devices.inputs));
     line("Speakers", &device(&devices.output, &devices.outputs));
+    let plays_on = match devices.plays_on() {
+        PlaysOn::Headphones => "headphones",
+        PlaysOn::Speakers => "speakers",
+        PlaysOn::NotKnown => "not known",
+    };
+    line("Sound comes out of", plays_on);
     line("Muted", yes_no(facts.muted));
     line("Deafened", yes_no(facts.deafened));
     out
@@ -222,6 +228,7 @@ mod tests {
             name: name.into(),
             is_default,
             connection: DeviceConnection::Other,
+            plays_on: PlaysOn::NotKnown,
         }
     }
 

@@ -11,10 +11,15 @@
 mod away;
 mod board;
 mod clocks;
+#[cfg(unix)]
+mod computers;
 mod desk;
 mod ends;
+#[cfg(unix)]
+mod engine;
 mod known;
 mod line;
+mod openings;
 mod random;
 mod run;
 mod typed;

@@ -15,14 +15,18 @@
 //! - [`settings`]: how everybody wants their board.
 //! - [`run`]: the desk with a clock and somewhere to keep things.
 //! - [`line`]: the bot, at YAPP's tables.
+//! - [`engine`]: five computers to play, by an engine beside the bot.
+//! - [`openings`]: how each of the five likes to begin.
 //! - [`page`]: its page, as the server offers it.
 
 mod clock;
 mod desk;
+mod engine;
 mod game;
 mod line;
 mod live;
 mod notation;
+mod openings;
 mod page;
 mod position;
 mod run;
@@ -33,5 +37,7 @@ mod tests;
 mod words;
 
 pub use desk::{Event, PlayerId, Someone, Word};
+pub use engine::{Computer, Engines, Nobody, Opponent, Silent};
 pub use line::CHESS;
+pub use position::Move;
 pub use run::{Keeps, play};

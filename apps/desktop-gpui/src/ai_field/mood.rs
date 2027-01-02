@@ -95,7 +95,7 @@ type Said = (MessageId, usize, bool);
 
 impl Followed {
     /// You wrote something: what ended before that is no news any more.
-    fn goes_on(&mut self) {
+    pub(super) fn goes_on(&mut self) {
         self.end = None;
     }
 }
@@ -198,6 +198,7 @@ impl Shell {
         if self.asks_agent().is_some() {
             self.ai_field.typed = Some(cx.background_executor().now());
             self.ai_field.followed.goes_on();
+            self.ai_field.told = None;
         }
     }
 

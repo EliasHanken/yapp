@@ -20,6 +20,9 @@ pub(crate) struct Kept {
     pub folder: PathBuf,
     /// The program they were shown and what it's started with.
     pub run: Vec<String>,
+    /// The same of a game's program beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<Vec<String>>,
     /// The server's address, as the folder knows it.
     pub server: String,
     /// It starts when YAPP does.
@@ -38,7 +41,8 @@ impl Kept {
 
     /// Whether a yes to this is one to `other` too.
     pub(crate) fn starts_the_same(&self, other: &Kept) -> bool {
-        self.is_bot == other.is_bot && self.folder == other.folder && self.run == other.run
+        let same = self.run == other.run && self.game == other.game;
+        same && self.is_bot == other.is_bot && self.folder == other.folder
     }
 }
 
@@ -110,6 +114,7 @@ mod tests {
             is_bot: true,
             folder: "/bots/plants".into(),
             run: vec!["python3".into(), "bot.py".into()],
+            game: None,
             server: "https://yapp.example".into(),
             with_yapp: false,
         }
@@ -171,6 +176,12 @@ mod tests {
         assert!(yes.starts_the_same(&other));
         other.run.push("--more".into());
         assert!(!yes.starts_the_same(&other));
+        // Nor to a game that came beside it since.
+        let with_a_game = Kept {
+            game: Some(vec!["python3".into(), "game.py".into()]),
+            ..yes.clone()
+        };
+        assert!(!yes.starts_the_same(&with_a_game));
         let elsewhere = Kept {
             folder: "/bots/other".into(),
             ..yes.clone()

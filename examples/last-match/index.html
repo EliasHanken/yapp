@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Last Match</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 18px/1.5 system-ui, sans-serif; max-width: 560px; margin: 8vh auto; padding: 0 20px; }
+      #matches { display: flex; flex-wrap: wrap; gap: 10px; min-height: 130px; margin: 24px 0; }
+      #matches i { width: 8px; height: 56px; border-radius: 4px; background: linear-gradient(#d8432e 12px, #c99b62 12px); }
+      button { font: inherit; padding: 8px 18px; margin: 0 8px 8px 0; }
+      li.turn { font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <h1>Last Match</h1>
+    <p>Take one, two or three. Whoever takes the last one loses.</p>
+    <p id="says" role="status"></p>
+    <div id="matches" role="img"></div>
+    <p id="buttons"></p>
+    <ul id="people" aria-label="Who plays"></ul>
+    <script>
+      const MATCHES = 21;
+      const TOO_LONG = 30_000;
+      const $ = (id) => document.getElementById(id);
+
+      // The whole game. Every page has it, so that any of them can go on with it.
+      // `move` counts up with each change, and says which move an answer is for.
+      let game = { move: 0, left: MATCHES, turn: null, lost: null, says: "" };
+      // What I did, until the page that leads has counted it.
+      let mine = null;
+      let won = 0;
+      let waits;
+
+      const leads = () => yapp.me !== null && yapp.lead === yapp.me.seat;
+      const named = (seat) => yapp.people.find((one) => one.seat === seat)?.name ?? "Somebody";
+
+      // ---- Only the page that leads does these. It decides, and tells the others.
+
+      function change(to) {
+        show({ ...game, ...to, move: game.move + 1 });
+        yapp.say({ game });
+        // Nobody has to wait for somebody who went to make tea.
+        clearTimeout(waits);
+        if (game.left > 0 && yapp.people.length > 1) waits = setTimeout(tooLong, TOO_LONG);
+      }
+
+      function tooLong() {
+        if (leads()) change({ turn: after(game.turn), says: `${named(game.turn)} took too long.` });
+      }
+
+      function after(seat) {
+        const seats = yapp.people.map((one) => one.seat).sort((a, b) => a - b);
+        return seats.find((other) => other > seat) ?? seats[0];
+      }
+
+      function takes(seat, { count, move }) {
+        // The same move can arrive twice, and a page can say anything: both are checked here.
+        if (seat !== game.turn || move !== game.move || yapp.people.length < 2) return;
+        if (![1, 2, 3].includes(count) || count > game.left) return;
+        const left = game.left - count;
+        const says = left > 0 ? `${named(seat)} took ${count}.` : `${named(seat)} took the last one and lost.`;
+        change({ left, says, turn: after(seat), lost: left > 0 ? null : seat });
+      }
+
+      // ---- Every page does these.
+
+      function here() {
+        clearTimeout(waits);
+        // Whoever led may have gone before they counted it. Then it's my turn again.
+        mine = null;
+        if (leads()) {
+          // Somebody came or went, or I lead from now on. Everybody gets the game as it is.
+          const there = yapp.people.some((one) => one.seat === game.turn);
+          change({ turn: there ? game.turn : after(game.turn) });
+        }
+        show(game);
+      }
+
+      // The page that leads can say anything too: this is what a game looks like.
+      const isGame = (it) =>
+        Number.isInteger(it?.move) && typeof it.says === "string" &&
+        Number.isInteger(it.left) && it.left >= 0 && it.left <= MATCHES;
+
+      function show(now) {
+        // `turn` is null until I know a game: whoever comes after the end has won nothing.
+        if (now.left === 0 && game.left > 0 && game.turn !== null && now.lost !== yapp.me?.seat) {
+          won += 1;
+          yapp.score(`won ${won}`);
+        }
+        game = now;
+        if (mine?.move !== game.move) mine = null;
+        const alone = yapp.people.length < 2;
+        const myTurn = !alone && game.turn === yapp.me?.seat && game.left > 0;
+        const next = myTurn ? "Your turn." : `${named(game.turn)} is next.`;
+        $("says").textContent = alone ? "Waiting for somebody to play with." : `${game.says} ${game.left > 0 ? next : ""}`;
+        $("matches").replaceChildren(...Array.from({ length: game.left }, () => document.createElement("i")));
+        $("matches").ariaLabel = `${game.left} matches left`;
+        $("people").replaceChildren(...yapp.people.map((one) => {
+          const line = document.createElement("li");
+          // `textContent`, never `innerHTML`: what somebody is called is their own words.
+          line.textContent = one.seat === yapp.me?.seat ? `${one.name} (you)` : one.name;
+          line.className = one.seat === game.turn ? "turn" : "";
+          return line;
+        }));
+        for (const button of $("buttons").children) {
+          const count = Number(button.dataset.count);
+          button.hidden = (count === 0) !== (game.left === 0);
+          button.disabled = count > 0 && (!myTurn || mine !== null || count > game.left);
+        }
+      }
+
+      for (const count of [1, 2, 3, 0]) {
+        const button = document.createElement("button");
+        button.textContent = count ? `Take ${count}` : "Play again";
+        button.dataset.count = count;
+        button.onclick = () => {
+          if (count === 0) return yapp.say("again", "lead");
+          mine = { count, move: game.move };
+          show(game);
+          yapp.say({ take: mine }, "lead");
+        };
+        $("buttons").append(button);
+      }
+
+      yapp.hear((message, from) => {
+        if (from === "yapp") {
+          // The line was gone for a while: ask how things are.
+          if (message.missed) return yapp.say("how", "lead");
+          return here();
+        }
+        if (isGame(message?.game) && from === yapp.lead) show(message.game);
+        if (!leads()) return;
+        if (message?.take) takes(from, message.take);
+        if (message === "again" && game.left === 0) change({ left: MATCHES, says: "A new game." });
+        if (message === "how") yapp.say({ game }, from);
+      });
+    </script>
+  </body>
+</html>

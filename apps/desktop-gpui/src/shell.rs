@@ -554,6 +554,8 @@ pub struct Shell {
     pub(crate) connection: ConnectionState,
     /// It was lost only just, which isn't shown yet (`connection.rs`).
     pub(crate) short_drop: Option<crate::connection::ShortDrop>,
+    /// It was lost for longer than that, and isn't back.
+    pub(crate) cut_off: bool,
     /// Where you left off, kept on this device: each workspace's channel and the details
     /// panel (`coming_back.rs`).
     pub(crate) left_at: yapp_client_core::LeftAt,
@@ -614,6 +616,7 @@ pub struct Shell {
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
     /// What you sent, on its way to its row.
     pub(crate) landings: crate::landing::Landings,
+    pub(crate) pictures_sent: crate::in_pieces::PicturesSent,
     pub(crate) still_sending: crate::still_sending::StillSending,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
@@ -826,6 +829,7 @@ impl Shell {
             // What it really is comes once this listens (`Shell::follow_connection`).
             connection: ConnectionState::Connecting,
             short_drop: None,
+            cut_off: false,
             client,
             fixture,
             signing_out: false,
@@ -1039,6 +1043,7 @@ impl Shell {
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             landings: Default::default(),
+            pictures_sent: Default::default(),
             still_sending: Default::default(),
             stepped_in: Default::default(),
             side_panel: Default::default(),
@@ -1459,12 +1464,14 @@ impl Shell {
             // Signs beside people in voice and their menu read it while rendering.
             Some(ClientEvent::PersonVolumesChanged) => {}
             // Settings' Voice page reads the devices, noise suppression, and whether voices
-            // are evened out and shares get quieter, while rendering: redraw it if open.
+            // are evened out, shares get quieter and voices have places, while rendering:
+            // redraw it if open.
             Some(
                 ClientEvent::AudioDevicesChanged
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged
-                | ClientEvent::QuieterSharesChanged,
+                | ClientEvent::QuieterSharesChanged
+                | ClientEvent::VoicePlacesChanged,
             ) => self.redraw_modal(cx),
             // The room's row reads it while rendering; Settings lists them.
             Some(ClientEvent::RoomBellsChanged) => {
@@ -3776,7 +3783,8 @@ impl Shell {
                             cx.processor(|this, ix, window, cx| {
                                 let pane = ComposeTarget::Channel;
                                 let row = this.render_moving_row(pane, ix, window, cx);
-                                this.watch_row(ix, row)
+                                let row = this.watch_row(ix, row).into_any_element();
+                                this.with_pictures_under(pane, ix, row, cx)
                             }),
                         )
                         .flex_1()

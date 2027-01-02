@@ -27,9 +27,27 @@ const PAD: f32 = 9.0;
 /// How high the pills' row is, with the room over it.
 pub(crate) const PILLS: f32 = PAD + LOW;
 
+/// With less room than this the computer is its picture alone, and with still less it's gone: what
+/// you choose stays readable.
+const PLACE_ALONE: f32 = 460.0;
+const NO_PLACE: f32 = 360.0;
+/// With less than this the agent is its ball alone: under it the field says its name.
+const NO_NAME: f32 = 340.0;
+/// How high a row of text is, of its size, as GPUI has it.
+const ROW: f32 = 1.618;
+/// How much sooner than the others its name is cut off.
+const FIRST_TO_GO: f32 = 1000.0;
+
+/// `what` in the row on top, which shrinks by `share` of what's missing.
+fn gives_way(share: f32, what: AnyElement) -> gpui::Div {
+    let mut place = div().min_w_0().child(what);
+    place.style().flex_shrink = Some(share);
+    place
+}
+
 /// What the agent is asked with, for its caller to fill. Without a ground, as what can't be
 /// pressed has none.
-fn pill(id: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(super) fn pill(id: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -46,8 +64,8 @@ fn pill(id: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
 }
 
 impl Shell {
-    /// What's on top: whom it asks, and where that runs if it's known. There's nothing to choose
-    /// of the second yet, so those are words and no button.
+    /// What's on top: whom it asks, how fast, and where that runs if it's known. There's nothing to
+    /// choose of the last yet, so those are words and no button. At the right what it does.
     pub(crate) fn render_pills(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let asked = self.asks_agent();
         let agent = asked.or_else(|| self.ai_field.whom.before(self.channel?))?;
@@ -57,8 +75,19 @@ impl Shell {
             .px(px(PAD))
             .flex()
             .gap(px(6.0))
-            .child(self.steps_in(self.render_asked(agent, cx), 0));
-        let place = self.where_it_runs().map(|place| {
+            .child(gives_way(
+                1.0,
+                self.steps_in(self.render_asked(agent, cx), 0),
+            ))
+            .children(
+                self.render_speed(agent.id, cx)
+                    .map(|speed| gives_way(1.0, self.steps_in(speed, 1))),
+            );
+        let drawn = self.composer.drawn();
+        let place = self
+            .where_it_runs()
+            .filter(|_| !drawn.is_narrower(NO_PLACE));
+        let place = place.map(|place| {
             let says = SharedString::from(format!("Runs on {place}"));
             let pill = pill("where-it-runs", &self.theme)
                 .role(Role::Label)
@@ -66,16 +95,24 @@ impl Shell {
                 .tip(Tooltip::builder(says, self.theme))
                 .text_color(self.theme.colors.soft)
                 .child(icon(Icon::Screen, 15.0, self.theme.colors.soft))
-                .child(div().min_w_0().truncate().child(place));
-            self.steps_in(pill.into_any_element(), 2)
+                .when(!drawn.is_narrower(PLACE_ALONE), |pill| {
+                    pill.child(div().min_w_0().truncate().child(place))
+                });
+            gives_way(FIRST_TO_GO, self.steps_in(pill.into_any_element(), 2))
         });
-        Some(row.children(place).into_any_element())
+        let ways = self.render_ways(agent.id, cx).map(|ways| {
+            // Its own, as what steps in takes no margin.
+            let right = div().flex_none().ml_auto();
+            right.child(self.steps_in(ways, 4))
+        });
+        Some(row.children(place).children(ways).into_any_element())
     }
 
     /// Where the agent that the field asks runs, if its owner gave that a name.
     fn where_it_runs(&self) -> Option<SharedString> {
-        let label = self.asked_here()?.computer_label.clone()?;
-        Some(label.into())
+        let agent = self.asked_here()?;
+        let named = agent.computer.as_ref().or(agent.computer_label.as_ref())?;
+        Some(named.clone().into())
     }
 
     /// The agent that's asked, as its ball and its name. It opens the menu of your agents
@@ -85,13 +122,17 @@ impl Shell {
         let c = t.colors;
         let name = shown_name(agent).to_owned();
         let ball = self.agents_ball("asked", agent.id, BALL);
+        let named = !self.composer.drawn().is_narrower(NO_NAME);
         let chip = pill("ask-agent", &t)
             .bg(low_ground(&t))
             .child(
                 (div().flex_none().relative().child(ball))
                     .child(is_here(&self.ai_field.seat, agent.id)),
             )
-            .child(div().min_w_0().child(turning("asked-name", name.clone())));
+            .when(named, |chip| {
+                let words = div().min_w_0().debug_selector(|| "asked-name".into());
+                chip.child(words.child(turning("asked-name", name.clone())))
+            });
         // In words what its ball shows.
         let does = self.agent_does(agent.id);
         let does = does.map_or(String::new(), |(_, does)| format!(". {does}"));
@@ -107,7 +148,7 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|s| s.bg(c.fill))
                 .focus_visible(|s| s.shadow(ring_around(&c)))
-                .child(icon(Icon::Unfold, 12.0, c.soft))
+                .when(named, |chip| chip.child(icon(Icon::Unfold, 12.0, c.soft)))
                 .on_click(cx.listener(|this, click, window, cx| {
                     this.ai_field.menu.button_clicked((), click, window, cx);
                     this.look_at_agents(cx);
@@ -155,6 +196,7 @@ impl Shell {
     ) -> Option<AnyElement> {
         let t = self.theme;
         self.asks_agent()?;
+        let is_notice = notice.is_some();
         let first = match notice {
             Some(notice) => Some(notice),
             None => self.how_it_goes(cx).map(|(says, color)| {
@@ -198,25 +240,28 @@ impl Shell {
                 t,
             ))
             .child(sees);
+        // With no room for both, who sees it wraps to a second row that isn't shown, and a screen
+        // reader still says it. What went wrong can have more rows than one, and they all show.
+        let row = (t.size.caption * ROW).round();
         let line = div()
             .w_full()
-            .pt(px(4.0))
-            .px(px(14.0))
             .flex()
             .items_center()
-            .gap(Theme::space(3))
+            .gap_x(Theme::space(3))
+            .when(!is_notice, |d| d.flex_wrap().h(px(row)).overflow_hidden())
             .text_color(t.colors.text)
             .child(
-                // With little room both give way, and neither is all gone.
                 div()
                     .flex_grow_1()
                     .min_w_0()
+                    .max_w_full()
                     .flex()
                     .gap(Theme::space(3))
                     .children(first)
                     .children(beside),
             )
             .child(self.steps_in(sees.into_any_element(), 6));
+        let line = div().w_full().pt(px(4.0)).px(px(14.0)).child(line);
         Some(line.into_any_element())
     }
 
@@ -227,6 +272,9 @@ impl Shell {
         if let Some(why) = self.why_cant_ask() {
             let says = format!("{why}. What you write stays here");
             return Some((says.into(), c.warning));
+        }
+        if let Some(why) = self.why_not_as_written(cx) {
+            return Some((why.into(), c.warning));
         }
         let name = shown_name(agent);
         if self.asked_mood() == Mood::Needs {
@@ -250,13 +298,14 @@ impl Shell {
             let says = format!("{says}. It takes this if it's back within ten minutes");
             return Some((says.into(), c.warning));
         }
-        self.how_it_ended().map(|end| {
+        let ended = self.how_it_ended().map(|end| {
             let says = match end {
                 End::Done => format!("{name} is done. It's in the chat"),
                 End::Answered => format!("{name} answered in the chat"),
             };
             (says.into(), c.text)
-        })
+        });
+        ended.or_else(|| Some((self.what_it_does()?.into(), c.muted)))
     }
 
     /// What stands before the line while it waits for you, or as it's done: the light's colour

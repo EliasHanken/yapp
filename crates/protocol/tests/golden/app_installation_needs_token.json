@@ -7,6 +7,12 @@
     "username": "poll-bot"
   },
   "enabled": true,
+  "games": [
+    {
+      "id": "01900000-0000-7000-8000-000000000031",
+      "name": "Lantern"
+    }
+  ],
   "id": "01900000-0000-7000-8000-000000000015",
   "installed_at": "2026-12-16T10:00:00Z",
   "last_delivery": {

@@ -4,16 +4,8 @@
 //! change is audited; and an app from before them is answered as it was.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod roles;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::Duration;
 

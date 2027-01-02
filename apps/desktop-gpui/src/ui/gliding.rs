@@ -238,7 +238,7 @@ impl Element for Pill {
             (next.clone(), next)
         });
         if glides.moves(now) {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let at = glides.at(now) + begins.origin;
         #[cfg(test)]

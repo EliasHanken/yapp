@@ -5,7 +5,7 @@ use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
     CallEvents, Connected, DeviceConnection, DeviceSelection, MediaPass, NoiseSuppression,
-    PersonVolumes, SharePicking, ShareSupport,
+    PersonVolumes, PlaysOn, SharePicking, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -165,6 +165,7 @@ impl Has {
             name: name.to_owned(),
             is_default: true,
             connection: DeviceConnection::Other,
+            plays_on: PlaysOn::NotKnown,
         };
         AudioDeviceLists {
             inputs: vec![device("Test microphone")],

@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
-const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
+const names = "{ LINES, PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
+const { LINES, PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
   `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("grain.js")}\n${read("places.js")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
@@ -76,6 +76,45 @@ const tests = {
     }));
     alone.here(at(1), PEOPLE);
     assert.equal(alone.game.next, "Cleo");
+  },
+  "a computer can be played where nobody else is"() {
+    const it = { now: 0, said: [] };
+    const state = new State((m) => it.said.push(m), () => it.now);
+    const five = [{ id: "crumb", name: "Crumb" }, { id: "pip", name: "Pip" }];
+    state.here(at(1), PEOPLE.slice(0, 1));
+    it.said.length = 0;
+    state.hear("waiting");
+    assert.deepEqual(state.five, [], "a server without an engine");
+    state.hear({ computers: five });
+    assert.deepEqual(state.five, five);
+    state.against("nobody");
+    state.against("pip");
+    assert.deepEqual(it.said.splice(0), [{ computer: "pip" }]);
+    state.hear({ no: { why: "computers_busy" } });
+    assert.equal(state.note, "All five are busy. Try again soon");
+
+    const against = { computer: "pip", names: ["Guest 1", "Pip"], seats: [1, null], may_offer: false };
+    state.hear(game({ moves: [], ...against }));
+    assert.deepEqual(state.game.names, ["Ada", "Pip"]);
+    assert.deepEqual([state.five, ids(state.actions())], [[], ["ask"]], "no draw to offer");
+    const end = { why: "mate", winner: "b", loser: "w" };
+    const over = game({ moves: [], over: true, end, ...against });
+    state.hear(over);
+    assert.deepEqual(ids(state.actions()), ["others", "again"]);
+    it.said.length = 0;
+    state.act("again");
+    assert.deepEqual(it.said.splice(0), [{ computer: "pip" }]);
+    state.hear({ no: { why: "computers_busy" } });
+    assert.match(state.beside("w").text, /All five are busy/);
+    state.act("others");
+    state.hear("waiting");
+    assert.deepEqual([it.said, state.where, state.five], [["again"], "waiting", five]);
+    // Nobody answers now.
+    state.program(false);
+    assert.deepEqual(state.five, []);
+  },
+  "each of the five has a line"() {
+    for (const id of ["crumb", "pip", "moss", "quill", "granite"]) assert.ok(LINES[id], id);
   },
   "somebody who comes or goes gives nobody another seat"() {
     const guests = { names: ["Guest 1", "Guest 2"], seats: [1, 2] };

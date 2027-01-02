@@ -464,6 +464,23 @@ The bots reach the server on 127.0.0.1 alone, at a port the server picks at each
 writes beside the key; your proxy and your firewall need no change. The bots' log says it's
 waiting for the server for a second or so, then `running the official bots`.
 
+**Computers to play chess against** need a chess engine beside the bots, Patricia (MIT). Our releases for the
+public server bring one in `chess/`. To build it yourself, on Intel or AMD from about 2015 or on ARM
+(tried in an emulator only), and with `clang` installed:
+
+```sh
+scripts/build-chess-engine.sh out/chess
+sudo install -D -m 0755 out/chess/patricia /usr/local/lib/yapp/patricia
+```
+
+Then add two lines to `[Service]` in `yapp-bots.service`, raise `MemoryMax` to `192M`, and restart as above. Without it
+people play each other as before.
+
+```ini
+Environment=YAPP_CHESS_ENGINE=/usr/local/lib/yapp/patricia
+OOMPolicy=continue
+```
+
 To turn the bots off, set `YAPP_NO_OFFICIAL_BOTS=1` (or `--no-official-bots`) and restart
 the server: nobody can add one, and those already added stop answering until you turn them
 on again.
@@ -624,7 +641,8 @@ An invite link opened in a browser shows a plain page that names the workspace, 
 the app's downloads and opens the link in the app. If the link is only for people who
 already have an account, it says so, and which one to ask for instead. Set
 `YAPP_DOWNLOADS_URL` to where people get the app (an https address, such as your releases
-page); without it the page has no download links.
+page; of a list of releases on GitHub it shows the app's alone); without it the page has
+no download links.
 
 Apps send crash reports to the server they're signed in to, and only if the person agreed
 (Settings › Privacy). A report holds the app version, the system, and where in the app it
@@ -795,6 +813,10 @@ Put the key back. This asks for it, so it doesn't end up in your shell's history
 ```sh
 read -rsp 'Key: ' key; echo "$key" | base64 -d | sudo install -o yapp -m 0600 /dev/stdin /var/lib/yapp/data/two-factor.key; unset key
 ```
+
+On Ubuntu 26.04 `install` fails on `/dev/stdin` when the file is there already. To do this a second
+time there, `sudo rm` the file first. Only once you have the key in your password manager: without
+it nobody's two-step codes work.
 
 And start the server:
 

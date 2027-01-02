@@ -94,6 +94,7 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
     let go = |made: &MadeBotResponse, code: Option<&str>| Go {
         is_bot: true,
         run: run.map(str::to_owned).to_vec(),
+        game: None,
         server: at.to_string(),
         installation: made.installation_id.to_string(),
         code: code.map(str::to_owned),
@@ -203,6 +204,7 @@ async fn only_the_servers_own_word_ends_a_link() {
         let go = Go {
             is_bot: true,
             run: run.map(str::to_owned).to_vec(),
+            game: None,
             server: server.clone(),
             installation: ID.to_owned(),
             code: code.map(str::to_owned),

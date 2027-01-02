@@ -48,6 +48,7 @@ mod listening;
 mod microphone;
 mod narrow;
 mod noise;
+pub(crate) mod one_call;
 mod only_sound;
 mod own_pictures;
 mod own_share_sound;
@@ -65,6 +66,7 @@ mod sound;
 mod speaking;
 mod stats;
 pub(crate) mod terminals;
+mod voice_places;
 pub(crate) mod went_on_with;
 
 use std::collections::{HashMap, HashSet};
@@ -101,7 +103,7 @@ pub(crate) use delay::received_pings;
 pub use delay::{CallPath, DelayPart, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
-    DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
+    DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, PlaysOn, find_device,
 };
 pub use direct::{DirectNews, DirectTry, DirectWay};
 pub(crate) use direct::{DirectWord, SeatAsked, known as direct_calls_known, signal::Signal};
@@ -112,6 +114,7 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+pub use one_call::{JoinPress, OneCall};
 use only_sound::OnlySoundAsk;
 pub use only_sound::{OnlySound, OnlySoundNews, OnlySoundSupport, ProgramSound, Unheard};
 pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
@@ -561,6 +564,9 @@ pub struct CallControls {
     pub even_voices: bool,
     /// Turn the sound of others' shares down while someone you hear talks.
     pub quieter_shares: bool,
+    /// Play each voice from a place of its own, to the left or the right: you want it, and
+    /// you're on headphones ([`PlaysOn`]). Else everyone is in the middle.
+    pub voice_places: bool,
 }
 
 /// Why a call ended without us hanging up.
@@ -776,8 +782,8 @@ pub(crate) struct Calls {
     pub(crate) company: company::Company,
     /// Terminals shared in the call.
     pub(crate) terminals: terminals::Terminals,
-    /// Whether the app keeps the call quiet on this device for now.
-    pub(crate) quiet: quiet::Quiet,
+    /// What all clients of the app share, so that one of them has a call; set once at start.
+    one_call: OnceLock<OneCall>,
     /// What direct connections wait for.
     calling_off: direct::CallingOff,
     /// How many offers of a direct connection came by the gateway. Held while the driver is
@@ -845,6 +851,8 @@ struct CallsInner {
     even_voices: Option<bool>,
     /// Whether shares get quieter while people talk, likewise.
     quieter_shares: Option<bool>,
+    /// Whether voices may come from places of their own, likewise.
+    voice_places: Option<bool>,
     /// Whether this app is left out of a whole screen you share, likewise.
     hides_app_in_shares: Option<bool>,
     /// Whether a share you watch stays in view while you read, likewise.
@@ -1042,6 +1050,19 @@ impl Calls {
         self.lock().quieter_shares.get_or_insert(on);
     }
 
+    pub(crate) fn voice_places(&self) -> Option<bool> {
+        self.lock().voice_places
+    }
+
+    pub(crate) fn set_voice_places(&self, on: bool) {
+        self.lock().voice_places = Some(on);
+    }
+
+    /// Keeps the choice as read from the preferences, unless one was set meanwhile.
+    pub(crate) fn remember_voice_places(&self, on: bool) {
+        self.lock().voice_places.get_or_insert(on);
+    }
+
     pub(crate) fn person_volumes(&self) -> Option<Arc<Choices>> {
         self.lock().person_volumes.clone()
     }
@@ -1082,6 +1103,14 @@ impl Calls {
         let (tx, rx) = mpsc::unbounded_channel();
         let _ = self.commands.set(tx);
         rx
+    }
+
+    pub(crate) fn share_one_call(&self, one_call: OneCall) {
+        let _ = self.one_call.set(one_call);
+    }
+
+    pub(crate) fn one_call(&self) -> &OneCall {
+        self.one_call.get_or_init(OneCall::default)
     }
 
     /// Have the call that is up play `sound`, by `latest`; without one, nothing plays.

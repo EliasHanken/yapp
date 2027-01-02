@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use yapp_domain::{ChannelId, ClientMessageId};
 use yapp_protocol::http::AttachmentDto;
 
+use crate::agents::AgentChoice;
 use crate::cache::Before;
 use crate::client::{ClientHandle, Queued, SendOptions};
 use crate::error::ClientError;
@@ -58,8 +59,9 @@ impl UndoSend {
 /// What [`ClientHandle::take_back`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TakeBack {
-    /// Taken back before it went: its text, to put back in the composer.
-    Taken(String),
+    /// Taken back before it went: its text, to put back in the composer, and what was chosen for an
+    /// agent with it. Without that the same text could do more.
+    Taken(String, Option<AgentChoice>),
     /// Too late: the outbox has picked it, so it's on its way or sent.
     TooLate,
     /// There's nothing to take back, and no telling whether it went: its channel isn't
@@ -93,7 +95,7 @@ impl ClientHandle {
         };
         self.shared.inbox.answer_settled();
         (self.shared).local_changed(taken.channel, taken.thread_root, taken.also_in_channel);
-        Ok(TakeBack::Taken(taken.body))
+        Ok(TakeBack::Taken(taken.body, taken.choice))
     }
 
     /// Whether the message sent as `message` is still held: an Undo for it would work.
@@ -111,6 +113,18 @@ impl ClientHandle {
         attachments: Vec<AttachmentDto>,
         options: SendOptions,
     ) -> Result<Queued, ClientError> {
+        (self.at_once(channel, body, attachments, options, None)).await
+    }
+
+    /// [`Self::send_at_once`], with what you chose for the agent that it's an order to.
+    pub(crate) async fn at_once(
+        &self,
+        channel: ChannelId,
+        body: &str,
+        attachments: Vec<AttachmentDto>,
+        options: SendOptions,
+        choice: Option<AgentChoice>,
+    ) -> Result<Queued, ClientError> {
         self.ensure_not_trying_out()?;
         if self.connection() == crate::ConnectionState::Online {
             let before = Before::of(channel, options.thread_root, options.also_in_channel);
@@ -122,7 +136,7 @@ impl ClientHandle {
             hold: None,
             ..options
         };
-        self.send_with(channel, body, attachments, options).await
+        (self.queue(channel, body, attachments, options, choice)).await
     }
 
     /// Before something that goes at once (a GIF) is sent: let the messages held

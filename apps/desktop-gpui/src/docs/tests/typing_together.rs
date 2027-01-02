@@ -945,3 +945,10 @@ fn a_live_pages_header_fits_in_every_window(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn a_page_you_type_in_together_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.can_be_walked("the page");
+}

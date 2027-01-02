@@ -9,6 +9,8 @@
 //!   starts again, so whoever comes back to any table of that channel finds the game.
 //! - **Nobody has to be told anything twice, or could be forgotten:** after every call each
 //!   seat's [`View`] is made anew, and sent if it isn't what that seat has.
+//! - **A computer is a player like any,** always at the board. The desk says what there is to
+//!   think about ([`Desk::thoughts`]), and whoever runs it lets the engine think.
 //! - It knows no time of its own: each call says what time it is when it's handled.
 
 use std::collections::BTreeMap;
@@ -20,10 +22,11 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, GamePlayerId, GameTableId};
 
 use super::clock::{BEAT, Limit};
+use super::engine::{Computer, Engines, Nobody, Opponent, Silent};
 use super::game::{Game, Refused};
-use super::position::{Piece, Side};
+use super::position::{Move, Piece, Side};
 use super::settings::{People, names};
-use super::words::{Asks, Gives, No, Tells, Times, View};
+use super::words::{Asks, Gives, No, OneOfThem, Tells, Times, View};
 
 /// So many who pressed *Play* are remembered over a stop, any others are asked again. And so
 /// many of those who have to be asked: with more, everybody is.
@@ -52,6 +55,8 @@ const LONGEST_NAME: usize = 32;
 
 /// How a guest's begins. The server's numbers are hexadecimal.
 const GUEST: &str = "g-";
+/// How a computer's begins.
+const COMPUTER: &str = "computer-";
 /// In the place of whoever was forgotten, in a game that's over.
 const NOBODY: &str = "nobody";
 
@@ -68,6 +73,15 @@ impl PlayerId {
 
     pub(super) fn is_guest(&self) -> bool {
         self.0.starts_with(GUEST)
+    }
+
+    fn of_computer(computer: Computer) -> PlayerId {
+        PlayerId(format!("{COMPUTER}{}", computer.key()))
+    }
+
+    /// Which of the five it is, if it's one.
+    pub(super) fn computer(&self) -> Option<Computer> {
+        Computer::by_key(self.0.strip_prefix(COMPUTER)?)
     }
 
     pub(super) fn numbered(player: GamePlayerId) -> PlayerId {
@@ -181,12 +195,16 @@ enum Looks {
 }
 
 impl Ended {
-    pub(super) fn new(at: OffsetDateTime, kept: bool) -> Ended {
+    pub(super) fn new(at: OffsetDateTime, kept: bool, players: &[Player; 2]) -> Ended {
         Ended {
             at,
             since: at,
             kept,
-            looks: [Looks::NotYet; 2],
+            // A computer needn't see it.
+            looks: players.each_ref().map(|one| match one.id.computer() {
+                Some(_) => Looks::Seen,
+                None => Looks::NotYet,
+            }),
         }
     }
 }
@@ -208,6 +226,15 @@ struct Table {
 struct Told {
     tells: Tells,
     at: OffsetDateTime,
+}
+
+/// A computer's turn: [`Opponent::answer`] after `played`, and then [`Desk::has_thought`].
+#[derive(Debug)]
+pub struct Thought {
+    pub opponent: Opponent,
+    pub played: Vec<Move>,
+    /// Of the game.
+    pub serial: u64,
 }
 
 type Seat = (GameTableId, u8);
@@ -240,6 +267,9 @@ pub struct Desk {
     /// Something isn't kept yet that nobody should wait for: a game began, ended or is gone.
     pub(super) changed: bool,
     pub(super) people: People,
+    engines: Engines,
+    /// The computers of the games that go on, by their serial. `None`: it thinks.
+    opponents: BTreeMap<u64, Option<Opponent>>,
     chance: fastrand::Rng,
 }
 
@@ -262,6 +292,8 @@ impl Desk {
             back: now,
             changed: false,
             people: People::default(),
+            engines: Engines::new(None),
+            opponents: BTreeMap::new(),
             chance,
         }
     }
@@ -269,6 +301,11 @@ impl Desk {
     #[cfg(test)]
     pub fn chance_of(&mut self, seed: u64) {
         self.chance = fastrand::Rng::with_seed(seed);
+    }
+
+    /// Whom people can play when nobody's around. Before that: no computer.
+    pub fn has_engines(&mut self, engines: Engines) {
+        self.engines = engines;
     }
 
     /// Something happened. What the pages hear of it.
@@ -330,6 +367,7 @@ impl Desk {
 
     /// Time went by. Call it at [`Desk::next`] at the latest.
     pub fn tick(&mut self, now: OffsetDateTime) -> Vec<Word> {
+        self.computers(now);
         self.ends(now);
         self.look(now);
         self.begin(now);
@@ -337,11 +375,99 @@ impl Desk {
         std::mem::take(&mut self.words)
     }
 
+    /// The computers of all games that go on are there, or their game is called off.
+    fn computers(&mut self, now: OffsetDateTime) {
+        let Desk {
+            games,
+            engines,
+            opponents,
+            ..
+        } = self;
+        let mut going_on = Vec::new();
+        for going in games.iter_mut().flatten() {
+            let Some((side, computer)) = going.computer() else {
+                continue;
+            };
+            going.game.is_computers(side, now);
+            if going.game.ended().is_some() {
+                continue;
+            }
+            going_on.push(going.serial);
+            if opponents.contains_key(&going.serial) {
+                continue;
+            }
+            // After a stop.
+            match engines.sit(computer) {
+                Ok(opponent) => drop(opponents.insert(going.serial, Some(opponent))),
+                Err(Nobody::AllBusy) => {}
+                // One that ended meanwhile stays as it was.
+                Err(Nobody::NotHere) => drop(going.game.call_off(now)),
+            }
+        }
+        opponents.retain(|serial, _| going_on.contains(serial));
+    }
+
+    /// What the computers have to think about now. Each is told once.
+    pub fn thoughts(&mut self) -> Vec<Thought> {
+        if self.away.is_some() {
+            return Vec::new();
+        }
+        let mut all = Vec::new();
+        for going in self.games.iter().flatten() {
+            let turn = going.computer().map(|(side, _)| side) == Some(going.game.turn());
+            if turn
+                && going.game.ended().is_none()
+                && let Some(opponent) = self.opponents.get_mut(&going.serial).and_then(Option::take)
+            {
+                let played = going.game.played().iter().map(|p| p.mv).collect();
+                all.push(Thought {
+                    opponent,
+                    played,
+                    serial: going.serial,
+                });
+            }
+        }
+        all
+    }
+
+    /// What came of one of [`Desk::thoughts`]. Without a move the game is called off.
+    pub fn has_thought(
+        &mut self,
+        thought: Thought,
+        move_: Result<Move, Silent>,
+        now: OffsetDateTime,
+    ) -> Vec<Word> {
+        let Thought {
+            opponent,
+            played,
+            serial,
+        } = thought;
+        let mut games = self.games.iter_mut().flatten();
+        if let Some(going) = games.find(|going| going.serial == serial)
+            && let Some((side, _)) = going.computer()
+        {
+            // If it's over by now, or the bot isn't at its tables, nothing happens. Then it
+            // thinks again once it's back.
+            let _ = match move_ {
+                Ok(mv) => {
+                    let typed = mv.to_string();
+                    let done = going.game.play(side, played.len(), &typed, now);
+                    done.map(|_| ())
+                }
+                Err(Silent) => going.game.call_off(now),
+            };
+            if let Some(place) = self.opponents.get_mut(&serial) {
+                *place = Some(opponent);
+            }
+        }
+        self.tick(now)
+    }
+
     fn ends(&mut self, now: OffsetDateTime) {
         for going in self.games.iter_mut().flatten() {
             going.game.tick(now);
             if going.game.ended().is_some() && going.ended.is_none() {
-                going.ended = Some(Ended::new(now, false));
+                going.ended = Some(Ended::new(now, false, &going.players));
                 self.changed = true;
             }
         }
@@ -537,6 +663,18 @@ impl Desk {
         for id in &up {
             self.people.guest_left(id);
         }
+        // A guest who comes back is another one. So nobody goes on with this game, and the computer
+        // has somebody else to play.
+        for going in self.games.iter_mut().flatten() {
+            let guest = up.iter().filter(|id| id.is_guest());
+            let mut guest = guest.filter_map(|id| going.side_in(channel, id));
+            if going.computer().is_some()
+                && let Some(side) = guest.next()
+            {
+                // One that's over stays as it was.
+                let _ = going.game.leave(side, now);
+            }
+        }
         if !people.is_empty() {
             let new = Table {
                 channel,
@@ -627,6 +765,7 @@ impl Desk {
             Asks::Hi => return drop(self.told.remove(&seat)),
             Asks::There => return self.word(seat, &Tells::There),
             Asks::Settings(chosen) => return self.people.choose(&player, &chosen, now),
+            Asks::Computer(computer) => return self.sits_down(seat, computer, now),
             Asks::Again => {
                 self.unsure.retain(|one| *one != (channel, player.clone()));
                 let going = self
@@ -653,6 +792,73 @@ impl Desk {
         if let Err(refused) = going.asks(side, asks, now) {
             self.word(seat, &Tells::No(No::from(refused)));
         }
+    }
+
+    /// A game against `computer` for whoever sits there, unless they have one.
+    fn sits_down(&mut self, seat: Seat, computer: Computer, now: OffsetDateTime) {
+        let before = self.game_of(seat);
+        let before = before.and_then(|(at, side)| Some((self.games[at].as_mut()?, side)));
+        let before = match before {
+            Some((going, _)) if going.ended.is_none() => return,
+            before => before.and_then(|(going, side)| Some((going.ended.as_mut()?, side))),
+        };
+        let opponent = match self.engines.sit(computer) {
+            Ok(opponent) => opponent,
+            Err(nobody) => return self.word(seat, &Tells::No(No::from(nobody))),
+        };
+        if let Some((ended, side)) = before {
+            ended.looks[side as usize] = Looks::Seen;
+        }
+        let Some((table, someone)) = self.someone(seat) else {
+            return;
+        };
+        let player = Player::from(someone);
+        let other = Player {
+            id: PlayerId::of_computer(computer),
+            name: computer.name().to_owned(),
+        };
+        let (channel, white) = (table.channel, table.white.clone());
+        let Some(place) = self.free_place(now) else {
+            return self.word(seat, &Tells::No(No::from(Nobody::AllBusy)));
+        };
+        self.not_ready(|at, id| (at, id) == (channel, &player.id));
+        self.unsure
+            .retain(|one| *one != (channel, player.id.clone()));
+        let serial = self.begins(place, channel, white.as_ref(), player, other, now);
+        self.opponents.insert(serial, Some(opponent));
+    }
+
+    /// Whoever had White last has Black now. Else chance decides.
+    fn begins(
+        &mut self,
+        place: usize,
+        channel: ChannelId,
+        white: Option<&PlayerId>,
+        one: Player,
+        other: Player,
+        now: OffsetDateTime,
+    ) -> u64 {
+        let swap = match white {
+            Some(before) if *before == one.id => true,
+            Some(before) if *before == other.id => false,
+            _ => self.chance.bool(),
+        };
+        let players = match swap {
+            true => [other, one],
+            false => [one, other],
+        };
+        let serial = self.next_serial();
+        self.games[place] = Some(Going {
+            game: Game::new(LIMIT, now),
+            channel,
+            players,
+            older: 0,
+            serial,
+            may_call_off: false,
+            ended: None,
+        });
+        self.changed = true;
+        serial
     }
 
     /// Whoever is there as a game ends, or comes soon after, looks at it until they get up or
@@ -731,32 +937,13 @@ impl Desk {
             let Some(place) = self.free_place(now) else {
                 continue;
             };
-            let serial = self.next_serial();
             let Some(table) = self.tables.get(&at) else {
                 continue;
             };
-            let swap = match &table.white {
-                Some(before) if *before == white.id => true,
-                Some(before) if *before == black.id => false,
-                _ => self.chance.bool(),
-            };
-            let players = match swap {
-                true => [black, white],
-                false => [white, black],
-            };
-            let channel = table.channel;
-            let ids = players.each_ref().map(|player| player.id.clone());
+            let (channel, had_white) = (table.channel, table.white.clone());
+            let ids = [&white, &black].map(|player| player.id.clone());
             self.not_ready(|at, id| at == channel && ids.contains(id));
-            self.games[place] = Some(Going {
-                game: Game::new(LIMIT, now),
-                channel,
-                players,
-                older: 0,
-                serial,
-                may_call_off: false,
-                ended: None,
-            });
-            self.changed = true;
+            self.begins(place, channel, had_white.as_ref(), white, black, now);
         }
     }
 
@@ -858,6 +1045,10 @@ impl Desk {
                 let player = someone.player.clone();
                 let settings = self.people.of(&player, now);
                 self.word(seat, &Tells::Settings(settings));
+                if self.engines.are_here() {
+                    let five = Computer::ALL.map(OneOfThem::from).to_vec();
+                    self.word(seat, &Tells::Computers(five));
+                }
             }
             // All moves only for a page that doesn't have them from this game.
             if let Tells::Game(view) = &mut tells
@@ -959,16 +1150,25 @@ impl Going {
         self.side_of(player).filter(|_| self.channel == channel)
     }
 
+    /// Which side is a computer, and which one.
+    fn computer(&self) -> Option<(Side, Computer)> {
+        let of = |side: Side| Some((side, self.players[side as usize].id.computer()?));
+        Side::BOTH.into_iter().find_map(of)
+    }
+
     /// `side`'s page asks for something. The game decides.
     fn asks(&mut self, side: Side, asks: Asks, now: OffsetDateTime) -> Result<(), Refused> {
+        let computer = self.computer().is_some();
         let game = &mut self.game;
         match asks {
-            Asks::Hi | Asks::There | Asks::Settings(_) => Ok(()),
+            Asks::Hi | Asks::There | Asks::Settings(_) | Asks::Computer(_) => Ok(()),
             Asks::Move { typed, ply } => {
                 game.play(side, ply, &typed, now)?;
                 self.may_call_off = false;
                 Ok(())
             }
+            // It never agrees.
+            Asks::Offer if computer => Err(Refused::TooSoon),
             Asks::Offer => game.offer(side, now),
             Asks::Accept => game.accept(side, now),
             Asks::Refuse => game.refuse(side, now),
@@ -998,9 +1198,13 @@ impl Going {
             .filter(|ended| ended.kept || now - ended.at >= TELL_ANYWAY);
         let over = game.ended().is_some();
         let mine = !over && game.turn() == you;
+        let computer = self.computer().map(|(_, computer)| computer);
+        // It's never waited for.
+        let thinks = computer.is_some() && !mine;
         View {
             you,
             names: Side::BOTH.map(|side| self.players[side as usize].name.clone()),
+            computer: computer.map(Computer::key),
             seats: [None; 2],
             minutes: game.limit().minutes(),
             ply: game.ply(),
@@ -1016,11 +1220,11 @@ impl Going {
                 first: game.first_move().map(millis),
                 runs: game.runs(),
             },
-            waits: !over && !game.runs(),
+            waits: !over && !game.runs() && !thinks,
             offer: game.offered(),
-            may_offer: game.may_offer(you),
+            may_offer: game.may_offer(you) && computer.is_none(),
             gone: !over && game.is_gone(you.other()),
-            awaited: !over && game.is_awaited(you.other()),
+            awaited: !over && game.is_awaited(you.other()) && computer.is_none(),
             claim: game.may_claim(you).then(|| match game.could_win(you) {
                 true => Gives::Win,
                 false => Gives::Draw,

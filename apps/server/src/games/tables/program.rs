@@ -33,7 +33,7 @@ pub const PROGRAM_SENDS: usize = MOST_AT_A_TABLE * LONGEST_HEARD_LINE;
 /// How many messages it says in a second, however short: thirty for each table there can be.
 pub const PROGRAM_SAYS: f64 = 600.0;
 /// What it sends to one seat in a second, and at once.
-const TO_ONE_SEAT: usize = 256 * 1024;
+pub const TO_ONE_SEAT: usize = 256 * 1024;
 const AT_ONCE_TO_ONE_SEAT: Duration = Duration::from_secs(1);
 /// What may wait for a person as the program says something to them, that included, in bytes. It
 /// waits until there's room: whatever it says, it never throws anybody out by it. The other half

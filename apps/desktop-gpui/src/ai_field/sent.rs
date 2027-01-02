@@ -103,9 +103,13 @@ impl Shell {
         if target != ComposeTarget::Channel {
             return;
         }
-        let Some(agent) = self.asks_agent().map(|agent| agent.id) else {
-            return;
-        };
+        if let Some(agent) = self.asks_agent().map(|agent| agent.id) {
+            self.note_order(agent, body);
+        }
+    }
+
+    /// `body` is on its way to `agent`, in the open channel.
+    pub(super) fn note_order(&mut self, agent: UserId, body: &str) {
         let rows = self.list.as_ref().map(|list| list.loaded_rows());
         let newest = rows.and_then(|rows| rows.map(|row| row.local_id).max());
         let after = newest.unwrap_or(i64::MIN);

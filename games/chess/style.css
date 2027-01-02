@@ -284,6 +284,23 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 }
 .choice button { width: 56px; height: 56px; padding: 4px; }
 .choice .piece { width: 100%; height: 100%; }
+/* Whom to play when nobody's around. */
+#five {
+  position: absolute; inset: 0; margin: auto; width: min(360px, 100% - 16px); height: fit-content; max-height: calc(100% - 16px);
+  overflow: auto; display: grid; gap: 2px; padding: 8px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--raised); box-shadow: 0 10px 28px #0006;
+}
+#five[hidden] { display: none; }
+#five h2 { margin: 4px 6px 6px; font-size: 15px; font-weight: 600; }
+#five h2 small { display: inline; margin-left: 4px; }
+#five button {
+  display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 4px 6px;
+  border: 0; background: none; text-align: left;
+}
+#five button:hover { background: var(--hover); }
+#five .who { flex: 1; height: auto; display: block; }
+#five small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.3; white-space: normal; }
+#five :focus-visible { outline-offset: -2px; }
 .menu {
   position: fixed; display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--raised); box-shadow: 0 10px 28px #0006;
@@ -344,6 +361,17 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
   .says { order: 1; flex: 0 0 100%; height: 32px; justify-content: space-between; }
   .says .beside { text-align: left; }
   .says .buttons { margin-left: auto; }
+}
+/* All five without scrolling, before what they say. */
+@container game (max-width: 420px) {
+  #five small { display: none; }
+  #five button { min-height: 32px; padding: 2px 6px; }
+  #five .face { width: 26px; height: 26px; }
+}
+@container game (max-height: 440px) {
+  #five small { display: none; }
+  #five button { min-height: 32px; padding: 2px 6px; }
+  #five .face { width: 26px; height: 26px; }
 }
 /* One condition for each rule: WebKit drops a rule whose conditions have a comma between them. */
 /* Low: the board and the clocks, the rest beside it. The buttons under the board stay in the

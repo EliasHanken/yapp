@@ -2,7 +2,7 @@
 //! account before anything is made, and everybody who has one gets in as before.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use reqwest::StatusCode;

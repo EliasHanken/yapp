@@ -2,14 +2,9 @@
 //! somebody speaks to a bot, and to which, for as long as their app says so and they may speak.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/media.rs"]
-mod media;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/voice.rs"]
-mod voice;
+use crate::shared::media;
+use crate::shared::support;
+use crate::shared::voice;
 
 use std::time::Duration;
 

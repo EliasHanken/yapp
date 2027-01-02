@@ -2,35 +2,16 @@
 //! who may, that a yes counts once, for what was seen and in time, and what the bot gets.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/asks.rs"]
-mod asking;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod roles;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::asking;
 
 use asking::{Asked, MORE, SCOPES, Shop, asked};
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::Ctx;
 use uuid::Uuid;
 use yapp_domain::Switch;
 use yapp_protocol::asks::{ASK_BODY, AskDto, AskState, TakenAsk, YesOrNo};
 use yapp_protocol::http::AuditAction;
-
-impl Ctx {
-    /// `method` on `path`, as an app that speaks everything there is.
-    async fn ask(&self, token: &str, method: Method, path: &str, body: &Value) -> Response {
-        let r = self.http.request(method, self.url(path)).bearer_auth(token);
-        let r = r.header("yapp-features", yapp_protocol::version::FEATURES.join(","));
-        r.json(body).send().await.unwrap()
-    }
-}
 
 impl Shop {
     async fn answers(&self, token: &str, ask: &Asked, answer: &str) -> Response {

@@ -46,6 +46,11 @@ struct Wrote {
 }
 
 impl LostEdits {
+    /// Whether it has words that were in `place`.
+    pub(crate) fn has_words_of(&self, place: Option<Timeline>) -> bool {
+        self.wrote.iter().any(|wrote| Some(wrote.place) == place)
+    }
+
     /// Add what you changed in `edit`, which was in `place`: its words, `wrote`, if you
     /// changed those.
     pub(crate) fn add(&mut self, place: Timeline, wrote: Option<&str>, edit: &Editing) {

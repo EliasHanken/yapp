@@ -44,6 +44,8 @@ class State {
     this.sentAt = 0;
     /** What the bot says instead of the game whose end is still read. */
     this.then = null;
+    /** Whom the player can play when nobody's around: {id, name}, the weakest first. None without an engine. */
+    this.computers = [];
     /** Sentences for whoever listens, of the last word heard. */
     this.news = [];
     /** One sentence for the player, until something else happens. */
@@ -183,6 +185,7 @@ class State {
     if (wasSilent) this.say("hi");
     if (m === "there") return "";
     if (m?.settings !== undefined) return this.hearSettings(m.settings);
+    if (m?.computers) return void (this.computers = m.computers) ?? "";
     if (m?.no) return this.refused(m.no);
     if (m?.game) return this.stands(m.game);
     if (["waiting", "full", "busy", "over"].includes(m)) {
@@ -223,6 +226,17 @@ class State {
     if (!Object.keys(this.unsaved).length || this.away) return;
     this.say({ settings: this.unsaved });
     this.unsaved = {};
+  }
+
+  /** The computers that can be played now. */
+  get five() {
+    return this.game || this.away || !["waiting", "full", "over"].includes(this.where) ? [] : this.computers;
+  }
+
+  /** A game against one of them, please. */
+  against(id) {
+    this.note = "";
+    if (this.five.some((one) => one.id === id)) this.say({ computer: id });
   }
 
   /** No game any more, but `where`. */
@@ -605,7 +619,9 @@ class State {
       return this.mayCallOffLater ? { ...none, you: [{ id: "later", label: "Call it off" }] } : none;
     }
     if (game.over) {
-      return game.end ? { ...none, foot: [{ id: "again", label: "Play again", main: true }] } : none;
+      const again = { id: "again", label: "Play again", main: true };
+      const others = game.computer ? [{ id: "others", label: "Others" }] : [];
+      return game.end ? { ...none, foot: [...others, again] } : none;
     }
     const them = [];
     const theirs = game.offer === other(game.you);
@@ -617,8 +633,10 @@ class State {
     // From the right: what stays longest is outermost.
     const you = game.may_call_off ? [{ id: "call_off", label: "Call it off" }] : [];
     if (this.premove) you.unshift({ id: "back", label: "Take back" });
+    // A computer never agrees.
+    const draw = { id: "offer", label: "Offer a draw", off: !game.may_offer || theirs };
     const foot = [
-      { id: "offer", label: "Offer a draw", off: !game.may_offer || theirs },
+      ...(game.computer ? [] : [draw]),
       { id: "ask", label: "Give up", off: this.asksToGiveUp },
     ];
     return { them, you, asks: this.answers(), foot };
@@ -669,11 +687,14 @@ class State {
     else if (id === "go_on") this.asksToGiveUp = false;
     else if (id === "wait") this.waits = true;
     else if (id === "later") this.callsOff = true;
+    // The same one. If it's busy, how the last one ended stays.
+    else if (id === "again" && this.game?.computer) this.say({ computer: this.game.computer });
     else {
-      if (id === "again") this.seen = true;
+      const again = id === "again" || id === "others";
+      if (again) this.seen = true;
       this.asksToGiveUp = false;
-      this.say(id);
-      if (id === "again" && this.then) this.leaves(this.then);
+      this.say(again ? "again" : id);
+      if (again && this.then) this.leaves(this.then);
     }
   }
 
@@ -690,6 +711,7 @@ class State {
       return { text, mark: "warn" };
     }
     if (game.end) {
+      if (mine && this.note) return { text: this.note, mark: "warn" };
       if (mine) return { text: ending(game.end, game.names), mark: "end" };
       return game.next ? { text: `${brief(game.next)} wants to play`, mark: "" } : null;
     }

@@ -1068,6 +1068,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         DROP INDEX messages_choice;
          ALTER TABLE messages DROP COLUMN agent_choice;
              PRAGMA user_version = 16;",
         )
@@ -1087,6 +1088,28 @@ async fn a_v16_cache_gains_the_live_rows_index() {
     let cache = Cache::open(&path).unwrap();
     let view = cache.open_channel(x).unwrap();
     assert_eq!(view.rows(0..view.len()).unwrap()[0].body, "kept");
+}
+
+#[tokio::test]
+async fn a_v42_cache_gains_the_index_of_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite3");
+    Cache::open(&path).unwrap().close().await;
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch("DROP INDEX messages_choice; PRAGMA user_version = 42;")
+        .unwrap();
+    drop(c);
+    Cache::open(&path).unwrap().close().await;
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let now: (i64, i64) = c
+        .query_row(
+            "SELECT (SELECT count(*) FROM sqlite_master WHERE name = 'messages_choice'),
+                    (SELECT user_version FROM pragma_user_version)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(now, (1, 44));
 }
 
 #[tokio::test]
@@ -1175,7 +1198,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 43);
+    assert_eq!(version, 44);
     assert!(
         cache
             .workspaces(UserId::new(), "me", |_| false)
@@ -1357,6 +1380,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE direct_members;
              DROP INDEX messages_author;
              DROP INDEX messages_live;
+             DROP INDEX messages_choice;
              DROP TABLE IF EXISTS thread_follows;
              DROP TABLE thread_drafts;
              DROP TABLE threads;
@@ -1402,6 +1426,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
          ALTER TABLE messages DROP COLUMN agent_choice;
+         DROP TABLE doc_pages;
              PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -1415,6 +1440,37 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
     let view = cache.open_channel(x).unwrap();
     assert_eq!(view.rows(0..view.len()).unwrap()[0].body, "unsent");
     assert!(cache.directs(UserId::new(), |_| false).unwrap().is_empty());
+    assert_eq!(has_newest(&path), ["doc_pages", "messages_choice"]);
+}
+
+/// What the last two steps add, as far as it's in the cache at `path`.
+fn has_newest(path: &std::path::Path) -> Vec<String> {
+    let c = rusqlite::Connection::open(path).unwrap();
+    let mut stmt = c
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE name IN ('doc_pages', 'messages_choice')
+             ORDER BY name",
+        )
+        .unwrap();
+    let names = stmt.query_map([], |r| r.get(0)).unwrap();
+    names.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+#[tokio::test]
+async fn a_cache_from_before_kept_pages_gains_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite3");
+    for older in [
+        "DROP TABLE doc_pages; PRAGMA user_version = 43;",
+        "DROP TABLE doc_pages; DROP INDEX messages_choice; PRAGMA user_version = 42;",
+    ] {
+        Cache::open(&path).unwrap().close().await;
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(older).unwrap();
+        drop(c);
+        Cache::open(&path).unwrap().close().await;
+        assert_eq!(has_newest(&path), ["doc_pages", "messages_choice"]);
+    }
 }
 
 #[tokio::test]
@@ -1726,6 +1782,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
              DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         DROP INDEX messages_choice;
          ALTER TABLE messages DROP COLUMN agent_choice;
              DROP TABLE voice_played;
              ALTER TABLE messages DROP COLUMN event;
@@ -2080,6 +2137,7 @@ const BEFORE_VOICE_PLAYED: &str = "
     DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         DROP INDEX messages_choice;
          ALTER TABLE messages DROP COLUMN agent_choice;
     DROP TABLE voice_played;
     PRAGMA user_version = 34;";
@@ -2220,6 +2278,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         DROP INDEX messages_choice;
          ALTER TABLE messages DROP COLUMN agent_choice;
          PRAGMA user_version = 35;",
     )
@@ -2240,6 +2299,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         DROP INDEX messages_choice;
          ALTER TABLE messages DROP COLUMN agent_choice;
          PRAGMA user_version = 35;",
     )

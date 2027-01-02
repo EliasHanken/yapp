@@ -19,16 +19,21 @@ fn with_agents<'a>(cx: &'a mut TestAppContext, names: &[&str]) -> (Opened<'a>, [
     let channels = [home.channels[0].id, home.channels[1].id];
     let said = message(channels[0], 1, &person("Ann"), "Who can look at the page?");
     let mut o = open(cx, vec![home], vec![said]);
+    shows_agents(&mut o, channels[0], names);
+    (o, channels)
+}
+
+/// `channel` is open, and reads your agents called `names`.
+fn shows_agents(o: &mut Opened<'_>, channel: ChannelId, names: &[&str]) {
     o.cx.simulate_resize(size(px(1200.0), px(800.0)));
     o.shell(|s, _, cx| {
-        s.select_channel(channels[0], cx);
+        s.select_channel(channel, cx);
         let me = s.client.user_id();
         let agents = names.iter().map(|name| agent(name, me, true)).collect();
         s.pretend_agents(agents, cx);
     });
     o.bring_to_front();
-    settles(&mut o);
-    (o, channels)
+    settles(o);
 }
 
 /// What moves comes to rest. The window itself always waits for one more frame in a test
@@ -428,4 +433,5 @@ mod alive;
 mod ends;
 mod lives;
 mod menu;
+mod ways;
 mod whom;

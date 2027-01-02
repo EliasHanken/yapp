@@ -31,6 +31,16 @@ impl Shell {
         }
     }
 
+    /// Whether what's still to come is on its way: there's a connection, or the first one is being
+    /// made. Without one it waits, also while that's tried again.
+    pub(crate) fn is_hearing(&self) -> bool {
+        match self.shown_connection() {
+            ConnectionState::Online => true,
+            ConnectionState::Connecting => !self.cut_off,
+            _ => false,
+        }
+    }
+
     /// Your status by [`Self::shown_connection`].
     pub(crate) fn shown_status(&self) -> Status {
         (self.client).my_status_when(*self.shown_connection() == ConnectionState::Online)
@@ -45,6 +55,7 @@ impl Shell {
                     cx.background_executor().timer(SHORT_DROP).await;
                     let _ = this.update(cx, |this, cx| {
                         this.short_drop = None;
+                        this.cut_off = true;
                         cx.notify();
                     });
                 });
@@ -81,6 +92,7 @@ impl Shell {
         }
         self.mind_a_short_drop(&state, cx);
         self.connection = state.clone();
+        self.cut_off &= state != ConnectionState::Online;
         if state == ConnectionState::AuthExpired {
             self.session_ended(cx);
             return;
