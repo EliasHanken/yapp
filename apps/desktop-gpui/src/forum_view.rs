@@ -9,8 +9,9 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientError;
@@ -27,6 +28,7 @@ use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, failed_state, moves_row, not_connected};
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::scrollbar::Scrolls as _;
 
 /// The most posts listed from the cache at once.
@@ -42,6 +44,8 @@ pub(crate) struct ForumView {
     pub(crate) title: Entity<TextInput>,
     /// Why the list couldn't be read or fetched.
     pub(crate) error: Option<String>,
+    /// How far the list is scrolled.
+    scroll: ScrollHandle,
     /// Where the server's next page starts, once a page said there's more.
     next: Option<String>,
     /// A page is on its way.
@@ -99,6 +103,7 @@ impl Shell {
             posts: Vec::new(),
             title,
             error: None,
+            scroll: ScrollHandle::default(),
             next: None,
             loading: false,
         });
@@ -341,11 +346,15 @@ impl Shell {
             .into_any_element()
         } else {
             let rows: Vec<AnyElement> = (forum.posts.iter().enumerate())
-                .map(|(ix, post)| self.render_post_row(ix, post, now, cx))
+                .map(|(ix, post)| {
+                    let row = self.render_post_row(ix, post, now, cx);
+                    in_view(("post", ix), row).into_any_element()
+                })
                 .collect();
             let more = forum.next.clone().map(|cursor| {
                 div()
                     .id("forum-more")
+                    .debug_selector(|| "forum-more".into())
                     .role(Role::Button)
                     .aria_label("Show older posts")
                     .focusable()
@@ -362,7 +371,9 @@ impl Shell {
                     .child("Show older posts")
             });
             div()
+                .on_children_prepainted(follow(&forum.scroll))
                 .id("forum-posts")
+                .debug_selector(|| "forum-posts".into())
                 .role(Role::List)
                 .aria_label("Posts")
                 .flex_1()
@@ -370,8 +381,8 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .children(rows)
-                .children(more)
-                .scrolls(&t)
+                .children(more.map(|more| in_view("more", more)))
+                .scrolls_with(&forum.scroll, &t)
                 .into_any_element()
         };
         Some(
@@ -421,6 +432,7 @@ impl Shell {
             .into();
         div()
             .id(("forum-post", ix))
+            .debug_selector(|| format!("forum-post-{ix}"))
             .role(Role::Button)
             .aria_label(SharedString::from(post_name(post, now_ms, &self.tz)))
             .focusable()
@@ -453,11 +465,13 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, size};
     use yapp_client_core::cache::{MessageView, ThreadSummary};
-    use yapp_domain::{MessageId, UserId};
+    use yapp_domain::{MessageId, Role, UserId};
     use yapp_protocol::http::UserDto;
 
     use super::*;
+    use crate::shell_fixture::{Opened, open, workspace};
 
     const MINUTE: i64 = 60_000;
 
@@ -529,5 +543,33 @@ mod tests {
             post_name(&deleted, 0, &tz),
             "Deleted post, 3 replies, active just now"
         );
+    }
+
+    #[gpui::test]
+    fn the_posts_follow_tab(cx: &mut TestAppContext) {
+        let mut home = workspace("Home", Role::Member, &["help"]);
+        home.channels[0].medium = ChannelMedium::Forum;
+        let mut o = open(cx, vec![home], vec![]);
+        o.cx.simulate_resize(size(px(1000.0), px(500.0)));
+        let loads = |o: &mut Opened<'_>| o.shell(|s, _, _| s.forum.as_ref().unwrap().loading);
+        for _ in 0..50 {
+            if !loads(&mut o) {
+                break;
+            }
+            o.run_jobs();
+        }
+        assert!(!loads(&mut o));
+        o.shell(|s, _, cx| {
+            let forum = s.forum.as_mut().unwrap();
+            let sent = |i| post(Some(&format!("P{i:02}")), 0, DeliveryState::Sent);
+            forum.posts = (0..20).map(sent).collect();
+            forum.next = Some("more".into());
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+        let row = |i| (format!("P{i:02}, by"), format!("forum-post-{i}"));
+        let more = ("Show older posts".to_owned(), "forum-more".to_owned());
+        let rows: Vec<_> = (0..20).map(row).chain([more]).collect();
+        crate::reach_tests::tab_shows_each(&mut o, "forum-posts", &rows);
     }
 }
