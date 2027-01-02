@@ -490,8 +490,11 @@ impl Going {
             }
         }
         let is_used = self.page.has_views() || self.page.has_unsent();
-        if std::mem::take(&mut self.keeping.forgets) {
-            return Step::ForgetPage;
+        if let Some(due) = self.keeping.forget_at {
+            if due <= now {
+                return Step::ForgetPage;
+            }
+            not_before(due);
         }
         // As it's left, or the connection went.
         if self.keeping.due.is_some()
@@ -501,7 +504,11 @@ impl Going {
             return Step::KeepPage(Box::new(page), is_new);
         }
         if !is_used && (!self.opened || !self.connected) {
-            return Step::Done;
+            return match self.keeping.forget_at {
+                // Not before it's gone from the disk.
+                Some(_) => Step::Wait(wait),
+                None => Step::Done,
+            };
         }
         if !self.connected || self.gone {
             return Step::Wait(wait);
@@ -677,7 +684,7 @@ impl Going {
             self.copy(had, WhyCopied::ReadsOnly);
         }
         self.doc = Some(answer.doc);
-        self.was_given();
+        self.was_given(turn == self.turn);
         // It says who wrote last.
         self.wrote = None;
         if turn != self.turn {
@@ -951,10 +958,18 @@ impl LiveDocs {
     }
 
     /// This device isn't among those who have `doc` open any more: maybe they may open it again.
-    pub(crate) fn over(sh: &Shared, doc: DocId) {
+    /// Until the server gives it again it isn't kept, whether or not anyone still looks at it.
+    pub(crate) fn over(sh: &Arc<Shared>, doc: DocId) {
+        if sh.live_docs.get(doc).is_none() {
+            // Left just now.
+            let sh = sh.clone();
+            crate::spawning::spawn(async move { kept::forget(&sh, doc).await });
+            return;
+        }
         LiveDocs::tell(sh, doc, |going| {
             going.open_again();
             going.gone = false;
+            going.keeping.isnt_yours_for_now();
         });
     }
 
@@ -1055,8 +1070,13 @@ async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
             return;
         }
     }
-    let page = open.lock().newest_page();
-    if let Some((page, is_new)) = page {
+    let (page, forgets) = {
+        let mut going = open.lock();
+        (going.newest_page(), going.keeping.forget_at.is_some())
+    };
+    if forgets {
+        kept::forget(&sh, open.id).await;
+    } else if let Some((page, is_new)) = page {
         kept::keep(&sh, page, is_new).await;
     }
     let mut tries = 0;
@@ -1196,7 +1216,9 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             return false;
         }
         Step::ForgetPage => {
-            kept::forget(sh, open.id).await;
+            let is_gone = kept::forget(sh, open.id).await;
+            let again = (!is_gone).then(|| Instant::now() + kept::FORGET_AGAIN);
+            open.lock().keeping.forget_at = again;
             return false;
         }
         Step::Open(request) => {

@@ -24,6 +24,10 @@ struct Pages {
     /// It has the workspace no more, for you.
     is_left: AtomicBool,
     is_broken: AtomicBool,
+    /// It answers with another page than the one that's asked for.
+    is_mixed_up: AtomicBool,
+    /// It doesn't let you open any.
+    is_forbidden: AtomicBool,
 }
 
 fn refused(status: u16, code: &str) -> (u16, String) {
@@ -51,7 +55,14 @@ impl Pages {
             return (200, "{}".into());
         };
         let id: DocId = id.strip_suffix("/open").unwrap().parse().unwrap();
-        let Some((doc, text)) = seen.get(&id) else {
+        if self.is_forbidden.load(Ordering::SeqCst) {
+            return refused(403, "forbidden");
+        }
+        let given = match self.is_mixed_up.load(Ordering::SeqCst) {
+            true => seen.iter().find(|(other, _)| **other != id).map(|(_, p)| p),
+            false => seen.get(&id),
+        };
+        let Some((doc, text)) = given else {
             return refused(404, "not_found");
         };
         let answer = OpenDocResponse {
@@ -72,6 +83,7 @@ struct Fx {
     pages: Arc<Pages>,
     server: FakeServer,
     workspace: WorkspaceId,
+    path: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -89,6 +101,7 @@ async fn fixture() -> Fx {
         pages,
         server,
         workspace,
+        path,
         _dir: dir,
     };
     f.is_in(&[workspace]).await;
@@ -161,13 +174,19 @@ impl Fx {
         page.map(|page| page.text)
     }
 
-    /// A page that says `text`, which was opened and left before the connection went.
-    async fn opened_lately(&self, text: &str) -> DocId {
+    /// A page that says `text`, open and kept.
+    async fn at_page(&self, text: &str) -> (DocId, LiveDoc) {
         let id = self.has_page(text);
         self.client.shared.live_docs.lock().connected = true;
         let live = self.open(id);
         assert!(is(&live, LiveState::Live).await);
         assert!(eventually(|| self.kept(id).as_deref() == Some(text)).await);
+        (id, live)
+    }
+
+    /// A page that says `text`, which was opened and left before the connection went.
+    async fn opened_lately(&self, text: &str) -> DocId {
+        let (id, live) = self.at_page(text).await;
         drop(live);
         assert!(eventually(|| self.client.shared.live_docs.get(id).is_none()).await);
         self.connection_goes();
@@ -282,6 +301,62 @@ async fn a_list_without_an_open_page_has_it_asked_for_again() {
     // The connection goes before the server could say more.
     f.connection_goes();
     assert_eq!((live.text().as_str(), f.kept(id)), ("", None));
+}
+
+/// The server says that this device doesn't have it open any more, which may be because it was
+/// closed to you: it's asked for again a moment later, but you've left it by then.
+#[tokio::test]
+async fn a_page_thats_over_goes_from_the_disk_also_if_you_leave_it_at_once() {
+    let f = fixture().await;
+    let (id, live) = f.at_page("Only for some.").await;
+    f.loses(id);
+    LiveDocs::over(&f.client.shared, id);
+    drop(live);
+    assert!(eventually(|| f.kept(id).is_none()).await);
+
+    // Or the connection goes, while you still look at it.
+    let (id, live) = f.at_page("Only for some.").await;
+    LiveDocs::over(&f.client.shared, id);
+    f.connection_goes();
+    assert!(eventually(|| f.kept(id).is_none()).await);
+    drop(live);
+
+    // Or it's heard only once nobody has it open here.
+    let id = f.opened_lately("Only for some.").await;
+    LiveDocs::over(&f.client.shared, id);
+    assert!(eventually(|| f.kept(id).is_none()).await);
+}
+
+#[tokio::test]
+async fn a_page_thats_over_and_still_yours_is_kept_anew() {
+    let f = fixture().await;
+    let (id, live) = f.at_page("Be kind.").await;
+    f.says(id, "Be very kind.");
+    LiveDocs::over(&f.client.shared, id);
+    assert!(eventually(|| f.kept(id).as_deref() == Some("Be very kind.")).await);
+    assert!(is(&live, LiveState::Live).await);
+}
+
+#[tokio::test]
+async fn a_page_that_cant_be_deleted_from_the_disk_is_tried_again() {
+    let f = fixture().await;
+    let (id, live) = f.at_page("Only for some.").await;
+    let disk = rusqlite::Connection::open(&f.path).unwrap();
+    disk.execute_batch(
+        "CREATE TRIGGER stays BEFORE DELETE ON doc_pages BEGIN SELECT RAISE(ABORT, 'no'); END;",
+    )
+    .unwrap();
+    f.loses(id);
+    LiveDocs::over(&f.client.shared, id);
+    let open = live.open.clone();
+    drop(live);
+    let tries_again = || open.lock().keeping.forget_at > Some(Instant::now());
+    assert!(eventually(tries_again).await);
+    assert!(f.kept(id).is_some());
+    disk.execute_batch("DROP TRIGGER stays;").unwrap();
+    assert!(eventually(|| f.kept(id).is_none()).await);
+    let is_done = || f.client.shared.live_docs.get(id).is_none();
+    assert!(eventually(is_done).await, "and then it's let go");
 }
 
 #[tokio::test]

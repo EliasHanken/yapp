@@ -29,6 +29,9 @@ use crate::panels::a_moment;
 /// What others write in a page is kept after so long, once for all of it.
 const KEEP_PAGE_AFTER: Duration = Duration::from_secs(30);
 
+/// After a page couldn't be deleted from the disk, until that's tried again.
+pub(super) const FORGET_AGAIN: Duration = Duration::from_secs(5);
+
 /// How it goes with a page that's open, on this device's disk.
 #[derive(Default)]
 pub(super) struct Keeping {
@@ -42,17 +45,26 @@ pub(super) struct Keeping {
     is_new: bool,
     /// The server had it as it is here at least until then.
     seen_ms: i64,
-    /// It's to go from the disk.
-    pub(super) forgets: bool,
+    /// It's to go from the disk then. None once it has.
+    pub(super) forget_at: Option<Instant>,
 }
 
 impl Keeping {
     /// The page is gone, or you don't see it any more.
     pub(super) fn forgotten() -> Keeping {
         Keeping {
-            forgets: true,
+            forget_at: Some(Instant::now()),
             ..Keeping::default()
         }
+    }
+
+    /// The server took it from this device, and may give it again. What's shown stays until it
+    /// says more.
+    pub(super) fn isnt_yours_for_now(&mut self) {
+        *self = Keeping {
+            shown_from: self.shown_from,
+            ..Keeping::forgotten()
+        };
     }
 }
 
@@ -83,10 +95,12 @@ impl Going {
         }
     }
 
-    /// The server gave the page.
-    pub(super) fn was_given(&mut self) {
+    /// The server gave the page. It's kept if it `is_open`: if this device was cut off since, the
+    /// server may have said meanwhile that you don't see it.
+    pub(super) fn was_given(&mut self, is_open: bool) {
         self.keeping = Keeping {
-            due: Some(Instant::now()),
+            due: is_open.then(Instant::now),
+            forget_at: self.keeping.forget_at.filter(|_| !is_open),
             is_new: self.page.has_views(),
             seen_ms: now_ms(),
             ..Keeping::default()
@@ -164,17 +178,18 @@ pub(super) async fn keep(sh: &Shared, page: KeptPage, is_new: bool) {
     }
 }
 
-pub(super) async fn forget(sh: &Shared, id: DocId) {
-    if let Err(e) = sh.cache.forget_doc_page(id).await {
-        // The next connection asks for it again.
-        tracing::warn!("forgetting a page failed: {e}");
-    }
+/// Whether the page `id` is gone from the disk.
+pub(super) async fn forget(sh: &Shared, id: DocId) -> bool {
+    let forgotten = sh.cache.forget_doc_page(id).await;
+    forgotten
+        .inspect_err(|e| tracing::warn!("forgetting a page failed: {e}"))
+        .is_ok()
 }
 
 /// The server lists these docs of `workspace` and no others: what's kept of the others goes, and
 /// one that's open is asked for again.
 pub(crate) async fn listed(
-    sh: &Shared,
+    sh: &Arc<Shared>,
     workspace: WorkspaceId,
     docs: &[DocSummaryDto],
 ) -> crate::error::Result<()> {
