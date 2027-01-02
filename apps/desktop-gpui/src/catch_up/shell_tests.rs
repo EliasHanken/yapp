@@ -317,3 +317,20 @@ fn the_end_says_so_when_something_new_comes(cx: &mut TestAppContext) {
     assert_eq!(open_now(&mut o), Some(music));
     assert!(says(&mut o).is_some_and(|s| s.starts_with("Catch up, 3 of 3: #music, 1 new")));
 }
+
+/// Everything that can be pressed is reached by key, as you catch up and at the end.
+#[gpui::test]
+fn catching_up_can_be_walked(cx: &mut TestAppContext) {
+    let (mut o, _) = behind(cx);
+    o.bring_to_front();
+    begin(&mut o);
+    assert!(says(&mut o).is_some_and(|says| says.starts_with("Catch up, 1 of 2")));
+    let wrong = crate::reach_tests::pages::wrongs(o.cx);
+    assert!(wrong.is_empty(), "one that's dealt: {wrong:#?}");
+    o.shell(|s, window, cx| window.focus(&s.catch_up.focus, cx));
+    o.press("e");
+    o.press("l");
+    assert!(says(&mut o).is_some_and(|says| says.starts_with("All caught up.")));
+    let wrong = crate::reach_tests::pages::wrongs(o.cx);
+    assert!(wrong.is_empty(), "the end: {wrong:#?}");
+}

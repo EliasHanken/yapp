@@ -257,3 +257,19 @@ fn a_press_is_on_nothing_else_when_your_call_moves_the_rows(cx: &mut TestAppCont
     presses(&mut o, beside);
     assert!(o.drawn().1, "a press after that counts");
 }
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn for_you_and_whats_beside_it_can_be_walked(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.cx.update(|window, _| window.activate_window());
+    o.is_wide(WIDE);
+    o.open_for_you();
+    let wrong = crate::reach_tests::pages::wrongs(o.cx);
+    assert!(wrong.is_empty(), "the list: {wrong:#?}");
+    o.keys_to_the_list();
+    o.press("down enter");
+    assert_eq!(o.drawn(), (true, true));
+    let wrong = crate::reach_tests::pages::wrongs(o.cx);
+    assert!(wrong.is_empty(), "with one beside it: {wrong:#?}");
+}

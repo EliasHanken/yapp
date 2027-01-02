@@ -60,7 +60,9 @@ pub(crate) fn wrong_contexts(contexts: &[KeyContext], role: &str) -> Vec<String>
             wrong.push(format!("{names:?} are on one element, and not in TOGETHER"));
         }
         for (context, roles) in IS {
-            if names.iter().any(|n| n == context) && !roles.contains(&role) {
+            // On the bar's buttons, each of which has the focus itself.
+            let in_a_bar = names.iter().any(|n| n == crate::ui::toolbar::KEY_CONTEXT);
+            if names.iter().any(|n| n == context) && !roles.contains(&role) && !in_a_bar {
                 wrong.push(format!("a {role} has the keys of a {context}"));
             }
         }
