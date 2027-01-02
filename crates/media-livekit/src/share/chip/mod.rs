@@ -28,7 +28,7 @@ use livekit::webrtc::native::own_h264::{
 };
 
 use pace::Pace;
-use worker::{OPENING_TAKES, Picture, Worker};
+use worker::{ENDING_TAKES, OPENING_TAKES, Picture, Worker};
 
 /// So many times an encoder may fail before none is tried any more.
 const MOST_FAILURES: u32 = 3;
@@ -71,10 +71,30 @@ fn is_for_the_chip(wanted: &H264Wanted) -> bool {
 }
 
 fn open(wanted: &H264Wanted) -> Option<Box<dyn H264Encoder>> {
-    (may_be_used() && is_for_the_chip(wanted))
-        .then(|| OnChip::open(*wanted, is_good))
-        .flatten()
-        .map(|encoder| Box::new(encoder) as _)
+/// Why a share isn't even tried on the chip.
+fn not_tried(wanted: &H264Wanted) -> Option<&'static str> {
+    if OFF.load(Ordering::SeqCst) {
+        Some("it's turned off")
+    } else if !may_be_used() {
+        Some("it failed too often")
+    } else if !is_for_the_chip(wanted) {
+        Some("the share is too large for it")
+    } else if worker::one_hangs(ENDING_TAKES) {
+        Some("an encoder from before still hangs")
+    } else {
+        None
+    }
+}
+
+    if let Some(why) = not_tried(wanted) {
+        tracing::info!(
+            why,
+            ?wanted,
+            "the processor encodes the share, not the graphics chip"
+        );
+        return None;
+    }
+    OnChip::open(*wanted, is_good).map(|encoder| Box::new(encoder) as _)
 }
 
 /// A share's encoder on the chip.

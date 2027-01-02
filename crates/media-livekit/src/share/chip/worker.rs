@@ -5,13 +5,27 @@
 //! there until the chip has finished, so the end of a share doesn't.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 /// Longer than this to open, and the processor does it. Our two chips take up to 0.6 s the first
 /// time, as Windows loads what it needs for it.
 pub(super) const OPENING_TAKES: Duration = Duration::from_secs(2);
 /// Longer than this for one picture is a fault. They take 3 to 11 ms.
 const PICTURE_TAKES: Duration = Duration::from_millis(500);
+/// Longer than this to end, and it hangs: the chip itself gets 2 s to finish.
+pub(super) const ENDING_TAKES: Duration = Duration::from_secs(4);
+
+/// Threads told to end, since when, and whether they still run.
+static ENDING: Mutex<Vec<(Instant, Weak<()>)>> = Mutex::new(Vec::new());
+
+/// Whether a thread hasn't ended `within` this time. As long as one hangs in the driver, another
+/// may do so too, and they'd add up.
+pub(super) fn one_hangs(within: Duration) -> bool {
+    let mut ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    ending.retain(|(_, runs)| runs.strong_count() > 0);
+    ending.iter().any(|(since, _)| since.elapsed() > within)
+}
 
 /// A chip's encoder as its thread uses it. Dropping it waits for the chip.
 pub(super) trait Chip: Sized {
@@ -46,6 +60,14 @@ enum Ask {
 pub(super) struct Worker {
     asks: Sender<Ask>,
     answers: Receiver<Result<Picture, String>>,
+    runs: Weak<()>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let mut ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+        ending.push((Instant::now(), self.runs.clone()));
+    }
 }
 
 impl Worker {
@@ -55,7 +77,11 @@ impl Worker {
     ) -> Result<Worker, String> {
         let (asks, asked) = channel();
         let (answer, answers) = channel();
+        let running = Arc::new(());
+        let runs = Arc::downgrade(&running);
         let run = move || {
+            // Let go of after the chip, as what's declared first goes last.
+            let _running = running;
             let mut chip = match open() {
                 Ok(chip) => chip,
                 Err(why) => return drop(answer.send(Err(why.to_string()))),
@@ -86,7 +112,11 @@ impl Worker {
             .name("share-chip".into())
             .spawn(run)
             .map_err(|e| e.to_string())?;
-        let worker = Worker { asks, answers };
+        let worker = Worker {
+            asks,
+            answers,
+            runs,
+        };
         worker.answer(OPENING_TAKES)?;
         Ok(worker)
     }
@@ -110,8 +140,6 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
 
     /// Gives back what it gets; fails at a 1, and hangs at a 2 until told.
@@ -200,7 +228,11 @@ mod tests {
         assert!(from.elapsed() >= PICTURE_TAKES);
         drop(worker);
         assert!(ends.try_recv().is_err(), "still in the driver");
+        assert!(one_hangs(Duration::ZERO), "so no other is opened");
         assert!(go.send(()).is_ok());
         assert!(ends.recv().is_ok());
+        while one_hangs(Duration::ZERO) {
+            std::thread::yield_now();
+        }
     }
 }
