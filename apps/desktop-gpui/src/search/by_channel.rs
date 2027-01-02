@@ -154,13 +154,13 @@ impl SearchOverlay {
             return None;
         }
         let all = matches!(self.server, ServerSearch::Done { more: false });
-        let count = all.then(|| {
-            self.hits[ix..]
-                .iter()
-                .take_while(is_its)
-                .count()
-                .to_string()
-        });
+        let count = all.then(|| self.hits[ix..].iter().take_while(is_its).count());
+        let mut said = format!("{}, {}", channel.label, channel.context);
+        match count {
+            Some(1) => said.push_str(", 1 message"),
+            Some(many) => said.push_str(&format!(", {many} messages")),
+            None => {}
+        }
         let small = |words: String| {
             div()
                 .text_size(px(t.size.caption))
@@ -171,7 +171,7 @@ impl SearchOverlay {
             .id(("found-in", ix))
             .debug_selector(|| format!("found-in-{ix}"))
             .role(Role::Heading)
-            .aria_label(format!("{}, {}", channel.label, channel.context))
+            .aria_label(said)
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -204,7 +204,7 @@ impl SearchOverlay {
                             .truncate(),
                     ),
             )
-            .children(count.map(|count| small(count).flex_none()));
+            .children(count.map(|count| small(count.to_string()).flex_none()));
         let turn = self.arrivals.channels.get(&channel.id).copied();
         Some(self.comes(channel.id, heading, turn))
     }
