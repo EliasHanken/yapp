@@ -1906,6 +1906,7 @@ fn bot_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .merge(agents)
         .route("/v1/bot/me", get(apps::bot_me))
+        .route("/v1/bot/token", delete(apps::bot_gives_up_token))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/games", get(crate::games::program_line::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use yapp_domain::{InstallationId, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 
+use super::bot::BotPrincipal;
 use super::installs;
 use super::panels::Whose;
 use crate::account::Ends;
@@ -80,6 +81,39 @@ pub(crate) async fn end_made_by(
         ended.push(InstallationId::from_uuid(installation));
     }
     Ok(ended)
+}
+
+/// End the token that `bot` asked with, and unlink the computer that has it. For a computer whose
+/// person said no after all ([`super::making`]): nobody else has that token, and nobody is to.
+/// The bot itself is who did it in the audit log, as that's all that's known.
+pub(super) async fn give_up(state: &AppState, bot: &BotPrincipal) -> Result<(), AppError> {
+    let id = bot.installation.as_uuid();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT 1 FROM app_installations WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    // A new one that came meanwhile isn't this one's to end.
+    let gone = sqlx::query("DELETE FROM bot_tokens WHERE installation_id = $1 AND token_hash = $2")
+        .bind(id)
+        .bind(bot.token.as_bytes())
+        .execute(&mut *tx)
+        .await?;
+    if gone.rows_affected() == 0 {
+        return Err(AppError::Unauthorized);
+    }
+    sqlx::query("DELETE FROM app_linked_computers WHERE installation_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    for (_, workspace, user, name) in installs::names_of(&mut tx, &[id]).await? {
+        let (workspace, user) = (WorkspaceId::from_uuid(workspace), UserId::from_uuid(user));
+        let action = AuditAction::AppTokenEnded;
+        moderation::record(&mut tx, workspace, user, action, Some(user), &name).await?;
+    }
+    tx.commit().await?;
+    ended(state, &[bot.installation]).await;
+    Ok(())
 }
 
 /// End the codes nobody used yet for the apps the server made for `person`, their agents' too, as

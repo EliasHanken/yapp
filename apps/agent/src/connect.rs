@@ -25,6 +25,7 @@ use crate::own::Own;
 use crate::setup::{self, Found, Talk};
 use crate::tool::{self, Pays, Tool};
 use crate::trust::Trust;
+use crate::unused::Unused;
 use crate::{at_home, config, own_git, start};
 
 const USED_UP: &str = "The line is used up. Get a new one in YAPP";
@@ -70,8 +71,45 @@ pub async fn run(
     let channel = setup::channel_of(&talk.or_ask(channel, question)?)?;
 
     let traded = link::trade(&line.server, &line.code, &Computer::name_of_this()).await?;
-    let agent = Agent::look(&line, traded.token, channel, folder, here, secrets).await;
-    let mut agent = agent.context(USED_UP)?;
+    let token =
+        BotToken::new(traded.token).context("The server gave a token that can't be used")?;
+    let client = Client::new(line.server.as_str(), token.clone())?;
+    // The token works from here on, whatever comes of this.
+    let unused = Unused::watch(client.clone(), &line.server, &token)?;
+    let connected = async {
+        let agent = Agent::look(&line, client, token, channel, folder, here, secrets).await;
+        let agent = agent.context(USED_UP)?;
+        set_up(agent, &line, agents, &around, talk).await
+    };
+    let (agent, own_key) = match connected.await {
+        Ok(connected) => connected,
+        Err(why) => {
+            if let Some(word) = unused.give_up().await {
+                talk.say(word)?;
+            }
+            return Err(why);
+        }
+    };
+    unused.is_used();
+    if agent.config.ai.as_ref().map(Ai::level) == Some(Level::Builder)
+        && let Some(word) = own_git::word()
+    {
+        talk.say(&word)?;
+    }
+    talk.say(&format!(
+        "{} is connected.\nIts own key: {own_key}. YAPP doesn't show it yet.",
+        agent.found.name
+    ))
+}
+
+/// Ask what's left to ask, and write all of it: the agent, and the fingerprint of its own key.
+async fn set_up(
+    mut agent: Agent,
+    line: &Line,
+    agents: &Path,
+    around: &Around,
+    talk: &mut Talk<impl BufRead, impl Write>,
+) -> Result<(Agent, Fingerprint)> {
     let own = Own::named(agents, &agent.found.agent)?;
     agent.config.tabs = Before::of(&own).tabs;
     config::has_its_folder_alone(&own, &agent.config.folder).context(USED_UP)?;
@@ -83,11 +121,11 @@ pub async fn run(
         ai.level = Some(asked.context(USED_UP)?);
     }
 
-    talk.say(&agent.told(&own, &around, &line, before.as_ref()))?;
+    talk.say(&agent.told(&own, around, line, before.as_ref()))?;
     setup::forget_what_was_typed();
     let mut answer = talk.ask("Go on? [y/N, m for more]")?.to_lowercase();
     if matches!(answer.as_str(), "m" | "more") {
-        talk.say(&agent.more(&own, &line))?;
+        talk.say(&agent.more(&own, line))?;
         answer = talk.ask("Go on? [y/N]")?.to_lowercase();
     }
     if !matches!(answer.as_str(), "y" | "yes") {
@@ -100,15 +138,7 @@ pub async fn run(
         fetched.context(USED_UP)?;
     }
     let key = agent.write(&own, before, line.owner_key)?;
-    if agent.config.ai.as_ref().map(Ai::level) == Some(Level::Builder)
-        && let Some(word) = own_git::word()
-    {
-        talk.say(&word)?;
-    }
-    talk.say(&format!(
-        "{} is connected.\nIts own key: {key}. YAPP doesn't show it yet.",
-        agent.found.name
-    ))
+    Ok((agent, key))
 }
 
 /// What it does without asking, and what not. Commands that only look go by a list of Claude Code's.
@@ -226,14 +256,13 @@ impl Agent {
     /// Who it is, by the server's word, and whether it hears `channel`.
     async fn look(
         line: &Line,
-        token: String,
+        client: Client,
+        token: BotToken,
         channel: ChannelId,
         folder: PathBuf,
         here: Here,
         secrets: Place,
     ) -> Result<Agent> {
-        let token = BotToken::new(token).context("The server gave a token that can't be used")?;
-        let client = Client::new(line.server.as_str(), token.clone())?;
         let found = setup::look_up(&client).await?;
         let config = Config {
             server: line.server.clone(),

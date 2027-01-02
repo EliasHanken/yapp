@@ -645,6 +645,9 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppTokenEnded if entry.actor.is_none() => format!(
             "{target}'s token ended, as whoever made it is banned: it's silent until it has a new one"
         ),
+        AuditAction::AppTokenEnded if same => {
+            format!("{target} gave up its token: it's silent until it has a new one")
+        }
         AuditAction::AppTokenEnded => {
             format!("{actor} ended {target}'s token: it's silent until it has a new one")
         }
@@ -746,6 +749,14 @@ mod tests {
         assert_eq!(
             describe(&token),
             "Poll's token ended, as whoever made it is banned: it's silent until it has a new one"
+        );
+        let by_itself = AuditEntryDto {
+            actor: token.target.clone(),
+            ..token.clone()
+        };
+        assert_eq!(
+            describe(&by_itself),
+            "Poll gave up its token: it's silent until it has a new one"
         );
         let hook = ended(AuditAction::WebhookEnded, "Builds", "Builds in #general");
         assert_eq!(

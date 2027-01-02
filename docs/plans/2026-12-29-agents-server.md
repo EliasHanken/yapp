@@ -119,7 +119,7 @@ allowed to add people: `docs::access::set`'s rule, or the channel's. If it would
 the answer is `409 wider_places` with the ones the owner sees, and `confirm: true` goes on (T143). It's asked **in either order**: the closed place second or the
 open one second, and when a right goes from read to write.
 
-**The routes a bot's token opens to an agent** are a short list: `/v1/bot/me`, `/gateway`, `/docs…`, `/news` and `/news/{id}/taken`, `/jobs/{id}/steps`, `/jobs`, `/jobs/{id}/questions` (step 3), `/stopped`, and `/channels/{id}/messages` to read and to post. An agent changes or deletes no
+**The routes a bot's token opens to an agent** are a short list: `/v1/bot/me`, `/token` (to end its own), `/gateway`, `/docs…`, `/news` and `/news/{id}/taken`, `/jobs/{id}/steps`, `/jobs`, `/jobs/{id}/questions` (step 3), `/stopped`, and `/channels/{id}/messages` to read and to post. An agent changes or deletes no
 message, its own neither, so what it said stays readable. It's refused **where the token is read** (`BotPrincipal` is what a handler takes; an agent gets through only as `AgentOrBot`, which those few take), not by the path: a new
 route refuses agents until its handler says otherwise. An agent's manifest names no events, so the gateway brings it no messages past the news.
 

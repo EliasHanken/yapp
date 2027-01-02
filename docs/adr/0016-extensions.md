@@ -183,6 +183,9 @@ Six scopes in M3, `games` since 2026-12-27 `docs:read` and `docs:write` since 20
 `GET /v1/bot/me` tells an agent whose it is: `owner`, with an id, a username and a name. No other
 bot's answer has it.
 
+`DELETE /v1/bot/token` ends the token it's asked with, for a computer whose person said no to the
+bot after all. The bot is silent until somebody makes it a new one, and the audit log has it.
+
 An agent also hears how many people see a page or read a channel, and a digest that changes when
 they do, never who, and of a page the ones above it that the agent sees (`agents.readers.v1`):
 `GET /v1/bot/docs/{id}/readers` with `docs:read`, and `GET /v1/bot/channels/{id}/readers` with what
