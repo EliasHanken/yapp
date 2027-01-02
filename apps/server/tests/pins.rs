@@ -3,7 +3,7 @@
 //! sees the list, newest pinned first, without deleted messages.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use reqwest::StatusCode;

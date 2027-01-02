@@ -2,9 +2,8 @@
 //! it (T172). What a recovery ends: `tokens.rs`. Agents: `agents.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;
