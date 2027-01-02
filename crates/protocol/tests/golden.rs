@@ -526,7 +526,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::ACCOUNT_COMMENTS),
+        Some(&yapp_protocol::version::GAMES_SCORE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -562,6 +562,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::GAMES_TABLE, "games.table.v1");
     assert_eq!(yapp_protocol::version::GAMES_PROGRAM, "games.program.v1");
     assert_eq!(yapp_protocol::version::GAMES_CARD, "games.card.v1");
+    assert_eq!(yapp_protocol::version::GAMES_SCORE, "games.score.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
     assert_eq!(yapp_protocol::version::AGENTS, "agents.v1");

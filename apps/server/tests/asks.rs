@@ -1,5 +1,6 @@
 //! A bot asks for a yes (`asks.v1`, ADR-0016's amendment of 2026-12-28; threats T181 to T188): what
-//! it may ask and where, that nothing of it changes, and what ends it.
+//! it may ask and where, that nothing of it changes, and what ends it. Answering is in
+//! `asks_answers.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "support/apps.rs"]
@@ -45,27 +46,6 @@ async fn a_bot_asks_and_whoever_reads_the_channel_sees_it(pool: PgPool) {
     let path = format!("/v1/channels/{}/forwards", s.channel);
     let r = s.c.post_json(&s.bob, &path, &body).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-}
-
-/// That comes with the next step. Until then every ask ends by its time or by its bot.
-#[sqlx::test(migrations = "./migrations")]
-async fn nobody_can_answer_yet_and_no_bot_can_take_a_yes(pool: PgPool) {
-    let s = Shop::new(pool).await;
-    let ask = s.asks().await;
-    let body = json!({ "answer": "yes", "seen": ask.seen });
-    let r =
-        s.c.post_json(&s.alice, &format!("/v1/asks/{}/answer", ask.id), &body)
-            .await;
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    for (what, body) in [
-        ("take", json!({ "run": Uuid::new_v4() })),
-        ("result", json!({ "went": "done" })),
-    ] {
-        let path = format!("/v1/bot/asks/{}/{what}", ask.id);
-        let r = s.c.post_json(&s.app.token, &path, &body).await;
-        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{what}");
-    }
-    assert_eq!(s.state(&ask).await, AskState::Open);
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -71,7 +71,7 @@ impl Table for Echoes {
             Said::Say { m, .. } => Heard::Say { from, m },
             Said::Now { m } => Heard::Now { from, m },
             // Somebody who comes in afresh is told what there is, which is nothing here.
-            Said::Afresh | Said::Listens => return,
+            Said::Score { .. } | Said::Afresh | Said::Listens => return,
         });
     }
 }

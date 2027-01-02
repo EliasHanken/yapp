@@ -213,6 +213,9 @@ pub struct Config {
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
+    /// Times a user's game may say how it goes (`games.score.v1`): everyone who reads the
+    /// channel is told of each. An app says it every two seconds at most.
+    pub game_scores_per_user: (usize, Duration),
     /// Connections to games' tables an account may open, over a window: each one tells
     /// everybody at the table who is there.
     pub game_tables_per_user: (usize, Duration),
@@ -403,6 +406,7 @@ impl Default for Config {
             // Over a hundred pages of the longest kind that are written in without a pause.
             docs_in_memory: 128 * 1024 * 1024,
             game_seats_per_user: (20, Duration::from_secs(60)),
+            game_scores_per_user: (40, Duration::from_secs(60)),
             game_tables_per_user: (20, Duration::from_secs(60)),
             most_game_tables: crate::games::tables::MOST_TABLES,
             game_tables_send: crate::games::tables::ALL_SEND,
@@ -498,6 +502,7 @@ pub struct AppState {
     /// The docs people write in now.
     pub docs_live: Arc<crate::docs::live::LiveDocs>,
     pub game_seat_limiter: Arc<LoginLimiter>,
+    pub game_score_limiter: Arc<LoginLimiter>,
     pub table_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
@@ -710,6 +715,10 @@ impl AppState {
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
                 config.asides_per_user.1,
+            )),
+            game_score_limiter: Arc::new(LoginLimiter::new(
+                config.game_scores_per_user.0,
+                config.game_scores_per_user.1,
             )),
             table_limiter: Arc::new(LoginLimiter::new(
                 config.game_tables_per_user.0,
@@ -941,6 +950,11 @@ impl AppState {
     /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.
     pub fn limit_looks(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
         limit_unnamed(&self.line_look_limiter, user)
+    }
+
+    /// Count that `user`'s game said how it goes ([`Config::game_scores_per_user`]), or refuse it.
+    pub fn limit_scores(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.game_score_limiter, user)
     }
 
     /// Count that `user` asked what became of a use of an app
@@ -1231,6 +1245,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/games/seat",
             put(crate::games::http::sit).delete(crate::games::http::get_up),
         )
+        .route("/v1/games/seat/score", put(crate::games::http::score))
         .route("/v1/games/players", get(crate::games::players::list))
         .route(
             "/v1/workspaces/{id}/apps/{app}/player",
@@ -1455,6 +1470,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
+        .route("/v1/asks/{id}/answer", post(asks::answers::answer))
         .route(
             "/v1/channels/{id}/interactions/{interaction_id}",
             get(apps::interaction_outcome),
@@ -1931,6 +1947,8 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/asks/{id}",
             axum::routing::delete(asks::own::take_back),
         )
+        .route("/v1/bot/asks/{id}/take", post(asks::once::take))
+        .route("/v1/bot/asks/{id}/result", post(asks::once::result))
         .route(
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),

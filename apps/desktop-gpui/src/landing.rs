@@ -18,8 +18,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, IntoElement, Pixels, Point, SharedString, Size, Styled as _, Window,
-    canvas, point, px,
+    AnyElement, App, Bounds, Context, IntoElement, Pixels, Point, SharedString, Size, Styled as _,
+    Window, canvas, point, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 
@@ -27,7 +27,7 @@ use crate::composer::ComposeTarget;
 use crate::motion::{self, Moving, between};
 use crate::reply_place::Goes;
 use crate::shell::Shell;
-use crate::small_moves::arriving::{Room, goes};
+use crate::small_moves::arriving::{Lies, Room, goes};
 
 mod flight;
 mod note;
@@ -44,7 +44,9 @@ const SHORT: usize = 200;
 /// The most that are kept, on their way or landed.
 const MOST: usize = 8;
 /// From this many points on it goes calmly: a lively spring would go too far past its place.
-const LONG_WAY: f32 = 120.0;
+const LONG_WAY: f32 = 300.0;
+/// It never goes further past its place than this, however far it came.
+const MOST_PAST: f32 = 5.0;
 /// The name, the picture and what else is round the words come after them: then, and this softly.
 const ROUND_AFTER: Duration = Duration::from_millis(190);
 
@@ -192,9 +194,14 @@ impl Landing {
         !self.flies().moves(now) && !self.room.moves(now)
     }
 
-    /// The room its row comes in.
-    pub(crate) fn room(&self) -> &Room {
-        &self.room
+    /// `row` in the room it comes in. In the channel it's where it will lie once that is open: the
+    /// words go there, and the name would come up through them.
+    pub(crate) fn around(&self, row: AnyElement, now: Instant) -> AnyElement {
+        let lies = match self.rises {
+            true => Lies::AtTheFoot,
+            false => Lies::AtTheTop,
+        };
+        self.room.around(row, lies, now)
     }
 
     /// How wide the lead and the words are, and how far they go, as it sets out to `to`.
@@ -210,7 +217,10 @@ impl Landing {
             let line = (window.text_system()).shape_line(line, size, &[run], None);
             line.width()
         };
-        shared.lead_wide = self.lead.clone().map_or(px(0.0), wide);
+        // Of more than one line the others have nothing before them: those set out as they are.
+        let one_line = to.size.height < size * 2.0;
+        let lead = self.lead.clone().filter(|_| one_line);
+        shared.lead_wide = lead.map_or(px(0.0), wide);
         // Of a text that fills its column anyway there's nothing to measure.
         shared.words_wide = (self.words.len() <= SHORT).then(|| {
             let lines = self.words.lines().map(|line| wide(line.to_owned().into()));
@@ -241,15 +251,16 @@ impl Landing {
     /// Where what will be at `to` is now.
     fn at(&self, to: Bounds<Pixels>, now: Instant) -> Point<Pixels> {
         let from = self.start(to.size);
-        let mut lies = to.origin;
-        if self.rises {
-            lies.y -= self.room.lacks(now);
-        }
+        let lies = to.origin;
         let share = self.flown(now);
-        point(
-            px(between(from.x.into(), lies.x.into(), share)),
-            px(between(from.y.into(), lies.y.into(), share)),
-        )
+        let past = between(from.y.into(), lies.y.into(), share) - f32::from(lies.y);
+        let past = match share > 1.0 {
+            // The name stands there.
+            true => past.signum() * MOST_PAST * (1.0 - (-past.abs() / MOST_PAST).exp()),
+            false => past,
+        };
+        let across = between(from.x.into(), lies.x.into(), share);
+        point(px(across), lies.y + px(past))
     }
 }
 

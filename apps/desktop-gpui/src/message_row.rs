@@ -44,6 +44,7 @@ use crate::files_said::files_said;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::landing::aloft;
+use crate::mention_pills::{Named, PillColors};
 use crate::message_actions::{can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, row_before, time_label};
@@ -260,7 +261,10 @@ impl Shell {
                 aloft(
                     text.into_any_element(),
                     landing,
-                    over(c.fill, c.raised).into(),
+                    (
+                        over(c.fill, c.raised).into(),
+                        PillColors::of(Named::Someone, &t),
+                    ),
                     now,
                 )
             }
@@ -557,7 +561,8 @@ impl Shell {
         let c = t.colors;
         let author = row.author.clone();
         let menu_for = row.author.clone();
-        let place = MenuPlace::Author(pane, row.local_id);
+        let local_id = row.local_id;
+        let place = MenuPlace::Author(pane, local_id);
         // Its app card needs no profile.
         let app_card = official && self.workspace_apps.of_bot(author.id).is_some();
         let colour = author_colour(self.chosen_paint(row.author.id), &t);
@@ -567,7 +572,8 @@ impl Shell {
             .gap(Theme::space(2))
             .child(
                 div()
-                    .id(("msg-author", row.local_id as u64 as usize))
+                    .id(("msg-author", local_id as u64 as usize))
+                    .debug_selector(move || format!("author-{local_id}"))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("{name}'s profile")))
                     .map(reachable)

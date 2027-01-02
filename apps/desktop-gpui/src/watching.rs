@@ -23,6 +23,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareKind, ShareSlot};
 
+use crate::pop_out::Target;
 use crate::share::{Another, is_being_picked};
 use crate::share_video::Fit;
 use crate::shell::Shell;
@@ -295,14 +296,15 @@ impl Shell {
     }
 
     /// Others' shares in sight in this window, and how large in pixels. One in a window of its
-    /// own isn't counted: it's 1080p there.
+    /// own isn't drawn here, and is told of by `pop_outs_ask`.
     fn their_shares_shown(&self, window: &Window) -> Vec<(ShareId, TileSize)> {
         if !window.visibility().is_visible() {
             return Vec::new();
         }
         let pixels = |points: f32| (points * window.scale_factor()).round() as u32;
         let watched = self.client.watched_shares().into_iter();
-        let drawn = watched.filter_map(|id| {
+        let here = watched.filter(|id| !self.pop_outs.has(Target::Share(*id)));
+        let drawn = here.filter_map(|id| {
             let (Drawn::Tile(width, height) | Drawn::Enlarged(width, height)) =
                 self.share_drawn(id, window)?;
             let size = TileSize {

@@ -11,13 +11,16 @@
 //! For the bot (`asks`, and `messages:write` to ask):
 //!
 //! - `POST /v1/bot/channels/{id}/asks` ([`NewAsk`]): ask. Answers [`AskMade`].
+//! - `POST /v1/bot/asks/{id}/take` ([`TakeAsk`]): fetch the yes, once. Answers [`TakenAsk`].
+//! - `POST /v1/bot/asks/{id}/result` ([`AskResult`]): how it went, once, after taking it.
 //! - `DELETE /v1/bot/asks/{id}` ([`TakeBackAsk`]): take it back, while nobody has answered.
 //!
-//! What came of it ([`AskDto`]) is on the message ([`crate::http::MessageDto::ask`]) and goes with it
-//! as `message.updated` whenever it changes. The bot hears of an end by `ask.over`, without a
-//! subscription: a hint, which may come late, twice or never.
+//! For a person: `POST /v1/asks/{id}/answer` ([`AnswerAsk`]). Answers [`AskDto`], which is also on
+//! the message ([`crate::http::MessageDto::ask`]) and goes with it as `message.updated` whenever it
+//! changes.
 //!
-//! Nobody can answer yet, and no bot can fetch a yes: that's the next step.
+//! The bot is told by `ask.answered` and `ask.over`, without a subscription. They're hints, which may
+//! come late, twice or never: only [`TakenAsk`] lets it do the thing.
 //!
 //! Not to be mixed up with [`crate::ask`]: there a person asks a bot, aloud.
 //!
@@ -28,7 +31,9 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use time::OffsetDateTime;
-use yapp_domain::{AskId, ChannelId, ClientAskId, InteractionId, Known, MessageId, UserId};
+use yapp_domain::{
+    AskId, AskRunId, ChannelId, ClientAskId, InteractionId, Known, MessageId, UserId,
+};
 
 use crate::http::UserDto;
 
@@ -335,10 +340,70 @@ pub struct AskMade {
     pub card: AskCard,
 }
 
+/// `POST /v1/asks/{id}/answer`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerAsk {
+    #[serde(deserialize_with = "crate::strict::known")]
+    pub answer: YesOrNo,
+    /// Of the card that was drawn. With another than the frozen one's, nothing happens.
+    pub seen: AskFingerprint,
+    /// A line with it, for everyone who reads the channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
+}
+
+/// `POST /v1/bot/asks/{id}/take`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeAsk {
+    /// A new one for each try at doing the thing. The same one gets the yes again for a minute, in
+    /// case the reply was lost; any other hears that it's taken.
+    pub run: AskRunId,
+}
+
+/// A yes, handed out once. Do the thing with what's in here, not with a copy kept from before.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakenAsk {
+    /// Its action is what to do.
+    pub card: AskCard,
+    /// The one that was said yes to. The bot kit makes it from `card` too, and compares.
+    pub fingerprint: AskFingerprint,
+}
+
+/// `POST /v1/bot/asks/{id}/result`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskResult {
+    pub went: HowItWent,
+    /// One line, shown as the bot's word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HowItWent {
+    Done,
+    Failed,
+}
+
 /// `DELETE /v1/bot/asks/{id}`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TakeBackAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
+}
+
+/// `ask.answered`: somebody said yes or no. Not who: a bot may not know the members.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskAnsweredData {
+    pub ask_id: AskId,
+    pub client_ask_id: ClientAskId,
+    pub channel_id: ChannelId,
+    pub answer: YesOrNo,
+    /// The line that came with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub says: Option<String>,
 }
@@ -375,5 +440,9 @@ without_the_words!(
     AskAnswerDto(answer),
     NewAsk(client_ask_id),
     AskMade(message_id),
+    AnswerAsk(answer),
+    TakenAsk(fingerprint),
+    AskResult(went),
+    AskAnsweredData(ask_id),
     TakeBackAsk,
 );
