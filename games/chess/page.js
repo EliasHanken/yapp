@@ -96,6 +96,16 @@ function choice() {
   return `<div class="choice" role="dialog" aria-label="What does the pawn become?">${four.join("")}</div>`;
 }
 
+/** Whom to play when nobody's around, over the empty board. */
+function fiveOf(computers) {
+  const all = computers.map(({ id, name }) => {
+    const line = LINES[id] ?? "";
+    const words = `<span class="who"><b>${safe(name)}</b><small>${line}</small></span>`;
+    return `<button data-act="against:${id}">${face(name)}${words}</button>`;
+  });
+  return `<h2>Play a computer <small>the easiest first</small></h2>${all.join("")}`;
+}
+
 const EMPTY = {
   coming: "Coming in…",
   waiting: "Waiting for somebody to play with",
@@ -128,13 +138,21 @@ function draw() {
         ? "Chess isn't answering"
         : state.wentOn
           ? WENT_ON
-          : EMPTY[state.where];
+          : state.note || EMPTY[state.where];
     fill(byId("them"), "");
     fill(byId("you"), `<span class="beside alone">${says}</span>`);
     fill(byId("moves"), "");
     if (says === FOR_TWO && !toldForTwo) tell(`${says}.`);
     toldForTwo = says === FOR_TWO;
   }
+  const five = byId("five");
+  const offers = state.five.length > 0;
+  if (five.hidden === offers) remember(five);
+  if (five.hidden && offers) tell("You can play a computer. Tab goes to the five.");
+  const had = five.contains(document.activeElement);
+  five.hidden = !offers;
+  if (offers) fill(five, fiveOf(state.five));
+  else if (had) board.svg.focus();
   const more = game
     ? '<button data-act="more" class="more" aria-label="More" aria-haspopup="menu" title="More">⋯</button>'
     : '<button data-act="settings">Settings</button>';
@@ -264,7 +282,8 @@ function act(id) {
   if (id === "more") return openMenu(byId("actions").querySelector(".more"));
   closeMenu();
   if (chooses(id)) return;
-  state.act(id);
+  if (id.startsWith("against:")) state.against(id.slice(8));
+  else state.act(id);
   draw();
   if (id === "ask") document.querySelector('[data-act="go_on"]')?.focus();
   else if (!document.activeElement?.dataset?.act) board.svg.focus();
@@ -387,7 +406,11 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   const onButton = document.activeElement?.tagName === "BUTTON";
-  if (step) {
+  const five = [...byId("five").querySelectorAll("button")];
+  const one = five.indexOf(document.activeElement);
+  if (step?.[1] && one >= 0) {
+    five[(one + step[1] + five.length) % five.length].focus();
+  } else if (step) {
     board.svg.focus();
     board.step(...step);
     const name = nameOf(board.cursor);
@@ -464,7 +487,7 @@ yapp.hear((m, from) => {
   draw();
 });
 
-byId("middle").append(board.svg);
+byId("middle").prepend(board.svg);
 here(yapp.me, yapp.people, yapp.program);
 draw();
 board.svg.focus({ preventScroll: true });

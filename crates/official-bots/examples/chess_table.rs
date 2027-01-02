@@ -4,7 +4,7 @@
 //! stopped at any moment and started again.
 //!
 //! ```sh
-//! cargo run -q -p yapp-official-bots --example chess_table -- kept.json
+//! cargo run -q -p yapp-official-bots --example chess_table -- kept.json [a chess engine]
 //! ```
 
 use std::collections::HashMap;
@@ -19,7 +19,7 @@ use time::OffsetDateTime;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::sync::mpsc;
 use yapp_domain::{ChannelId, GameTableId};
-use yapp_official_bots::chess::{Event, Keeps, PlayerId, Someone, Word, play};
+use yapp_official_bots::chess::{Engines, Event, Keeps, PlayerId, Someone, Word, play};
 use yapp_web_game::link::talk::{Heard, Message, Posted, Said, Somebody, To, Who};
 
 #[derive(Deserialize)]
@@ -90,6 +90,7 @@ fn say(seat: u8, heard: &Heard) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let path = std::env::args().nth(1).context("a file to keep games in")?;
+    let engines = Engines::new(std::env::args_os().nth(2).map(PathBuf::from));
     let kept = match std::fs::read(&path) {
         Ok(text) => serde_json::from_slice(&text)?,
         Err(_) => HashMap::new(),
@@ -170,6 +171,6 @@ async fn main() -> Result<()> {
     tokio::select! {
         done = reads => done,
         done = writes => done,
-        () = play(&keeps, happens, says, lets_go) => Ok(()),
+        () = play(&keeps, happens, says, lets_go, engines) => Ok(()),
     }
 }

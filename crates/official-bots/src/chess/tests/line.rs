@@ -6,6 +6,7 @@ use yapp_bot::games::{AtTable, GamePlayerId, Happens, Person, ProgramTableId, Sa
 use yapp_domain::GameTableId;
 
 use super::super::desk::{Event, PlayerId, Word};
+use super::super::engine::Engines;
 use super::super::line::{events_of, says_of, sits};
 use super::super::live::LIVE;
 use super::SECOND;
@@ -116,7 +117,7 @@ async fn as_its_line_ends_all_is_kept_but_for_a_line_that_was_taken() {
                 false => Ok(()),
             }
         };
-        sits(&keeps, line).await;
+        sits(&keeps, Engines::new(None), line).await;
         let moves = keeps.state().kept[LIVE]["games"][0]["game"]["moves"].clone();
         assert_eq!(moves == "", taken, "{moves}");
     }

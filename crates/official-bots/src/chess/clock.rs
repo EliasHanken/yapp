@@ -238,6 +238,11 @@ impl Clock {
         }
     }
 
+    /// `side` is waited for from now on.
+    pub fn awaits(&mut self, side: Side) {
+        self.seats[side as usize] = Seat::Awaited(GRACE);
+    }
+
     /// Whether we were away, and `side` isn't back yet.
     pub fn is_awaited(&self, side: Side) -> bool {
         !self.still && matches!(self.seats[side as usize], Seat::Awaited(_))

@@ -12,13 +12,18 @@ User=yapp-bots
 Group=yapp-bots
 # Its way in, made by the server at each start (systemd/yapp-bots.conf makes the folder).
 Environment=YAPP_BOTS_KEY_FILE=/run/yapp-bots/key
+# The chess engine from the same release, if it has one. Nobody can play a computer without it.
+Environment=YAPP_CHESS_ENGINE=/opt/yapp/current/chess/patricia
 ExecStart=/usr/local/bin/yapp-server bots
 Restart=on-failure
 RestartSec=5
 # A bot gone wrong is stopped long before the server beside it notices.
-MemoryMax=128M
+# 128 MB for the bots, and 64 for eight games against computers, which took 54 (#841).
+MemoryMax=192M
+# An engine that takes too much is ended alone, and its game gets another.
+OOMPolicy=continue
 CPUQuota=20%
-TasksMax=32
+TasksMax=48
 
 # The server on this machine and nothing else: no internet, and no Unix sockets, so not
 # Postgres either.

@@ -35,8 +35,9 @@ case $(uname -m) in
     aarch64) cpu=(-march=armv8-a) ;;
     *) echo "no chess engine for $(uname -m)" >&2; exit 1 ;;
 esac
-# Static: it needs nothing of the machine it's put on.
-(cd "$tmp/engine" && "${CXX:-clang++}" -O3 -std=c++20 -ffast-math -pthread -static "${cpu[@]}" \
+# Linked to the system's own glibc and C++ library, as the server is, so neither is handed out with
+# it: glibc's licence (LGPL) asks more of a program that has it inside.
+(cd "$tmp/engine" && "${CXX:-clang++}" -O3 -std=c++20 -ffast-math -pthread "${cpu[@]}" \
     src/patricia.cpp src/fathom/src/tbprobe.c -o patricia -lm)
 strip "$tmp/engine/patricia"
 

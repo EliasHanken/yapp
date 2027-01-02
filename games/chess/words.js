@@ -86,6 +86,17 @@ const NOT_DONE = {
   not_your_turn: "It isn't your turn",
   still: "The clocks stand still. Try again in a moment",
   offered_already: "You've offered a draw already",
+  computers_busy: "All five are busy. Try again soon",
+  no_computers: "There are no computers to play on this server",
+};
+
+/** What each of the five says of itself. */
+const LINES = {
+  crumb: "Still learning. Misses a lot",
+  pip: "Goes for your king, ready or not",
+  moss: "Sees your threats, if they're simple",
+  quill: "Gives a pawn for a good attack",
+  granite: "Plans ahead, and seldom slips",
 };
 
 /** The app gave the seat up: nobody touched the computer for a while. */
