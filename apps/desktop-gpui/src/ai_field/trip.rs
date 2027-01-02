@@ -1,6 +1,6 @@
-//! The ball's trip: as an agent takes up what you asked it in the field, its ball goes from the
-//! field to the entry that begins in the chat. It's drawn over both, and it's the entry's own ball:
-//! there's only ever one.
+//! The ball's trip: as you ask an agent in the field, its ball goes from there to the entry that
+//! begins in the chat. It's drawn over both, and it's the entry's own ball. The field keeps its
+//! small one, for what you ask next.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels, Point, Styled as _,
     Window, canvas, div, point, px,
 };
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{MessageId, UserId};
 
 use crate::motion::{self, Moving, between};
 use crate::shell::Shell;
@@ -69,20 +69,20 @@ pub(super) fn is_here(seat: &Seat, agent: UserId) -> impl IntoElement {
 }
 
 impl Shell {
-    /// `agent` begins an entry in `channel` for what `owner` asked: its ball sets out from the field,
-    /// if that's where you asked it and it's there to be seen.
+    /// The entry of `agent` for `order` is drawn: its ball sets out from the field, once, if that's
+    /// where you asked it and both are there to be seen.
     pub(crate) fn ball_sets_out(
-        &self,
-        channel: ChannelId,
+        &mut self,
+        order: MessageId,
         agent: UserId,
-        owner: Option<UserId>,
         cx: &App,
     ) -> Option<Trip> {
+        let sets_out = self.ai_field.sent.sets_out(order, agent);
         let asked = self.asks_agent().filter(|asked| asked.id == agent)?;
-        let yours = owner == Some(self.client.user_id()) && self.channel == Some(channel);
         let (whose, from) = self.ai_field.seat.get()?;
-        let sets_out = yours && whose == asked.id && !cx.reduce_motion();
-        sets_out.then(|| Trip::sets_out(from, cx.background_executor().now()))
+        // It would be drawn over a dialog too.
+        let seen = whose == asked.id && !self.window_covered() && !cx.reduce_motion();
+        (sets_out && seen).then(|| Trip::sets_out(from, cx.background_executor().now()))
     }
 }
 

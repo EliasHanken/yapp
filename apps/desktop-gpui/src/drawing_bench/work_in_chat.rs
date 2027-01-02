@@ -200,11 +200,23 @@ fn job(
         picture(chat, name)
     };
     goes_on(&mut chat, 800)?;
-    says(Some(AgentDoingKind::Thinking));
     if !answered {
+        let asks = |chat: &mut super::Chat| {
+            let agent = tab.bot.id;
+            let drawn = chat.frames(1, move |_, shell, _, cx| {
+                shell.pretend_asked(order, agent, cx);
+            });
+            drawn.map(drop)
+        };
+        // Its entry begins a little after that.
+        asks(&mut chat)?;
+        goes_on(&mut chat, 200)?;
+        on_the_way(&mut chat, "0-sent")?;
+        says(Some(AgentDoingKind::Thinking));
         on_the_way(&mut chat, "0-took-it-up")?;
-        return trips(&mut chat, says, named);
+        return trips(&mut chat, asks, says, named);
     }
+    says(Some(AgentDoingKind::Thinking));
     goes_on(&mut chat, 1500)?;
     for scene in scenes() {
         says(scene.does);
@@ -224,15 +236,20 @@ fn job(
 /// What the frames cost in which the ball goes from the field to its entry.
 fn trips(
     chat: &mut super::Chat,
+    asks: impl Fn(&mut super::Chat) -> Result<(), String>,
     says: impl Fn(Option<AgentDoingKind>),
     named: &str,
 ) -> Result<(), String> {
     let mut took = Vec::new();
     for _ in 0..TRIPS {
+        // It had taken that up, so its entry goes.
         says(None);
         super::ai::goes_on(chat, 1500)?;
-        says(Some(AgentDoingKind::Thinking));
+        asks(chat)?;
+        super::ai::goes_on(chat, 200)?;
         took.extend(super::ai::goes_on(chat, 640)?);
+        says(Some(AgentDoingKind::Thinking));
+        super::ai::goes_on(chat, 200)?;
     }
     super::print(&format!("{named}, its ball sets out"), &took);
     Ok(())

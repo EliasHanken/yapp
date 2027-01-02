@@ -899,8 +899,8 @@ impl SearchOverlay {
             let picture = person
                 .avatar
                 .and_then(|id| self.images.ready_picture(id, size.px()));
-            let colour = avatar::chosen_colour(&self.client, person.id);
-            let picture = avatar::avatar_in(person, picture, size.px(), colour);
+            let c = &self.theme.colors;
+            let picture = avatar::avatar_of(&self.client, person, picture, size.px(), c);
             let shown = self.client.status_of(person.id);
             return ui_avatar::with_status(picture, size, shown, ring, &self.theme);
         }

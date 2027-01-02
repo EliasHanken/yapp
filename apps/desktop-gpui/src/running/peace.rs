@@ -543,7 +543,7 @@ impl RunPanel {
                             .child(
                                 super::person_row(
                                     &to.user,
-                                    None,
+                                    self.client.is_agent(id),
                                     None,
                                     None,
                                     &self.images,

@@ -660,6 +660,7 @@ impl Work {
         // Only as it stands otherwise is it read out by itself, and not with each kind of work.
         let stands = match says.stands {
             Stands::Going => format!("{} is at work", says.agent),
+            Stands::Sent => head.clone(),
             _ => format!("{}: {head}", says.agent),
         };
         let status = Out::named(r(0.0, 0.0, 1.0, 1.0), "work-stands");

@@ -178,8 +178,7 @@ impl RunPanel {
 
     fn face_of(&self, user: &UserDto) -> AnyElement {
         let picture = (user.avatar).and_then(|id| self.images.ready_picture(id, FACE.px()));
-        let colour = avatar::chosen_colour(&self.client, user.id);
-        avatar::avatar_in(user, picture, FACE.px(), colour)
+        avatar::avatar_of(&self.client, user, picture, FACE.px(), &self.theme.colors)
     }
 
     pub(super) fn render_workspace(

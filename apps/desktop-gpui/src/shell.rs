@@ -292,6 +292,8 @@ pub struct Shell {
     pub(crate) poll_voters: crate::poll_card::ShownVoters,
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
+    /// The toast that offers to take a message back, and which message.
+    pub(crate) undo_offered: Option<(u64, yapp_domain::ClientMessageId)>,
     /// What a screen reader says as it comes to the open channel.
     pub(crate) news: crate::news_said::News,
     /// The call's details over the voice bar's connection bars.
@@ -856,6 +858,7 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
+            undo_offered: None,
             news: Default::default(),
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),

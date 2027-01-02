@@ -20,6 +20,7 @@ mod layout;
 mod light;
 #[cfg(any(test, feature = "drawing-bench"))]
 pub(crate) mod made_up;
+mod sent;
 mod step_in;
 mod stop;
 #[cfg(test)]
@@ -61,6 +62,7 @@ pub(crate) struct AiField {
     menu: ContextMenu<()>,
     /// Where the ball of whoever is asked is.
     seat: trip::Seat,
+    sent: sent::Sent,
     /// The round button is held down, since this press.
     held: stop::Held,
     /// When it turned to AI.
@@ -80,6 +82,7 @@ impl AiField {
             whom: whom::Whom::default(),
             menu: ContextMenu::new(cx),
             seat: trip::Seat::default(),
+            sent: Default::default(),
             held: Default::default(),
             turned: None,
             stops: Default::default(),
@@ -256,6 +259,7 @@ impl Shell {
     /// Another channel is open: its field is as it was left, at once.
     pub(crate) fn ai_field_elsewhere(&mut self, cx: &mut Context<Self>) {
         self.ai_field.turned = None;
+        self.ai_field.sent.forget();
         self.ai_field.menu.dismiss();
         if let Some(channel) = self.channel {
             self.ai_field.whom.recall(channel, &self.client);

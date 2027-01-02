@@ -123,6 +123,8 @@ pub(super) struct Known<'a> {
     pub tab: Option<(&'a PanelDto, Option<&'a PanelPage>)>,
     pub live: Option<AgentDoing>,
     pub online: bool,
+    /// You asked it just now, and it hasn't taken it up yet.
+    pub sent: bool,
 }
 
 /// All that there's to say of a job, by what the server said of it. Nothing if that's nothing.
@@ -168,6 +170,11 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
     };
     let waits = live.is_some_and(|live| live.kind == AgentDoingKind::WaitingForYes);
     let Some((page, work)) = page else {
+        if word.is_none() && known.sent {
+            says.stands = Stands::Sent;
+            says.head.1 = format!("Sent to {}", says.agent);
+            return Some(says);
+        }
         // It took it up, and that's all that's known.
         word?;
         if waits {
@@ -340,7 +347,7 @@ impl Shell {
 
     /// Whether `user` is known to be an agent, in this channel or anywhere.
     pub(crate) fn is_an_agent(&self, user: UserId) -> bool {
-        self.agents_here.has(user) || self.panels.in_chat.agents.contains(&user)
+        self.client.is_agent(user) || self.panels.in_chat.agents.contains(&user)
     }
 
     /// Whether `user` is known to be an agent: it has, or had since this channel was opened, a job
@@ -464,11 +471,16 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let now = cx.background_executor().now();
         self.panels.in_chat.drawn.get_or_insert(now);
+        // They'd be drawn over that too.
+        if self.window_covered() {
+            self.panels.in_chat.trips.clear();
+        }
         let (Some(channel), Some(order)) = (self.channel, row.id) else {
             return Vec::new();
         };
         let mut agents = self.client.agents_doing_for(channel, order);
         agents.extend(self.types_for(row));
+        let mut agents = self.with_asked(row, agents, cx);
         let before = self.panels.in_chat.under.remove(&order).unwrap_or_default();
         if agents.is_empty() && before.is_empty() {
             return Vec::new();
@@ -548,6 +560,7 @@ impl Shell {
             Some(rows.find(|row| row.id == Some(order))?.author.id)
         });
         self.ask_who_they_are(channel, owner.as_slice(), cx);
+        let sent = place == UNDER && self.is_only_sent(order, agent.id);
         let reader = self.node_reader(channel);
         let whose = match owner {
             Some(owner) if owner == me => Whose::Yours,
@@ -560,6 +573,7 @@ impl Shell {
         let live = live.or_else(|| self.only_types(agent.id, order));
         let live = live.filter(|_| online);
         let says = said(&Known {
+            sent,
             place,
             agent,
             whose,
@@ -567,7 +581,7 @@ impl Shell {
             live,
             online,
         })?;
-        let over = says.stands != Stands::Going && says.stands != Stands::Waits;
+        let over = !matches!(says.stands, Stands::Sent | Stands::Going | Stands::Waits);
         let does = match (live.filter(|_| !over), &tab) {
             _ if says.stands == Stands::Done => Some(State::Finished),
             (Some(live), _) => Some(agent_word::state(&live, whose)),
@@ -591,12 +605,10 @@ impl Shell {
         let now = cx.background_executor().now();
         let begins =
             place == UNDER && (self.panels.in_chat.drawn).is_some_and(|drawn| now >= drawn + OPENS);
-        if begins && !self.panels.in_chat.works.contains_key(&job) {
-            let trip = self.ball_sets_out(channel, agent.id, owner, cx);
-            self.panels
-                .in_chat
-                .trips
-                .extend(trip.map(|trip| (job, trip)));
+        if place == UNDER
+            && let Some(trip) = self.ball_sets_out(order, agent.id, cx)
+        {
+            self.panels.in_chat.trips.insert(job, trip);
         }
         let kept = match place {
             Place::Chat { .. } => self.panels.in_chat.works.entry(job).or_default(),

@@ -96,6 +96,7 @@ fn of(page: Option<&PanelPage>, kind: Option<AgentDoingKind>, over: bool) -> Opt
             since: OffsetDateTime::now_utc(),
         }),
         online: true,
+        sent: false,
     })
 }
 
@@ -768,44 +769,123 @@ fn a_job_that_is_over_is_asked_for_no_more(cx: &mut TestAppContext) {
     assert!(o.shell(|s, _, _| s.panels.in_chat.clock.is_none()));
 }
 
-/// Its ball goes from the field to the entry that begins for what you asked there. For what somebody
-/// else asked, it's just there.
-#[gpui::test]
-fn the_ball_goes_from_the_field_to_its_entry(cx: &mut TestAppContext) {
+/// A channel in AI mode with your agent Atlas.
+fn asks_atlas<'a>(cx: &'a mut TestAppContext) -> (Opened<'a>, ChannelId, UserDto) {
     let (mut o, channel) = games(cx, &[]);
     resize(&mut o, WIDE);
     let me = o.shell(|s, _, _| s.client.user_id());
     let atlas = crate::ai_field::made_up::agent("Atlas", me, true);
     let bot = atlas.bot.clone();
+    let here = bot.clone();
     o.shell(|s, window, cx| {
         s.client.pretend_server_has_agents(true);
-        s.channel_people.insert(channel, vec![bot.clone()]);
+        s.channel_people.insert(channel, vec![here]);
         s.pretend_agents(vec![atlas], cx);
         s.turn_to_ai(true, window, cx);
     });
-    crate::motion::frames::a_second(o.cx);
-    let own = |o: &mut Opened<'_>, n| {
-        let me = o.shell(|s, _, _| s.client.user());
-        message(channel, n, &me, "@atlas-bot make a start page")
-    };
-    let order = own(&mut o, 1);
-    arrives(&mut o, order.clone());
     // What's there as one opens the channel doesn't come in.
     crate::motion::frames::a_second(o.cx);
-    does(&mut o, &order, &bot, Some(AgentDoingKind::Thinking));
-    for _ in 0..3 {
+    (o, channel, bot)
+}
+
+/// You write `body` in the field and send it, and the server has it as message `n`.
+fn sends(o: &mut Opened<'_>, channel: ChannelId, n: i64, body: &str) -> MessageDto {
+    o.cx.simulate_input(body);
+    o.press("enter");
+    o.run_jobs();
+    crate::motion::frames::frame(o.cx);
+    // Once no Undo holds it any more.
+    let then = crate::message_list::now_ms() + 60_000;
+    let waits = o.cache.next_outbox(then).expect("read");
+    let sent = waits.last().expect("it was queued");
+    let me = o.shell(|s, _, _| s.client.user());
+    let message = MessageDto {
+        client_message_id: sent.client_message_id,
+        ..message(channel, n, &me, &sent.body)
+    };
+    arrives(o, message.clone());
+    message
+}
+
+fn way(o: &mut Opened<'_>) -> Option<gpui::Bounds<gpui::Pixels>> {
+    o.cx.debug_bounds("ball-on-its-way")
+}
+
+/// Whether a ball sets out within `frames` from now.
+fn sets_out(o: &mut Opened<'_>, frames: usize) -> bool {
+    (0..frames).any(|_| {
         crate::motion::frames::frame(o.cx);
-    }
+        way(o).is_some()
+    })
+}
+
+/// As you ask an agent in the field, its entry says so soon, its ball goes there, and the work goes
+/// on in the same place.
+#[gpui::test]
+fn what_you_ask_was_sent_and_then_is_taken_up(cx: &mut TestAppContext) {
+    let (mut o, channel, bot) = asks_atlas(cx);
+    let order = sends(&mut o, channel, 1, "make a start page");
     let field = o.cx.debug_bounds("ask-agent").expect("whom the field asks");
-    let way = |o: &mut Opened<'_>| o.cx.debug_bounds("ball-on-its-way");
+    assert!(way(&mut o).is_none(), "your words go first");
+    assert!(sets_out(&mut o, 30));
     let begins = way(&mut o).expect("on its way");
     assert!(begins.size.width < px(30.0) && begins.bottom() > field.top() - px(60.0));
     crate::motion::frames::a_second(o.cx);
     assert!(way(&mut o).is_none(), "it's there");
+    assert!(says(&mut o, "Sent to Atlas"));
+    assert!(!says(&mut o, "Atlas is at work"));
+    let entry = |o: &mut Opened<'_>| o.cx.debug_bounds("work-taken-up").expect("its entry");
+    let before = entry(&mut o);
+    does(&mut o, &order, &bot, Some(AgentDoingKind::Thinking));
+    assert!(!sets_out(&mut o, 30), "it's there already");
+    crate::motion::frames::a_second(o.cx);
+    assert!(says(&mut o, "Atlas is at work") && !says(&mut o, "Sent to Atlas"));
+    assert_eq!(entry(&mut o).origin, before.origin);
+    // It starts again, and takes the same up once more.
+    does(&mut o, &order, &bot, None);
+    crate::motion::frames::a_second(o.cx);
+    assert!(!says(&mut o, "Sent to Atlas"), "it had it");
+    does(&mut o, &order, &bot, Some(AgentDoingKind::Thinking));
+    assert!(!sets_out(&mut o, 30));
+}
 
-    let theirs = message(channel, 2, &person("Mira"), "@atlas-bot and a chart");
-    arrives(&mut o, theirs.clone());
-    does(&mut o, &theirs, &bot, Some(AgentDoingKind::Thinking));
-    crate::motion::frames::frame(o.cx);
-    assert!(way(&mut o).is_none());
+/// Only what you ask in the field has a ball that sets out from there: not what you come to by
+/// scrolling, wrote in another way or on another computer, or what somebody else asked.
+#[gpui::test]
+fn no_ball_sets_out_for_what_wasnt_asked_in_the_field(cx: &mut TestAppContext) {
+    let (mut o, channel, bot) = asks_atlas(cx);
+    let me = o.shell(|s, _, _| s.client.user());
+    for (n, who) in [(1, me), (2, person("Mira"))] {
+        let order = message(channel, n, &who, "@atlas-bot make a start page");
+        arrives(&mut o, order.clone());
+        does(&mut o, &order, &bot, Some(AgentDoingKind::Thinking));
+        assert!(!sets_out(&mut o, 30), "message {n}");
+    }
+    o.shell(|s, window, cx| s.turn_to_ai(false, window, cx));
+    crate::motion::frames::a_second(o.cx);
+    let order = sends(&mut o, channel, 3, "and a chart");
+    o.shell(|s, window, cx| s.turn_to_ai(true, window, cx));
+    does(&mut o, &order, &bot, Some(AgentDoingKind::Thinking));
+    assert!(!sets_out(&mut o, 60));
+}
+
+/// It's drawn over all of the window, so it isn't while something lies over the chat.
+#[gpui::test]
+fn no_ball_flies_over_a_dialog(cx: &mut TestAppContext) {
+    let (mut o, channel, _) = asks_atlas(cx);
+    let covers = |o: &mut Opened<'_>, on: bool| {
+        o.shell(|s, window, cx| s.toggle_settings(window, cx));
+        assert_eq!(o.shell(|s, _, _| s.window_covered()), on);
+    };
+    sends(&mut o, channel, 1, "make a start page");
+    assert!(sets_out(&mut o, 30));
+    covers(&mut o, true);
+    assert!(!sets_out(&mut o, 30), "one under way ends");
+    covers(&mut o, false);
+    assert!(!sets_out(&mut o, 30));
+    sends(&mut o, channel, 2, "and a chart");
+    covers(&mut o, true);
+    assert!(!sets_out(&mut o, 30));
+    covers(&mut o, false);
+    assert!(!sets_out(&mut o, 60), "nor later");
 }

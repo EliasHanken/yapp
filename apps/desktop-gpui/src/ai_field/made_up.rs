@@ -42,6 +42,7 @@ impl Shell {
         let workspace = self.workspace_of(channel).expect("its workspace");
         let bots = agents.iter().map(|agent| agent.bot.clone()).collect();
         self.channel_people.insert(channel, bots);
+        (self.client).pretend_agents(agents.iter().map(|agent| agent.bot.id));
         self.agents_are(workspace, Ok(agents), cx);
         cx.notify();
     }

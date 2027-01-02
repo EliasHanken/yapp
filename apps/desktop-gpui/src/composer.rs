@@ -448,6 +448,7 @@ impl Shell {
         // First, so that the words have somewhere to land.
         self.show_answered_thread(target, goes, window, cx);
         self.words_leave(target, goes, &text, false, cx);
+        self.note_asked(target, &text);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
@@ -470,7 +471,11 @@ impl Shell {
         let channel = timeline.channel();
         let job = self.rt.spawn(async move {
             match asks {
-                true => client.send_at_once(channel, &text, options).await,
+                true => {
+                    client
+                        .send_at_once(channel, &text, Vec::new(), options)
+                        .await
+                }
                 false => client.send_with(channel, &text, Vec::new(), options).await,
             }
         });
@@ -485,6 +490,8 @@ impl Shell {
                     Ok(Ok(queued)) => {
                         if let Some(until) = queued.undo_until {
                             s.offer_undo_send(timeline, queued.message, until, replying_to, cx);
+                        } else {
+                            s.undo_ends_with_its_hold(cx);
                         }
                         return s.also_send_done(timeline);
                     }
@@ -538,6 +545,8 @@ impl Shell {
         let goes = self.goes(target);
         self.sending.insert(timeline);
         self.words_leave(target, goes, &text, true, cx);
+        self.note_asked(target, &text);
+        let asks = target == ComposeTarget::Channel && self.asks_agent().is_some();
         self.drop_problem_in(target);
         let sent_files = files.clone();
         let client = self.client.clone();
@@ -561,7 +570,10 @@ impl Shell {
                     client.send_gif(channel, message).await
                 }
                 None => {
-                    let sent = client.send_with(channel, &text, uploaded, options).await;
+                    let sent = match asks {
+                        true => client.send_at_once(channel, &text, uploaded, options).await,
+                        false => client.send_with(channel, &text, uploaded, options).await,
+                    };
                     sent.map(drop)
                 }
             }
@@ -571,6 +583,7 @@ impl Shell {
             let result = job.await;
             let _ = this.update_in(cx, |s, window, cx| {
                 s.sending.remove(&timeline);
+                s.undo_ends_with_its_hold(cx);
                 // Said where it was sent from if that's still open, else in the channel.
                 let at = notice_line(s.composer_showing(timeline));
                 if !matches!(result, Ok(Ok(()))) {

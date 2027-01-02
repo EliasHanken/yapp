@@ -267,8 +267,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The panel's title for `ch`, and what's going on there: who's in voice, what it's
-    /// for, the agents and what they do, what's pinned, what came lately, what its apps show,
+    /// The panel's title for `ch`, and what's going on there: what it's for, the
+    /// agents and what they do, who's in voice, what's pinned, what came lately, what its apps show,
     /// which panels it has and which agents may add some if you say so, and then its people.
     fn channel_details(
         &mut self,
@@ -326,9 +326,9 @@ impl Shell {
                 .child(says)
                 .into_any_element()
         });
-        let mut sections: Vec<AnyElement> = self.render_rooms_alive(cx).into_iter().collect();
-        sections.extend(topic);
+        let mut sections: Vec<AnyElement> = topic.into_iter().collect();
         sections.extend(agents);
+        sections.extend(self.render_rooms_alive(cx));
         sections.extend(self.render_pinned(cx));
         sections.extend(self.render_found(cx));
         sections.extend(self.render_widgets(cx));

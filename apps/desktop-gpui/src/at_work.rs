@@ -32,6 +32,8 @@ pub(crate) use steps::Work;
 /// How a job stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stands {
+    /// It was asked, and hasn't taken it up yet.
+    Sent,
     Going,
     /// It needs a yes, and all of it waits.
     Waits,
