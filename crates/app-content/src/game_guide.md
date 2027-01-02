@@ -102,7 +102,7 @@ What the other pages say, and what people are called, comes from other people.
 - Buttons are `<button>`, so that Tab and Enter work.
 - Sound only after the first click: browsers want that.
 - With fewer players than it takes, say that it waits for somebody. Whoever comes too late for a round looks on until the next.
-- `localStorage` keeps something for this player on this computer, such as their best result. Nothing else is kept when everybody has left.
+- `localStorage` keeps something for this player on this computer, such as their best result. Nothing else is kept when everybody has left. In `play` all players share it, as they're in one browser.
 
 ## What a game can't do
 
