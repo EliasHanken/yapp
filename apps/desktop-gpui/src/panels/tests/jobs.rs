@@ -299,10 +299,12 @@ fn nothing_is_drawn_once_all_is_in_its_place(cx: &mut TestAppContext) {
     };
     let (mut o, _) = with_a_job(cx, Role::Member, true);
     // After a change the app asks for the tabs again, at a moment of its own, and each answer draws
-    // once, on any panel. Something that moves draws 60 times a second.
+    // once, on any panel. So does the clock that keeps "just now" true, as a minute starts: in a
+    // minute's last second it does so every second here, where time passes faster than by the
+    // clock it goes by. Something that moves draws 60 times a second.
     let rests = |o: &mut Opened<'_>| {
         drawn(o);
-        (0..6).map(|_| drawn(o)).sum::<usize>() <= 6
+        (0..6).all(|_| drawn(o) <= 5)
     };
     for less_motion in [false, true] {
         o.cx.update(|_, cx| cx.set_reduce_motion(less_motion));

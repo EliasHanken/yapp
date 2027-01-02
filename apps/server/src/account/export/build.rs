@@ -93,6 +93,8 @@ pub(super) async fn build(state: &AppState, id: Uuid, user: UserId) -> Result<u6
     json_file(&mut zip, made_at, "events", events).await?;
     let apps = apps(pool, user).await?;
     json_file(&mut zip, made_at, "apps", apps).await?;
+    let answers = crate::apps::asks::answers::for_export(pool, user).await?;
+    json_file(&mut zip, made_at, "answers_to_bots", answers).await?;
     let ai_tokens = crate::ai_tokens::for_export(pool, user).await?;
     json_file(&mut zip, made_at, "ai_tokens", ai_tokens).await?;
     let passkeys = crate::passkeys::for_export(pool, user).await?;
