@@ -408,6 +408,13 @@ impl Shell {
             .find_map(|f| too_large(&f.name, f.bytes, limit))
     }
 
+    /// Whether the file at `path` of `target`'s draft is being sent.
+    fn is_going(&self, target: ComposeTarget, path: &Path) -> bool {
+        let (of, sent) = (self.timeline_of(target), &self.pictures_sent);
+        // What's in the field while the chat shows those that go came after them.
+        self.is_sending(target) && (!sent.has_some_of(of) || sent.has(of, path))
+    }
+
     /// Take the file at `index` off `target`'s draft.
     pub(crate) fn remove_attachment(
         &mut self,
@@ -415,7 +422,8 @@ impl Shell {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        if self.is_sending(target) {
+        let file = (self.composer(target)).and_then(|c| c.model().attachments().get(index));
+        if file.is_none_or(|file| self.is_going(target, &file.path)) {
             return;
         }
         let removed = (self.composer_mut(target)).and_then(|c| c.model_mut().detach(index));
@@ -842,7 +850,8 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let sending = self.is_sending(target);
+        let of = self.timeline_of(target);
+        let sending = self.is_sending(target) && !self.pictures_sent.has_some_of(of);
         let files = (self.composer(target))
             .map(|c| c.model().attachments().to_vec())
             .unwrap_or_default();
@@ -861,7 +870,10 @@ impl Shell {
             .pb(px(10.0))
             .child(gliding.top_mark())
             .child(self.pictures_sent.files_are_here(target))
-            .children(files.iter().enumerate().map(|(i, file)| {
+            .children(files.iter().enumerate().filter_map(|(i, file)| {
+                if self.pictures_sent.has(of, &file.path) {
+                    return None;
+                }
                 let over = too_large(&file.name, file.bytes, limit);
                 let picture = if let Some(path) = self.draft_pictures.of(file) {
                     img(path)
@@ -938,7 +950,7 @@ impl Shell {
                                 })),
                         )
                     });
-                gliding.pushed(place.into(), i, card)
+                Some(gliding.pushed(place.into(), i, card))
             }))
             .when(sending, |d| {
                 d.child(

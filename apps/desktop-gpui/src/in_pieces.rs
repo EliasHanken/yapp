@@ -4,11 +4,12 @@
 //!
 //! Only where nothing is between the pictures and the message they become: a draft whose files
 //! are all still pictures, going to a chat you see that has messages. Any other draft waits in
-//! its field until it's sent, and so do all of them with less motion asked for.
+//! its field until it's sent, and so do all of them with less motion asked for. So does a second
+//! one for a chat where some are on their way already.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -45,19 +46,23 @@ const NEXT: Duration = Duration::from_millis(18);
 const ALL_BEGIN: Duration = Duration::from_millis(140);
 /// A message that isn't there this long after its pictures went up won't come.
 const ROW_WITHIN: Duration = Duration::from_secs(2);
+/// As many messages are remembered that just took the place of their pictures, and as many
+/// pictures. One that's never drawn again would stay otherwise.
+const MOST: usize = 8;
+const MOST_PICTURES: usize = MOST * yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 
 /// The pictures on their way up, and those whose message just took their place.
 #[derive(Default)]
 pub(crate) struct PicturesSent {
     on_way: Vec<OnWay>,
-    /// The drafts they're from, until those were sent.
-    not_in_field: HashSet<Timeline>,
+    /// What left each draft, until that was sent.
+    not_in_field: HashMap<Timeline, Vec<PathBuf>>,
     /// How high the files are in each of the two fields, as last drawn.
     files_high: [Rc<Cell<Pixels>>; 2],
     /// The messages that took their place, by their local id, until their room is open.
     landed: Vec<(i64, Room)>,
     /// By the file each became: drawn until the message has its own picture ready.
-    there: HashMap<AttachmentId, Picture>,
+    there: Vec<(AttachmentId, Picture)>,
 }
 
 /// The pictures of one draft.
@@ -68,7 +73,8 @@ struct OnWay {
     files: watch::Receiver<Vec<GoingUp>>,
     pictures: Vec<Picture>,
     room: Room,
-    /// They didn't go up: their room closes, and they're in the draft again.
+    /// They didn't go up, and are in the draft again, or their message didn't come: their room
+    /// closes.
     failed: bool,
 }
 
@@ -218,10 +224,16 @@ impl OnWay {
 }
 
 impl PicturesSent {
-    /// Whether the chat shows the pictures of `timeline`'s draft, so its field doesn't. Also while
-    /// their message has them and the draft isn't cleared yet.
-    pub(crate) fn has_those_of(&self, timeline: Timeline) -> bool {
-        self.not_in_field.contains(&timeline)
+    /// Whether the chat shows the file at `path` of `timeline`'s draft, so its field doesn't. Also
+    /// while its message has it and the draft isn't cleared yet.
+    pub(crate) fn has(&self, timeline: Option<Timeline>, path: &Path) -> bool {
+        let left = timeline.and_then(|of| self.not_in_field.get(&of));
+        left.is_some_and(|left| left.iter().any(|gone| gone == path))
+    }
+
+    /// Whether there are any such files of `timeline`'s draft.
+    pub(crate) fn has_some_of(&self, timeline: Option<Timeline>) -> bool {
+        timeline.is_some_and(|of| self.not_in_field.contains_key(&of))
     }
 
     /// Tells how high `target`'s files are, in whose row this is.
@@ -245,15 +257,17 @@ impl PicturesSent {
 
     /// The room that `row` of `timeline` comes in, if it is the message of pictures that were on
     /// their way: the one they had, until that is open and its words, if they `fly`, are there.
+    /// If it `stands`, that is at once.
     pub(crate) fn room_of(
         &mut self,
         row: &MessageView,
         timeline: Option<Timeline>,
         fly: bool,
+        stands: bool,
         now: Instant,
     ) -> Option<Room> {
         let became = (self.on_way.iter())
-            .position(|sent| Some(sent.to) == timeline && has(row, sent.first()));
+            .position(|sent| !sent.failed && Some(sent.to) == timeline && has(row, sent.first()));
         if let Some(at) = became {
             let mut sent = self.on_way.remove(at);
             sent.follow(now);
@@ -262,6 +276,12 @@ impl PicturesSent {
                 .collect();
             self.there.extend(ids.into_iter().zip(sent.pictures));
             self.landed.push((row.local_id, sent.room));
+            keep_newest(&mut self.there, MOST_PICTURES);
+            keep_newest(&mut self.landed, MOST);
+        }
+        if stands {
+            let landed = self.landed.iter_mut();
+            (landed.filter(|(id, _)| *id == row.local_id)).for_each(|(_, room)| room.stands());
         }
         // It learns how high its message is as that is drawn first.
         self.landed
@@ -272,8 +292,8 @@ impl PicturesSent {
 
     /// The picture that became `file`. Its message may be drawn before it took its place.
     fn picture_of(&mut self, file: AttachmentId, now: Instant) -> Option<&Picture> {
-        if self.there.contains_key(&file) {
-            return self.there.get(&file);
+        if let Some(at) = self.there.iter().position(|(id, _)| *id == file) {
+            return Some(&self.there[at].1);
         }
         self.on_way.iter_mut().find_map(|sent| {
             let files = sent.files.borrow();
@@ -283,6 +303,10 @@ impl PicturesSent {
             sent.pictures.get(nth?)
         })
     }
+}
+
+fn keep_newest<T>(of: &mut Vec<T>, most: usize) {
+    of.drain(..of.len().saturating_sub(most));
 }
 
 /// Whether `row` is the message with `file`.
@@ -333,10 +357,14 @@ impl Shell {
         }
         let sent = &mut self.pictures_sent;
         let from = sent.files_high[target as usize].get().into();
-        sent.on_way.retain(|sent| sent.of != of);
-        sent.there.clear();
-        sent.landed.clear();
-        sent.not_in_field.insert(of);
+        sent.on_way
+            .retain(|sent| sent.of != of && !(sent.failed && !sent.room.moves(now)));
+        // There's one place for them under a chat, and these would be seen nowhere.
+        if sent.on_way.iter().any(|sent| sent.to == to) {
+            return tells;
+        }
+        let left = pictures.iter().map(|picture| picture.path.clone());
+        sent.not_in_field.insert(of, left.collect());
         sent.on_way.push(OnWay {
             of,
             to,
@@ -368,10 +396,11 @@ impl Shell {
             }
             cx.background_executor().timer(ROW_WITHIN).await;
             let _ = this.update(cx, |this, cx| {
-                let on_way = &mut this.pictures_sent.on_way;
-                let before = on_way.len();
-                on_way.retain(|sent| !sent.files.same_channel(&told));
-                if on_way.len() != before {
+                let now = cx.background_executor().now();
+                let on_way = this.pictures_sent.on_way.iter_mut();
+                for sent in on_way.filter(|sent| !sent.failed && sent.files.same_channel(&told)) {
+                    sent.failed = true;
+                    sent.room.closes(now);
                     cx.notify();
                 }
             });
@@ -405,7 +434,11 @@ impl Shell {
             return row;
         }
         let now = cx.background_executor().now();
+        let stands = cx.reduce_motion() || self.window_covered();
         let sent = &mut self.pictures_sent.on_way[at];
+        if stands {
+            sent.room.stands();
+        }
         if sent.failed && !sent.room.moves(now) {
             self.pictures_sent.on_way.remove(at);
             return row;
@@ -439,7 +472,7 @@ impl Shell {
         let kept = kept.map(|path| Resource::Path(path.into()));
         let ready = kept.is_some_and(|kept| cx.fetch_asset::<ImgResourceLoader>(&kept).is_some());
         if ready && picture.pieces.all_seen(now) {
-            self.pictures_sent.there.remove(&file);
+            self.pictures_sent.there.retain(|(id, _)| *id != file);
             return None;
         }
         Some(picture.drawn(colours, now))

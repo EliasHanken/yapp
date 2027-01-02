@@ -22,6 +22,8 @@ pub(crate) struct Room {
     /// How high it is in points, once it's known how high it will be.
     high: Rc<Cell<Option<Moving>>>,
     closes: bool,
+    /// It's as large as what's in it, and moves no more.
+    stands: bool,
 }
 
 impl Room {
@@ -32,6 +34,7 @@ impl Room {
             from,
             high: Rc::default(),
             closes: false,
+            stands: false,
         }
     }
 
@@ -44,8 +47,13 @@ impl Room {
         self.high.set(Some(high));
     }
 
+    /// Less motion was asked for, or nobody sees it: it's where it goes at once.
+    pub(super) fn stands(&mut self) {
+        self.stands = true;
+    }
+
     pub(super) fn moves(&self, now: Instant) -> bool {
-        self.high.get().is_none_or(|high| high.moves(now))
+        !self.stands && self.high.get().is_none_or(|high| high.moves(now))
     }
 
     /// What's in it turned out to be this high.
@@ -68,6 +76,9 @@ impl Room {
 
     /// `inside`, as far as there's room for it `now`.
     pub(crate) fn around(&self, inside: AnyElement, now: Instant) -> AnyElement {
+        if self.stands {
+            return inside;
+        }
         let room = self.clone();
         let measures = canvas(
             move |bounds, window, _| {

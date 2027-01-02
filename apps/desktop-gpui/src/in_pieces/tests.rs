@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, Pixels, TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
-use yapp_domain::{ChannelId, Role};
+use yapp_domain::{ChannelId, MessageId, Role};
 use yapp_protocol::http::{AttachmentDto, ImageInfo, MessageDto, UserDto};
 
 use super::*;
@@ -101,10 +101,75 @@ impl Sending<'_> {
     }
 
     fn in_field(&mut self) -> bool {
+        self.has_in_field(".png")
+    }
+
+    /// Whether a field shows a file with `name` in its name.
+    fn has_in_field(&mut self, name: &str) -> bool {
         crate::a11y_tree::tree(self.o.cx)
             .with_role("ListItem")
             .iter()
-            .any(|item| (item.label.as_deref()).is_some_and(|label| label.contains(".png")))
+            .any(|item| (item.label.as_deref()).is_some_and(|label| label.contains(name)))
+    }
+
+    /// One more picture is put in the field of `target`, which has `all` of them then.
+    fn adds(&mut self, name: &str, target: ComposeTarget, all: usize) {
+        let path = self.o.dir.path().join(name);
+        image::RgbImage::new(320, 200).save(&path).expect("made");
+        self.o.shell(|s, _, cx| s.add_files(target, vec![path], cx));
+        assert!(self.o.until(|s| {
+            let composer = s.composer(target).expect("open");
+            let files = composer.model().attachments();
+            let still = files.iter().filter(|f| s.draft_pictures.still(f).is_some());
+            still.count() == all
+        }));
+        a_second(self.o.cx);
+    }
+
+    /// Opens the thread of the first message, which has one reply.
+    fn opens_a_thread(&mut self) -> MessageId {
+        let ann = person("Ann");
+        let channel_id = self.channel;
+        let asked = (self.o).shell(|s, _, _| s.list.as_mut().and_then(|list| list.row(0)));
+        let asked = asked.expect("there");
+        let root = asked.id.expect("sent");
+        let reply = MessageDto {
+            thread_root: Some(root),
+            thread_seq: Some(seq(1)),
+            seq: None,
+            ..message(channel_id, 99, &ann, "ok")
+        };
+        let kept = self.o.cache.apply_messages(vec![reply]);
+        self.o.rt.block_on(kept).expect("kept");
+        self.o.shell(|s, window, cx| {
+            s.client.pretend_server_has_threads(true);
+            s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx);
+            s.open_thread(&asked, window, cx);
+        });
+        a_second(self.o.cx);
+        root
+    }
+
+    /// The pictures of `target`'s draft set out for the thread of `root`.
+    fn sends_to_thread(&mut self, target: ComposeTarget, root: MessageId) -> Tells {
+        self.o.shell(|s, _, cx| {
+            let goes = Goes {
+                reply_to: None,
+                thread_root: Some(root),
+            };
+            cx.notify();
+            s.pictures_leave(target, goes, cx)
+        })
+    }
+
+    /// Where `name` is in each frame of the next half second.
+    fn goes_by(&mut self, name: &str) -> Vec<Pixels> {
+        let mut tops = Vec::new();
+        for _ in 0..32 {
+            tops.push(self.at(name).expect("there").top());
+            frame(self.o.cx);
+        }
+        tops
     }
 
     /// The server has all of them, and their message is in the chat.
@@ -310,34 +375,103 @@ fn in_an_empty_chat_they_wait_in_the_field(cx: &mut TestAppContext) {
 #[gpui::test]
 fn in_a_thread_they_come_under_the_last_reply(cx: &mut TestAppContext) {
     let mut s = draft(cx, 1, &[("cat.png", WIDE)]);
-    let ann = person("Ann");
-    let channel_id = s.channel;
-    let asked = (s.o).shell(|s, _, _| s.list.as_mut().and_then(|list| list.row(0)));
-    let asked = asked.expect("there");
-    let root = asked.id.expect("sent");
-    let reply = MessageDto {
-        thread_root: Some(root),
-        thread_seq: Some(seq(1)),
-        seq: None,
-        ..message(channel_id, 2, &ann, "ok")
-    };
-    let kept = s.o.cache.apply_messages(vec![reply]);
-    s.o.rt.block_on(kept).expect("kept");
-    s.o.shell(|s, window, cx| {
-        s.client.pretend_server_has_threads(true);
-        s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx);
-        s.open_thread(&asked, window, cx);
-    });
-    a_second(s.o.cx);
-    let _tells = s.o.shell(|s, _, cx| {
-        let goes = Goes {
-            reply_to: None,
-            thread_root: Some(root),
-        };
-        s.pictures_leave(ComposeTarget::Channel, goes, cx)
-    });
+    let root = s.opens_a_thread();
+    let _tells = s.sends_to_thread(ComposeTarget::Channel, root);
     a_second(s.o.cx);
     assert!(s.at("sending-cat.png").is_some());
+}
+
+/// Only what left the field isn't shown there.
+#[gpui::test]
+fn a_picture_added_meanwhile_is_in_the_field(cx: &mut TestAppContext) {
+    let mut s = draft(cx, 40, &[("cat.png", WIDE)]);
+    let _tells = s.sends();
+    a_second(s.o.cx);
+    assert!(!s.in_field());
+    s.adds("dog.png", ComposeTarget::Channel, 2);
+    assert!(s.has_in_field("dog.png"), "it's seen");
+    assert!(!s.has_in_field("cat.png"), "that one is in the chat");
+    assert!(s.at("sending-cat.png").is_some());
+    assert!(s.at("sending-dog.png").is_none(), "it doesn't go along");
+
+    // Only the one that isn't being sent can be taken off.
+    let left = s.o.shell(|s, _, cx| {
+        let target = ComposeTarget::Channel;
+        s.sending.extend(s.timeline_of(target));
+        s.remove_attachment(target, 0, cx);
+        s.remove_attachment(target, 1, cx);
+        let files = s.composer.model().attachments().iter();
+        files.map(|file| file.name.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(left, ["cat.png"]);
+}
+
+/// One goes there from the channel's field, and one from the thread's own.
+#[gpui::test]
+fn a_second_draft_to_the_same_chat_waits_in_its_field(cx: &mut TestAppContext) {
+    let mut s = draft(cx, 1, &[("cat.png", WIDE)]);
+    let root = s.opens_a_thread();
+    s.adds("dog.png", ComposeTarget::Thread, 1);
+    let _first = s.sends_to_thread(ComposeTarget::Channel, root);
+    let _second = s.sends_to_thread(ComposeTarget::Thread, root);
+    a_second(s.o.cx);
+    assert!(s.at("sending-cat.png").is_some());
+    assert!(!s.has_in_field("cat.png"));
+    assert!(s.has_in_field("dog.png") || s.at("sending-dog.png").is_some());
+}
+
+/// The next pictures set out while the message of the first is still opening its room.
+#[gpui::test]
+fn another_draft_leaves_a_message_that_just_came_alone(cx: &mut TestAppContext) {
+    let mut s = draft(cx, 40, &[("cat.png", WIDE)]);
+    let tells = s.sends();
+    a_second(s.o.cx);
+    s.arrives(&tells);
+    frame(s.o.cx);
+    frame(s.o.cx);
+    let before = s.at("picture-cat.png").expect("there").top();
+    let _next = s.sends();
+    let mut tops = vec![before];
+    tops.extend(s.goes_by("picture-cat.png"));
+    // It goes up for the next ones, at first by as much as their field gets lower.
+    let jumps = tops
+        .windows(2)
+        .any(|two| (two[1] - two[0]).abs() > px(80.0));
+    assert!(!jumps, "{tops:?}");
+}
+
+#[gpui::test]
+fn less_motion_asked_for_midway_ends_the_way(cx: &mut TestAppContext) {
+    let mut s = draft(cx, 40, &[("cat.png", WIDE)]);
+    let tells = s.sends();
+    a_second(s.o.cx);
+    s.arrives(&tells);
+    frame(s.o.cx);
+    s.o.cx.update(|_, cx| cx.set_reduce_motion(true));
+    s.o.shell(|_, _, cx| cx.notify());
+    s.o.cx.run_until_parked();
+    let tops = s.goes_by("text-39");
+    let still = tops.iter().all(|top| near(tops[0], *top));
+    assert!(still, "those above are where they belong: {tops:?}");
+}
+
+/// Sent, and then its message never comes.
+#[gpui::test]
+fn the_room_of_pictures_that_became_nothing_closes(cx: &mut TestAppContext) {
+    let mut s = draft(cx, 40, &[("cat.png", WIDE)]);
+    let tells = s.sends();
+    a_second(s.o.cx);
+    let before = s.at("text-39").expect("the last one").top();
+    drop(tells);
+    s.o.cx.run_until_parked();
+    s.o.cx.executor().advance_clock(ROW_WITHIN);
+    s.o.cx.run_until_parked();
+    let tops = s.goes_by("text-39");
+    let end = *tops.last().expect("some");
+    assert!(end > before + px(100.0), "the chat went down: {tops:?}");
+    let between = |top: &&Pixels| **top > before + px(1.0) && **top < end - px(1.0);
+    assert!(tops.iter().filter(between).count() > 2, "softly: {tops:?}");
+    assert!(s.at("sending-cat.png").is_none());
 }
 
 #[test]
