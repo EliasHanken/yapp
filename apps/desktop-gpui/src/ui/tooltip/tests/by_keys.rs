@@ -64,7 +64,8 @@ fn it_comes_as_the_keys_rest_and_the_next_at_once(cx: &mut TestAppContext) {
     assert_eq!(up(cx), Some("People"));
     let hint = cx.debug_bounds("tooltip").expect("up");
     let button = cx.debug_bounds("People").expect("drawn");
-    assert_eq!(hint.top(), button.bottom() + GAP);
+    // From inside its edge, which is a point wide.
+    assert_eq!(hint.top(), button.bottom() - px(1.0) + GAP);
 }
 
 #[gpui::test]
@@ -103,7 +104,7 @@ fn a_key_the_pointer_and_a_press_take_it_away(cx: &mut TestAppContext) {
             let at = point(px(400.0), px(300.0));
             cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         },
-        |cx| cx.update(|window, _| window.blur()),
+        |cx| cx.update(|window, cx| window.blur(cx)),
     ];
     for (nth, end) in ends.into_iter().enumerate() {
         press(cx, "tab");
