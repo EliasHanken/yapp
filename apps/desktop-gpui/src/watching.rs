@@ -297,14 +297,16 @@ impl Shell {
 
     /// At the top of the main area: why a share you watch is less sharp than it was, until you
     /// close that, or the share.
-    pub(crate) fn render_smaller_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_smaller_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let share = self.share_made_smaller?;
         if !self.client.watched_shares().contains(&share) {
+            // Opened again, it starts afresh.
+            self.share_made_smaller = None;
             return None;
         }
         let name = self.name_in_call(share.user);
         let note = format!(
-            "{name}'s screen is less sharp now: your connection couldn't keep up with the larger \
+            "{name}'s screen is less sharp now: the connection couldn't keep up with the larger \
              picture. To try it again, close their screen and open it again."
         );
         let close = |this: &mut Self| this.share_made_smaller = None;

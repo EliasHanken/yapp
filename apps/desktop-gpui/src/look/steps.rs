@@ -121,7 +121,7 @@ pub(super) struct MadeUpCall {
     pub thrown: bool,
     /// You watch what someone else shares.
     pub watching: bool,
-    /// Its picture got smaller because of your connection.
+    /// Its picture got smaller because of the connection.
     pub smaller: bool,
     /// One of them speaks: the third, or the first of fewer.
     pub speaks: bool,

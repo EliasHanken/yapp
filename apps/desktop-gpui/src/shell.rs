@@ -586,7 +586,7 @@ pub struct Shell {
     pub(crate) share_videos: crate::share_video::Videos<ShareId>,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<ShareId>,
-    /// The share whose picture got smaller because of your connection, until you close that.
+    /// The share whose picture got smaller because of the connection, until you close that.
     pub(crate) share_made_smaller: Option<ShareId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,

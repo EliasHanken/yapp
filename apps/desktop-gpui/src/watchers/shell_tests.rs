@@ -824,7 +824,7 @@ fn the_words_by_keys_are_whole_on_the_smallest_tile_too(cx: &mut TestAppContext)
 
 /// Once, and not after the share is closed.
 #[gpui::test]
-fn a_share_made_smaller_for_your_connection_says_so_until_closed(cx: &mut TestAppContext) {
+fn a_share_made_smaller_for_the_connection_says_so_until_closed(cx: &mut TestAppContext) {
     let mut call = call(cx, false);
     let ada = call.others[0];
     call.o.shell(|s, _, _| s.client.watch_share(ada));
@@ -843,6 +843,16 @@ fn a_share_made_smaller_for_your_connection_says_so_until_closed(cx: &mut TestAp
     });
     call.o.run_jobs();
     assert!(!says(&mut call));
+    // Opened again, it starts afresh, and isn't small until it's said anew.
+    call.o.shell(|s, _, cx| {
+        s.client.watch_share(ada);
+        cx.notify();
+    });
+    call.o.run_jobs();
+    assert!(!says(&mut call), "of the time before");
+    (call.o).shell(|s, _, cx| s.on_event(Some(smaller), cx));
+    call.o.run_jobs();
+    assert!(says(&mut call));
 }
 
 /// Whoever shares sends no more than somebody can use, so a small tile says nothing, and the
