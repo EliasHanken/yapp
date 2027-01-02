@@ -28,8 +28,10 @@ pub(crate) fn set(publication: &RemoteTrackPublication, on: bool) {
 
 /// Tell the media server once more whether to send `publication`.
 ///
-/// The SDK sends each change in a task of its own, so of two close together the older may
-/// arrive last. This says how it stands when it's sent, not what changed.
+/// The SDK (0.13) sent each change in a task of its own, so of two close together the older
+/// could arrive last. Our copy sends them in order (`third_party/README.md`); this stays for a
+/// copy that's dropped or updated without it. It says how it stands when it's sent, not what
+/// changed.
 pub(crate) fn say_again(publication: &RemoteTrackPublication) {
     // The SDK's one message that carries it without a change; a voice has no dimensions.
     unless_gone(|| publication.update_video_dimensions(publication.dimension()));
