@@ -5,7 +5,7 @@
 //!
 //! - [`Landings`]: what left its place, and the rows that came of it.
 //! - [`Landing`]: one on its way.
-//! - [`coming_in`]: the row, which makes room for itself as the words come.
+//! - [`Room`]: what its row makes for itself as the words come.
 //! - [`aloft`]: the words, over all else.
 //! - `note`: "Sending" with its Undo, which waits until nothing flies.
 //!
@@ -18,15 +18,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, ParentElement as _, Pixels, Point, SharedString,
-    Size, Styled as _, Window, canvas, div, point, px,
+    App, Bounds, Context, IntoElement, Pixels, Point, SharedString, Size, Styled as _, Window,
+    canvas, point, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 
 use crate::composer::ComposeTarget;
-use crate::motion::{self, Movement, Moving, between};
+use crate::motion::{self, Moving, between};
 use crate::reply_place::Goes;
 use crate::shell::Shell;
+use crate::small_moves::arriving::{Room, goes};
 
 mod flight;
 mod note;
@@ -138,7 +139,9 @@ impl Landings {
             lead: leaving.lead,
             words: leaving.body.into(),
             rises: pane == ComposeTarget::Channel,
-            way: Way::begins(now),
+            began: now,
+            flies: goes(motion::FLIGHT, now),
+            room: Room::opens(now, now + ROUND_AFTER),
             shared: Rc::default(),
         };
         (self.landed).push_back(((pane, row.local_id), landing));
@@ -157,7 +160,10 @@ pub(crate) struct Landing {
     words: SharedString,
     /// The words end at the foot of the list, which goes up as their row makes room.
     rises: bool,
-    way: Way,
+    began: Instant,
+    flies: Moving,
+    /// What's round the words shows in it after them.
+    room: Room,
     shared: Rc<Cell<Shared>>,
 }
 
@@ -170,35 +176,6 @@ struct Shared {
     lead_wide: Pixels,
     /// How wide the words are, unless they're many.
     words_wide: Option<Pixels>,
-    /// How high its row is.
-    height: Pixels,
-}
-
-/// The ways of the words, of the room for them, and of what's round them.
-#[derive(Clone, Copy)]
-struct Way {
-    began: Instant,
-    flies: Moving,
-    grows: Moving,
-    round: Moving,
-}
-
-impl Way {
-    fn begins(now: Instant) -> Self {
-        Way {
-            began: now,
-            flies: Self::goes(motion::FLIGHT, now),
-            grows: Self::goes(motion::ROOM, now),
-            round: Self::goes(motion::LET_GO, now + ROUND_AFTER),
-        }
-    }
-
-    /// From 0 to 1.
-    fn goes(by: Movement, at: Instant) -> Moving {
-        let mut way = Moving::share(0.0, at);
-        way.go(1.0, by, at);
-        way
-    }
 }
 
 impl Landing {
@@ -208,14 +185,16 @@ impl Landing {
     }
 
     fn flies(&self) -> Moving {
-        self.shared.get().long_way.unwrap_or(self.way.flies)
+        self.shared.get().long_way.unwrap_or(self.flies)
     }
 
     fn is_over(&self, now: Instant) -> bool {
-        let Way { grows, round, .. } = self.way;
-        ![self.flies(), grows, round]
-            .iter()
-            .any(|way| way.moves(now))
+        !self.flies().moves(now) && !self.room.moves(now)
+    }
+
+    /// The room its row comes in.
+    pub(crate) fn room(&self) -> &Room {
+        &self.room
     }
 
     /// How wide the lead and the words are, and how far they go, as it sets out to `to`.
@@ -244,7 +223,7 @@ impl Landing {
             lies.y -= to.size.height;
         }
         let far = (lies - self.start(to.size)).magnitude() as f32;
-        shared.long_way = (far > LONG_WAY).then(|| Way::goes(motion::trip(far), self.way.began));
+        shared.long_way = (far > LONG_WAY).then(|| goes(motion::trip(far), self.began));
         self.shared.set(shared);
     }
 
@@ -262,10 +241,9 @@ impl Landing {
     /// Where what will be at `to` is now.
     fn at(&self, to: Bounds<Pixels>, now: Instant) -> Point<Pixels> {
         let from = self.start(to.size);
-        let height = self.shared.get().height;
         let mut lies = to.origin;
         if self.rises {
-            lies.y -= height * (1.0 - self.way.grows.at(now));
+            lies.y -= self.room.lacks(now);
         }
         let share = self.flown(now);
         point(
@@ -273,39 +251,6 @@ impl Landing {
             px(between(from.y.into(), lies.y.into(), share)),
         )
     }
-}
-
-/// `row`, which makes room for itself as the words that belong in it land. Those aren't faded
-/// with it.
-pub(crate) fn coming_in(row: AnyElement, landing: &Landing, now: Instant) -> AnyElement {
-    let grown = landing.way.grows.at(now).clamp(0.0, 1.0);
-    let round = landing.way.round.at(now).clamp(0.0, 1.0);
-    let shared = landing.shared.clone();
-    div()
-        .relative()
-        .w_full()
-        .h(landing.shared.get().height * grown)
-        .opacity(round)
-        .child(
-            div().absolute().top_0().left_0().w_full().child(row).child(
-                canvas(
-                    move |bounds, window, _| {
-                        let height = bounds.size.height;
-                        shared.set(Shared {
-                            height,
-                            ..shared.get()
-                        });
-                        crate::wake::again(window);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            ),
-        )
-        .into_any_element()
 }
 
 impl Shell {

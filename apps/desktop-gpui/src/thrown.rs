@@ -253,9 +253,17 @@ impl Shell {
         let here = self.thrown.there.iter().filter(|one| one.on == id);
         let here: Vec<_> = here.map(|one| (one.spot, one.one.clone())).collect();
         let pictures = self.thrown.pictures.clone();
+        let closer = match id {
+            TileId::Share(share) => self.closer.enlarged(share),
+            _ => None,
+        };
         canvas(
             move |place, window, cx| {
-                let picture = Picture::drawn(place, of, fit, mirrored);
+                let all = closer.map_or(place, |closer| closer.of(place));
+                let picture = Picture {
+                    place,
+                    ..Picture::drawn(all, of, fit, mirrored)
+                };
                 pictures.borrow_mut().insert(id, picture);
                 let draw = |(spot, one): (Spot, Entity<One>)| {
                     let room = size(px(ROOM.0), px(ROOM.1));
