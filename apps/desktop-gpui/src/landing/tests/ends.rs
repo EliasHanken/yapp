@@ -9,7 +9,7 @@ use yapp_client_core::composer::Attachment;
 use yapp_domain::Role;
 use yapp_protocol::http::UserDto;
 
-use super::{chat, field, lands, rests, rows, says, says_its_sending, words};
+use super::{chat, field, lands, rests, rows, says, words};
 use crate::composer::ComposeTarget;
 use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
@@ -79,7 +79,6 @@ fn its_note_doesnt_jump_once_all_of_it_has_landed(cx: &mut TestAppContext) {
     o.press("enter");
     assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 41)));
     assert!(o.until(|s| s.toasts.id().is_some()));
-    says_its_sending(&mut o, ComposeTarget::Channel, 40);
     let mut tops = Vec::new();
     for nth in 0..80 {
         frame(o.cx);
@@ -129,7 +128,6 @@ fn taken_back_on_its_way_its_in_the_field_again(cx: &mut TestAppContext) {
     // And it can be sent again.
     o.press("enter");
     assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 41)));
-    says_its_sending(&mut o, ComposeTarget::Channel, 40);
     let lies = lands(&mut o, 40);
     assert!(lies.bottom() < field(&mut o).top());
 }
@@ -157,7 +155,7 @@ fn in_another_channel_nothing_of_it_flies(cx: &mut TestAppContext) {
     frame(o.cx);
     o.shell(|s, _, cx| s.select_channel(general, cx));
     assert!(o.until(|s| s.list.as_ref().is_some_and(|list| list.len() == 41)));
-    says_its_sending(&mut o, ComposeTarget::Channel, 40);
+    o.cx.run_until_parked();
     let there = words(&mut o, 40);
     rests(&mut o);
     assert_eq!(there, words(&mut o, 40), "it's simply there");

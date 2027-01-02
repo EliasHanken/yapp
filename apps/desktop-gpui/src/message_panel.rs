@@ -485,6 +485,7 @@ pub(crate) mod tests {
                 body: body.into(),
                 created_at_ms: 0,
                 state: DeliveryState::Sent,
+                held_until_ms: None,
                 edited: false,
                 attachments: Vec::new(),
                 reactions: Vec::new(),
