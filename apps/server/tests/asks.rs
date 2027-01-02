@@ -3,14 +3,9 @@
 //! `asks_answers.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/asks.rs"]
-mod asking;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::app_support as apps;
+use crate::shared::asking;
+use crate::shared::support;
 
 use std::time::Duration;
 

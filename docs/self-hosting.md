@@ -624,7 +624,8 @@ An invite link opened in a browser shows a plain page that names the workspace, 
 the app's downloads and opens the link in the app. If the link is only for people who
 already have an account, it says so, and which one to ask for instead. Set
 `YAPP_DOWNLOADS_URL` to where people get the app (an https address, such as your releases
-page); without it the page has no download links.
+page; of a list of releases on GitHub it shows the app's alone); without it the page has
+no download links.
 
 Apps send crash reports to the server they're signed in to, and only if the person agreed
 (Settings › Privacy). A report holds the app version, the system, and where in the app it
@@ -795,6 +796,10 @@ Put the key back. This asks for it, so it doesn't end up in your shell's history
 ```sh
 read -rsp 'Key: ' key; echo "$key" | base64 -d | sudo install -o yapp -m 0600 /dev/stdin /var/lib/yapp/data/two-factor.key; unset key
 ```
+
+On Ubuntu 26.04 `install` fails on `/dev/stdin` when the file is there already. To do this a second
+time there, `sudo rm` the file first. Only once you have the key in your password manager: without
+it nobody's two-step codes work.
 
 And start the server:
 

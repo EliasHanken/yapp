@@ -22,6 +22,7 @@ mod expecting;
 mod fresh_start;
 mod hosted;
 mod late_join;
+mod one_call;
 mod person_volume;
 mod restart;
 mod sounds;

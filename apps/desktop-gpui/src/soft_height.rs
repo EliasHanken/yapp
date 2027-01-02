@@ -127,11 +127,11 @@ impl Element for SoftHeight {
             goes(&mut drawn.height, goal, at_once, now);
             (drawn.wide, drawn.window) = (wide, whole);
             kept.set(Some(drawn));
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let moves = kept.get().is_some_and(|drawn| drawn.height.moves(now));
         if moves {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let mask = moves.then_some(ContentMask { bounds });
         window.with_content_mask(mask, |window| {

@@ -8,8 +8,7 @@ use sqlx::PgPool;
 use yapp_server::app::Config;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 use support::{Ctx, PW};
 
 /// Tests connect from loopback, so trusting it makes the test client the proxy.

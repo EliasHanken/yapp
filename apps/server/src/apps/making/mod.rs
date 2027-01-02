@@ -21,7 +21,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Scope};
 use yapp_domain::{
-    AppId, ChannelId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
+    AppId, ChannelId, GameId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
 };
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::http::AuditAction;
@@ -42,6 +42,7 @@ use crate::authz::{self, readable_predicate};
 use crate::channel_access::reach::Moved;
 use crate::channel_members;
 use crate::error::AppError;
+use crate::games::programs::games_of;
 use crate::standing;
 use crate::two_factor::Key;
 
@@ -384,13 +385,23 @@ async fn use_code(
     Ok((installation, maker, given))
 }
 
-/// `POST /v1/installations/{id}/writes`: a made app's bot may write messages in the chat from
-/// now on. `actor` manages the workspace's apps: it's for them to approve, not the maker alone,
+/// What a made app can be let do once it's there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lets {
+    /// Write messages in the chat.
+    Write,
+    /// Be the program of the games that name it, which whoever says so was shown.
+    RunItsGames(Vec<GameId>),
+}
+
+/// `POST /v1/installations/{id}/writes` and `/games`: a made app's bot may do that from now on.
+/// `actor` manages the workspace's apps: it's for them to approve, not the maker alone,
 /// as long as no other workspace has the app.
-async fn let_write(
+async fn let_it(
     state: &AppState,
     actor: UserId,
     installation: InstallationId,
+    lets: Lets,
 ) -> Result<InstallationDto, AppError> {
     let mut tx = state.pool.begin().await?;
     let app = registry::lock_app_of(&mut tx, installation).await?;
@@ -412,9 +423,28 @@ async fn let_write(
     if app.developer != Some(actor) && installed_elsewhere(&mut tx, app.id, installation).await? {
         return Err(AppError::Conflict(
             "other workspaces have this app too, so only whoever made it can have it ask to \
-             write messages",
+             do more",
         ));
     }
+    let scope = match lets {
+        Lets::Write => Scope::MessagesWrite,
+        Lets::RunItsGames(mut shown) => {
+            // None can name it meanwhile: that waits for the app, which is locked.
+            let games = games_of(&mut *tx, app.id).await?;
+            if games.is_empty() {
+                return Err(AppError::Conflict(
+                    "no game here names this app as its program",
+                ));
+            }
+            shown.sort_unstable();
+            if shown != games {
+                return Err(AppError::Conflict(
+                    "other games name this app as their program by now: look again at which",
+                ));
+            }
+            Scope::Games
+        }
+    };
     let latest = installs::latest_version(&mut tx, app.id).await?;
     if latest.id != row.version_id {
         return Err(AppError::Conflict(
@@ -422,7 +452,7 @@ async fn let_write(
         ));
     }
     let now = registry::stored(&row.manifest)?;
-    if let Some(next) = manifest::with_scope(&now, Scope::MessagesWrite)? {
+    if let Some(next) = manifest::with_scope(&now, scope)? {
         let ordinal = latest.ordinal + 1;
         let version = registry::insert_version(&mut tx, app.id, ordinal, &next).await?;
         installs::move_approved(&mut tx, actor, installation, &row, version, &next).await?;

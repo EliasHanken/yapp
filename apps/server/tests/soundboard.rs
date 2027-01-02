@@ -2,14 +2,9 @@
 //! may be; who may play one in a call, how often, and whose device hears of it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/recordings.rs"]
-mod recordings;
-#[path = "support/mod.rs"]
+use crate::shared::recordings;
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::Duration;
 

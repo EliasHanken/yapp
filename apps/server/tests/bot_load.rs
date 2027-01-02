@@ -3,12 +3,9 @@
 //! bounded, new ones go straight to dead letters, and other apps still get theirs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/hooks.rs"]
-mod hooks;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::app_support;
+use crate::shared::hooks;
+use crate::shared::support;
 
 use std::time::{Duration, Instant};
 

@@ -42,7 +42,7 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 - [ ] Trouble is calm amber, and the way round it is shown.
 
 **At rest and for everyone**
-- [ ] Nothing moves, and nothing is drawn, when nothing happens. Only an agent really at work may loop.
+- [ ] Nothing moves, and nothing is drawn, when nothing happens. Only an agent really at work may loop. A test goes over the app's places for that (`apps/desktop-gpui/src/at_rest.rs`): a new place gets its line there, and what draws on purpose its reason and how often.
 - [ ] **One exception: the light round the field that asks an agent is alive at rest.** A breath takes 7 s. It has a limit: 15 pictures a second at the most, none once nobody did anything for 30 seconds, none while the window isn't in front or something lies over the field, and none with less motion asked for. Nothing else gets this. Its tests are `ai_field/light/tests.rs` and `ai_field/tests/lives.rs`.
 - [ ] What the light does is what the agent does, as the server told it: it thinks, it builds, it has helpers, it waits for you, it's done. Never by a clock that only looks like work.
 - [ ] That it waits for you, and that it's done, is also said in words with a sign. Never by the light's colour alone.

@@ -5,14 +5,9 @@
 //! real one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/media.rs"]
-mod media;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/voice.rs"]
-mod voice;
+use crate::shared::media;
+use crate::shared::support;
+use crate::shared::voice;
 
 use std::sync::Arc;
 use std::time::Duration;

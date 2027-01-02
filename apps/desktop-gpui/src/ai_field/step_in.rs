@@ -30,7 +30,7 @@ impl RenderOnce for StepIn {
         if !self.comes.moves(now) {
             return place;
         }
-        window.request_animation_frame();
+        crate::wake::again(window);
         place
             .left(px(FROM[0] * (1.0 - share)))
             .top(px(FROM[1] * (1.0 - share)))

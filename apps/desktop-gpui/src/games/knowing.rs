@@ -74,9 +74,10 @@ impl Whose {
         if self.official && self.page_is_ours {
             return format!(
                 "{game} comes with YAPP and its program runs on this server. If you say yes, it \
-                 gets a number that stands for you in this community, and what it keeps for you \
-                 is there again on your other computers. Its program never gets your name, \
-                 picture or address."
+                 gets a number that stands for you in this community, what it keeps for you is \
+                 there again on your other computers, and its panel may show your name, such as in \
+                 a list of the best. From the game its program never gets your name, picture or \
+                 address. If you press a button on that panel, the program is told who you are."
             );
         }
         let runs = match &self.added_by {
@@ -86,10 +87,12 @@ impl Whose {
         };
         format!(
             "{game} is made by {maker}. {runs} It can keep what it's told, and whoever runs it \
-             could work out who you are if they see you play. If you say yes, it gets a number \
-             that stands for you in this community. What it keeps for you is there again on your \
-             other computers. Either way it gets what you do in the game, and never your name, \
-             picture or address."
+             could work out who you are if they see you play, or read your name on its panel. If \
+             you say yes, it gets a number that stands for you in this community. What it keeps \
+             for you is there again on your other computers, and its panel may show your name, \
+             such as in a list of the best: YAPP puts it there. From the game the program gets \
+             what you do in it, and never your name, picture or address. If you press a button on \
+             that panel, the program is told who you are."
         )
     }
 
@@ -120,7 +123,8 @@ pub(crate) fn forget_ask(name: &str, community: Option<&str>, official: bool) ->
         title: format!("Should {name} forget you {place}?"),
         detail: format!(
             "You get up from its table, and a game that's going on may count as lost. {name} is \
-             asked to delete what it has about you here.{sure} If you play again, you start as \
+             asked to delete what it has about you here.{sure} Its panel doesn't show your name \
+             any more. If you play again, you start as \
              somebody new."
         ),
         action: FORGET,
