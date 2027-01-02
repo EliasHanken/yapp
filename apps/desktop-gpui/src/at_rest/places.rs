@@ -3,8 +3,8 @@
 
 use gpui::{TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
-use yapp_client_core::call::Speaker;
-use yapp_domain::{ChannelId, Role};
+use yapp_client_core::call::{Speaker, YourCamera};
+use yapp_domain::{ChannelId, ChannelMedium, Role};
 use yapp_protocol::http::MessageDto;
 
 use super::{May, TIME_IN_CALL, is_still, watch};
@@ -13,6 +13,7 @@ use crate::attachments::LocalFile;
 use crate::gallery::testing::image;
 use crate::moving_picture::testing::gif_file;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::stage::shell_tests::{in_a_call_of, seat};
 
 /// #general of Home with a few messages, in a window with room for everything.
 fn chat(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId) {
@@ -116,7 +117,7 @@ fn the_ai_field_and_the_ball(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_call(cx: &mut TestAppContext) {
-    let (mut o, people, _) = crate::stage::shell_tests::in_a_call_of(cx, 4);
+    let (mut o, people, _) = in_a_call_of(cx, 4);
     o.cx.simulate_resize(size(px(1400.0), px(900.0)));
     watch(&o.shell, o.cx);
     is_still(o.cx, "a call of four", &[TIME_IN_CALL]);
@@ -130,4 +131,36 @@ fn a_call(cx: &mut TestAppContext) {
         s.on_event(Some(ClientEvent::SpeakingChanged), cx);
     });
     is_still(o.cx, "a call in which somebody speaks", &[TIME_IN_CALL]);
+}
+
+/// Its strip opens into the stage as you join, and the stage goes back into it.
+#[gpui::test]
+fn a_voice_room(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", Role::Member, &["lounge"]);
+    home.channels[0].medium = ChannelMedium::Voice;
+    let lounge = home.channels[0].id;
+    let mut o = open(cx, vec![home], vec![]);
+    o.cx.simulate_resize(size(px(1400.0), px(900.0)));
+    o.shell(|s, _, cx| {
+        s.client.pretend_in_voice(lounge, Vec::new());
+        s.client.pretend_left_call();
+        s.select_channel(lounge, cx);
+    });
+    watch(&o.shell, o.cx);
+    is_still(o.cx, "an empty voice room", &[]);
+    let high = |o: &mut Opened<'_>| o.cx.debug_bounds("stage").expect("drawn").size.height;
+    let strip = high(&mut o);
+    o.shell(|s, _, cx| {
+        let seats = vec![seat(lounge, s.client.user_id())];
+        s.client.pretend_in_call(lounge, seats, YourCamera::Off);
+        cx.notify();
+    });
+    is_still(o.cx, "a voice room you joined", &[TIME_IN_CALL]);
+    assert!(high(&mut o) > strip, "it opened");
+    o.shell(|s, _, cx| {
+        s.client.pretend_left_call();
+        cx.notify();
+    });
+    is_still(o.cx, "a voice room you left", &[]);
+    assert_eq!(high(&mut o), strip, "and folded");
 }

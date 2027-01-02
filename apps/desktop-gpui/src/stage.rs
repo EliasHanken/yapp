@@ -455,7 +455,7 @@ impl Shell {
         let opening = &mut self.stage_look.opening;
         let open = opening.follow(channel, !folded, &people, fills, less, now);
         if open.is_some() {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let nobody_yet = self.render_nobody_yet(channel, voice_room);
         let element = match folded {
