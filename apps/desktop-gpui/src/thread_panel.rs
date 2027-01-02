@@ -39,6 +39,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
+use crate::ui::shapes::{self, coming};
 use crate::ui::sheet;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
@@ -538,6 +539,16 @@ impl Shell {
         let state = panel.list.state.clone();
         let replies = panel.list.len();
         let root = panel.root_row.clone();
+        let told = root.as_ref().and_then(|root| root.thread.as_ref());
+        let told = told.map_or(0, |thread| thread.reply_count as usize);
+        // They take the place of their shape.
+        let waits = replies == 0 && told > 0 && panel.error.is_none();
+        let waits = (waits && self.is_hearing()).then(|| {
+            let id = SharedString::from(format!("replies-to-{}", panel.root));
+            let shape = move |t: &Theme| shapes::replies(told, t);
+            let coming = coming(id, "Loading replies…", shape, &t);
+            (div().absolute().top_0().left_0().size_full()).flex().flex_col().child(coming)
+        });
         let collapsed = root.as_ref().is_some_and(|r| self.is_collapsed(r));
         let name = SharedString::from(crate::thread_summary::panel_name(root.as_ref(), collapsed));
         let list_focus = panel.list_focus.clone();
@@ -571,11 +582,8 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.close_thread(window, cx))),
             );
         let root = root.map(|row| self.render_thread_root(&row, cx));
-        let count = match replies {
-            0 => "No replies yet".to_owned(),
-            1 => "1 reply".to_owned(),
-            n => format!("{n} replies"),
-        };
+        let hears = self.is_hearing();
+        let count = replies_said(replies, told, hears);
         let divider = div()
             .flex_none()
             .flex()
@@ -654,6 +662,7 @@ impl Shell {
                         .scrollbar("replies-bar", &state, &t)
                         .on_moved(cx, Self::replies_moved),
                     )
+                    .children(waits)
                     .child(sheet::soft_top(&state, &t)),
                 )
                 .child(composer)
@@ -831,12 +840,38 @@ impl Shell {
     }
 }
 
+/// What's said over the replies: how many are `here`, or how many the server `told` of while none
+/// of them is.
+fn replies_said(here: usize, told: usize, hears: bool) -> String {
+    let count = |n: usize| match n {
+        1 => "1 reply".to_owned(),
+        n => format!("{n} replies"),
+    };
+    match (here, told) {
+        (0, 0) => "No replies yet".to_owned(),
+        (0, told) if !hears => format!("{}, here once you're back online", count(told)),
+        (0, told) => count(told),
+        (here, _) => count(here),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Slice 8: closing a thread takes focus back to the summary under its root when
     /// the channel shows that row, else to the channel's composer.
+    #[test]
+    fn a_thread_is_only_called_empty_when_it_is() {
+        assert_eq!(replies_said(0, 0, true), "No replies yet");
+        assert_eq!(replies_said(0, 3, true), "3 replies");
+        assert_eq!(
+            replies_said(0, 1, false),
+            "1 reply, here once you're back online"
+        );
+        assert_eq!(replies_said(2, 3, true), "2 replies");
+    }
+
     #[gpui::test]
     fn closing_a_thread_returns_to_its_summary(cx: &mut gpui::TestAppContext) {
         let at = |ix, on_screen| Some(SummaryAt { ix, on_screen });

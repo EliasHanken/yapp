@@ -82,6 +82,7 @@ pub mod shortcut;
 pub(crate) mod slider;
 pub mod steady;
 pub mod switch;
+pub(crate) mod shapes;
 pub mod tabs;
 pub mod toast;
 pub mod toolbar;

@@ -3,7 +3,7 @@
 //! ([`moves`]): only what you may do there, and gone with the first message.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::cache::Timeline;
@@ -18,6 +18,7 @@ use crate::shell::Shell;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, low_empty_state, moves_row};
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::shapes::{self, coming};
 use crate::voice;
 use crate::workspace_icon::picture_of;
 
@@ -105,6 +106,13 @@ impl Shell {
     /// In place of the messages, while there are none.
     pub(crate) fn render_no_messages(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let place = self.empty_place();
+        if let (Place::Arriving, Some(channel)) = (place, self.channel)
+            && self.is_hearing()
+        {
+            let id = SharedString::from(format!("messages-of-{channel}"));
+            let coming = coming(id, "Loading messages…", shapes::messages, &self.theme);
+            return coming.into_any_element();
+        }
         let (glyph, title, hint) = self.words_for(place);
         let facts = Facts {
             place,
@@ -150,6 +158,12 @@ impl Shell {
             .aria_label(title)
             .scrolls(&theme)
             .into_any_element()
+    }
+
+    /// Whether what's still to come is on its way, rather than waiting for the connection.
+    pub(crate) fn is_hearing(&self) -> bool {
+        use ConnectionState::{Connecting, Online};
+        matches!(self.shown_connection(), Online | Connecting)
     }
 
     fn may_add_icon(&self) -> bool {
@@ -216,11 +230,7 @@ impl Shell {
             Place::Arriving => (
                 Icon::Pending,
                 "No messages to show yet".to_owned(),
-                match self.connection {
-                    ConnectionState::Online => "They come as soon as the server sends them.",
-                    _ => "They come once you're back online.",
-                }
-                .to_owned(),
+                "They come once you're back online.".to_owned(),
             ),
             Place::NoChannels => (
                 Icon::Channel,
