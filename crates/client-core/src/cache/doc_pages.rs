@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
-use yapp_domain::{DocId, WorkspaceId};
+use yapp_domain::{DocId, MAX_DOC_CHARS, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::Cache;
@@ -17,9 +17,12 @@ use crate::error::Result;
 
 pub(super) const TABLE: &str = include_str!("doc_pages.sql");
 
-/// So many are kept: with a page's own limit ([`yapp_domain::MAX_DOC_CHARS`]) that's 10 MB at the
-/// very most.
+/// So many are kept: with what each may be at most ([`MAX_DOC_CHARS`] of up to four bytes, and
+/// [`MOST_ABOUT`]) that's 11 MB at the very most.
 pub(crate) const MOST_PAGES: i64 = 50;
+
+/// What is said about a page is at most so long, as JSON: its name and who wrote in it.
+pub(crate) const MOST_ABOUT: usize = 16 * 1024;
 
 /// A page as the server had it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,9 +36,13 @@ pub(crate) struct KeptPage {
 impl Cache {
     /// Keep `page`, which was `opened` just now or has something new in it, and let go of those
     /// opened longest ago when there are too many: never of one with something in it that the
-    /// server doesn't have. One whose workspace isn't here any more isn't kept.
+    /// server doesn't have. One whose workspace isn't here any more isn't kept. Nor is one over the
+    /// limits, whatever the server sends, and what was kept of it before goes.
     pub(crate) async fn keep_doc_page(&self, page: KeptPage, opened: bool) -> Result<()> {
         let doc = json(&page.doc)?;
+        if doc.len() > MOST_ABOUT || page.text.chars().nth(MAX_DOC_CHARS).is_some() {
+            return self.forget_doc_page(page.doc.id).await;
+        }
         let write = self.inner.writer.run(move |conn| {
             let tx = conn.transaction()?;
             tx.execute(
@@ -312,6 +319,31 @@ mod tests {
         std::io::Read::read_to_string(&mut read, &mut log).unwrap();
         assert!(log.contains("a kept page can't be read"), "{log}");
         assert!(!log.contains("secret"), "{log}");
+    }
+
+    /// Whatever a server sends: what's too long isn't kept, nor what was kept of it before.
+    #[tokio::test]
+    async fn a_page_over_the_limits_isnt_kept_any_more() {
+        let (_dir, cache, workspace) = of_one().await;
+        let most = page(workspace, &"é".repeat(MAX_DOC_CHARS));
+        let id = most.doc.id;
+        let too_long = KeptPage {
+            text: format!("{}x", most.text),
+            ..most.clone()
+        };
+        let mut named = most.clone();
+        named.doc.title = "x".repeat(MOST_ABOUT);
+        let mut written = most.clone();
+        let author = json!({ "id": yapp_domain::UserId::new(), "username": "ada",
+            "display_name": "Ada" });
+        let author = serde_json::from_value(author).unwrap();
+        written.doc.authors = vec![author; 1_000];
+        for over in [too_long, named, written] {
+            cache.keep_doc_page(most.clone(), true).await.unwrap();
+            assert_eq!(cache.doc_page(id).unwrap().as_ref(), Some(&most));
+            cache.keep_doc_page(over, true).await.unwrap();
+            assert!(cache.doc_page(id).unwrap().is_none());
+        }
     }
 
     /// Overwritten, and not only marked as free: neither file has the words any more.
