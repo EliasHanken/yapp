@@ -226,9 +226,12 @@ async fn an_agents_app_is_nobodys_to_change(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let id = agent.dto.installation_id;
     let app = a.c.installation(&a.alice, id).await.app_id;
+    a.c.names(app, "Lantern").await;
+    let games = a.c.installation(&a.alice, id).await.games;
+    assert_eq!(games, [], "nothing is offered that would be refused");
     // Its owner too, who is its app's developer.
     for token in [&a.alice, &a.bob] {
-        for what in ["token", "writes"] {
+        for what in ["token", "writes", "games"] {
             let r = a.c.act(token, id, what).await;
             refused(r, StatusCode::CONFLICT, "conflict").await;
         }
