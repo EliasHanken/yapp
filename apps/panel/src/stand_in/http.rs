@@ -19,6 +19,8 @@ const LONGEST_HEAD: usize = 16 * 1024;
 const LONGEST_BODY: usize = 4 * 1024;
 /// How long the rest of a request may take.
 const IN_TIME: Duration = Duration::from_secs(10);
+/// How long an answer may take to be read: a game has 64 MB at most.
+const TO_BE_READ: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
@@ -84,14 +86,23 @@ impl Request {
         self.headers.get(name).map(String::as_str)
     }
 
-    /// Whether it's for us at `port`, and from a page of ours or from no page. A name that
-    /// somebody points at this computer isn't ours, and neither is a page from elsewhere that
-    /// knows the port.
-    pub fn is_ours(&self, port: u16) -> bool {
+    /// The address it names, if that's us at `port`. A name that somebody points at this
+    /// computer isn't ours.
+    pub fn names_us(&self, port: u16) -> Option<&str> {
         let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-        let Some(host) = self.header("host").filter(|h| hosts.iter().any(|o| o == h)) else {
+        self.header("host").filter(|h| hosts.iter().any(|o| o == h))
+    }
+
+    /// Whether it's for us at `port`, and from a page of ours or from no page. One from elsewhere
+    /// that knows the port isn't, and neither is one at another port of this computer.
+    pub fn is_ours(&self, port: u16) -> bool {
+        let Some(host) = self.names_us(port) else {
             return false;
         };
+        // A picture or a link from elsewhere comes without an `Origin`. Browsers say this of them.
+        if let Some("cross-site" | "same-site") = self.header("sec-fetch-site") {
+            return false;
+        }
         let ours = format!("http://{host}");
         match self.header("origin") {
             Some(origin) => origin == ours,
@@ -127,6 +138,8 @@ pub struct Answer {
     pub status: &'static str,
     pub kind: &'static str,
     pub policy: String,
+    /// What the page may connect to, in the newer header that only Chromium knows.
+    pub connections: Option<String>,
     pub packed: bool,
     pub body: Vec<u8>,
 }
@@ -137,25 +150,33 @@ impl Answer {
             status,
             kind,
             policy: "default-src 'none'".to_owned(),
+            connections: None,
             packed: false,
             body: body.into(),
         }
     }
 
     pub async fn write(self, stream: &mut TcpStream) -> io::Result<()> {
+        timeout(TO_BE_READ, self.write_all(stream)).await?
+    }
+
+    async fn write_all(self, stream: &mut TcpStream) -> io::Result<()> {
         let packed = match self.packed {
             true => "Content-Encoding: gzip\r\n",
             false => "",
         };
+        let connections = self.connections.iter();
+        let connections = connections.map(|to| format!("Connection-Allowlist: {to}\r\n"));
         // Nothing of it is for another page, and nothing is kept: the maker changes the files.
         let head = format!(
-            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{packed}\
+            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{packed}{}\
              Content-Security-Policy: {}; frame-ancestors 'none'\r\n\
              Cross-Origin-Resource-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\n\
              Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
             self.status,
             self.kind,
             self.body.len(),
+            connections.collect::<String>(),
             self.policy
         );
         stream.write_all(head.as_bytes()).await?;
@@ -175,11 +196,19 @@ mod tests {
 
     #[test]
     fn only_our_own_pages_are_answered() {
-        let ours = |line, headers| asks(line, headers).is_ours(7000);
+        let ours = |line: &str, headers: &str| asks(line, headers).is_ours(7000);
         assert!(ours("GET /", "Host: 127.0.0.1:7000"));
         assert!(ours("GET /a.js", "host:localhost:7000"));
         let post = "Host: 127.0.0.1:7000\r\nOrigin: http://127.0.0.1:7000";
         assert!(ours("POST /", post));
+        let from = |site| format!("Host: 127.0.0.1:7000\r\nSec-Fetch-Site: {site}");
+        assert!(ours("GET /", &from("same-origin")) && ours("GET /", &from("none")));
+        for site in ["cross-site", "same-site"] {
+            assert!(
+                !ours("GET /a.png", &from(site)),
+                "a picture in a page that's {site}"
+            );
+        }
         for (line, headers) in [
             ("GET /", ""),
             // A name of somebody's that leads to this computer.

@@ -2,6 +2,8 @@
 //! (docs/plans/2026-12-25-networked-games.md, section 3), for one table. It passes nothing on
 //! itself. What's to be passed on is in [`Goes`], in order.
 
+use std::collections::HashMap;
+
 use yapp_bot::games::{AtTable, Happens, Person as Player, Says, To as ProgramTo};
 use yapp_domain::{GameLabel, GamePlayerId, ProgramTableId};
 use yapp_protocol::game_tables::MOST_AT_A_TABLE;
@@ -29,8 +31,6 @@ pub struct Sits {
     pub tab: Tab,
     /// Which of [`NAMES`], and so which seat.
     who: usize,
-    /// How it goes, as their page said it.
-    pub score: String,
 }
 
 impl Sits {
@@ -52,6 +52,9 @@ pub struct Table {
     /// What the program knows each of [`NAMES`] by. Whoever comes back is the same person.
     players: [GamePlayerId; MOST_AT_A_TABLE],
     program: bool,
+    /// How it goes, as each page said it. In YAPP that goes to their line in the channel, so
+    /// nobody sits down by it.
+    scores: HashMap<Tab, String>,
 }
 
 impl Table {
@@ -62,7 +65,20 @@ impl Table {
             people: Vec::new(),
             players: std::array::from_fn(|_| GamePlayerId::random()),
             program: false,
+            scores: HashMap::new(),
         }
+    }
+
+    pub fn score_of(&self, tab: Tab) -> &str {
+        self.scores.get(&tab).map_or("", String::as_str)
+    }
+
+    /// Without words it goes away.
+    pub fn goes_so(&mut self, tab: Tab, score: &str) {
+        match score.is_empty() {
+            true => self.scores.remove(&tab),
+            false => self.scores.insert(tab, score.to_owned()),
+        };
     }
 
     pub fn people(&self) -> &[Sits] {
@@ -80,15 +96,12 @@ impl Table {
             return Vec::new();
         }
         self.id.get_or_insert_with(ProgramTableId::random);
-        self.people.push(Sits {
-            tab,
-            who,
-            score: String::new(),
-        });
+        self.people.push(Sits { tab, who });
         self.changed()
     }
 
     pub fn leaves(&mut self, tab: Tab) -> Vec<Goes> {
+        self.scores.remove(&tab);
         let Some(at) = self.at(tab) else {
             return Vec::new();
         };
@@ -140,12 +153,8 @@ impl Table {
                 To::Program => false,
             }),
             Said::Now { m } => self.tell(Heard::Now { from, m }, |i, _| i != at),
-            Said::Score { text } => {
-                self.people[at].score = text.text().to_owned();
-                Vec::new()
-            }
             Said::Afresh => vec![Goes::To(tab, self.here(Some(seat)))],
-            Said::Listens => Vec::new(),
+            Said::Listens | Said::Score { .. } => Vec::new(),
         }
     }
 
@@ -404,9 +413,13 @@ mod tests {
     #[test]
     fn how_it_goes_stands_with_whoever_plays() {
         let mut table = table();
-        table.sits(10);
-        let score = Said::read(r#"{"score":{"text":"4 of 6"}}"#).unwrap();
-        assert_eq!(table.says(10, score), [], "nobody at the table hears it");
-        assert_eq!(table.people()[0].score, "4 of 6");
+        table.goes_so(10, "4 of 6");
+        assert!(table.people().is_empty(), "nobody sits down by that");
+        assert_eq!(table.score_of(10), "4 of 6");
+        table.goes_so(10, "");
+        assert_eq!(table.score_of(10), "");
+        table.goes_so(10, "5 of 6");
+        table.leaves(10);
+        assert_eq!(table.score_of(10), "");
     }
 }

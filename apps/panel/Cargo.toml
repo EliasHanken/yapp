@@ -65,7 +65,7 @@ yapp-server = { path = "../server", features = ["testing"] }
 axum = "0.8"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 # A server's end of a game's line.
 tokio-tungstenite = "0.30"
 

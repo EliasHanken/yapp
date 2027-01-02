@@ -88,16 +88,17 @@ pub(crate) async fn keep_going(
         }
     };
     tokio::select! {
-        e = keep_started(&program, &out, times, &over, &there, line) => e,
+        e = keep_started(&program, (&out, &out), times, &over, &there, line) => e,
         never = hint => match never {},
     }
 }
 
 /// Keep `program` started for as long as its `line` to the tables works, which is a new one each
-/// time. It gets what happens there and says what the program says.
+/// time. It gets what happens there and says what the program says. `out` gets our own words, and
+/// what the program wrote as errors.
 pub(crate) async fn keep_started<L: Future<Output = Error>>(
     program: &Program,
-    out: &Output,
+    (out, errors_out): (&Output, &Output),
     times: Times,
     over: &watch::Sender<bool>,
     there: &watch::Sender<bool>,
@@ -141,11 +142,12 @@ pub(crate) async fn keep_started<L: Future<Output = Error>>(
             Err(why) => (format!("the game: {why}"), String::new()),
         };
         out(said_at(&format!(
-            "{why}. It's started again in {} s",
+            "{}. It's started again in {} s",
+            why.trim_end_matches('.'),
             wait.as_secs_f32().ceil()
         )));
         if !errors.is_empty() {
-            out(errors);
+            errors_out(errors);
         }
         tokio::select! {
             () = sleep(wait) => {}

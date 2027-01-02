@@ -760,7 +760,14 @@ players, shows who is at the table and how it goes for them, and has the buttons
 five of `now` lost, and *Drop the line*, which plays what happens when somebody's Wi-Fi goes for a moment. The game gets
 the same `yapp`, limits and rules for what it may load as in YAPP, and its program runs beside it if the folder's note has
 one. The folder is read anew each time a player is opened or loaded again, so a change is there at once. What's wrong is
-said on that page and in the terminal. It isn't a wall: the page runs in Bo's own browser, as any page does.
+said on that page and in the terminal. What's wrong with the program stays there until it has run well for ten seconds,
+also when the page is opened anew. What the game or its program wrote stands there in quotes, short and on one line, since
+Bo gives it to an AI.
+
+It isn't a wall: the page runs in Bo's own browser, as any page does. The game has an address of its own, apart from the
+page with the buttons, and its rules name only that one. Calls, and leaving the page for another, are stopped by a header
+that only Chromium knows (tried in Chromium 159): **in Firefox and Safari a game can still do both.** All players share
+what the page saves, as they're in one browser, and the page with the buttons says so.
 
 **Keeping it on.** Bo's game has a program, so its page in YAPP asks one thing more: **Where should it run?** Three cards,
 each with the signs of its systems (in the drawings from our own set, not these).
