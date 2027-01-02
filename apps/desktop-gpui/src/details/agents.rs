@@ -211,7 +211,7 @@ impl Shell {
                 let comes = self.agents_beside.came.has(&id, time());
                 let row = div().w_full().child(row).with_spring(
                     SharedString::from(format!("comes-{id}")),
-                    SMALL.to(true).from(!comes),
+                    SMALL.begins(!comes, true),
                     |row, at| row.opacity(at.0.clamp(0.0, 1.0)),
                 );
                 let glides = SharedString::from(format!("glides-{id}"));

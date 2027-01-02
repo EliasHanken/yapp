@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod at_rest;
 mod beside;
 mod from_for_you;
 mod history;

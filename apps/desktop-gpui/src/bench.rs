@@ -2,7 +2,8 @@
 //! with top-level numeric fields, which `yapp-bench` collects per run, and for
 //! `--bench-switch` a `switches` list with every switch's channels and times.
 //! `--bench-thread` opens the open channel's busiest cached thread (fixture v2:
-//! `general`'s 5,000 replies) again and again.
+//! `general`'s 5,000 replies) again and again. `--bench-moves` ([`moves`]) needs the feature
+//! `drawing-bench`.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -21,6 +22,9 @@ use yapp_domain::ChannelId;
 
 use crate::shell::{Shell, when_painted};
 
+#[cfg(any(test, feature = "drawing-bench"))]
+mod moves;
+
 /// Scroll speed and duration for `--bench-scroll`.
 pub const SCROLL_PX_PER_S: f64 = 3000.0;
 pub const SCROLL_SECONDS: f64 = 20.0;
@@ -35,6 +39,8 @@ pub enum Mode {
     Scroll,
     Switch,
     Thread,
+    #[cfg(any(test, feature = "drawing-bench"))]
+    Moves,
 }
 
 impl Mode {
@@ -43,6 +49,8 @@ impl Mode {
             "--bench-scroll" => Some(Mode::Scroll),
             "--bench-switch" => Some(Mode::Switch),
             "--bench-thread" => Some(Mode::Thread),
+            #[cfg(any(test, feature = "drawing-bench"))]
+            "--bench-moves" => Some(Mode::Moves),
             _ => None,
         })
     }
@@ -104,6 +112,8 @@ pub fn write(
             Mode::Scroll => "scroll",
             Mode::Switch => "switch",
             Mode::Thread => "thread",
+            #[cfg(any(test, feature = "drawing-bench"))]
+            Mode::Moves => "moves",
         }
         .into(),
     );
@@ -200,7 +210,10 @@ impl Element for PaintProbe {
         _: &mut Window,
         _: &mut App,
     ) {
-        self.0.set(Some(Instant::now()));
+        let now = Instant::now();
+        self.0.set(Some(now));
+        #[cfg(any(test, feature = "drawing-bench"))]
+        moves::painted(now);
     }
 }
 
@@ -319,6 +332,8 @@ impl Shell {
                 };
                 self.thread_step(run, window, cx);
             }
+            #[cfg(any(test, feature = "drawing-bench"))]
+            Mode::Moves => self.bench_moves(window, cx),
         }
     }
 
@@ -533,6 +548,7 @@ mod tests {
         assert_eq!(a(&["yapp-gpui", "--bench-scroll"]), Some(Mode::Scroll));
         assert_eq!(a(&["yapp-gpui", "--bench-switch"]), Some(Mode::Switch));
         assert_eq!(a(&["yapp-gpui", "--bench-thread"]), Some(Mode::Thread));
+        assert_eq!(a(&["yapp-gpui", "--bench-moves"]), Some(Mode::Moves));
         assert_eq!(a(&["yapp-gpui"]), None);
     }
 }
