@@ -86,6 +86,12 @@ as how many they are and the newest. While it goes on, each wait is twice the la
 seconds; it starts over once nothing came for two waits. Further up you hear only how many
 came. That something failed, or that a message of yours wasn't sent, is always said.
 
+Replies in the thread you have open are said by the same rules, as "New reply: …", and a post
+that comes to the open forum by its title and author. All of it takes turns: what comes to the
+channel and to its thread within one wait is said in one go. A reply that went to the channel
+too is said once, by the thread while that's on the screen. Replies in threads that aren't open
+aren't said.
+
 Without a screen reader none of this asks the device's store or draws.
 
 ## Settings

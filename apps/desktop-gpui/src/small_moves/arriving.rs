@@ -149,6 +149,10 @@ impl Arrivals {
         self.catching_up.clone()
     }
 
+    pub(super) fn catches_up(&self) -> bool {
+        Rc::strong_count(&self.catching_up) > 1
+    }
+
     /// These came at the end of the list, which is in view.
     pub(super) fn came(&mut self, rows: Vec<i64>) {
         let now = time();
@@ -156,7 +160,7 @@ impl Arrivals {
             .retain(|came| now.saturating_duration_since(came.noted) < SEEN_WITHIN);
         // What came before, and wasn't drawn yet, is seen to come with them.
         let waiting = self.rows.iter().filter(|came| came.room.is_none()).count();
-        if waiting + rows.len() > MOST_SETTLING || Rc::strong_count(&self.catching_up) > 1 {
+        if waiting + rows.len() > MOST_SETTLING || self.catches_up() {
             self.rows.retain(|came| came.room.is_some());
             return;
         }

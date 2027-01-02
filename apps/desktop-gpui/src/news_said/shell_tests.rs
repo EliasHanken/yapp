@@ -14,6 +14,8 @@ use super::PAUSE;
 use crate::a11y_tree;
 use crate::shell_fixture::{COVERS, Opened, message, open, person, seq, workspace};
 
+mod elsewhere;
+
 /// A window in front on #general, where Mira wrote `count` messages, with Mira, and a
 /// screen reader on.
 struct General<'a> {
@@ -297,14 +299,14 @@ fn what_was_sent_silently_isnt_said(cx: &mut TestAppContext) {
 #[gpui::test]
 fn without_a_screen_reader_nothing_is_asked_or_drawn_for_one(cx: &mut TestAppContext) {
     let mut g = unheard(cx, 1);
-    let before = g.o.shell(|s, _, _| s.news.up_to);
+    let before = g.o.shell(|s, _, _| s.news.told.up_to);
     g.come(vec![g.mira(2)]);
     let limited = ClientError::RateLimited {
         retry_after_s: 90,
         limit: None,
     };
     g.o.shell(|s, _, cx| s.show_failure(None, &limited, cx));
-    let after = g.o.shell(|s, _, _| (s.news.times, s.news.up_to));
+    let after = g.o.shell(|s, _, _| (s.news.times, s.news.told.up_to));
     assert_eq!(after, (0, before), "nothing said, nothing looked at");
     // One comes on: what's there is no news, and what comes is.
     assert_eq!(g.said(), None);

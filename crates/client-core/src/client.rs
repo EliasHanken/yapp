@@ -1839,6 +1839,16 @@ impl ClientHandle {
         (self.shared.cache).others_messages_after(channel, self.shared.user.id, after, limit)
     }
 
+    /// Others' replies in the thread under `root` after `after`, in the same way.
+    pub fn others_replies_after(
+        &self,
+        root: MessageId,
+        after: Seq,
+        limit: usize,
+    ) -> Result<Vec<MessageView>> {
+        (self.shared.cache).others_replies_after(root, self.shared.user.id, after, limit)
+    }
+
     /// Delete a message: your own, or any in a workspace channel you own or administer.
     /// It disappears here as soon as the server accepts it, and live for others.
     pub async fn delete_message(&self, channel: ChannelId, message: MessageId) -> Result<()> {
