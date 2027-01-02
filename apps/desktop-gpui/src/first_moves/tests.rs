@@ -1,15 +1,16 @@
 //! What each empty place in the shell says and offers, by who you are there.
 
-use gpui::{Modifiers, TestAppContext};
-use yapp_client_core::ClientEvent;
+use gpui::{Modifiers, TestAppContext, px};
+use yapp_client_core::{ClientEvent, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, Role};
-use yapp_protocol::http::WorkspaceDto;
+use yapp_protocol::http::{ThreadDto, WorkspaceDto};
 use yapp_protocol::look::LookDto;
 
 use crate::a11y_tree;
 use crate::message_panel::{MENTIONS, PanelKind, SAVED};
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+use crate::ui::waiting::SLOW;
 
 /// The buttons of the empty place whose title is `title`, in order.
 fn offered(o: &mut Opened<'_>, title: &str) -> Vec<String> {
@@ -252,11 +253,98 @@ fn a_member_of_a_workspace_without_channels_is_told_who_can_make_one(cx: &mut Te
     assert_eq!(said, ["An owner or admin of Home can make one."]);
 }
 
-#[gpui::test]
-fn a_channel_whose_messages_are_still_to_come_isnt_called_empty(cx: &mut TestAppContext) {
+const COMING: &str = "Loading messages…";
+
+/// Home, whose channel has 40 messages that aren't on this device, as `connection` is.
+fn still_to_come(cx: &mut TestAppContext, connection: ConnectionState) -> Opened<'_> {
     let busy = home(Role::Owner, |w| w.channels[0].latest_seq = seq(40));
     let mut o = open(cx, vec![busy], Vec::new());
+    o.shell(|s, _, cx| {
+        s.connection = connection;
+        cx.notify();
+    });
+    o
+}
+
+#[gpui::test]
+fn a_channel_whose_messages_are_coming_shows_their_shape(cx: &mut TestAppContext) {
+    let mut o = still_to_come(cx, ConnectionState::Online);
+    let tree = a11y_tree::tree(o.cx);
+    assert_eq!(
+        tree.times_said(COMING),
+        0,
+        "what comes soon comes without a word"
+    );
+    assert_eq!(tree.times_said("No messages to show yet"), 0);
+    assert!(o.cx.debug_bounds("coming-0").is_none());
+
+    o.cx.executor().advance_clock(SLOW);
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    assert_eq!(
+        tree.times_said(COMING),
+        1,
+        "once, and nothing of the shapes"
+    );
+    assert_eq!(tree.times_said("No messages to show yet"), 0);
+    let shape = o.cx.debug_bounds("coming-0").expect("the last one's words");
+    let send = o.cx.debug_bounds("send").expect("drawn");
+
+    // They take its place: the field stays where it is, and the words are where the bars were.
+    let (channel, mira) = (o.shell(|s, _, _| s.channel.expect("open")), person("Mira"));
+    let said = (1..=40).map(|n| message(channel, n, &mira, "hello"));
+    o.rt.block_on(o.cache.apply_messages(said.collect()))
+        .expect("kept");
+    o.shell(|s, _, cx| {
+        let channel_id = channel;
+        s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx);
+    });
+    assert_eq!(a11y_tree::tree(o.cx).times_said(COMING), 0);
+    assert!(o.cx.debug_bounds("coming-0").is_none());
+    assert_eq!(o.cx.debug_bounds("send").expect("drawn"), send);
+    let words = o.cx.debug_bounds("text-39").expect("the last one");
+    assert_eq!(words.left(), shape.left());
+    assert!(
+        (words.center().y - shape.center().y).abs() < px(1.5),
+        "{words:?} {shape:?}"
+    );
+}
+
+/// Nothing is coming then, and a shape would say that it is.
+#[gpui::test]
+fn offline_a_channel_says_when_its_messages_come(cx: &mut TestAppContext) {
+    let mut o = still_to_come(cx, ConnectionState::Offline { retry_in_ms: 1000 });
+    o.cx.executor().advance_clock(SLOW);
+    o.cx.run_until_parked();
     assert!(offered(&mut o, "No messages to show yet").is_empty());
+    let tree = a11y_tree::tree(o.cx);
+    assert_eq!(tree.times_said("No messages to show yet"), 1);
+    assert_eq!(tree.times_said(COMING), 0);
+}
+
+#[gpui::test]
+fn a_thread_whose_replies_are_coming_isnt_called_empty(cx: &mut TestAppContext) {
+    let (home, mira) = (home(Role::Member, |_| {}), person("Mira"));
+    let mut root = message(home.channels[0].id, 1, &mira, "Lunch at one?");
+    root.thread = Some(ThreadDto {
+        root_id: root.id,
+        channel_id: root.channel_id,
+        last_seq: seq(3),
+        reply_count: 3,
+        last_reply_at: root.created_at,
+        repliers: vec![mira.clone()],
+        rev: 1,
+    });
+    let mut o = open(cx, vec![home], vec![root]);
+    o.shell(|s, window, cx| {
+        s.connection = ConnectionState::Online;
+        let root = s.list.as_mut().and_then(|list| list.row(0)).expect("there");
+        s.open_thread(&root, window, cx);
+    });
+    o.cx.executor().advance_clock(SLOW);
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    assert_eq!(tree.times_said("Loading replies…"), 1);
 }
 
 /// An empty panel of `kind`, over a channel with `messages` messages.
