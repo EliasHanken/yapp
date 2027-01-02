@@ -140,6 +140,7 @@ mod idle;
 mod image_viewer;
 mod image_zoom;
 mod in_browser;
+mod in_pieces;
 mod in_sight;
 mod invite_offer;
 mod job;

@@ -13182,6 +13182,7 @@ dependencies = [
  "fastrand",
  "flate2",
  "futures-util",
+ "http-body",
  "image",
  "jiff 0.2.46",
  "keyring-core",
