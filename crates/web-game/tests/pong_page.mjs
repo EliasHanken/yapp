@@ -291,6 +291,19 @@ const tests = {
     for (const one of at.pages) assert.deepEqual(players(one), ["Ada", "Cleo"]);
     assert.match(ada.words().says, /Press Start/);
   },
+  "who watches gets no place without asking for it"() {
+    const at = new Pretend();
+    const [ada, bo, cleo, di] = ["Ada", "Bo", "Cleo", "Di"].map((name) => at.comes(name));
+    at.runs(2);
+    bo.presses("Only watch");
+    at.runs(1);
+    // Somebody goes, so everybody says how they are.
+    at.leaves(di);
+    at.runs(1);
+    assert.deepEqual(players(cleo), ["Ada", null]);
+    assert.match(cleo.words().says, /free place/);
+    assert.match(ada.words().says, /Waiting for somebody/);
+  },
   "closed by accident and opened again, the place and the points are still yours"() {
     const played = two();
     const { at, ada, bo } = played;
@@ -309,9 +322,9 @@ const tests = {
     }
   },
   "sixteen with the longest names say no more than they may"() {
-    // The pretend table counts every message and its bytes.
+    // A name has at most 64 signs, and a `now` 1 KB: the pretend table counts.
     const at = new Pretend();
-    const all = Array.from({ length: 16 }, (_, n) => at.comes(`${n}${"👩‍🚀".repeat(20)}`));
+    const all = Array.from({ length: 16 }, (_, n) => at.comes(`${n}${"🚀".repeat(62)}`));
     at.runs(1);
     for (const one of all.slice(0, 2)) one.presses("Start"), (one.keen = true);
     at.runs(20);

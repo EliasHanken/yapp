@@ -83,10 +83,8 @@ class Table {
   }
 
   /** As the leader: somebody said how they are. They take a place, keep it or get up. */
-  settles({ id, plays }, called) {
+  settles({ id, plays }, name = "Somebody") {
     const { places } = this.game;
-    // A word with `now` may be 1 KB, so a name is only so long.
-    const name = String(called ?? "Somebody").slice(0, 40);
     let has = places.findIndex((place) => place?.id === id);
     // Who closed the game and opens it again has another page, and is still the same person.
     if (has < 0 && plays) has = places.findIndex((place) => place && !this.who(place) && place.name === name);
