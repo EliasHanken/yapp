@@ -22,7 +22,7 @@ use yapp_protocol::http::ReactionDto;
 use crate::composer::ComposeTarget;
 use crate::flags;
 use crate::icons::{Icon, icon};
-use crate::message_list::{PENDING_GRACE_MS, now_ms, shows_pending};
+use crate::message_list::now_ms;
 use crate::motion::{self, COLOUR};
 use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
@@ -30,6 +30,7 @@ use crate::small_moves::{
     self,
     reacted::{Roll, Strip},
 };
+use crate::still_sending::GRACE_MS;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::press::pointed_fill;
@@ -63,7 +64,7 @@ pub(crate) fn refused(emoji: &ReactionEmoji, on: bool, why: &str) -> String {
 /// that's on its way does.
 fn waits(row: &MessageView, emoji: &ReactionEmoji) -> bool {
     let mut waiting = row.reactions_wait.iter();
-    waiting.any(|(on, since)| on == emoji && shows_pending(*since, now_ms()))
+    waiting.any(|(on, since)| on == emoji && now_ms().saturating_sub(*since) >= GRACE_MS)
 }
 
 impl Shell {
@@ -208,7 +209,7 @@ impl Shell {
         let job = (self.rt).spawn(self.client.react(channel, message, &emoji, on));
         // Drawn once more when it has waited for long enough to show that.
         cx.spawn(async move |this, cx| {
-            let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
+            let grace = Duration::from_millis(GRACE_MS as u64 + 20);
             cx.background_executor().timer(grace).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })

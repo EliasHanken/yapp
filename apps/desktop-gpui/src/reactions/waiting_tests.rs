@@ -7,8 +7,8 @@ use yapp_client_core::ClientEvent;
 use yapp_domain::{ReactionEmoji, Role};
 
 use crate::a11y_tree;
-use crate::message_list::PENDING_GRACE_MS;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::still_sending::GRACE_MS;
 
 /// How the first reaction on the first message is read out, if there's one.
 fn read_out(o: &mut Opened<'_>) -> Option<String> {
@@ -27,7 +27,7 @@ fn once(o: &mut Opened<'_>, done: impl Fn(&Option<String>) -> bool) -> Option<St
             looks += 1;
             looks > 3
         });
-        let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
+        let grace = Duration::from_millis(GRACE_MS as u64 + 20);
         o.cx.executor().advance_clock(grace);
         o.cx.run_until_parked();
         let now = read_out(o);
