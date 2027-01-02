@@ -11,6 +11,7 @@ use panel_helper::{link, shown};
 use yapp_bot::{BotToken, Client};
 use yapp_domain::ChannelId;
 
+use crate::allows;
 use crate::bridge::{self, May, Node};
 use crate::claude::Version;
 use crate::config::{Ai, Before, Config, List};
@@ -26,7 +27,7 @@ use crate::setup::{self, Found, Talk};
 use crate::tool::{self, Pays, Tool};
 use crate::trust::Trust;
 use crate::unused::Unused;
-use crate::{at_home, config, own_git, start};
+use crate::{at_home, config, own_git, start, yapp};
 
 const USED_UP: &str = "The line is used up. Get a new one in YAPP";
 /// The server ended its old token as it gave one for the line.
@@ -76,7 +77,7 @@ pub async fn run(
     let traded = link::trade(&line.server, &line.code, &Computer::name_of_this()).await?;
     let token =
         BotToken::new(traded.token).context("The server gave a token that can't be used")?;
-    let client = Client::new(line.server.as_str(), token.clone())?;
+    let client = yapp::client(&line.server, token.clone())?;
     // The token works from here on, whatever comes of this.
     let unused = Unused::watch(client.clone(), &line.server, &token)?;
     let connected = async {
@@ -101,7 +102,9 @@ pub async fn run(
     talk.say(&format!(
         "{} is connected.\nIts own key: {own_key}. YAPP doesn't show it yet.",
         agent.found.name
-    ))
+    ))?;
+    let own = Own::named(agents, &agent.found.agent)?;
+    allows::once_connected(&own, &agent.found.agent, talk)
 }
 
 /// Ask what's left to ask, and write all of it: the agent, and the fingerprint of its own key.
@@ -300,6 +303,11 @@ impl Agent {
                 secrets,
                 pause_without_server: config::pause_without_server(),
                 level: Some(Level::Careful),
+                computer: None,
+                quick_model: None,
+                deep_model: None,
+                asked_for_picks: false,
+                models: Vec::new(),
             }),
             pages_in: None,
             tabs: true,

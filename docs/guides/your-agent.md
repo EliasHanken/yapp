@@ -492,6 +492,54 @@ agent looks through its folder first.
 
 If somebody else ever gets to order it, it becomes careful before their first order is begun.
 
+## Ask, Plan or Build
+
+This too is for an agent that `yapp-agent` starts itself, and **in no release yet**. With each order you can choose what comes of it:
+
+- **Ask.** It looks and answers. It changes nothing and runs nothing, also if it's a Builder.
+- **Plan.** It looks the same way, and says what it would do. It ends with its steps and "Shall I build this?". To start it, answer that
+  message with Build. It then builds that plan as you read it. If the plan was changed or deleted meanwhile, it
+  starts nothing and you ask for it again. Nor can a plan be built that was too long to show whole.
+- **Build.** It does it, as far as you allowed at its computer. If it can only read for now, it says so.
+
+If you choose nothing, all is as before. **A choice never gives it more than it has:** a careful agent stays careful with Build.
+
+What you write while it works counts as the order before it. "Now build it" in the middle of an Ask is still an Ask. If you choose
+Build with it, it waits until the Ask is over and then has its own turn.
+
+Only you can choose, for your own agent, and for one agent at a time. Nobody else sees what there is to choose.
+
+**Which model:** it takes your AI tool's own, until you allow some to choose from. Give the agent one order first, so that it knows
+which there are, and end it. Then, at its computer:
+
+```sh
+yapp-agent models forge-bot               # which there are
+yapp-agent models forge-bot sonnet opus   # allow these two, the first is the usual one
+yapp-agent models forge-bot --none        # nothing to choose again
+```
+
+A larger model can use up more of your plan, or cost more. If you choose one that isn't there any more, the agent takes the usual one
+and says so. If none of those you allowed is there, it doesn't start, and you allow others.
+
+With two models or more it asks you which one is **Fast**, for what's small, and which is **Deep**, for what's hard. YAPP shows
+it to you, and it changes nothing else. Press Enter to leave one open. To change it later: `yapp-agent picks forge-bot --fast sonnet
+--deep opus`, or `--none`.
+
+**How hard it thinks:** as your AI tool has it, until you say how hard it may think at most. That's for each model on its own, as they
+don't all have the same levels. Once you allowed a model and it had an order, end the agent and type:
+
+```sh
+yapp-agent effort forge-bot opus                       # which levels there are
+yapp-agent effort forge-bot opus high --usual medium   # up to high, and medium if you choose nothing
+yapp-agent effort forge-bot opus --none                # nothing to choose again
+```
+
+With an order you choose one of those, never more. Thinking harder takes longer and uses up more. If something else on the computer
+decides how hard it thinks, such as a setting of your AI tool's, the agent notices and says so. If that's harder than you allowed, it
+doesn't start.
+
+**What you call its computer,** for you alone to read in YAPP: `yapp-agent computer forge-bot "Mac mini"`, and `--none` to take it away.
+
 ## Read this before you run something in its folder
 
 The walls are around the agent. **Your own terminal has none.** So first, from anywhere:

@@ -24,5 +24,10 @@ mod together;
 mod worker;
 #[cfg(target_os = "macos")]
 mod worker_builds;
+#[cfg(target_os = "macos")]
+mod worker_chosen;
+#[cfg(target_os = "macos")]
 mod worker_folder;
 mod worker_pages;
+#[cfg(target_os = "macos")]
+mod worker_plans;

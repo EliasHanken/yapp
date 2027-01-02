@@ -18,12 +18,12 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    ACCOUNT_COMMENTS, AGENTS, AGENTS_DOING, AGENTS_TAB, AGENTS_WRITE, ANSWER_KEPT, APPS_ANSWER,
-    APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS,
-    CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE,
-    DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES,
-    GAMES_CARD, GAMES_PROGRAM, GAMES_SCORE, GAMES_TOGETHER, INBOX, KEYS, LINK_CARDS, LOOK, MCP,
-    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
+    ACCOUNT_COMMENTS, AGENTS, AGENTS_DOING, AGENTS_TAB, AGENTS_WAYS, AGENTS_WRITE, ANSWER_KEPT,
+    APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT,
+    CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
+    DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
+    GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_SCORE, GAMES_TOGETHER, INBOX, KEYS, LINK_CARDS, LOOK,
+    MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
     READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS,
     THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST,
     VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
@@ -207,6 +207,8 @@ pub(crate) struct Shared {
     pub(crate) server_agents_write: std::sync::atomic::AtomicBool,
     /// It asks for your password before it makes what works without signing in.
     pub(crate) server_keys: std::sync::atomic::AtomicBool,
+    /// Whether you may choose what yours does with an order (`agents.ways.v1`).
+    pub(crate) server_agents_ways: std::sync::atomic::AtomicBool,
     /// Whether it has docs live (`docs.live.v1`).
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
     /// And comments on them (`docs.comments.v1`).
@@ -788,6 +790,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_agents_write.store(
                 ready.features.iter().any(|f| f == AGENTS_WRITE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_agents_ways.store(
+                ready.features.iter().any(|f| f == AGENTS_WAYS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_agents_tab.store(
@@ -1644,6 +1650,11 @@ async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<crate::api::Sent, 
                 silent: it.silent,
                 // A server without `inbox.v1` refuses the field.
                 thread_read_seq: it.thread_read_seq.filter(|_| sh.inbox.is_on()),
+                // Never left out: an older server refuses them, and without them an agent could do
+                // more than you chose.
+                way: it.choice.as_ref().and_then(|choice| choice.way),
+                model: it.choice.as_ref().and_then(|choice| choice.model.clone()),
+                effort: it.choice.as_ref().and_then(|choice| choice.effort.clone()),
             },
         )
         .await

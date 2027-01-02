@@ -7,7 +7,9 @@
 //! else changes the one that's there.
 
 mod builds;
+mod chosen;
 mod docs;
+mod planned;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -23,11 +25,12 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
 use uuid::Uuid;
-use yapp_bot::types::BotMessageDto;
-use yapp_bot::{Card, Client};
+use yapp_bot::Card;
+use yapp_bot::types::{AgentModelDto, BotMessageDto};
 use yapp_domain::{MessageId, UserId};
 
 use crate::acp::{self, Ai, Asked, End, Kind, Question, TaskHow, Tells};
+use crate::allows::{self, Learned};
 use crate::board::Board;
 use crate::bridge::{self, Bridge, May};
 use crate::claude::Version;
@@ -46,10 +49,12 @@ use crate::job::{Ended, How, Job, Theirs, Why};
 use crate::job_page::Made;
 use crate::keep::Keep;
 use crate::level::{self, Level};
+use crate::offers::Offers;
 use crate::orders::{Came, Door, No, Order, Said};
 use crate::outside::{GoesBy, Writes};
 use crate::own::{self, Own};
 use crate::pages::{Ask, What};
+use crate::plans::{Plan, Plans};
 use crate::settings::{
     ADD_TO_ANSWER, BEGIN, Below, COMMAND, FILE, FINISH, HOOK, MODE, MORE, NOW, OUTSIDE, Opens,
     PAGES, Places, READY, SHOW, TOOLS,
@@ -58,6 +63,7 @@ use crate::steps::Steps;
 use crate::tab::{Tabs, Yes};
 use crate::tools::{Call, Desk};
 use crate::wants::Wants;
+use crate::ways::Choice;
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
 use crate::{at_home, look, own_git, place, settings, setup, start, tool};
@@ -109,6 +115,14 @@ struct Begun {
     session: String,
     version: Version,
     today: (May, Option<String>),
+    /// What it may do for this order: that, or less.
+    may: May,
+    /// Its model, and those that there are.
+    model: Option<String>,
+    models: Vec<AgentModelDto>,
+    /// How hard it thinks, and how hard models can.
+    effort: Option<String>,
+    efforts: Vec<Learned>,
     /// [`May::follows_its_shell`].
     follows: bool,
     /// What it's kept from as it began.
@@ -126,6 +140,10 @@ enum At {
 
 /// The order it's on.
 struct Now {
+    /// What the AI gets to do.
+    prompt: String,
+    /// What it says at the end is a plan that it could build from.
+    is_a_plan: bool,
     job: Job,
     order: Order,
     board: Board,
@@ -290,6 +308,9 @@ struct Setup {
     programs: Vec<PathBuf>,
     /// What it may do, and what its owner has to know of that.
     today: (May, Option<String>),
+    /// What the order that it's on may do. **Never more than `today`**, and less if its person chose
+    /// so ([`May::narrowed`]).
+    may: May,
     /// [`May::follows_its_shell`].
     follows: bool,
     guard: Guard,
@@ -374,11 +395,15 @@ struct Worker {
     waiting: VecDeque<Order>,
     /// One of them is read once more, right before it's begun.
     looks: Option<Order>,
+    /// And then the plan that it answers.
+    looks_at: Option<Plan>,
+    plans: Plans,
     /// The number of each post, and which message its board answers, if it's one of a board.
     posts: HashMap<u64, Option<MessageId>>,
     docs: Docs,
     tabs: Tabs,
     doings: Doings,
+    offers: Offers,
     number: u64,
     /// The steps of the last job.
     steps: String,
@@ -396,6 +421,9 @@ pub async fn run(own: &Own) -> Result<()> {
     if let Some(word) = level::at_the_start(own, &mut config)? {
         tell(&word);
     }
+    if let Some(word) = allows::at_the_start(own, &mut config)? {
+        tell(&word);
+    }
     let Some(ai) = config.ai.clone() else {
         bail!(
             "This agent is started in a terminal, with {}",
@@ -404,7 +432,7 @@ pub async fn run(own: &Own) -> Result<()> {
     };
     let keep = Keep::at(own, ai.secrets)?;
     let token = keep.token()?;
-    let client = Client::new(config.server.as_str(), token.clone())?;
+    let client = yapp::client(&config.server, token.clone())?;
     let me = client.me().await;
     let name = me.map_or_else(|_| "Your agent".to_owned(), |me| me.user.display_name);
     let setup = Setup::look(own, &ai, config.owner, name, token.expose().to_owned()).await?;
@@ -417,6 +445,7 @@ pub async fn run(own: &Own) -> Result<()> {
         tell(&word);
     }
 
+    let plans = Plans::of(own);
     let secrets = setup.secrets.clone();
     let (folder, home) = (&setup.folder, &setup.around.home);
     let yes = Yes::new(client.clone(), own, &config);
@@ -425,6 +454,7 @@ pub async fn run(own: &Own) -> Result<()> {
     }
     let tabs = Tabs::new(client.clone(), yes, folder, home, &secrets);
     let doings = Doings::new(client.clone(), config.channel);
+    let offers = Offers::new(client.clone(), &config, setup.today.0);
     let (to_us, heard) = mpsc::channel(AT_ONCE);
     let (wishes, channel) = mpsc::channel(AT_ONCE);
     let (asks, pages) = mpsc::channel(AT_ONCE);
@@ -449,10 +479,13 @@ pub async fn run(own: &Own) -> Result<()> {
         boards: Vec::new(),
         waiting: VecDeque::new(),
         looks: None,
+        looks_at: None,
+        plans,
         posts: HashMap::new(),
         docs: Docs::default(),
         tabs,
         doings,
+        offers,
         number: 0,
         steps: String::new(),
         told_strangers: None,
@@ -563,6 +596,7 @@ impl Setup {
             writes,
             programs,
             follows: today.0.follows_its_shell(&around, version),
+            may: today.0,
             today,
             around,
             guard,
@@ -646,7 +680,9 @@ impl Setup {
     /// while we run, so which one it is, and what it may do, is looked at each time. It can do so
     /// right then too, so it's looked at again once it runs: if it's another by then, this one is
     /// ended before it gets an order, and started once more.
-    fn start(&self) -> Result<Starting> {
+    ///
+    /// It gets the smaller of what it may do and its person's `choice`.
+    fn start(&self, choice: &Choice) -> Result<Starting> {
         let (program, settings) = (self.config.program.clone(), self.config.settings.as_deref());
         let (bridge, empty) = (&self.bridge, &self.empty);
         let commands = [(); STARTS].map(|()| bridge.command(&self.ours, &program, settings, empty));
@@ -655,6 +691,8 @@ impl Setup {
         let (own, level) = (self.own.clone(), self.level);
         let (walls, hooks) = (self.walls(), self.hooks.clone());
         let around = self.around.clone();
+        let (choice, models) = (choice.clone(), self.models(choice));
+        let learn = allows::unknown(&self.own, &self.config.models);
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
             let mut version = tool::version(tool, &program, &empty).await?;
@@ -662,20 +700,29 @@ impl Setup {
             for command in commands {
                 let secret = secret_for_a_hook(&hooks);
                 let today = May::today(level, &around, version);
-                let follows = today.0.follows_its_shell(&around, version);
-                let (apart, walls) = walls.today(today.0, &secret)?;
+                let may = today.0.narrowed(&choice);
+                let follows = may.follows_its_shell(&around, version);
+                let (apart, walls) = walls.today(may, &secret)?;
                 let kept = std::fs::read_to_string(session_file(&own, today.0)).ok();
                 let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
-                let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
+                let mut session = bridge::session(&folder, &ours, &own, walls, may, before)?;
+                bridge::only(&choice, &mut session);
+                session.models.clone_from(&models);
+                session.learn.clone_from(&learn);
                 let mut ai = Ai::start(command).await?;
-                let (session, _) = ai.open(&session).await?;
+                let opened = ai.open(&session).await?;
                 let is = tool::version(tool, &program, &empty).await?;
                 if is == version {
                     return Ok(Begun {
                         ai: Box::new(ai),
-                        session,
+                        session: opened.id,
                         version,
                         today,
+                        may,
+                        model: opened.model,
+                        models: opened.models,
+                        effort: opened.effort,
+                        efforts: opened.efforts,
                         follows,
                         apart,
                         secret,
@@ -694,10 +741,11 @@ impl Setup {
 
 /// What a Builder read on the web stays out of the talk that somebody else can go on with.
 fn session_file(own: &Own, may: May) -> PathBuf {
-    own.path().join(match may {
-        May::Build => "session-builder",
-        May::LookOnly | May::WorkInItsFolder => "session",
-    })
+    let [careful, builder] = own.sessions();
+    match may {
+        May::Build => builder,
+        May::LookOnly | May::WorkInItsFolder => careful,
+    }
 }
 
 /// For whoever sits at the computer. Their terminal may be gone, and the AI still has to be ended.
@@ -805,6 +853,7 @@ impl Worker {
                     .filter(|message| message.author.id == me.agent);
                 self.ours.extend(its.map(|message| message.id));
                 self.me = Some(me);
+                before.iter().for_each(|message| self.sees_a_plan(message));
                 self.docs.were_left(&self.setup.own);
                 self.tells_of_the_one_before();
             }
@@ -839,6 +888,7 @@ impl Worker {
     /// Something was said in the channel.
     async fn word(&mut self, message: &BotMessageDto) {
         let Some(me) = self.me.clone() else { return };
+        self.sees_a_plan(message);
         let works = self.now.is_some() || !self.waiting.is_empty() || self.looks.is_some();
         let (ours, now) = (&self.ours, OffsetDateTime::now_utc());
         let is_ours = |id: MessageId| ours.contains(&id);
@@ -864,7 +914,7 @@ impl Worker {
         self.says(message.id, text);
     }
 
-    fn order(&mut self, order: Order) {
+    fn order(&mut self, mut order: Order) {
         match asks_about_it(order.text()) {
             Some(About::HowItIs) => {
                 let text = self.how_it_is();
@@ -878,15 +928,11 @@ impl Worker {
             None => {}
         }
         let owner = self.owner();
-        // What goes into a Builder's job is an order to a Builder, so somebody else's has to wait for
-        // its own, which begins as a careful one.
-        let fits = self.setup.level == Level::Careful || order.by() == self.setup.owner;
+        // One at a time, so it's clear which one went in.
+        let goes_in = self.can_steer() && self.waiting.is_empty() && self.goes_in(&order);
+        self.comes_behind(&mut order);
         if let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now)
-            && ai.can.steer
-            && fits
-            && now.stops.is_none()
-            // One at a time, so it's clear which one went in.
-            && self.waiting.is_empty()
+            && goes_in
             && ai.steer(&bridge::frame(&owner, order.text())).is_ok()
         {
             // It counts as waiting until the tool says that it's in.
@@ -926,6 +972,7 @@ impl Worker {
         let waited = !self.waiting.is_empty() || self.looks.is_some();
         self.waiting.clear();
         self.looks = None;
+        self.looks_at = None;
         let owner = self.owner();
         self.docs.stops(&owner);
         let Some(now) = &mut self.now else {
@@ -964,11 +1011,14 @@ impl Worker {
     }
 
     fn has_looked(&mut self, id: MessageId, looked: &Result<Option<BotMessageDto>, String>) {
+        if let Some(plan) = self.looks_at.take_if(|plan| plan.message == id) {
+            return self.has_looked_at(&plan, looked);
+        }
         let Some(order) = self.looks.take_if(|order| order.id() == id) else {
             return;
         };
         match looked {
-            Ok(now) if order.is_still(now.as_ref()) => self.begins(order),
+            Ok(now) if order.is_still(now.as_ref()) => self.begins_or_looks(order),
             // Taken back.
             Ok(None) => {}
             Ok(Some(now)) if now.deleted => {}
@@ -977,7 +1027,10 @@ impl Worker {
         }
     }
 
-    fn begins(&mut self, order: Order) {
+    /// Begin with `order`, which says yes to `plan` if there's one.
+    fn begins(&mut self, order: Order, plan: Option<&Plan>) {
+        // The one before may have been less than a Builder's.
+        self.setup.guard.builds = self.setup.today.0 == May::Build;
         match self.setup.guard.begins() {
             Ok(Some(came)) => {
                 tell(&came);
@@ -1007,8 +1060,18 @@ impl Worker {
                 return self.says(order.id(), shown::cant_go_on(shown::WONT_START));
             }
         }
-        let looked = self.tabs.begins(order.id());
-        match self.setup.start() {
+        self.narrows_for(&order);
+        // Where only words come of it, there's no job to show.
+        let looked = match order.choice().only_looks() {
+            true => None,
+            false => Some(self.tabs.begins(order.id())),
+        };
+        let looked = async move {
+            if let Some(looked) = looked {
+                looked.await;
+            }
+        };
+        match self.setup.start(order.choice()) {
             // It gets its order only then.
             Ok(starting) => {
                 let both = async move { tokio::join!(looked, starting).1 };
@@ -1023,7 +1086,13 @@ impl Worker {
         self.doings.begins(order.id());
         let now = Instant::now();
         let job = Job::new(order.id(), OffsetDateTime::now_utc());
+        let owner = self.owner();
         self.now = Some(Now {
+            prompt: match plan {
+                Some(plan) => bridge::frames_a_plan(&owner, order.text(), plan.text()),
+                None => bridge::frame(&owner, order.text()),
+            },
+            is_a_plan: false,
             board: Board::new(order.id(), false),
             job,
             order,
@@ -1052,33 +1121,26 @@ impl Worker {
 
     async fn began(&mut self, began: Result<Begun>) {
         self.at = At::Rest;
-        let owner = self.owner();
-        let Some(now) = &mut self.now else { return };
+        if self.now.is_none() {
+            return;
+        }
+        let mut isnt_as_chosen = None;
         let begun = began.and_then(|mut begun| {
-            let was = std::mem::replace(&mut self.setup.today, begun.today);
-            self.setup.follows = begun.follows;
-            self.setup.guard.version = Some(begun.version);
-            self.setup.guard.builds = self.setup.today.0 == May::Build;
-            self.setup.guard.apart = begun.apart;
-            self.setup.guard.secret = begun.secret;
-            if was != self.setup.today {
-                tell(&self.setup.at_the_start());
-            }
-            let kept = self.setup.own.put(
-                &session_file(&self.setup.own, self.setup.today.0),
-                &begun.session,
-                own::Kind::Kept,
-            );
-            // Without it the next order begins anew, and that's no harm.
-            if let Err(why) = kept {
-                tell(&format!("{why:#}"));
-            }
-            begun.ai.prompt(&bridge::frame(&owner, now.order.text()))?;
+            isnt_as_chosen = self.takes_its_walls(&begun);
+            self.keeps_the_talk(&begun.session);
+            let now = self.now.as_ref().context("There's no order")?;
+            begun.ai.prompt(&now.prompt)?;
             Ok(begun.ai)
         });
+        if let Some((order, said)) = isnt_as_chosen {
+            self.says(order, said);
+        }
+        self.keeps_the_job();
         match begun {
             Ok(ai) => {
-                now.seen = Instant::now();
+                if let Some(now) = &mut self.now {
+                    now.seen = Instant::now();
+                }
                 self.at = At::Works(ai);
             }
             Err(why) => {
@@ -1180,7 +1242,7 @@ impl Worker {
 
     /// May it do this? A Builder can ask about more than a command.
     fn is_asked(&mut self, question: Question) {
-        if self.setup.today.0 == May::Build {
+        if self.setup.may == May::Build {
             return self.a_builder_asks(question);
         }
         let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now) else {
@@ -1194,7 +1256,7 @@ impl Worker {
             // It has a name and doesn't read right.
             _ => !question.tool.is_empty(),
         };
-        let may_run = self.setup.today.0.tools().contains(&"Bash") && now.stops.is_none();
+        let may_run = self.setup.may.tools().contains(&"Bash") && now.stops.is_none();
         let may_run = may_run && !leaves;
         let command = question
             .command
@@ -1298,7 +1360,7 @@ impl Worker {
         behind: Option<String>,
         goes_by: Option<GoesBy>,
     ) {
-        let waits = self.setup.today.0 == May::Build;
+        let waits = self.setup.may == May::Build;
         let Some(now) = &mut self.now else { return };
         self.questions += 1;
         let numbered = self.ended_by_itself || goes_by.is_some();
@@ -1419,6 +1481,11 @@ impl Worker {
             _ if now.stops.is_some() => return self.ends(None).await,
             // Its result is all that's said.
             (_, Some(_)) => return self.ends(None).await,
+            (End::Done, None) if now.order.choice().is_a_plan() => {
+                let (said, is_a_plan) = planned::said(&now.last_words, &self.setup.secrets);
+                now.is_a_plan = is_a_plan;
+                said
+            }
             (End::Done, None) => match (last(), &now.job.promise) {
                 // A short answer is simply that.
                 (Some(answer), None) => answer.as_str().to_owned(),
@@ -1488,6 +1555,9 @@ impl Worker {
         match result {
             // One that nobody saw begin needs no word that it's over.
             Some((result, card)) => {
+                if now.is_a_plan {
+                    self.sends_a_plan(&now.order, &result);
+                }
                 self.post(Some(now.order.id()), None, result, card, None);
                 if now.board.was_shown() {
                     self.boards.push(now.board);
@@ -1524,11 +1594,15 @@ impl Worker {
             self.is_refused(&call.with, &verdict);
             return call.say(Ok(verdict.answer().to_string()));
         }
+        let only_words = self.only_words(&call.tool);
         let secrets = &self.setup.secrets;
         let Some(now) = self.now.as_mut().filter(|now| now.stops.is_none()) else {
             return call.say(Err("Your person stopped this. Do nothing more.".to_owned()));
         };
         now.seen = Instant::now();
+        if let Some(why) = only_words {
+            return call.say(Err(why));
+        }
         let answers = now.order.id();
         self.tabs.hears_why(&call.with);
         let mut hears = vec![shown::SEEN.to_owned()];
@@ -1593,6 +1667,11 @@ impl Worker {
         if stopped && [COMMAND, FILE, "PreToolUse"].contains(&event) {
             return Verdict::No("Your person stopped this. Do nothing more.".to_owned());
         }
+        // First: the walls of this order have no room for either, whatever our guard would say.
+        let changes = event == COMMAND || event == FILE && asked["tool"] != "Read";
+        if changes && self.setup.may == May::LookOnly {
+            return Verdict::No(self.why_only_looks().to_owned());
+        }
         if event == COMMAND {
             let said = |name: &str| asked[name].as_str().unwrap_or_default();
             let command = said("command");
@@ -1620,10 +1699,9 @@ impl Worker {
             return Verdict::GoesOn;
         }
         let tool = asked["tool"].as_str().unwrap_or_default();
-        let kept_from = TOOLS.contains(&tool) && !self.setup.today.0.tools().contains(&tool);
+        let kept_from = TOOLS.contains(&tool) && !self.setup.may.tools().contains(&tool);
         if kept_from {
-            let why = "You can only read files here for now. Do without it, and say so.";
-            return Verdict::No(why.to_owned());
+            return Verdict::No(self.why_only_looks().to_owned());
         }
         guard.look(asked)
     }
@@ -1753,7 +1831,7 @@ impl Worker {
                 self.answers(false, false);
             }
         }
-        if self.setup.today.0 == May::Build
+        if self.setup.may == May::Build
             && let At::Works(ai) = &mut self.at
         {
             ai.looks_after();
@@ -1842,6 +1920,9 @@ impl Worker {
 
     fn is_posted(&mut self, post: u64, message: Option<MessageId>) {
         self.ours.extend(message);
+        if let Err(why) = self.plans.was_posted(post, message) {
+            tell(&format!("{why:#}"));
+        }
         let Some(board) = self.posts.remove(&post) else {
             return;
         };

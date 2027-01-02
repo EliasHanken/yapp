@@ -173,6 +173,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
             version::AGENTS_WRITE,
             version::AGENTS_TAB,
             version::AGENTS_DOING,
+            version::AGENTS_WAYS,
         ];
         features.retain(|f| !theirs.contains(&f.as_str()));
     }

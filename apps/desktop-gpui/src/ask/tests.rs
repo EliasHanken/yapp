@@ -813,6 +813,13 @@ fn your_agents_come_first_and_those_of_others_last() {
         computer_label: None,
         places: vec![],
         scopes: vec![],
+        channel: None,
+        ways: vec![],
+        models: vec![],
+        usual_model: None,
+        quick_model: None,
+        deep_model: None,
+        computer: None,
     };
     let agents = vec![
         agent("Bos", &bo, true),

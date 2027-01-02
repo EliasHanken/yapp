@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
-use yapp_agent::acp::{Ai, End, How, Kind, Question, Session, Step, Task, TaskHow, Tells};
+use yapp_agent::acp::{Ai, End, How, Kind, Question, Session, Step, Task, TaskHow, Tells, Wanted};
 use yapp_agent::alone::Alone;
 use yapp_bot::types::AgentDoingKind;
 
@@ -30,8 +30,8 @@ impl Env {
 
     async fn open(&self, before: Option<&str>) -> (Ai, String, bool) {
         let mut ai = self.start().await.unwrap();
-        let (id, goes_on) = ai.open(&session(before)).await.unwrap();
-        (ai, id, goes_on)
+        let opened = ai.open(&session(before)).await.unwrap();
+        (ai, opened.id, opened.goes_on)
     }
 }
 
@@ -42,6 +42,8 @@ fn session(before: Option<&str>) -> Session<'_> {
         meta: json!({ "walls": true }),
         mode: MODE,
         before,
+        models: Vec::new(),
+        learn: Vec::new(),
     }
 }
 
@@ -327,6 +329,109 @@ async fn it_begins_in_the_mode_it_was_told() {
     let (ai, id, _) = env.open(None).await;
     let set = env.ai.asked("session/set_mode");
     assert_eq!(set, [json!({ "sessionId": id, "modeId": MODE })]);
+    ai.end().await;
+}
+
+fn wants(id: &str, efforts: &[&str]) -> Wanted {
+    Wanted {
+        id: id.to_owned(),
+        efforts: efforts.iter().map(|id| (*id).to_owned()).collect(),
+    }
+}
+
+/// How hard it thinks is what it says when it's asked, and not that it was told so.
+#[tokio::test]
+async fn it_thinks_as_hard_as_it_was_told_or_not_at_all() {
+    let env = Env::new();
+    env.ai.has_models(&["default", "opus", "haiku"]);
+    env.ai
+        .has_efforts(&json!({ "opus": ["low", "medium", "high", "max"] }));
+    let open = async |efforts: &[&str]| {
+        env.ai.forgets();
+        let mut ai = env.start().await.unwrap();
+        let session = Session {
+            models: vec![wants("opus", efforts), wants("haiku", efforts)],
+            ..session(None)
+        };
+        let opened = ai.open(&session).await;
+        ai.end().await;
+        let set = env.ai.asked("session/set_config_option");
+        let set = set.iter().filter(|one| one["configId"] == "effort");
+        let set: Vec<_> = set.map(|one| one["value"].clone()).collect();
+        (opened, set)
+    };
+    let (opened, set) = open(&["high", "low"]).await;
+    let opened = opened.unwrap();
+    assert_eq!(opened.effort.as_deref(), Some("high"));
+    assert_eq!(set, ["high"]);
+    let (model, can) = &opened.efforts[0];
+    let can: Vec<_> = can.iter().map(|one| &*one.id).collect();
+    assert_eq!(
+        (&**model, &can[..]),
+        ("opus", &["low", "medium", "high", "max"][..])
+    );
+    // Nobody allowed any: it's never touched.
+    let (opened, set) = open(&[]).await;
+    assert!(opened.unwrap().effort.is_none() && set.is_empty());
+    // One that it doesn't list isn't said.
+    let (opened, set) = open(&["ultra", "low"]).await;
+    assert_eq!(opened.unwrap().effort.as_deref(), Some("low"));
+    assert_eq!(set, ["low"]);
+    // Its computer has another word in it.
+    env.ai.always_thinks(Some("low"));
+    let (opened, set) = open(&["high", "low"]).await;
+    assert_eq!(opened.unwrap().effort.as_deref(), Some("low"));
+    assert_eq!(set, ["high", "low"]);
+    env.ai.always_thinks(Some("max"));
+    let why = open(&["high", "low"]).await.0.unwrap_err().to_string();
+    assert!(why.contains("doesn't think as you allowed"), "{why}");
+    // It lists none any more, so nobody knows how hard it thinks.
+    env.ai.always_thinks(None);
+    env.ai.has_efforts(&json!({}));
+    let (opened, set) = open(&["high", "low"]).await;
+    let why = opened.unwrap_err().to_string();
+    assert!(why.contains("doesn't think as you allowed"), "{why}");
+    assert!(set.is_empty(), "{set:?}");
+    assert!(open(&[]).await.0.is_ok());
+}
+
+/// Only one that's on its list, by its very name. And the mode is said again after: a model can have
+/// another one.
+#[tokio::test]
+async fn it_works_with_a_model_that_it_was_told_or_not_at_all() {
+    let env = Env::new();
+    let with = |models: &[&str]| Session {
+        models: models.iter().map(|id| wants(id, &[])).collect(),
+        ..session(None)
+    };
+    // One that says nothing of models takes none.
+    let mut ai = env.start().await.unwrap();
+    ai.open(&with(&["opus"])).await.unwrap_err();
+    ai.end().await;
+
+    env.ai.has_models(&["default", "opus", "haiku"]);
+    let mut ai = env.start().await.unwrap();
+    let opened = ai.open(&with(&[])).await.unwrap();
+    assert_eq!(opened.model.as_deref(), Some("default"));
+    let ids: Vec<_> = opened.models.iter().map(|one| &*one.id).collect();
+    assert_eq!(ids, ["default", "opus", "haiku"]);
+    assert!(env.ai.asked("session/set_config_option").is_empty());
+    ai.end().await;
+
+    let mut ai = env.start().await.unwrap();
+    let opened = ai.open(&with(&["hai", "haiku", "opus"])).await.unwrap();
+    assert_eq!(opened.model.as_deref(), Some("haiku"));
+    let id = &opened.id;
+    let set = env.ai.asked("session/set_config_option");
+    let haiku = json!({ "sessionId": id, "configId": "model", "value": "haiku" });
+    assert_eq!(set, [haiku]);
+    let mode = json!({ "sessionId": id, "modeId": MODE });
+    assert_eq!(env.ai.asked("session/set_mode"), [mode]);
+    ai.end().await;
+
+    let mut ai = env.start().await.unwrap();
+    let why = ai.open(&with(&["sonnet"])).await.unwrap_err().to_string();
+    assert!(why.contains("none of the models that you allowed"), "{why}");
     ai.end().await;
 }
 

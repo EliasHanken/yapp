@@ -536,12 +536,14 @@ pub async fn bot_readers(
 pub async fn bot_history(
     State(state): State<AppState>,
     AgentOrBot(bot): AgentOrBot,
+    features: ClientFeatures,
     Path(channel): Path<String>,
     query: Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<BotHistoryResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
-    api::history(&state, &bot, channel, q.page()?, q.limit())
+    let page = (q.page()?, q.limit());
+    api::history(&state, &bot, channel, page, features.agents_ways)
         .await
         .map(Json)
 }

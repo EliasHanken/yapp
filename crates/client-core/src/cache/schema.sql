@@ -119,6 +119,9 @@ CREATE TABLE messages (
     -- A reply you wrote here in a thread: the last reply held there then, so how far you
     -- had read it (Activity). It goes with the reply, however late that's sent.
     thread_read_seq   INTEGER,
+    -- An order you wrote here to an agent: what you chose for it (JSON, an AgentChoice), or
+    -- NULL. It goes with the order, also if that's sent again after it failed.
+    agent_choice      TEXT,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

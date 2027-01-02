@@ -1138,6 +1138,7 @@ impl ClientHandle {
             server_agents: Default::default(),
             agents: Default::default(),
             server_agents_write: Default::default(),
+            server_agents_ways: Default::default(),
             server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
@@ -1445,6 +1446,18 @@ impl ClientHandle {
         attachments: Vec<AttachmentDto>,
         options: SendOptions,
     ) -> Result<Queued> {
+        self.queue(channel, text, attachments, options, None).await
+    }
+
+    /// [`Self::send_with`], with what you chose for the agent that it's an order to.
+    pub(crate) async fn queue(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        attachments: Vec<AttachmentDto>,
+        options: SendOptions,
+        choice: Option<crate::agents::AgentChoice>,
+    ) -> Result<Queued> {
         let body = checked_body(text, &attachments)?;
         let hold = options.hold.filter(|_| attachments.is_empty());
         // Read together: the hold ends at the same moment by both clocks.
@@ -1460,6 +1473,7 @@ impl ClientHandle {
             also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
             held_until_ms,
+            choice,
             post_title: None,
         };
         let message = self.enqueue(channel, draft).await?;
@@ -1896,6 +1910,7 @@ impl ClientHandle {
             also_in_channel: false,
             silent: false,
             held_until_ms: None,
+            choice: None,
             post_title: None,
         };
         self.enqueue(channel, draft).await

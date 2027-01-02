@@ -129,7 +129,7 @@ pub async fn run(
     let file = PathBuf::from(talk.or_ask(file, "Which file has the bot's token?")?);
     folder::is_outside(&file, &folder)?;
     let token = BotToken::from_file(&file)?;
-    let client = Client::new(server.as_str(), token.clone())?;
+    let client = yapp::client(&server, token.clone())?;
     let found = look_up(&client).await?;
     let own = Own::named(agents, &found.agent)?;
     let channel = "Which channel shall it listen and speak in? Right-click it in YAPP, and \
