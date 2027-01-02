@@ -306,6 +306,26 @@ Set all four or none of them; the server refuses to start with only some. The se
 is read only from the environment, never from a flag, so it doesn't show up in process
 lists.
 
+**A shared screen may use at most 20 Mbit/s**, for each person who watches it. Your server sends all
+of that, so it's the setting that matters most if you pay for data. Set another number with
+`YAPP_MAX_SHARE_MBIT` in `yapp.env` (or `--max-share-mbit`), and restart the server:
+
+| | Largest picture of a share | At most, for each person watching |
+|---|---|---|
+| `20` (as it comes) | 4K, 30 a second | 9 GB an hour |
+| `12` | 1440p, 60 a second | 5.4 GB |
+| `10` | 1080p, 60 a second | 4.5 GB |
+| `6` | 1080p, coarser when much of it moves | 2.7 GB |
+
+- So far the app sends 1080p with at most 10 Mbit/s whatever you allow beyond that: the choice of a
+  larger picture comes later.
+- Text and anything that stands still use far less than that. A second screen shared by the same
+  person is always 1080p with at most 3 Mbit/s, on top of the first.
+- It holds for calls that people join from then on. A call that's on goes on as it was.
+- The app is told the number and keeps to it. LiveKit has no limit for one track, so it doesn't
+  check: somebody who changed their app could send more, as they could before. Apps from before this
+  setting don't know it, and send up to 6.
+
 LiveKit must void the tokens of someone the server takes out, or they could rejoin with
 a token they still hold for up to ten minutes. Turn that on in LiveKit's config:
 

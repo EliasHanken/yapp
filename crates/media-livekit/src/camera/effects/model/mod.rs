@@ -17,6 +17,7 @@ use tract_onnx::prelude::*;
 use super::compositor::model_input;
 use super::frame::I420;
 use super::masks::{Of, Outline, Segmenter};
+use onnx::Reader;
 
 /// The model as Google published it.
 pub(crate) static MODEL: &[u8] =
@@ -47,19 +48,24 @@ impl Selfie {
     /// The person in `frame`.
     pub(crate) fn find(&mut self, frame: &I420) -> Result<Outline, String> {
         model_input(frame, &mut self.input);
-        let out = run(&self.plan, [1, MASK_H, MASK_W, 3], &self.input)?;
-        if out.len() != MASK_W * MASK_H {
-            return Err(format!("a mask of {} values", out.len()));
-        }
-        let person = |p: f32| (p.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let pixels = out.into_iter().map(person).collect();
-        Ok(Outline::new(MASK_W, MASK_H, pixels))
+        outline(&run(&self.plan, [1, MASK_H, MASK_W, 3], &self.input)?)
     }
+}
+
+/// The outline in what the model gave: for each pixel how likely it is a person, 0..=1.
+pub(super) fn outline(out: &[f32]) -> Result<Outline, String> {
+    if out.len() != MASK_W * MASK_H {
+        return Err(format!("a mask of {} values", out.len()));
+    }
+    let person = |p: &f32| (p.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let pixels = out.iter().map(person).collect();
+    Ok(Outline::new(MASK_W, MASK_H, pixels))
 }
 
 /// `model` converted and set up for tract, with its input of `shape` (NHWC).
 fn plan(model: &tflite::Model, shape: [usize; 4]) -> Result<Plan, String> {
-    let onnx = onnx::convert(model).map_err(|e| format!("converting the model: {e}"))?;
+    let onnx =
+        onnx::convert(model, Reader::Tract).map_err(|e| format!("converting the model: {e}"))?;
     tract_onnx::onnx()
         .model_for_read(&mut &onnx[..])
         .and_then(|m| m.with_input_fact(0, f32::fact(shape).into()))

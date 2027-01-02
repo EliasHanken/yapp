@@ -157,6 +157,7 @@ pub fn pass(media: &LiveKit, user: UserId, channel: ChannelId) -> MediaPass {
         url: pass.url,
         token: pass.token,
         microphone: true,
+        share_max_kbps: None,
     }
 }
 
