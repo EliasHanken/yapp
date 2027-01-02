@@ -169,3 +169,66 @@ fn one_that_is_lost_says_so_and_can_be_let_go_of() {
         );
     }
 }
+
+/// By hand: put the computer to sleep or restart the driver (Win+Ctrl+Shift+B) while it runs. It
+/// says when a picture came late or not at all, and opens another encoder where one was lost.
+/// `YAPP_CHIP_SECONDS` is how long (120).
+///
+/// `cargo test -p yapp-media-livekit --lib by_hand_through -- --ignored --nocapture`
+#[test]
+#[ignore = "by hand, with a sleep or a driver restart in it"]
+fn by_hand_through_a_sleep_or_a_driver_restart() {
+    let say = |what: String| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        println!("{} {what}", now.unwrap_or_default().as_millis());
+    };
+    let secs = std::env::var("YAPP_CHIP_SECONDS").ok();
+    let secs = secs.and_then(|s| s.parse().ok()).unwrap_or(120);
+    let every = std::time::Duration::from_micros(16_667);
+    let (from, mut last) = (Instant::now(), Instant::now());
+    let (mut n, mut came, mut opened) = (0, 0, 0);
+    let mut encoder = None;
+    while from.elapsed().as_secs() < secs {
+        let encoding = encoder.get_or_insert_with(|| {
+            opened += 1;
+            let at = Instant::now();
+            let encoder = OnChip::open(wanted(1280, 720, 60), is_good);
+            say(format!(
+                "open {opened}: {} after {:?}",
+                encoder.is_some(),
+                at.elapsed()
+            ));
+            encoder
+        });
+        let Some(chip) = encoding else {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            encoder = None;
+            continue;
+        };
+        chip.set_rates(6_000_000, 60.0);
+        let at = Instant::now();
+        let (outcome, coded) = encode(chip, n % 40, came == 0);
+        n += 1;
+        if outcome == H264Outcome::Lost {
+            say(format!("lost at picture {n}, after {:?}", at.elapsed()));
+            encoder = None;
+            continue;
+        }
+        if outcome != H264Outcome::Skipped {
+            came += 1;
+            if last.elapsed().as_millis() > 100 {
+                say(format!(
+                    "picture {n} ({} bytes): {:?} after the last",
+                    coded.len(),
+                    last.elapsed()
+                ));
+            }
+            last = Instant::now();
+        }
+        if n % 600 == 0 {
+            say(format!("{n} pictures, {came} came, {opened} opened"));
+        }
+        std::thread::sleep(every.saturating_sub(at.elapsed()));
+    }
+    say(format!("end: {n} pictures, {came} came, {opened} opened"));
+}

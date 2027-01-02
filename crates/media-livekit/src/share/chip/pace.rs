@@ -195,10 +195,13 @@ mod tests {
     #[test]
     fn a_clock_that_jumps_as_after_a_sleep_holds_up_nothing() {
         let mut pace = Pace::new(FULL_HD, 60, 2_000_000);
-        let hours = |hours, ms| Duration::from_secs(hours * 3_600) + Duration::from_millis(ms);
+        let hours = |hours: u64, ms| Duration::from_secs(hours * 3_600) + Duration::from_millis(ms);
         assert!(pace.takes(hours(1, 0), true));
         pace.went(150_000);
-        assert!(!pace.takes(hours(1, 16), false), "a large one went out before it");
+        assert!(
+            !pace.takes(hours(1, 16), false),
+            "a large one went out before it"
+        );
         assert!(pace.takes(hours(9, 0), false), "it's long gone");
         pace.went(4_000);
         assert!(pace.takes(hours(9, 16), false));
