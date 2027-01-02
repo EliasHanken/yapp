@@ -219,9 +219,10 @@ impl From<crate::api::ApiError> for ClientError {
                 message,
                 ..
             } => ClientError::Refused(refusal_reason(code, &message)),
-            // The server says what to do: read the rules again (beta slice 6).
+            // The server says what to do: read the rules again (beta slice 6), or look at the app
+            // again.
             ApiError::Status {
-                code: ErrorCode::Conflict,
+                code: ErrorCode::Conflict | ErrorCode::ManifestChanged,
                 message,
                 ..
             } => ClientError::Refused(message),

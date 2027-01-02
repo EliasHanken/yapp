@@ -929,6 +929,9 @@ fn before_the_list_is_there_it_says_loading(cx: &mut TestAppContext) {
         })
     });
     o.cx.run_until_parked();
+    assert!(!o.tree().has("Status", "Loading…"), "too soon");
+    o.cx.executor().advance_clock(crate::ui::waiting::SLOW);
+    o.cx.run_until_parked();
     assert_eq!(o.tree().labelled("Loading…").role, "Status");
 }
 

@@ -11,10 +11,11 @@
 //! - **Which tab:** its own alone, by the message that began the job. That has to be an order of its
 //!   owner's, in that channel, since the yes ([`ensure_an_order`]). Once somebody took the tab out,
 //!   there's none for that order any more.
-//! - **What stands on it** the server writes ([`page`]).
+//! - **What stands on it** the server writes ([`page`]). What an app is told beside it: [`more`].
 //! - **How long:** once the job is over nothing changes any more. A week later the tab goes, or when
 //!   another job needs the room, unless somebody kept it.
 
+mod more;
 mod page;
 
 use std::time::Duration;
@@ -50,6 +51,7 @@ use crate::error::AppError;
 use crate::hub::AgentJob;
 use crate::moderation::{self, BanLock, lock_bans};
 use crate::profiles::user_dto;
+pub(super) use more::More;
 use page::Of;
 
 /// Of the [`MOST`] panels in a channel, so many can be agents'.
@@ -404,9 +406,10 @@ async fn says(
         owner: &owner.name,
     };
     let page = page::page(of, job)?;
+    let more = More::of(job);
     if is_over {
         // An answer that got lost. It doesn't count as news, or the tab would never go.
-        return match kept.has(&page)? {
+        return match kept.has(&page, &more)? {
             true => Ok(SetPanelResponse {
                 rev: unsigned(kept.rev),
                 changed: false,
@@ -415,7 +418,17 @@ async fn says(
             false => Err(AppError::Conflict(IS_OVER)),
         };
     }
-    let (rev, changed) = kept.takes(state, tx, bot, (channel, id), &page).await?;
+    more::ensure_may_name(
+        state,
+        tx,
+        bot,
+        &job.made,
+        kept.job.as_ref().map(|job| &job.0),
+    )
+    .await?;
+    let (rev, changed) = kept
+        .takes(state, tx, bot, (channel, id), &page, Some(&more))
+        .await?;
     if job.how.is_over() {
         end(tx, &tab).await?;
     }
@@ -495,8 +508,9 @@ async fn ends(
     how: JobHow,
     why: &str,
 ) -> Result<bool, AppError> {
-    let content: Option<Option<Json<Vec<WidgetNode>>>> = sqlx::query_scalar(
-        "SELECT content FROM app_panels WHERE channel_id = $1 AND installation_id = $2 \
+    type Stored = (Option<Json<Vec<WidgetNode>>>, Option<Json<More>>);
+    let stored: Option<Stored> = sqlx::query_as(
+        "SELECT content, job FROM app_panels WHERE channel_id = $1 AND installation_id = $2 \
          AND panel_id = $3 AND job_ended_at IS NULL FOR UPDATE",
     )
     .bind(tab.channel.as_uuid())
@@ -504,15 +518,18 @@ async fn ends(
     .bind(&tab.panel_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(content) = content else {
+    let Some((content, mut job)) = stored else {
         return Ok(false);
     };
     let mut content = content.map(|content| content.0).unwrap_or_default();
     let title = &tab.title;
     page::ended(&mut content, Of { title, owner }, how, why);
+    if let Some(job) = &mut job {
+        job.0.ended();
+    }
     // Without its hash: that's only of what an agent sent.
     sqlx::query(concat!(
-        "UPDATE app_panels SET content = $4, content_hash = NULL, changed_at = now(), rev = ",
+        "UPDATE app_panels SET content = $4, job = $5, content_hash = NULL, changed_at = now(), rev = ",
         next_rev!(),
         " WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
     ))
@@ -520,6 +537,7 @@ async fn ends(
     .bind(tab.to.installation.as_uuid())
     .bind(&tab.panel_id)
     .bind(Json(content))
+    .bind(job)
     .execute(&mut *tx)
     .await?;
     end(tx, tab).await?;

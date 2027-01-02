@@ -13,6 +13,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use yapp_protocol::live_lines::LINES_SENT_BYTES;
 
+use crate::account::keys as account_keys;
+use crate::apps::asks;
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
 use crate::apps::official;
@@ -211,6 +213,9 @@ pub struct Config {
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
+    /// Times a user's game may say how it goes (`games.score.v1`): everyone who reads the
+    /// channel is told of each. An app says it every two seconds at most.
+    pub game_scores_per_user: (usize, Duration),
     /// Connections to games' tables an account may open, over a window: each one tells
     /// everybody at the table who is there.
     pub game_tables_per_user: (usize, Duration),
@@ -259,6 +264,8 @@ pub struct Config {
     /// How often deleted accounts past their grace period are emptied, and their
     /// messages deleted if they asked (beta slice 7).
     pub account_every: Duration,
+    /// How often apps that are open are looked at whose session another process ended.
+    pub sessions_every: Duration,
     /// Where exports of people's data are built and kept, and how often (beta slice 7).
     pub exports: crate::account::export::ExportConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
@@ -283,6 +290,11 @@ pub struct Config {
     /// what goes with it are listed. Off by default. Off, their routes answer as unknown ones,
     /// and what's stored of them is left as it is.
     pub docs: bool,
+    /// Whether a bot may ask people for a yes (ADR-0016's amendment of 2026-12-28). Off until the app
+    /// shows the card, which turns it on here, for every server: it's ours and not the operator's,
+    /// so there's no flag. Off, a new ask answers `503` and no bot is told of `asks.v1`. All else
+    /// of it goes on: what was asked before is answered, taken and taken back.
+    pub asks: bool,
     /// Failed AI token lookups per address (ADR-0020 §5): someone trying made-up tokens.
     pub ai_token_failures_per_address: (usize, Duration),
     /// Requests to `/v1/mcp` per AI token, and per person across their tokens (ADR-0020
@@ -399,6 +411,7 @@ impl Default for Config {
             // Over a hundred pages of the longest kind that are written in without a pause.
             docs_in_memory: 128 * 1024 * 1024,
             game_seats_per_user: (20, Duration::from_secs(60)),
+            game_scores_per_user: (40, Duration::from_secs(60)),
             game_tables_per_user: (20, Duration::from_secs(60)),
             most_game_tables: crate::games::tables::MOST_TABLES,
             game_tables_send: crate::games::tables::ALL_SEND,
@@ -421,6 +434,7 @@ impl Default for Config {
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
             account_every: crate::account::deletion::EVERY,
+            sessions_every: Duration::from_secs(10),
             exports: Default::default(),
             call_join_pause: None,
             two_factor_key: random_two_factor_key(),
@@ -430,6 +444,7 @@ impl Default for Config {
             app_registration: Default::default(),
             mcp: false,
             docs: false,
+            asks: false,
             ai_token_failures_per_address: (20, Duration::from_secs(60)),
             mcp_calls_per_token: (30, Duration::from_secs(60)),
             mcp_calls_per_person: (60, Duration::from_secs(60)),
@@ -493,6 +508,7 @@ pub struct AppState {
     /// The docs people write in now.
     pub docs_live: Arc<crate::docs::live::LiveDocs>,
     pub game_seat_limiter: Arc<LoginLimiter>,
+    pub game_score_limiter: Arc<LoginLimiter>,
     pub table_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
@@ -705,6 +721,10 @@ impl AppState {
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
                 config.asides_per_user.1,
+            )),
+            game_score_limiter: Arc::new(LoginLimiter::new(
+                config.game_scores_per_user.0,
+                config.game_scores_per_user.1,
             )),
             table_limiter: Arc::new(LoginLimiter::new(
                 config.game_tables_per_user.0,
@@ -938,6 +958,11 @@ impl AppState {
         limit_unnamed(&self.line_look_limiter, user)
     }
 
+    /// Count that `user`'s game said how it goes ([`Config::game_scores_per_user`]), or refuse it.
+    pub fn limit_scores(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.game_score_limiter, user)
+    }
+
     /// Count that `user` asked what became of a use of an app
     /// ([`Config::outcomes_asked_per_user`]), or refuse it.
     pub fn limit_outcomes(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
@@ -1105,6 +1130,18 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/account/threads", get(http::followed_threads))
         .route("/v1/account/password", post(http::change_password))
         .route(
+            "/v1/account/keys",
+            get(account_keys::list).delete(account_keys::end_all),
+        )
+        .route(
+            "/v1/account/keys/bots/{installation}",
+            delete(account_keys::end_bot),
+        )
+        .route(
+            "/v1/account/keys/webhooks/{id}",
+            delete(account_keys::end_webhook),
+        )
+        .route(
             "/v1/account/profile",
             axum::routing::patch(http::update_profile),
         )
@@ -1214,6 +1251,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/games/seat",
             put(crate::games::http::sit).delete(crate::games::http::get_up),
         )
+        .route("/v1/games/seat/score", put(crate::games::http::score))
         .route("/v1/games/players", get(crate::games::players::list))
         .route(
             "/v1/workspaces/{id}/apps/{app}/player",
@@ -1438,6 +1476,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
+        .route("/v1/asks/{id}/answer", post(asks::answers::answer))
         .route(
             "/v1/channels/{id}/interactions/{interaction_id}",
             get(apps::interaction_outcome),
@@ -1890,6 +1929,7 @@ fn bot_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .merge(agents)
         .route("/v1/bot/me", get(apps::bot_me))
+        .route("/v1/bot/token", delete(apps::bot_gives_up_token))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/games", get(crate::games::program_line::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
@@ -1908,6 +1948,13 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
         )
         .route("/v1/bot/interactions/{id}/answer", post(apps::bot_answer))
+        .route("/v1/bot/channels/{id}/asks", post(asks::ask))
+        .route(
+            "/v1/bot/asks/{id}",
+            axum::routing::delete(asks::own::take_back),
+        )
+        .route("/v1/bot/asks/{id}/take", post(asks::once::take))
+        .route("/v1/bot/asks/{id}/result", post(asks::once::result))
         .route(
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
@@ -2111,6 +2158,7 @@ async fn spawn_inner(
     crate::rooms::spawn_keeper(state.clone());
     crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
+    asks::ends::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
     crate::apps::speaking::spawn_clock(state.clone());
@@ -2119,6 +2167,7 @@ async fn spawn_inner(
     crate::apps::panels::jobs::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
+    crate::auth::spawn_looker(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::old_sign_ins::spawn_sweeper(state.clone());

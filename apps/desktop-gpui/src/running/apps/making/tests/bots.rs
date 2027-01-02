@@ -271,3 +271,24 @@ fn while_the_server_is_away_it_isnt_said_to_run(cx: &mut TestAppContext) {
     assert!(o.says("It isn't known now who can use it."));
     assert!(!o.says("Only you can use it") && !o.says("Let everyone use it"));
 }
+
+/// Only the server's yes makes it: what was filled in stays as long as there's none.
+#[gpui::test]
+fn making_a_bot_takes_your_password(cx: &mut TestAppContext) {
+    let mut o = to_make_a_bot(cx, Server::default());
+    let (client, (asked, question, _sub)) = questions(&mut o);
+    o.press("Make it");
+    assert!(question.borrow().is_none(), "it has no name yet");
+    o.name_it("Plants");
+    o.press("Everyone there too");
+    o.press("Make it");
+    assert!(o.server.asked("POST", "/bots/make").is_empty());
+    assert!(o.what_it_gets().contains("called Plants"));
+    let first = question.borrow_mut().take().expect("a question");
+    let _sheet = give(&first, "right", &o.rt, &client, o.cx);
+    o.comes_to_say("--link K7QM-4M2B");
+    let sent = o.server.asked("POST", "/bots/make");
+    let expected = r#"{"name":"Plants","writes":true,"proof":{"password":"right"}}"#;
+    assert_eq!(sent, [expected]);
+    assert_eq!(*asked.lock().unwrap(), ["Make Plants in Friends?"]);
+}

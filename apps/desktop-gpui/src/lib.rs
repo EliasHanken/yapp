@@ -11,6 +11,7 @@
 mod a11y_tree;
 mod activity;
 mod agent_word;
+mod agents_here;
 mod ahead;
 mod ai_field;
 mod alone;
@@ -189,6 +190,7 @@ mod palette;
 mod panel_helper;
 mod panels;
 mod passkey_added;
+mod password_sheet;
 mod peace;
 mod people;
 mod person_menu;

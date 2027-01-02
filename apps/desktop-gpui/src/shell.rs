@@ -292,6 +292,8 @@ pub struct Shell {
     pub(crate) poll_voters: crate::poll_card::ShownVoters,
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
+    /// The toast that offers to take a message back, and which message.
+    pub(crate) undo_offered: Option<(u64, yapp_domain::ClientMessageId)>,
     /// What a screen reader says as it comes to the open channel.
     pub(crate) news: crate::news_said::News,
     /// The call's details over the voice bar's connection bars.
@@ -474,6 +476,7 @@ pub struct Shell {
     pub(crate) details_people: Rc<People>,
     pub(crate) details_agents: Rc<People>,
     pub(crate) details_apps: Rc<People>,
+    pub(crate) agents_here: crate::agents_here::AgentsHere,
     pub(crate) agents_beside: crate::details::AgentsBeside,
     /// The next of the sentences there that ends.
     pub(crate) details_sentence_ends: crate::status_sentence::EndTimer,
@@ -586,6 +589,8 @@ pub struct Shell {
     pub(crate) share_videos: crate::share_video::Videos<ShareId>,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<ShareId>,
+    /// The share whose picture got smaller because of the connection, until you close that.
+    pub(crate) share_made_smaller: Option<ShareId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
     /// What of yours in the call ended while the app was out of your sight.
@@ -696,6 +701,8 @@ impl Shell {
             cx.observe_global::<crate::text_input::YouWrote>(|this, _| {
                 this.game_inside.you_did_something()
             }),
+            // A key that's a command never comes to the listeners of the page.
+            cx.observe_keystrokes(|this, _, _, cx| this.you_are_here(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
@@ -857,6 +864,7 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
+            undo_offered: None,
             news: Default::default(),
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
@@ -972,6 +980,7 @@ impl Shell {
             details_people: beside_a_channel(&details_scroll, cx),
             details_agents: beside_a_channel(&details_scroll, cx),
             details_apps: beside_a_channel(&details_scroll, cx),
+            agents_here: Default::default(),
             agents_beside: Default::default(),
             details_sentence_ends: Default::default(),
             details_scroll,
@@ -1018,6 +1027,7 @@ impl Shell {
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
+            share_made_smaller: None,
             ended_unseen: Default::default(),
             camera_videos: Default::default(),
             pop_outs: crate::pop_out::PopOuts::new(cx),
@@ -1312,7 +1322,7 @@ impl Shell {
                 self.ahead.changed(None);
                 self.who_is_there_changed(cx);
                 self.workspace_apps.forget();
-                self.agents_beside.may_be_old();
+                self.agents_here.may_be_old();
                 self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
@@ -1539,6 +1549,7 @@ impl Shell {
             Some(ClientEvent::ShareFrame { share }) => {
                 return self.share_frame_came(share, cx);
             }
+            Some(ClientEvent::ShareMadeSmaller { share }) => self.share_made_smaller = Some(share),
             // Who watches is read while rendering; one that stopped by itself says why.
             Some(ClientEvent::TerminalChanged) => {
                 self.your_terminal_changed();
@@ -1583,7 +1594,7 @@ impl Shell {
                 self.ahead.changed(None);
                 self.who_is_there_changed(cx);
                 self.look_for_the_first_to_ask(cx);
-                self.look_at_your_agents(cx);
+                self.look_at_agents(cx);
                 if ev.is_none() {
                     self.follow_connection(cx);
                     self.follows_changed(None, cx);
@@ -1597,7 +1608,6 @@ impl Shell {
                 self.member_roles.forget();
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
-                self.agents_beside.may_be_old();
                 self.channels_changed(cx);
                 // The rooms your friends are in too: which you see, their names, and Join.
                 self.friends_moved(cx);
@@ -1852,7 +1862,7 @@ impl Shell {
         // An edit waits in the channel being left.
         self.leave_edit(cx);
         self.panels.leave();
-        self.leave_work_in_chat();
+        self.leave_work_in_chat(cx);
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.doc_beside_leaves(cx);
@@ -2305,6 +2315,7 @@ impl Shell {
         }
         self.profile_card.set_theme(theme, cx);
         self.retheme_requests(cx);
+        self.retheme_question(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
         self.retheme_sounds(cx);
@@ -3772,7 +3783,7 @@ impl Shell {
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2))
+                        .pb(Theme::space(4))
                         .scrollbar("messages-bar", with_unloaded(&state, unloaded), &t)
                         .on_moved(cx, Self::messages_dragged),
                     )
@@ -3809,6 +3820,7 @@ impl Render for Shell {
         self.settle_aside(window, cx);
         self.settle_ask(window, cx);
         self.settle_ai_field(window, cx);
+        self.settle_at_work(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
@@ -3828,6 +3840,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| {
                 this.game_inside.you_did_something();
+                this.you_are_here(cx);
                 this.talk_key_down(ev, cx);
             }))
             .capture_key_up(cx.listener(|this, ev, _, cx| {
@@ -4032,6 +4045,7 @@ impl Render for Shell {
                 };
                 let line_over = self.render_line_over(cx);
                 let share_notes = self.render_share_notes(cx);
+                let smaller_note = self.render_smaller_note(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -4043,6 +4057,7 @@ impl Render for Shell {
                     .chain(ended_unseen)
                     .chain(sign)
                     .chain(share_notes)
+                    .chain(smaller_note)
                     .chain(sound_note)
                     .chain(camera_note)
                     .chain(effect_note)
@@ -4372,7 +4387,7 @@ impl Render for Shell {
             .children(self.news.render())
             .children(self.render_lost_edits(cx))
             .children(self.render_selection_bar(window, cx));
-        let confirm = self.render_confirm(cx);
+        let confirm = self.render_confirm(window, cx);
         let dialog = self.modal.as_ref().filter(|modal| !modal.is_large());
         let dialog = dialog.map(|modal| self.render_modal(modal, window, cx));
         root.children(viewer)

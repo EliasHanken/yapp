@@ -752,7 +752,22 @@ async fn the_room_steps_back_for_those_you_talk_aside_to() {
     scene.is(AsideWay::Ready).await;
     let down = scene.hold().await;
     assert!(scene.heard("Bo").comes(down, true).await.is_some());
-    comes_to(0.5).await;
+    // Words with gaps, as people speak. One tone without any is a voice to Bo's app only if it hears
+    // the silence before it, and on a slow machine your word may be under way when its track comes.
+    let word = scene.said.now.load(Ordering::SeqCst);
+    let speaks = async || -> () {
+        loop {
+            scene.said.says(NOTHING);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            scene.said.says(word);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    };
+    tokio::select! {
+        () = comes_to(0.5) => {}
+        () = speaks() => {}
+    }
+    scene.said.says(word);
     scene.let_go().await;
     comes_to(1.0).await;
     let words = pieces(false);

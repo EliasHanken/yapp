@@ -211,6 +211,8 @@ pub enum Opener {
     Mention,
     /// A message's author (picture or name): the card sits to the right of the press.
     Author,
+    /// The agent's pill in the message field: the card rises above it.
+    MessageField,
 }
 
 /// The gap between a card and what opened it.
@@ -221,7 +223,9 @@ impl Opener {
     pub fn placement(self) -> (Anchor, Point<Pixels>) {
         match self {
             Opener::DetailsPanel => (Anchor::TopRight, point(px(-GAP), px(0.0))),
-            Opener::ProfileBar => (Anchor::BottomLeft, point(px(0.0), px(-GAP))),
+            Opener::ProfileBar | Opener::MessageField => {
+                (Anchor::BottomLeft, point(px(0.0), px(-GAP)))
+            }
             Opener::Mention | Opener::YourPicture => (Anchor::TopLeft, point(px(0.0), px(GAP))),
             Opener::Author => (Anchor::TopLeft, point(px(GAP), px(0.0))),
         }

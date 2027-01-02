@@ -26,6 +26,8 @@ struct Original {
     call_record: bool,
     poll: bool,
     play: bool,
+    /// It would be a copy without its story, and can't be answered.
+    ask: bool,
     files: sqlx::types::Json<Vec<File>>,
     /// Its channel's name; `None` for a conversation, which has none to give.
     place: Option<String>,
@@ -54,6 +56,7 @@ pub async fn forward(
         if original.call_record
             || original.poll
             || original.play
+            || original.ask
             || original.files.iter().any(|f| !f.sticker)
         {
             return Err(AppError::InvalidRequest(
@@ -99,6 +102,7 @@ async fn read(
         "SELECT m.body, m.gif, m.call IS NOT NULL AS call_record, \
          EXISTS (SELECT 1 FROM polls p WHERE p.message_id = m.id) AS poll, \
          EXISTS (SELECT 1 FROM play_cards p WHERE p.message_id = m.id) AS play, \
+         EXISTS (SELECT 1 FROM app_asks k WHERE k.message_id = m.id) AS ask, \
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'sticker', a.sticker) ORDER BY a.position) \
              FROM attachments a WHERE a.message_id = m.id), '[]') AS files, \

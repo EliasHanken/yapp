@@ -4,7 +4,7 @@
 use gpui::{TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::{GamePlace, NotShown};
-use yapp_domain::{ChannelMedium, ChannelUse, Presence, Role};
+use yapp_domain::{ChannelMedium, ChannelUse, GameScore, Presence, Role};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::http::UserDto;
@@ -71,6 +71,7 @@ impl Evening<'_> {
             },
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
             table: None,
+            score: None,
         }
     }
 
@@ -162,6 +163,37 @@ fn yours_says_how_it_goes(cx: &mut TestAppContext) {
     let said = (e.app).shell(|s, _, _| s.toasts.showing().map(|(said, _)| said.to_string()));
     let words = "Lantern stopped, as it took too much memory";
     assert_eq!(said.as_deref(), Some(words));
+}
+
+#[gpui::test]
+fn how_it_goes_stands_under_who_plays_and_isnt_called_out(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    let score = |text: &str| Some(GameScore::parse(text).unwrap());
+    let ada = e.seat(&e.ada, &e.lantern, 1);
+    e.sits(ada.clone());
+    let spoken = |e: &mut Evening| -> Vec<_> {
+        let tree = tree(e.app.cx);
+        let said = tree.with_role("Status").into_iter();
+        said.map(|n| n.label.clone()).collect()
+    };
+    let before = spoken(&mut e);
+    for tries in ["4 of 6 tries", "5 of 6 tries"] {
+        e.sits(GameSeatDto {
+            score: score(tries),
+            ..ada.clone()
+        });
+        let words = format!("Ada is playing Lantern. Lantern says “{tries}”");
+        e.reads(&words, &["Play Lantern too"]);
+    }
+    assert_eq!(spoken(&mut e), before, "only who starts is called out");
+    let bo = e.seat(&e.bo, &e.lantern, 2);
+    e.sits(GameSeatDto {
+        score: score("Solved"),
+        ..bo
+    });
+    let words = "Ada and Bo are playing Lantern. \
+                 Lantern says: Ada “5 of 6 tries” · Bo “Solved”";
+    e.reads(words, &["Play Lantern too"]);
 }
 
 #[gpui::test]
@@ -514,6 +546,11 @@ fn nobody_seeing_it_is_said_with_the_reason(cx: &mut TestAppContext) {
     let off = "games are turned off in this community's channels";
     let said = says(NotShown::Other(off.into())).unwrap();
     assert_eq!(said, format!("Nobody sees that you play: {off}."));
+    let said = says(NotShown::Paused).unwrap();
+    assert_eq!(
+        said,
+        "Lantern is paused in #games. What you have open is only yours now."
+    );
 }
 
 #[gpui::test]

@@ -73,10 +73,19 @@ impl ClientHandle {
             };
             change.settle(keep).await?;
             sh.waits.wake.notify_one();
-            // Without a server nobody answers: it's kept.
-            let Some(told) = told.filter(|_| !sh.offline) else {
+            let Some(mut told) = told else {
                 return Ok(());
             };
+            // Nothing runs for such a client. An app's tests may pretend that it's connected:
+            // then it's sent from here. Otherwise it's only kept.
+            if sh.offline {
+                if *sh.state.borrow() == ConnectionState::Online {
+                    for waiting in sh.cache.next_changes(now_ms())?.due {
+                        send(&sh, waiting).await;
+                    }
+                }
+                return told.try_recv().unwrap_or(Ok(()));
+            }
             tokio::select! {
                 // Nobody tells any more once it waits.
                 answer = told => answer.unwrap_or(Ok(())),

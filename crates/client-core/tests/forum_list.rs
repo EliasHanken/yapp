@@ -68,6 +68,7 @@ fn post(forum: ChannelId, n: i64, author: &UserDto, title: &str) -> MessageDto {
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         forwarded: None,
         link_cards: None,
@@ -320,6 +321,7 @@ async fn migration_29_to_30_keeps_unsent_messages() {
              DROP TABLE channel_sections;
              DROP TABLE channel_opened; DROP TABLE doc_unsent; DROP TABLE doc_copies; DROP TABLE waiting_changes;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         ALTER TABLE messages DROP COLUMN agent_choice;
              PRAGMA user_version = 29;",
         )
         .unwrap();

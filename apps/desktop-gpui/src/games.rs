@@ -457,7 +457,7 @@ impl Shell {
     }
 
     /// The name of `game`, while the server has it.
-    fn game_name(&self, game: GameId) -> Option<String> {
+    pub(super) fn game_name(&self, game: GameId) -> Option<String> {
         let games = self.client.games();
         let found = games.iter().find(|g| g.id == game)?;
         Some(found.name.to_string())

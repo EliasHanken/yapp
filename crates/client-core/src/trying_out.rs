@@ -97,6 +97,8 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::PUT, "/v1/voice/ping"),
         // Playing where others see it was asked for before (`games::seats`).
         (Method::PUT, "/v1/games/seat"),
+        // How it goes there, as the game says it.
+        (Method::PUT, "/v1/games/seat/score"),
         (Method::POST, "/v1/voice/media-token"),
         // Listening is hearing, and the others are told that you do.
         (Method::PUT, "/v1/voice/listening"),
@@ -197,6 +199,7 @@ mod tests {
         for (method, path) in [
             (Method::DELETE, "/v1/voice"),
             (Method::PUT, "/v1/games/seat"),
+            (Method::PUT, "/v1/games/seat/score"),
             (Method::DELETE, "/v1/games/seat"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),

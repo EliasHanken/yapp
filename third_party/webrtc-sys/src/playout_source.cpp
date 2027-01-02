@@ -94,6 +94,32 @@ class PlayoutMix::Silent : public webrtc::AudioMixer::Source {
   int PreferredSampleRate() const override { return 16000; }
 };
 
+// A voice as a receiver gives it: a track's sinks are called from inside.
+class PlayoutMix::Spoken : public OwnSource {
+ public:
+  Spoken(rust::Box<PlayoutSourceWrapper> source,
+         std::shared_ptr<PlayoutProcessorSink> processor,
+         int ssrc)
+      : OwnSource(std::move(source)),
+        processor_(std::move(processor)),
+        ssrc_(ssrc) {}
+
+  AudioFrameInfo GetAudioFrameWithInfo(int sample_rate_hz,
+                                       webrtc::AudioFrame* frame) override {
+    const AudioFrameInfo info =
+        OwnSource::GetAudioFrameWithInfo(sample_rate_hz, frame);
+    processor_->sink->OnData(frame->data(), 16, sample_rate_hz,
+                             frame->num_channels(),
+                             frame->samples_per_channel());
+    return info;
+  }
+  int Ssrc() const override { return ssrc_; }
+
+ private:
+  const std::shared_ptr<PlayoutProcessorSink> processor_;
+  const int ssrc_;
+};
+
 PlayoutMix::PlayoutMix()
     : mixer_(webrtc::make_ref_counted<PlayoutMixer>()),
       slot_(new_playout_source_slot(mixer_)),
@@ -102,6 +128,9 @@ PlayoutMix::PlayoutMix()
 PlayoutMix::~PlayoutMix() {
   slot_->clear();
   set_received(false);
+  for (const auto& voice : voices_) {
+    mixer_->RemoveSource(voice.get());
+  }
 }
 
 std::shared_ptr<PlayoutSourceSlot> PlayoutMix::playout_source() const {
@@ -118,6 +147,16 @@ void PlayoutMix::set_received(bool received) const {
   } else {
     mixer_->RemoveSource(silent_.get());
   }
+}
+
+void PlayoutMix::add_voice(
+    rust::Box<PlayoutSourceWrapper> source,
+    std::shared_ptr<PlayoutProcessorSink> processor) const {
+  // 0 and 1 are taken, above.
+  const int ssrc = static_cast<int>(voices_.size()) + 2;
+  voices_.push_back(std::make_unique<Spoken>(std::move(source),
+                                             std::move(processor), ssrc));
+  mixer_->AddSource(voices_.back().get());
 }
 
 rust::Vec<int16_t> PlayoutMix::mix(size_t num_channels) const {

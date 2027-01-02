@@ -14,12 +14,15 @@ use yapp_protocol::bot_gateway::close as bot_close;
 use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto, ProgramHears};
 use yapp_protocol::game_seats::SeatGameDto;
 use yapp_protocol::games::{GameKind, GameListResponse};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_server::apps::panels::Whose;
 use yapp_server::games::tables::{OTHERS, OURS, Served, Whose as WhoseProgram};
 use yapp_server::hub::WantedTable;
 use yapp_web_game::link::talk::LONGEST_HEARD;
 
 use super::app_support::manifest_for;
+use super::support::next_matching;
 use super::*;
 
 const GAMES: &[&str] = &["games"];
@@ -101,6 +104,18 @@ impl Program {
     async fn sends(&mut self, word: Value) {
         let word = Message::Text(word.to_string().into());
         self.ws.send(word).await.unwrap();
+    }
+
+    /// The next it hears but for a table that's gone: whoever sat there may get up before the
+    /// connection ends, and it hears of that or not.
+    async fn is_closed_as_its_paused(&mut self, why: &str) -> Option<u16> {
+        loop {
+            match self.next(T).await {
+                Some(Ok(ProgramHears::Gone { .. })) => {}
+                Some(end) => return end.expect_err(why),
+                None => panic!("{why}: still open"),
+            }
+        }
     }
 
     async fn is_closed(&mut self, why: &str) -> Option<u16> {
@@ -343,6 +358,67 @@ async fn another_communitys_tables_are_not_its_own(pool: PgPool) {
     assert_ne!(table, their_table);
 }
 
+/// Whoever runs a community pauses a game by switching its program's app off there: everybody gets
+/// up, and nobody sits down until it goes on. Elsewhere it's played as before.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_game_paused_in_a_community_is_played_everywhere_else(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (alice, bob, carol) = (
+        e.player("alice").await,
+        e.player("bob").await,
+        e.player("carol").await,
+    );
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let other = a_game(&e.c, "Lantern").await;
+    let pause = async |who: &Player, what: &str| {
+        let it = app.installation.id;
+        let path = format!("/v1/installations/{it}/{what}");
+        let r = e.c.post_json(&who.token, &path, &json!({})).await;
+        r.status()
+    };
+    let hub = &e.c.srv.state().hub;
+    e.sits(&bob, e.general).await;
+    e.sits(&carol, e.c.s.b_general).await;
+    assert_eq!(pause(&bob, "disable").await, StatusCode::FORBIDDEN);
+    assert_eq!(pause(&carol, "disable").await, StatusCode::NOT_FOUND);
+    assert_eq!(hub.players_in(e.general), [bob.user]);
+
+    let mut ws = e.c.gateway_with(&bob.token, APP).await;
+    assert_eq!(pause(&alice, "disable").await, StatusCode::OK);
+    let left = next_matching(&mut ws, "that Bob got up", |frame| match frame {
+        ServerFrame::GameLeft {
+            user_id,
+            channel_id,
+            paused,
+        } => Some((user_id, channel_id, paused)),
+        _ => None,
+    });
+    assert_eq!(left.await, (bob.user, e.general, true), "and why");
+    assert_eq!(hub.players_in(e.general), [], "not a moment later");
+    assert_eq!(hub.players_in(e.c.s.b_general), [carol.user]);
+    let r = e.try_sit(&bob, e.general, None).await;
+    // As when a community turned games off: an app shows such a refusal's own words.
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let said: ErrorBody = r.json().await.unwrap();
+    assert_eq!(said.error.code, ErrorCode::Forbidden);
+    assert_eq!(said.error.message, "this game is paused here");
+    // A conversation is no community's.
+    let with = json!({ "user_ids": [alice.user] });
+    let r = e.c.post_json(&bob.token, "/v1/dms", &with);
+    let direct: OpenDirectResponse = r.await.json().await.unwrap();
+    e.sits(&bob, direct.direct.id).await;
+    // Another game there isn't its program's.
+    let body = json!({ "channel_id": e.general, "game_id": other });
+    let asks = e.c.http.put(e.c.url("/v1/games/seat"));
+    let asks = asks.bearer_auth(&bob.token);
+    let asks = asks.header("Yapp-Features", APP.join(","));
+    let r = asks.json(&body).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    assert_eq!(pause(&alice, "enable").await, StatusCode::OK);
+    e.sits(&bob, e.general).await;
+}
+
 /// A bot's eyes: a private channel it isn't in, and one it's kept out of with its host.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_table_in_a_channel_the_bot_cant_see_isnt_there_for_it(pool: PgPool) {
@@ -431,7 +507,8 @@ async fn only_the_apps_token_with_the_right_gets_in(pool: PgPool) {
 }
 
 /// Each way to take the right or the app away. By the time whoever did it is told that it's
-/// done, the program hears nothing more and nobody hears it.
+/// done, the program hears nothing more and nobody hears it. Switched off by whoever runs the
+/// community, the game is paused there: Bob gets up, and sits down again once it goes on.
 #[sqlx::test(migrations = "./migrations")]
 async fn taking_the_app_or_its_right_away_ends_it_at_once(pool: PgPool) {
     let e = Evening::new(pool).await;
@@ -474,7 +551,12 @@ async fn taking_the_app_or_its_right_away_ends_it_at_once(pool: PgPool) {
             "pause" => drop(ask(Method::PATCH, of_app(""), json!({ "paused": true })).await),
             "kill" => drop(ask(Method::PUT, of_app("/killed"), json!({ "killed": true })).await),
             "rotate" => {
-                let r = ask(Method::POST, of_it("/token"), none).await;
+                let r = ask(
+                    Method::POST,
+                    of_it("/token"),
+                    json!({ "proof": { "password": PW } }),
+                )
+                .await;
                 let r: Value = r.json().await.unwrap();
                 token = r["token"].as_str().unwrap().to_owned();
             }
@@ -506,13 +588,23 @@ async fn taking_the_app_or_its_right_away_ends_it_at_once(pool: PgPool) {
             .await;
         // It's closed either way. But where it said something after that, Windows may throw away
         // the reason before it's read.
-        let code = program.is_closed(step).await;
+        let code = match step {
+            "disable" => program.is_closed_as_its_paused(step).await,
+            _ => program.is_closed(step).await,
+        };
         let lost = cfg!(windows) && code.is_none();
         assert!(lost || code == Some(bot_close::REVOKED), "{step}: {code:?}");
-        sees_program(&mut bobs, false, step).await;
-        bobs.hears_nothing(step).await;
+        if step == "disable" {
+            assert_eq!(e.c.srv.state().hub.players_in(e.general), [], "{step}");
+        } else {
+            sees_program(&mut bobs, false, step).await;
+            bobs.hears_nothing(step).await;
+        }
         match step {
-            "disable" => drop(ask(Method::POST, of_it("/enable"), json!({})).await),
+            "disable" => {
+                ask(Method::POST, of_it("/enable"), json!({})).await;
+                bobs = e.plays(&bob).await.0;
+            }
             "pause" => drop(ask(Method::PATCH, of_app(""), json!({ "paused": false })).await),
             "kill" => drop(ask(Method::PUT, of_app("/killed"), json!({ "killed": false })).await),
             "new version" => {

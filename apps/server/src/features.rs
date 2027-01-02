@@ -8,12 +8,12 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, DOING,
-    EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TABLE,
-    GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES,
-    ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
-    VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM,
-    WELCOME, WELCOME_TO_DO, header_names,
+    ACCOUNT, AGENTS_WAYS, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS,
+    DOCS_TREE, DOING, EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM,
+    GAMES_SCORE, GAMES_TABLE, GAMES_TOGETHER, INBOX, KEYS, LINES_LIVE, MODERATION, ONBOARDING,
+    PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS,
+    TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING,
+    VOICE_REACT, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub struct ClientFeatures {
     pub games_program: bool,
     /// `games.card.v1`: it shows the game on a message, and may send and press one.
     pub games_card: bool,
+    /// `games.score.v1`: it says how it goes for its person at a game, and shows it of others.
+    pub games_score: bool,
     /// `lines.live.v1`: it follows the live lines of panels.
     pub live_lines: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
@@ -93,6 +95,8 @@ pub struct ClientFeatures {
     pub second_share: bool,
     /// `passkeys.v1`: it can add passkeys and sign in with one.
     pub passkeys: bool,
+    /// `keys.v1`: it lists what somebody made that works without signing in.
+    pub keys: bool,
     /// `roles.v1`: it knows custom roles, and goes by where someone stands.
     pub roles: bool,
     /// `events.v1`: it shows events in channels, and what became of them in Activity.
@@ -107,6 +111,8 @@ pub struct ClientFeatures {
     pub voice_reclaim: bool,
     /// `docs.tree.v1`: it shows docs in a tree, so it is sent folders.
     pub docs_tree: bool,
+    /// `agents.ways.v1`: an agent's program that goes by what its owner chose with an order.
+    pub agents_ways: bool,
 }
 
 impl ClientFeatures {
@@ -144,7 +150,9 @@ impl ClientFeatures {
             games_table: named(GAMES_TABLE),
             games_program: named(GAMES_PROGRAM),
             games_card: named(GAMES_CARD),
+            games_score: named(GAMES_SCORE),
             docs_tree: named(DOCS_TREE),
+            agents_ways: named(AGENTS_WAYS),
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),
@@ -153,6 +161,7 @@ impl ClientFeatures {
             listening: named(VOICE_LISTEN),
             second_share: named(SHARE_SECOND),
             passkeys: named(PASSKEYS),
+            keys: named(KEYS),
             roles: named(ROLES),
             events: named(EVENTS),
             sections: named(SECTIONS),

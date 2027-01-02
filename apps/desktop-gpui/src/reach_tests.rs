@@ -526,7 +526,7 @@ fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
     assert!(o.until(found));
     let tree = a11y_tree::tree(o.cx);
     let label = "cat.png. This picture is damaged.";
-    assert_eq!(tree.buttons_in(label), ["Save…"]);
+    assert_eq!(tree.buttons_in(label), ["Save cat.png…"]);
     let retries = |tree: &A11yTree| {
         let buttons = tree.with_role("Button").into_iter();
         let mut names = buttons.filter_map(|b| b.label.clone());
@@ -596,6 +596,28 @@ fn every_button_while_editing_a_message_has_a_name(cx: &mut TestAppContext) {
     assert_eq!(tree.with_role("Note").iter().filter(|n| goes(n)).count(), 1);
 }
 
+/// Each file has its own button, in the draft and in a message you edit.
+#[gpui::test]
+fn what_takes_a_file_off_says_which(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    use crate::composer::ComposeTarget::Channel;
+    let mut o = with_a_picture(cx, LocalFile::Ready("/nowhere/cat.png".into()));
+    let dir = tempfile::tempdir().expect("a folder");
+    let files = ["notes.txt", "plan.txt"].map(|name| dir.path().join(name));
+    for file in &files {
+        std::fs::write(file, "hi").expect("written");
+    }
+    o.shell(|s, window, cx| {
+        s.add_files(Channel, files, cx);
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("the message");
+        s.start_edit(Channel, &row, window, cx);
+    });
+    let tree = a11y_tree::tree(o.cx);
+    for name in ["Remove notes.txt", "Remove plan.txt", "Remove cat.png"] {
+        assert!(tree.has("Button", name), "{name}");
+    }
+}
+
 /// The keys on the newest message.
 fn on_the_newest(o: &mut Opened<'_>) {
     use crate::composer::ComposeTarget;
@@ -650,18 +672,26 @@ fn a_dot_on_a_message_repeats_the_last_reaction(cx: &mut TestAppContext) {
     let party = yapp_domain::ReactionEmoji::parse("🎉").expect("an emoji");
     o.cx.simulate_keystrokes("escape");
     o.shell(|s, _, cx| {
-        s.last_reaction = Some(party);
+        s.last_reaction = Some(party.clone());
         cx.notify();
     });
     o.cx.simulate_keystrokes(".");
     assert!(o.shell(|s, _, _| !s.quick_reactions.is_open()));
-    // Offline, so the reaction itself can't arrive: that it was asked for is said.
-    assert!(o.until(|s| s.composer_notice.is_some()));
+    // Offline, so it waits.
+    let waiting = |s: &mut Shell| -> Vec<(yapp_domain::ReactionEmoji, i64)> {
+        let list = s.list.as_mut().expect("the chat");
+        let rows = 0..list.len();
+        rows.filter_map(|ix| list.row(ix))
+            .flat_map(|row| row.reactions_wait)
+            .collect()
+    };
+    assert!(o.until(|s| !waiting(s).is_empty()));
+    let first = o.shell(|s, _, _| waiting(s));
+    assert!(first.len() == 1 && first[0].0 == party, "{first:?}");
     // Held, it isn't asked for again.
-    o.shell(|s, _, _| s.composer_notice = None);
     o.goes_on(".", 2);
     o.run_jobs();
-    assert!(o.shell(|s, _, _| s.composer_notice.is_none()));
+    assert_eq!(o.shell(|s, _, _| waiting(s)), first);
 }
 
 /// How a dialog opens here: with nothing of this computer's, and nobody asked.

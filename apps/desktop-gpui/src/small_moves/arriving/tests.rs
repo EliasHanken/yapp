@@ -310,7 +310,7 @@ impl Render for Alone {
         let now = cx.background_executor().now();
         let row = div().w_full().h(px(self.high));
         let row = match self.room.moves(now) {
-            true => self.room.around(row.into_any_element(), true, now),
+            true => self.room.around(row.into_any_element(), Lies::Cut, now),
             false => row.into_any_element(),
         };
         let row = div().w_full().child(row).debug_selector(|| "row".into());

@@ -49,6 +49,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::agents::AgentChoice;
 use crate::app_settings::AppSettings;
 use crate::at_once::OverTheCache;
 use crate::error::{ClientError, Result};
@@ -66,7 +67,7 @@ pub(crate) use waiting::{Waiting, Wanted};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 42;
+const SCHEMA_VERSION: i64 = 43;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -131,6 +132,26 @@ pub(crate) struct Inner {
     order: order::Order,
     /// What you changed that the server hasn't answered, laid over what's read here.
     over: OverTheCache,
+}
+
+/// What's in the way of something that goes to `channel`: what waits for the same list, as in
+/// [`Cache::next_outbox`]. A reply that's only in a thread is in nobody's way in the channel.
+#[derive(Clone, Copy)]
+pub(crate) struct Before {
+    pub channel: ChannelId,
+    pub thread_root: Option<MessageId>,
+    /// It's shown in the channel, perhaps in the thread too.
+    pub in_channel: bool,
+}
+
+impl Before {
+    pub(crate) fn of(channel: ChannelId, thread_root: Option<MessageId>, also: bool) -> Before {
+        Before {
+            channel,
+            thread_root,
+            in_channel: thread_root.is_none() || also,
+        }
+    }
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -220,6 +241,8 @@ pub struct OutboxItem {
     /// With `thread_root`: the last reply held there when it was queued, so how far you
     /// had read. `None` if it was queued before this was kept.
     pub thread_read_seq: Option<Seq>,
+    /// What you chose for the agent that it's an order to.
+    pub choice: Option<AgentChoice>,
 }
 
 /// A message that mentions you, and where.
@@ -247,6 +270,8 @@ pub struct TakenBack {
     pub thread_root: Option<MessageId>,
     pub also_in_channel: bool,
     pub body: String,
+    /// What you had chosen for an agent with it. Without it, the same text could do more.
+    pub choice: Option<AgentChoice>,
 }
 
 /// What an outgoing message carries.
@@ -263,6 +288,8 @@ pub(crate) struct Draft {
     pub(crate) silent: bool,
     /// Not sent before this time (Undo Send): until then it can be taken back.
     pub(crate) held_until_ms: Option<i64>,
+    /// An order to an agent, with what you chose for it.
+    pub(crate) choice: Option<AgentChoice>,
     /// A new forum post's title (forum slice 1b).
     pub(crate) post_title: Option<String>,
 }
@@ -278,6 +305,7 @@ impl Draft {
             also_in_channel: also,
             silent: false,
             held_until_ms: None,
+            choice: None,
             post_title: None,
         }
     }
@@ -548,10 +576,20 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             Ok(())
         }
         41 => {
-            // v42: small changes that wait for a connection (#1249).
+            // v42: what you chose for an agent with an order that isn't sent (`agents.ways.v1`).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN agent_choice TEXT;
+                 PRAGMA user_version = 42;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        42 => {
+            // v43: small changes that wait for a connection (#1249).
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(waiting::TABLE)?;
-            tx.pragma_update(None, "user_version", 42)?;
+            tx.pragma_update(None, "user_version", 43)?;
             tx.commit()?;
             Ok(())
         }
@@ -1449,6 +1487,7 @@ impl Cache {
             also_in_channel: false,
             silent: false,
             held_until_ms: None,
+            choice: None,
             post_title: None,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
@@ -1474,6 +1513,7 @@ impl Cache {
             also_in_channel: false,
             silent: false,
             held_until_ms: Some(held_until_ms),
+            choice: None,
             post_title: None,
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)
@@ -1492,7 +1532,8 @@ impl Cache {
                 let tx = conn.transaction()?;
                 let held = tx
                     .query_row(
-                        "SELECT m.local_id, m.channel_id, m.thread_root, m.also_in_channel, m.body
+                        "SELECT m.local_id, m.channel_id, m.thread_root, m.also_in_channel, m.body,
+                         m.agent_choice
                          FROM outbox o JOIN messages m ON m.local_id = o.local_id
                          WHERE m.client_message_id = ?1 AND o.held_until_ms IS NOT NULL",
                         [blob(client_message_id.as_uuid())],
@@ -1504,6 +1545,8 @@ impl Cache {
                                     thread_root: opt_uuid_at(r, 2)?.map(MessageId::from_uuid),
                                     also_in_channel: r.get(3)?,
                                     body: r.get(4)?,
+                                    choice: (r.get::<_, Option<String>>(5)?)
+                                        .map(|kept| AgentChoice::read(&kept)),
                                 },
                             ))
                         },
@@ -1554,9 +1597,14 @@ impl Cache {
             .await
     }
 
-    /// Let the holds in `channel` (its threads included) go now, as for something sent
-    /// there at once that must not overtake them. Returns the messages let go.
-    pub async fn release_holds_in(&self, channel: ChannelId, now_ms: i64) -> Result<Vec<i64>> {
+    /// Let the holds `before` go now, as for something sent there at once that must not
+    /// overtake them. Returns the messages let go.
+    pub(crate) async fn release_holds_in(&self, before: Before, now_ms: i64) -> Result<Vec<i64>> {
+        let Before {
+            channel,
+            thread_root,
+            in_channel,
+        } = before;
         self.inner
             .writer
             .run(move |conn| {
@@ -1564,14 +1612,31 @@ impl Cache {
                     "UPDATE outbox SET held_until_ms = NULL,
                      next_attempt_ms = min(next_attempt_ms, ?2)
                      WHERE channel_id = ?1 AND held_until_ms IS NOT NULL
+                       AND (thread_root = ?3
+                         OR ?4 AND (thread_root IS NULL OR EXISTS (SELECT 1 FROM messages m
+                           WHERE m.local_id = outbox.local_id AND m.also_in_channel)))
                      RETURNING local_id",
                 )?;
+                let root = thread_root.map(|root| blob(root.as_uuid()));
+                let channel = blob(channel.as_uuid());
                 let released = stmt
-                    .query_map(params![blob(channel.as_uuid()), now_ms], |r| r.get(0))?
+                    .query_map(params![channel, now_ms, root, in_channel], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 Ok(released)
             })
             .await
+    }
+
+    /// Whether the message sent as `client_message_id` is held, so that it can be taken back.
+    pub fn is_held(&self, client_message_id: ClientMessageId) -> Result<bool> {
+        self.inner.reads.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM outbox o JOIN messages m ON m.local_id = o.local_id
+                 WHERE m.client_message_id = ?1 AND o.held_until_ms IS NOT NULL)",
+                [blob(client_message_id.as_uuid())],
+                |r| r.get(0),
+            )?)
+        })
     }
 
     /// Whether any of the messages `local_ids` is still queued (not sent nor failed).
@@ -1635,6 +1700,7 @@ impl Cache {
             also_in_channel,
             silent,
             held_until_ms,
+            choice,
             post_title,
         } = draft;
         self.inner
@@ -1651,9 +1717,9 @@ impl Cache {
                 tx.execute(
                     "INSERT INTO messages (channel_id, author_id, client_message_id, body, created_at_ms,
                      state, attachments, reply_to, reply_to_seq, thread_root, silent,
-                     also_in_channel, post_title)
+                     also_in_channel, post_title, agent_choice)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7,
-                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9, ?10, ?11)",
+                      (SELECT seq FROM messages WHERE id = ?7), ?8, ?9, ?10, ?11, ?12)",
                     params![
                         blob(channel.as_uuid()),
                         blob(author.id.as_uuid()),
@@ -1665,7 +1731,8 @@ impl Cache {
                         thread_root,
                         silent,
                         also_in_channel,
-                        post_title
+                        post_title,
+                        choice.map(|choice| choice.kept())
                     ],
                 )?;
                 let local_id = tx.last_insert_rowid();
@@ -2124,7 +2191,7 @@ impl Cache {
             let mut stmt = conn.prepare_cached(concat!(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
                  m.attachments, m.reply_to, o.thread_root, m.silent, m.also_in_channel,
-                 m.post_title, m.thread_read_seq
+                 m.post_title, m.thread_read_seq, m.agent_choice
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE ",
                 outbox_head!(),
@@ -2148,6 +2215,7 @@ impl Cache {
                     title: r.get(10)?,
                     thread_read_seq: (r.get::<_, Option<i64>>(11)?)
                         .and_then(|seq| Seq::try_from(seq).ok()),
+                    choice: (r.get::<_, Option<String>>(12)?).map(|kept| AgentChoice::read(&kept)),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

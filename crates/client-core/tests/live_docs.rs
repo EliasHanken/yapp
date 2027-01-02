@@ -1087,6 +1087,7 @@ async fn what_you_wrote_waits_while_the_server_has_docs_switched_off(pool: PgPoo
     t.env.start_server_with(off).await;
     back_online(&[&bob]).await;
     assert!(!bob.server_has_docs() && !bob.server_has_live_docs());
+    assert!(!bob.server_deletes_comments());
     // Long enough to be asked for, if it were.
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(bobs.doc.now().state, LiveState::Offline);

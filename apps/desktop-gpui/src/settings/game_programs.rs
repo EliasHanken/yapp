@@ -25,6 +25,7 @@ use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// What the card is called, on the page and in the search.
 pub(crate) const NAME: &str = "Games that know you";
@@ -141,7 +142,7 @@ impl SettingsPanel {
         let c = t.colors;
         let card = section(&t, NAME);
         let card = match self.privacy.games.as_ref()? {
-            Remote::Loading => card.child(div().text_color(c.muted).child("Loading…")),
+            Remote::Loading => card.child(loading("Loading…", &t)),
             Remote::Failed(why) => card.child(load_failed(
                 why.clone(),
                 retry_button("games-that-know-retry", &t).on_click(cx.listener(

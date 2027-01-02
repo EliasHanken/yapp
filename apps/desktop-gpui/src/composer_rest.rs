@@ -109,10 +109,13 @@ mod tests {
         o.cx.run_until_parked();
     }
 
-    /// Whether the press did something. Nothing connects, so what it sends fails, and
-    /// that's said; the link asks before it goes where it goes.
-    fn counted(o: &mut Opened<'_>) -> bool {
-        o.until(|s| s.composer_notice.is_some() || s.confirming.is_some())
+    /// Whether the press on `what` did something. Nothing connects, so the reaction waits, and
+    /// what the button sends fails and that's said; the link asks before it goes where it goes.
+    fn counted(o: &mut Opened<'_>, what: &str) -> bool {
+        o.until(|s| match what {
+            REACTION => s.client.changes_waiting().is_ok_and(|n| n == 1),
+            _ => s.composer_notice.is_some() || s.confirming.is_some(),
+        })
     }
 
     #[gpui::test]
@@ -126,7 +129,7 @@ mod tests {
             });
             press(&mut o, what);
             assert!(
-                what == WORDS || counted(&mut o),
+                what == WORDS || counted(&mut o, what),
                 "the press on {what} counts"
             );
             if [REACTION, BUTTON].contains(&what) {
@@ -147,7 +150,7 @@ mod tests {
         o.shell(|s, window, cx| window.focus(&s.list_focus, cx));
         assert_eq!(bounds(&mut o, BUTTON), before);
         press(&mut o, BUTTON);
-        assert!(counted(&mut o));
+        assert!(counted(&mut o, BUTTON));
     }
 
     #[gpui::test]

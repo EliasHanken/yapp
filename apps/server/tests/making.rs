@@ -70,6 +70,8 @@ impl Making {
     }
 
     async fn make(&self, token: &str, channel: ChannelId, body: Value) -> Response {
+        let mut body = body;
+        body["proof"] = json!({ "password": support::PW });
         let path = format!("/v1/channels/{channel}/panels/make");
         self.c.post_json(token, &path, &body).await
     }
@@ -114,7 +116,13 @@ impl Making {
 
     async fn new_code(&self, token: &str, id: InstallationId) -> Response {
         let path = format!("/v1/installations/{id}/link");
-        self.c.post_json(token, &path, &json!({})).await
+        self.c
+            .post_json(
+                token,
+                &path,
+                &json!({ "proof": { "password": support::PW } }),
+            )
+            .await
     }
 
     async fn link(&self, token: &str, id: InstallationId) -> AppLinkDto {
@@ -455,6 +463,35 @@ async fn a_code_works_once_and_says_whose_computer(pool: PgPool) {
     assert_eq!(m.c.bot_me(&got.token).await.status(), StatusCode::OK);
 }
 
+/// Whoever linked a computer and then said no to the bot there.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_gives_up_its_own_token(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let made = m.thursday(&m.alice).await;
+    let id = made.installation_id;
+    let first = m.traded(&made.link.code).await.token;
+    let give_up = async |token: String| {
+        let ask = m.c.http.delete(m.c.url("/v1/bot/token"));
+        ask.bearer_auth(token).send().await.unwrap().status()
+    };
+    // A person's session is no bot's token, and stays.
+    assert_eq!(give_up(m.alice.clone()).await, StatusCode::UNAUTHORIZED);
+
+    assert_eq!(give_up(first.clone()).await, StatusCode::NO_CONTENT);
+    assert_eq!(m.c.bot_me(&first).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(m.link(&m.alice, id).await.computer, None);
+    let log = m.c.audit(&m.alice, m.c.s.ws_a).await;
+    let ended = (AuditAction::AppTokenEnded, "Thursday".to_owned());
+    assert_eq!(log.iter().filter(|line| **line == ended).count(), 1);
+
+    // It's only the token: linked anew it works, and the old one ends nothing any more.
+    let code: LinkCodeDto = m.new_code(&m.alice, id).await.json().await.unwrap();
+    let second = m.traded(&code.code).await.token;
+    assert_eq!(give_up(first).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(m.c.bot_me(&second).await.status(), StatusCode::OK);
+    assert!(m.link(&m.alice, id).await.computer.is_some());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn of_two_computers_with_one_code_only_one_is_linked(pool: PgPool) {
     let m = Making::new(pool).await;
@@ -607,6 +644,7 @@ async fn a_computers_name_is_one_short_line(pool: PgPool) {
 async fn guessing_and_asking_have_an_end(pool: PgPool) {
     let config = Config {
         link_codes_per_ip: (3, Duration::from_secs(600)),
+        login_attempts: (1000, Duration::from_secs(60)),
         ..Config::default()
     };
     let m = Making::with(pool, config).await;

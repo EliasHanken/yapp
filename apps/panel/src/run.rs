@@ -32,6 +32,7 @@ use super::computer::{self, Computer};
 use super::contract::{self, Answer, Asked, By, Kind, Press, Used, Why, Written};
 use super::crowd::{Crowd, Entry};
 use super::folder::Panel;
+use super::game;
 use super::link::{
     Folder, Link, NEW_CODE, Origin, is_refused, is_switched_off, is_unknown, no_longer_linked,
     not_linked,
@@ -262,6 +263,13 @@ pub(crate) async fn keep_going(
     stop: &Stop,
 ) -> Result<Ended> {
     let out = Arc::clone(&window.out);
+    let game = match &panel.game {
+        None => None,
+        Some(run) => {
+            let game = Program::find(run.clone(), folder).await;
+            Some(game.map_err(|e| anyhow!("The game: {e}"))?.stopped_by(stop))
+        }
+    };
     let (program, link) = match way {
         Way::Anew(server, code) => {
             let (program, report) = check::try_out(panel, folder, None, &[], stop).await;
@@ -321,7 +329,7 @@ pub(crate) async fn keep_going(
     let client = held.client(&link)?;
     let done = serve(
         client,
-        program,
+        (program, game),
         (panel.kind, panel.every),
         &link,
         window.clone(),
@@ -340,8 +348,8 @@ pub(crate) async fn keep_going(
     }
     out(match ended {
         e if is_refused(&e) && window.app.is_some() => format!(
-            "This computer isn't linked to {} any more. Another one was linked, or the app was \
-             removed. Press Start to link this one again.",
+            "This computer isn't linked to {} any more. Another one was linked, its link was \
+             ended, or the app was removed. Press Start to link this one again.",
             link.name
         ),
         e if is_refused(&e) => no_longer_linked(&link.name),
@@ -369,6 +377,7 @@ pub struct Times {
     pub look: Duration,
     /// What a bot has for an answer: everyone who wrote after them waits.
     pub for_an_answer: Duration,
+    pub(crate) game: game::Times,
 }
 
 impl Default for Times {
@@ -377,15 +386,16 @@ impl Default for Times {
             look: SWITCHED_ON,
             // What `check` gives it.
             for_an_answer: FOR_A_PAGE,
+            game: game::Times::default(),
         }
     }
 }
 
 /// Until it can't go on, and why. An app that's switched off may be switched on again: that's
-/// looked for every so often.
+/// looked for every so often. The second program is that of the game beside it, if there's one.
 pub async fn serve(
     client: Client,
-    program: Program,
+    programs: (Program, Option<Program>),
     (kind, every): (Kind, Option<Duration>),
     link: &Link,
     window: impl Into<Window>,
@@ -393,9 +403,9 @@ pub async fn serve(
 ) -> Error {
     let window = window.into();
     loop {
-        let (client, program) = (client.clone(), program.clone());
+        let (client, programs) = (client.clone(), programs.clone());
         let me = client.clone();
-        let ended = connected(client, program, (kind, every), link, window.clone(), times).await;
+        let ended = connected(client, programs, (kind, every), link, window.clone(), times).await;
         if !is_refused(&ended) || !comes_back(&me, &link.name, &window.out, times.look).await {
             return ended;
         }
@@ -437,13 +447,14 @@ async fn comes_back(client: &Client, name: &str, out: &Output, look: Duration) -
 
 async fn connected(
     client: Client,
-    program: Program,
+    (program, game): (Program, Option<Program>),
     (kind, every): (Kind, Option<Duration>),
     link: &Link,
     window: Window,
     times: Times,
 ) -> Error {
     let out = Arc::clone(&window.out);
+    let has_game = game.is_some();
     let (pressed, presses) = mpsc::channel(PRESSES);
     let moved = Arc::new(Notify::new());
     let over = Arc::new(watch::Sender::new(false));
@@ -468,6 +479,19 @@ async fn connected(
     let name = link.name.clone();
     let (written, bots_name, bots_out) = (pressed.clone(), name.clone(), Arc::clone(&out));
     let crowd = Crowd::default();
+    let plays = {
+        let (client, out, over) = (
+            client.clone(),
+            Arc::clone(&runner.window.out),
+            Arc::clone(&over),
+        );
+        async move {
+            match game {
+                Some(game) => game::keep_going(client, game, out, times.game, over).await,
+                None => std::future::pending().await,
+            }
+        }
+    };
     let bot = Bot::new(client)
         .other_buttons(move |i| used(i, pressed.clone(), name.clone(), Arc::clone(&out)))
         .other_commands(move |i| {
@@ -488,23 +512,37 @@ async fn connected(
             }
             async { Ok(()) }
         });
-    let mut runs = pin!(runner.run());
+    let (mut runs, mut plays) = (pin!(runner.run()), pin!(plays));
+    // Whichever can't go on, both programs may be in the middle of their notes.
     let ended = tokio::select! {
-        ended = bot.run() => ended,
-        e = &mut runs => return e,
+        ended = bot.run() => ended.err().unwrap_or_else(connection_ended),
+        e = &mut runs => {
+            over.send_replace(true);
+            if has_game {
+                let _ = plays.await;
+            }
+            return e;
+        }
+        e = &mut plays => {
+            over.send_replace(true);
+            let _ = runs.await;
+            return e;
+        }
     };
-    // The program may be in the middle of its notes.
     over.send_replace(true);
     let _ = runs.await;
-    ended.err().unwrap_or_else(connection_ended)
+    if has_game {
+        let _ = plays.await;
+    }
+    ended
 }
 
-async fn is_over(over: &watch::Sender<bool>) {
+pub(crate) async fn is_over(over: &watch::Sender<bool>) {
     // It can't fail while there's a sender, which is here.
     let _ = over.subscribe().wait_for(|over| *over).await;
 }
 
-fn connection_ended() -> Error {
+pub(crate) fn connection_ended() -> Error {
     Error::Network("the connection ended".to_owned())
 }
 
@@ -1074,7 +1112,7 @@ fn only_tried(say: Option<String>, post: &str) -> String {
 }
 
 /// `what`, with this computer's time before it.
-fn said_at(what: &str) -> String {
+pub(crate) fn said_at(what: &str) -> String {
     format!("{} {what}", jiff::Zoned::now().strftime("%H:%M"))
 }
 
