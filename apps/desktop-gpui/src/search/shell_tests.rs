@@ -340,7 +340,7 @@ fn what_the_menu_of_its_name_had_is_found_by_its_old_name(cx: &mut TestAppContex
         ("Change the look", "Look"),
         (
             "Welcome page and rules",
-            "Show this workspace's welcome page and rules",
+            "Show the welcome page: help to begin, and the rules",
         ),
         ("New channel", "New channel"),
     ] {
