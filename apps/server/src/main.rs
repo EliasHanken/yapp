@@ -330,6 +330,9 @@ enum AdminCommand {
     },
     /// Turn two-step sign-in off for someone who lost both their authenticator and
     /// their recovery codes. Check it's really them first: this is a way into the account.
+    /// It signs them out everywhere, removes their passkeys, unlinks their agents, and ends the
+    /// bots' tokens, webhook addresses and AI tokens they made, and every recovery code that
+    /// wasn't used, also one you made for them.
     TwoFactorOff { username: String },
     /// Remove every passkey of someone who lost the device they're on. They sign in with
     /// their password. Devices already signed in stay so, with a passkey too: Settings ›
@@ -458,6 +461,13 @@ fn official_bots() -> &'static [OfficialBot] {
     #[cfg(not(feature = "testing"))]
     yapp_official_bots::SHIPPED
 }
+
+/// What `two-factor-off` ends besides.
+const RESET_ENDS: &str = "they're signed out on every device, their passkeys are removed, and the \
+    bots' tokens, link codes, webhook addresses and AI tokens they made have ended. Their agents \
+    need linking again. No recovery code of theirs works any more, whoever made it: have them save \
+    new ones once they're in. They sign in with their password; to have them set a new one, make \
+    them a recovery code";
 
 fn main() -> anyhow::Result<()> {
     init_tracing();
@@ -1051,11 +1061,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 None => anyhow::bail!("no user {}", username.as_str()),
                 Some((id, true)) => println!(
                     "two-step sign-in is now off for {} ({id}); they sign in with their \
-                     password alone",
+                     password alone\n{RESET_ENDS}",
                     username.as_str()
                 ),
                 Some((id, false)) => println!(
-                    "two-step sign-in was already off for {} ({id}); nothing changed",
+                    "two-step sign-in was already off for {} ({id})\n{RESET_ENDS}",
                     username.as_str()
                 ),
             }

@@ -41,16 +41,28 @@ impl Pattern {
         ]
     };
 
+    /// Those that are a full round ball also at the size of a line of text, at rest. The others
+    /// fall apart there into lines and lumps, and are only for what's at work.
+    pub(crate) const FULL: [Pattern; 5] = {
+        use Pattern::*;
+        [Even, Ribbons, Cube, Halves, Bowls]
+    };
+
     /// That of `agent`, the same on everyone's computer. Two agents can have the same one.
     pub(crate) fn of(agent: UserId) -> Pattern {
-        let nth = spread(agent.as_uuid()) % Self::ALL.len() as u64;
-        Self::ALL[nth as usize]
+        let (nth, all) = (spread(agent.as_uuid()), Self::ALL.len() as u64);
+        let one = Self::ALL[(nth % all) as usize];
+        match Self::FULL.contains(&one) {
+            true => one,
+            false => Self::FULL[(nth / all % Self::FULL.len() as u64) as usize],
+        }
     }
 
     /// Another one, for those who help it.
     pub(crate) fn of_helpers(agent: UserId) -> Pattern {
-        let nth = spread(agent.as_uuid()) % Self::ALL.len() as u64 + 4;
-        Self::ALL[nth as usize % Self::ALL.len()]
+        let own = Self::of(agent);
+        let nth = Self::ALL.iter().position(|one| *one == own).unwrap_or(0);
+        Self::ALL[(nth + 4) % Self::ALL.len()]
     }
 
     /// Where its `n` dots lie, from top to bottom, so that each has a short way to where it

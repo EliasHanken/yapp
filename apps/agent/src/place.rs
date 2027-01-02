@@ -27,7 +27,7 @@ use crate::own::Own;
 use crate::pages::{Left, answer};
 use crate::setup::Talk;
 use crate::tool;
-use crate::yapp::AT_THE_START;
+use crate::yapp::{self, AT_THE_START};
 
 /// Who sees the page that jobs have theirs in, and who reads the channel that the agent works in.
 /// Whoever sees a page in there sees that one too: nobody else can be let into what's inside.
@@ -193,7 +193,7 @@ pub async fn choose(
     // Not under a console that's open: it goes by what was there at its start.
     let _held = own.hold()?;
     let config = Config::read(&own)?;
-    let client = Client::new(config.server.as_str(), Keep::token_of(&own, &config)?)?;
+    let client = yapp::client(&config.server, Keep::token_of(&own, &config)?)?;
     let me = client.me().await?;
     let knows = |feature| me.features.iter().any(|f| f == feature);
     if !knows(AGENTS_PAGES) || !knows(AGENTS_READERS) {
@@ -264,7 +264,7 @@ pub fn nowhere(agents: &Path, name: &str) -> Result<&'static str> {
 pub async fn word_at_the_start(own: &Own, only_reads: bool) -> Option<String> {
     let config = Config::read(own).ok()?;
     let place = config.pages_in.as_ref()?;
-    let client = Client::new(config.server.as_str(), Keep::token_of(own, &config).ok()?);
+    let client = yapp::client(&config.server, Keep::token_of(own, &config).ok()?);
     let client = client.ok()?;
     let looks = async {
         let page = client.docs().await.ok()?;

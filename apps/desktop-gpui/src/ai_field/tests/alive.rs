@@ -180,14 +180,16 @@ fn the_line_under_it_says_how_it_goes(cx: &mut TestAppContext) {
     };
     assert_eq!(line(&mut o), None);
     doing(&mut o, &asked, Some(AgentDoingKind::Reading));
-    let works = "It's working. Stop works at any moment.";
+    let works = "Atlas is at work. Stop works at any moment.";
     assert_eq!(line(&mut o).as_deref(), Some(works));
     doing(&mut o, &asked, Some(AgentDoingKind::WaitingForYes));
-    let waits = "It waits for you. Stop works at any moment.";
-    assert_eq!(line(&mut o).as_deref(), Some(waits));
+    assert_eq!(line(&mut o).as_deref(), Some("Atlas needs your yes"));
+    doing(&mut o, &asked, Some(AgentDoingKind::Thinking));
+    let thinks = "Atlas thinks. Stop works at any moment.";
+    assert_eq!(line(&mut o).as_deref(), Some(thinks));
     // The button asks then, and the line doesn't promise what isn't there.
     o.cx.simulate_input("and the footer");
-    assert_eq!(line(&mut o).as_deref(), Some("It waits for you."));
+    assert_eq!(line(&mut o).as_deref(), Some("Atlas thinks."));
     assert!(said(&mut o, "Everyone in #general sees it") > 0);
 }
 

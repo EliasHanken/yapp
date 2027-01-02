@@ -11,10 +11,7 @@
 //!
 //! Both show only on a server that has them; the server checks every step again.
 
-use gpui::{
-    AnyElement, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, div, px,
-};
+use gpui::{AnyElement, Div, InteractiveElement as _, IntoElement as _, Styled as _, div, px};
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_protocol::ai_tokens::{AiScope, AiTokenDto};
@@ -84,17 +81,6 @@ fn card(t: &Theme) -> Div {
         .rounded(px(t.radius.md))
         .border_1()
         .border_color(t.colors.line)
-}
-
-/// What a page shows while it fetches: `said`, announced as a status.
-fn loading(id: &'static str, said: &'static str, t: &Theme) -> gpui::AnyElement {
-    div()
-        .id(id)
-        .role(Role::Status)
-        .aria_label(said)
-        .text_color(t.colors.muted)
-        .child(said)
-        .into_any_element()
 }
 
 /// The outcome of the last action, said aloud as it changes: a confirmation as a status,

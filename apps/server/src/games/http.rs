@@ -11,7 +11,9 @@ use axum::extract::{FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use yapp_domain::{GameDigest, GameId, Power, WorkspaceId};
-use yapp_protocol::game_seats::{GameSeatResponse, SetGamesRequest, TakeGameSeatRequest};
+use yapp_protocol::game_seats::{
+    GameSeatResponse, SetGameScoreRequest, SetGamesRequest, TakeGameSeatRequest,
+};
 use yapp_protocol::games::GameListResponse;
 use yapp_protocol::http::AuditAction;
 
@@ -107,6 +109,21 @@ pub async fn get_up(
     state
         .hub
         .leave_game(session.user.id, session.session_id, turn);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/games/seat/score`: how it goes for whoever sits there, as their game says it.
+pub async fn score(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<SetGameScoreRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    require(features.games_together && features.games_score)?;
+    let Json(req) = body.map_err(json_error)?;
+    let (user, device) = (session.user.id, session.session_id);
+    state.limit_scores(user)?;
+    seats::say_how_it_goes(&state, user, device, req).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

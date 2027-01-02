@@ -40,6 +40,8 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 # Starts an AI tool away from the terminal, ends it with all it started, forgets what was typed before a question, and goes through the agent's folder without following a link. A safe wrapper, so there's no `unsafe` here.
 nix = { version = "0.31", default-features = false, features = ["dir", "fs", "process", "signal", "term"] }
+# How wide the terminal is, which nix has no safe call for. `yapp-term` has it already.
+rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 
 # Where the app keeps its session, too.
 [target.'cfg(target_os = "macos")'.dependencies]

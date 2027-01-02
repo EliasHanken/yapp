@@ -30,6 +30,7 @@ use crate::ui::in_view::{InView, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::{not_yet, outcome};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
+use crate::ui::waiting::loading;
 use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{Mark, WorkspaceIcon};
 
@@ -63,7 +64,7 @@ impl Render for LookPage {
         let locked = self.is_locked();
         let look: Vec<AnyElement> = match &self.saved {
             _ if !self.may.look => Vec::new(),
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => {
                 let again = retry_button("look-retry", &t)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));

@@ -37,6 +37,17 @@ pub(crate) fn goes(by: Movement, at: Instant) -> Moving {
     way
 }
 
+/// How a row lies in its room while that opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lies {
+    /// From its top on, and what's beyond the room is cut off.
+    Cut,
+    /// From its top on, all of it.
+    AtTheTop,
+    /// Where it ends up as the room opens upwards, all of it.
+    AtTheFoot,
+}
+
 /// The room a row makes for itself.
 #[derive(Clone)]
 pub(crate) struct Room {
@@ -67,7 +78,7 @@ impl Room {
     }
 
     /// How much higher it will be.
-    pub(crate) fn lacks(&self, now: Instant) -> Pixels {
+    fn lacks(&self, now: Instant) -> Pixels {
         px((self.grows.get()).map_or(0.0, |grows| grows.goal() - grows.at(now)))
     }
 
@@ -86,9 +97,8 @@ impl Room {
         self.grows.set(Some(grows));
     }
 
-    /// `row` in its room, as far as that is open `now`. What's beyond is cut off if it
-    /// `clips`.
-    pub(crate) fn around(&self, row: AnyElement, clips: bool, now: Instant) -> AnyElement {
+    /// `row` in its room, as far as that is open `now`.
+    pub(crate) fn around(&self, row: AnyElement, lies: Lies, now: Instant) -> AnyElement {
         let room = self.clone();
         let measures = canvas(
             move |bounds, window, _| {
@@ -97,16 +107,20 @@ impl Room {
             },
             |_, _, _, _| {},
         );
-        let inside = div().absolute().top_0().left_0().w_full();
+        let low = match lies {
+            Lies::AtTheFoot => self.lacks(now),
+            Lies::Cut | Lies::AtTheTop => px(0.0),
+        };
+        let inside = div().absolute().top(-low).left_0().w_full();
         let place = div()
             .relative()
             .w_full()
             .h(self.high(now))
             .opacity(self.shows.at(now).clamp(0.0, 1.0))
             .child((inside.child(row)).child(measures.absolute().top_0().left_0().size_full()));
-        match clips {
-            true => place.overflow_hidden().into_any_element(),
-            false => place.into_any_element(),
+        match lies {
+            Lies::Cut => place.overflow_hidden().into_any_element(),
+            Lies::AtTheTop | Lies::AtTheFoot => place.into_any_element(),
         }
     }
 }

@@ -65,6 +65,15 @@ function result(round) {
   return `Lantern ${round.day - START} ${tries}/${TRIES}`;
 }
 
+/** How the day's round goes, for the player's line in YAPP: never the word or a guess. Nothing of
+ *  practice, or before the first try. */
+function goes(round) {
+  const tries = round.guesses.length;
+  if (round.day === null || tries === 0) return "";
+  if (round.found) return `Found in ${tries} of ${TRIES}`;
+  return round.over ? "Not found today" : `${tries} of ${TRIES} tries`;
+}
+
 /** What's known of each letter after these guesses: the best mark it had. */
 function known(guesses, word) {
   const best = {};

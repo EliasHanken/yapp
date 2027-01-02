@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, GameId, GameTableId, MAX_GAME_SEATS, SessionId, UserId};
+use yapp_domain::{ChannelId, GameId, GameScore, GameTableId, MAX_GAME_SEATS, SessionId, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TableWish};
 use yapp_protocol::gateway::ServerFrame;
 
@@ -34,6 +34,8 @@ struct GameSeat {
     /// Their place at a table, from an app that knows tables. Dropped, whoever talks there on
     /// the strength of it is out.
     place: Option<Place>,
+    /// How it goes, as their game says it.
+    score: Option<GameScore>,
 }
 
 impl GameSeat {
@@ -43,8 +45,13 @@ impl GameSeat {
             channel_id: self.channel,
             game: self.game.clone(),
             since: self.since,
-            table: self.place.as_ref().map(|place| place.table),
+            table: self.table(),
+            score: self.score.clone(),
         }
+    }
+
+    fn table(&self) -> Option<GameTableId> {
+        self.place.as_ref().map(|place| place.table)
     }
 
     fn held(&self, user: UserId) -> HeldGameSeat {
@@ -198,6 +205,19 @@ impl Outbox {
     }
 }
 
+impl Outbox {
+    /// Queue `seat`, of which only the score is new, for those of its channel's readers whose
+    /// app shows one.
+    fn tell_how_it_goes(&mut self, inner: &Inner, seat: GameSeatDto) {
+        let channel = seat.channel_id;
+        let Some(text) = encode(&ServerFrame::GameJoined(seat)) else {
+            return;
+        };
+        let readers = inner.by_channel.get(&channel).into_iter().flatten();
+        self.deliver(readers.filter(|(_, c)| c.games_score), &text);
+    }
+}
+
 impl Inner {
     /// Whether `user`'s device `session` has a connection that shows who plays.
     fn shows_games(&self, user: UserId, session: SessionId) -> bool {
@@ -321,10 +341,15 @@ impl Hub {
                         }
                     }
                 }
+                // What the game on the other device said, or at the other table, is over.
+                let moved = held.table() != table;
+                let said = (another_device || moved) && held.score.take().is_some();
                 let shown = held.shown(user);
                 seats.sat.insert(user, turn);
                 if shown.table != table {
                     out.tell_who_plays(inner, channel, &ServerFrame::GameJoined(shown.clone()));
+                } else if said {
+                    out.tell_how_it_goes(inner, shown.clone());
                 }
                 drop(guard);
                 self.finish_voice(out);
@@ -342,6 +367,7 @@ impl Hub {
                 turn,
                 dropped: None,
                 place,
+                score: None,
             };
             let shown = seat.shown(user);
             let before_it = seats.by_user.insert(user, seat);
@@ -350,7 +376,7 @@ impl Hub {
             }
             seats.sat.insert(user, turn);
             if let Some(old) = before.filter(|old| *old != channel) {
-                out.tell_who_plays(inner, old, &left(user, old));
+                out.tell_who_plays(inner, old, &left(user, old, false));
             }
             out.tell_who_plays(inner, channel, &ServerFrame::GameJoined(shown.clone()));
             shown
@@ -379,14 +405,65 @@ impl Hub {
         }
     }
 
+    /// `user`'s seat as everyone who reads its channel sees it.
+    pub fn game_seat_of(&self, user: UserId) -> Option<GameSeatDto> {
+        let inner = self.read();
+        Some(inner.game_seats.by_user.get(&user)?.shown(user))
+    }
+
+    /// The seat `user`'s device `session` holds at `game`, and at `table` of it.
+    pub fn held_game(
+        &self,
+        user: UserId,
+        session: SessionId,
+        game: GameId,
+        table: Option<GameTableId>,
+    ) -> Option<HeldGameSeat> {
+        let inner = self.read();
+        let seat = inner.game_seats.by_user.get(&user);
+        let seat = seat.filter(|seat| seat.session == session && seat.game.id == game)?;
+        (seat.table() == table).then(|| seat.held(user))
+    }
+
+    /// From now on `score` stands on `seat`, and whoever reads its channel with an app that shows
+    /// it hears so. `false`: it isn't the same seat any more, and nothing changed.
+    pub fn say_how_it_goes(&self, seat: HeldGameSeat, score: Option<GameScore>) -> bool {
+        let mut out = Outbox::default();
+        {
+            let mut guard = self.write();
+            let inner = &mut *guard;
+            let held = inner.game_seats.by_user.get_mut(&seat.user);
+            let Some(held) = held.filter(|held| held.turn == seat.turn) else {
+                return false;
+            };
+            if held.score == score {
+                return true;
+            }
+            held.score = score;
+            let shown = held.shown(seat.user);
+            out.tell_how_it_goes(inner, shown);
+        }
+        self.finish_voice(out);
+        true
+    }
+
     /// End each of `seats` that is still the same one: whoever sat down again since is asked
     /// about by that request.
     pub fn end_held_games(&self, seats: &[HeldGameSeat]) {
+        self.end_held(seats, false);
+    }
+
+    /// The same, as their game was paused there: whoever reads the channel is told so.
+    pub fn end_paused_games(&self, seats: &[HeldGameSeat]) {
+        self.end_held(seats, true);
+    }
+
+    fn end_held(&self, seats: &[HeldGameSeat], paused: bool) {
         if seats.is_empty() {
             return;
         }
         let turns: HashMap<UserId, u64> = seats.iter().map(|s| (s.user, s.turn)).collect();
-        self.end_game_seats(|who, seat| turns.get(&who) == Some(&seat.turn));
+        self.end_seats(|who, seat| turns.get(&who) == Some(&seat.turn), paused);
     }
 
     /// `user` gets up if they sit at `game` in `channel`, whichever request got them that seat.
@@ -467,6 +544,11 @@ impl Hub {
 
     /// End every seat `over` takes, and tell those who can read its channel.
     fn end_game_seats(&self, over: impl Fn(UserId, &GameSeat) -> bool) {
+        self.end_seats(over, false);
+    }
+
+    /// The same; `paused`: as their game was paused there.
+    fn end_seats(&self, over: impl Fn(UserId, &GameSeat) -> bool, paused: bool) {
         let mut out = Outbox::default();
         {
             let mut guard = self.write();
@@ -483,16 +565,17 @@ impl Hub {
                 if let Some(place) = place {
                     inner.game_seats.tables.get_up(place);
                 }
-                out.tell_who_plays(inner, channel, &left(user, channel));
+                out.tell_who_plays(inner, channel, &left(user, channel, paused));
             }
         }
         self.finish_voice(out);
     }
 }
 
-fn left(user: UserId, channel: ChannelId) -> ServerFrame {
+fn left(user: UserId, channel: ChannelId, paused: bool) -> ServerFrame {
     ServerFrame::GameLeft {
         user_id: user,
         channel_id: channel,
+        paused,
     }
 }

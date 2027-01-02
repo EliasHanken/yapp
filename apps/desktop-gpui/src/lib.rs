@@ -11,6 +11,7 @@
 mod a11y_tree;
 mod activity;
 mod agent_word;
+mod agents_here;
 mod ahead;
 mod ai_field;
 mod alone;
@@ -116,6 +117,7 @@ mod escape;
 mod file_dialog;
 mod file_menu;
 mod files_said;
+mod first_day;
 #[cfg(test)]
 mod first_frame_tests;
 mod first_moves;
@@ -190,6 +192,7 @@ mod palette;
 mod panel_helper;
 mod panels;
 mod passkey_added;
+mod password_sheet;
 mod peace;
 mod people;
 mod person_menu;

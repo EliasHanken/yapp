@@ -1,5 +1,5 @@
-//! What moves of an agent's work: a number on a spring of [`crate::motion`], words that change, and
-//! a count whose digits roll. All of it goes by the moment that's drawn.
+//! What moves of an agent's work: a number on a spring of [`crate::motion`], and a
+//! count whose digits roll. All of it goes by the moment that's drawn.
 
 use std::time::Instant;
 
@@ -81,61 +81,6 @@ impl Sp {
 /// Lets all of them go on, and says whether any still moves.
 pub(super) fn all<'a>(springs: impl IntoIterator<Item = &'a mut Sp>, at: Moment) -> bool {
     (springs.into_iter()).fold(false, |moves, spring| spring.tick(at) | moves)
-}
-
-/// Words that change: the old go up and fade as the new come from below.
-#[derive(Default)]
-pub(super) struct Swap(Vec<Words>);
-
-struct Words {
-    words: String,
-    seen: Sp,
-    y: Sp,
-}
-
-impl Swap {
-    pub fn set(&mut self, words: &str, far: f32, at: Moment) {
-        if self.0.last().is_some_and(|last| last.words == words) {
-            return;
-        }
-        for old in &mut self.0 {
-            old.seen.go(0.0, plain(160.0), at);
-            old.y.go(-far, plain(160.0), at);
-        }
-        // One that is just leaving turns round.
-        let back = self.0.iter().position(|old| old.words == words);
-        let mut new = match back {
-            Some(i) => self.0.remove(i),
-            None => {
-                let first = self.0.is_empty();
-                Words {
-                    words: words.to_owned(),
-                    seen: Sp::part(if first { 1.0 } else { 0.0 }, at),
-                    y: Sp::px(if first { 0.0 } else { far }, at),
-                }
-            }
-        };
-        new.seen.go(1.0, plain(260.0), at);
-        new.y.go(0.0, plain(260.0), at);
-        self.0.push(new);
-        // Words that change faster than they can go don't pile up.
-        if self.0.len() > 3 {
-            self.0.remove(0);
-        }
-    }
-
-    pub fn tick(&mut self, at: Moment) -> bool {
-        let springs = self.0.iter_mut().flat_map(|w| [&mut w.seen, &mut w.y]);
-        let moves = all(springs, at);
-        self.0.retain(|w| w.seen.to > 0.5 || w.seen.v > 0.004);
-        moves
-    }
-
-    /// The words, how much of them is seen, and how far down they are.
-    pub fn seen(&self) -> impl Iterator<Item = (&str, f32, f32)> {
-        let seen = |w: &Words| w.seen.v.clamp(0.0, 1.0);
-        (self.0.iter()).map(move |w| (w.words.as_str(), seen(w), w.y.v))
-    }
 }
 
 /// A count whose digits roll, each like a wheel.

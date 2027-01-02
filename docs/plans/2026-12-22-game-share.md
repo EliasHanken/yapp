@@ -171,7 +171,9 @@ need 6 and 7.
 **Since then (#1064, 2027-01-01):** instead of a mode there are three sizes, measured first: Smooth
 (1080p60, up to 10 Mbit/s, for everybody until there's a choice in the picker), Sharp (1440p60, up to
 12) and 4K (30 a second, up to 20, from a Mac only). Whoever runs the server sets the most a share may
-use: `--max-share-mbit`, which comes with the pass as `share_max_kbps` (`share/encoding.rs`).
+use: `--max-share-mbit`, which comes with the pass as `share_max_kbps` (`share/encoding.rs`). One
+picture goes to everybody, in the largest size somebody watching can use, and a step smaller while
+pictures get lost (`share/steps.rs`).
 
 [wgc]: https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.minupdateinterval
 [mfdec]: https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder

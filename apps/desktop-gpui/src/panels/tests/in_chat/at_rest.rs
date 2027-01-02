@@ -55,7 +55,10 @@ fn one_at_work_moves_and_one_that_waits_for_a_yes_rests(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn one_that_is_done_rests(cx: &mut TestAppContext) {
-    let done = held(("Done", RowTone::Good), vec![("Read it".into(), PAST)]);
+    let done = held(
+        ("Done", RowTone::Good),
+        vec![one("Read it", StepStands::Past)],
+    );
     let (mut o, channel, _serves) = served(cx, done);
     watch(&o.shell, o.cx);
     let agent = forge();

@@ -235,7 +235,7 @@ anyone writing UI:
 
 ## The showcase
 
-Four made-up places to walk through, with bots in them that really do something: to see what
+Five made-up places to walk through, with bots in them that really do something: to see what
 YAPP can do, and to show it to somebody.
 
 ```sh
@@ -253,10 +253,11 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   has a button.
 - **The places.** The Tin Kettle Club is the lab's. Vane & Crane makes umbrellas: a private
   channel, a decision that's being discussed, and a front desk. Up We Go builds a rocket:
-  mission control, a workshop and a build line. Northside is friends who run machines: a game
+  mission control, a workshop and a build line. The Arcade is for playing: Scores on a tab in
+  #games, with Game night, chess and Lantern. Northside is friends who run machines: a game
   server in #server-room and a rented box in #harbor, both private, and what else they do: printers,
-  a football team, a band. mira owns all four.
-- **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
+  a football team, a band. mira owns all five.
+- **A newer YAPP with a new place** adds it with the next `up`, as The Arcade for a showcase from
   before it, and so with new rooms in Northside, and with a new panel for a room that's there.
   What's there keeps its messages, pages, names and what's unread. A room of your own that has
   the name of a new one stays yours; a new panel for a room of that name goes on a tab there.
@@ -374,7 +375,7 @@ key escape
 | `size 1200x800` | The inside of the window: without the system's title bar |
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
-| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own (`second` a window beside it, `second picking` one you still pick), of a whole screen with YAPP on it or not as Settings › Sharing says, and `call 4 sound` one with its sound, `call 4 terminal` has you share a terminal that two of them watch, `call 4 weak` gives some a connection that isn't good (and with five or more in it, one that's lost), `call 4 aside` has the last of them talk aside, and `call 4 out` shows the first one's tile as popped out, and `call 4 folded` folds the call to its row of faces, `call 4 chip` has you about to talk aside to the first two and `call 4 held` doing it, `call 4 agent` has an agent you can ask aloud, `call 4 asking` has you speak to it, `call 4 asked` shows what was understood before it goes, and `call 4 silent` has the call still not hear you after it, `call 1 alone` has the app leave it within half a minute, `call 4 plays` has the first one share only a sound, which the second hears, `call 4 bot-plays` has a bot play in it, and `call 4 yours-plays` has you share one that both hear (`unheard`: that the others may hear nothing of), and `call 4 seen` has a share on which others see YAPP, `call 4 stopping` one that only ends (with `YAPP_TEST_SCREEN=1` the list of programs to share has made-up ones), and `call 4 thrown` has them throw reactions at tiles, there for two seconds, `call 4 watching` has you watch the screen the first one shares, and `call 4 speaks` has the third of them speak, `last-speaks` the last and `you-speak` you, and `call 4 devices` has made-up microphones and speakers to choose between, and you speaking; the words work together. The cameras' and the share's pictures go when the window's size changes: say `call` again after `size` |
+| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own (`second` a window beside it, `second picking` one you still pick), of a whole screen with YAPP on it or not as Settings › Sharing says, and `call 4 sound` one with its sound, `call 4 terminal` has you share a terminal that two of them watch, `call 4 weak` gives some a connection that isn't good (and with five or more in it, one that's lost), `call 4 aside` has the last of them talk aside, and `call 4 out` shows the first one's tile as popped out, and `call 4 folded` folds the call to its row of faces, `call 4 chip` has you about to talk aside to the first two and `call 4 held` doing it, `call 4 agent` has an agent you can ask aloud, `call 4 asking` has you speak to it, `call 4 asked` shows what was understood before it goes, and `call 4 silent` has the call still not hear you after it, `call 1 alone` has the app leave it within half a minute, `call 4 plays` has the first one share only a sound, which the second hears, `call 4 bot-plays` has a bot play in it, and `call 4 yours-plays` has you share one that both hear (`unheard`: that the others may hear nothing of), and `call 4 seen` has a share on which others see YAPP, `call 4 stopping` one that only ends (with `YAPP_TEST_SCREEN=1` the list of programs to share has made-up ones), and `call 4 thrown` has them throw reactions at tiles, there for two seconds, `call 4 watching` has you watch the screen the first one shares (`smaller`: with the line that its picture is less sharp because of your connection), and `call 4 speaks` has the third of them speak, `last-speaks` the last and `you-speak` you, and `call 4 devices` has made-up microphones and speakers to choose between, and you speaking; the words work together. The cameras' and the share's pictures go when the window's size changes: say `call` again after `size` |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |
@@ -383,7 +384,7 @@ key escape
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
 | `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter. On a row of a list, as in `press Restart, shop`, it takes the arrows there |
-| `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
+| `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody. `bob=4_of_6_tries`: his game says that of how it goes |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `call-over` | You leave the made-up call, as after some minutes. The app asks how it was, once in a data folder: delete `call-question.json` there to be asked again |
 | `cards waits bob; plays bob you; over; late` | How it stands with the messages in the open channel that ask people to a game, the first first, and who sits there. The messages have to be there: sent with `/play` |

@@ -459,11 +459,13 @@ made. Accounts whose owners asked before the copy go again by themselves. The ot
    journalctl -u yapp-server --since '2026-12-30 03:15 UTC' | grep -E 'account deletion (asked for|cancelled)'
    ```
 
-   Each line has the account's id and `delete_messages`. For each one that wasn't cancelled
-   afterwards, with the time from its line, and its last word `true` or `false` as there:
+   Each line has the account's id, `delete_messages` and `delete_comments`. For each one that
+   wasn't cancelled afterwards, with the time from its line, and the last two words `true` or
+   `false` as there, in that order. A line without `delete_comments` means `false`: that person
+   was told that their comments stay.
 
    ```sh
-   sudo -u yapp psql -d yapp -c "INSERT INTO account_deletions (user_id, requested_at, delete_messages) VALUES ('<id>', '<time>', false) ON CONFLICT DO NOTHING"
+   sudo -u yapp psql -d yapp -c "INSERT INTO account_deletions (user_id, requested_at, delete_messages, delete_comments) VALUES ('<id>', '<time>', false, false) ON CONFLICT DO NOTHING"
    ```
 
    The server empties the account 7 days after that time, or within a minute if they're over.

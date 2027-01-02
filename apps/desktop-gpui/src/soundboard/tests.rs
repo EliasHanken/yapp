@@ -14,6 +14,7 @@ use crate::a11y_tree;
 use crate::call_controls::shell_tests::{focused, to_the_bar};
 use crate::call_menu::shell_tests::with_devices;
 use crate::confirm::{Confirmation, asks};
+use crate::form::testing::run_jobs_until;
 use crate::keys::held::testing::as_on_x11;
 use crate::reach_tests::wrongs;
 use crate::shell::Shell;
@@ -129,10 +130,18 @@ impl Call<'_> {
         })
     }
 
-    /// Whether a sound was asked for: with no server there it fails, and says so.
+    /// Waits until a sound was asked for, and says whether it was: with no server there it
+    /// fails, and says so.
     fn asked_for_one(&mut self) -> bool {
+        run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            cx.debug_bounds("sounds-problem").is_some()
+        })
+    }
+
+    /// That none is asked for, for about a second.
+    fn asked_for_none(&mut self) -> bool {
         self.o.run_jobs();
-        self.drawn("sounds-problem".into())
+        !self.drawn("sounds-problem".into())
     }
 }
 
@@ -167,7 +176,7 @@ fn enter_held_down_plays_nothing_by_itself(cx: &mut TestAppContext) {
         c.o.cx.run_until_parked();
         c.o.hold("enter", 3);
         assert!(c.is_open());
-        assert!(!c.asked_for_one(), "held, X11: {on_x11}");
+        assert!(c.asked_for_none(), "held, X11: {on_x11}");
         c.o.comes_up("enter");
         c.o.press("enter");
         assert!(c.asked_for_one(), "pressed anew, X11: {on_x11}");
@@ -392,7 +401,7 @@ fn who_played_what_shows_beside_them_and_nothing_plays_meanwhile(cx: &mut TestAp
     let said = people.iter().any(|p| p.ends_with(", played Airhorn"));
     assert!(said, "{people:?}");
     c.keys("enter");
-    assert!(!c.asked_for_one(), "one at a time");
+    assert!(c.asked_for_none(), "one at a time");
     c.o.cx.executor().advance_clock(SHOWN_FOR);
     c.o.cx.run_until_parked();
     assert!(!c.drawn(format!("tile-played-{kim}")));
@@ -412,7 +421,7 @@ fn while_reconnecting_nothing_is_asked_for(cx: &mut TestAppContext) {
     c.keys("down");
     assert_eq!(says_it_cant(&mut c), [true; 3]);
     c.keys("enter");
-    assert!(!c.asked_for_one());
+    assert!(c.asked_for_none());
 }
 
 #[gpui::test]

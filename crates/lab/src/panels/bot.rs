@@ -21,6 +21,8 @@ use yapp_protocol::widgets::WidgetNode;
 
 use super::{GAME_ID, Ladder, Thursday, live, people, scores, set_page, sign_in};
 use crate::api::{Api, Session};
+use crate::seed::proof;
+use yapp_protocol::keys::ProofRequest;
 
 /// Answer presses in the workspace called `place`, whose owner is `owner`, until stopped.
 pub async fn run(server: &str, owner: &str, place: &str) -> Result<()> {
@@ -35,6 +37,9 @@ pub async fn run(server: &str, owner: &str, place: &str) -> Result<()> {
 /// It gets a new token from its owner, so nobody keeps one.
 async fn bot(server: &str, owner: &str, place: &str) -> Result<(Bot, Pages)> {
     let api = Api::new(server)?;
+    let shown = ProofRequest {
+        proof: Some(proof(owner)),
+    };
     let (owner, place) = sign_in(&api, owner, place).await?;
     let path = ["v1", "workspaces", &place.id.to_string(), "apps"];
     let apps: ListInstallationsResponse = owner.get(&path).await?;
@@ -42,7 +47,7 @@ async fn bot(server: &str, owner: &str, place: &str) -> Result<(Bot, Pages)> {
     let game = apps.find(|app| app.manifest["id"] == format!("com.example.{GAME_ID}"));
     let game = game.context("the panels aren't seeded")?;
     let path = ["v1", "installations", &game.id.to_string(), "token"];
-    let made: BotTokenResponse = owner.post(&path, &()).await?;
+    let made: BotTokenResponse = owner.post(&path, &shown).await?;
 
     let client = Client::new(server, BotToken::new(made.token.clone())?)?;
     let session = api.as_bot(game.bot.id, made.token);

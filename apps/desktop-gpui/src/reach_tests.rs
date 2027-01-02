@@ -527,7 +527,7 @@ fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
     assert!(o.until(found));
     let tree = a11y_tree::tree(o.cx);
     let label = "cat.png. This picture is damaged.";
-    assert_eq!(tree.buttons_in(label), ["Save…"]);
+    assert_eq!(tree.buttons_in(label), ["Save cat.png…"]);
     let retries = |tree: &A11yTree| {
         let buttons = tree.with_role("Button").into_iter();
         let mut names = buttons.filter_map(|b| b.label.clone());
@@ -595,6 +595,28 @@ fn every_button_while_editing_a_message_has_a_name(cx: &mut TestAppContext) {
         (n.label.as_deref()).is_some_and(|l| l.contains("will be removed when you save"))
     };
     assert_eq!(tree.with_role("Note").iter().filter(|n| goes(n)).count(), 1);
+}
+
+/// Each file has its own button, in the draft and in a message you edit.
+#[gpui::test]
+fn what_takes_a_file_off_says_which(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    use crate::composer::ComposeTarget::Channel;
+    let mut o = with_a_picture(cx, LocalFile::Ready("/nowhere/cat.png".into()));
+    let dir = tempfile::tempdir().expect("a folder");
+    let files = ["notes.txt", "plan.txt"].map(|name| dir.path().join(name));
+    for file in &files {
+        std::fs::write(file, "hi").expect("written");
+    }
+    o.shell(|s, window, cx| {
+        s.add_files(Channel, files, cx);
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("the message");
+        s.start_edit(Channel, &row, window, cx);
+    });
+    let tree = a11y_tree::tree(o.cx);
+    for name in ["Remove notes.txt", "Remove plan.txt", "Remove cat.png"] {
+        assert!(tree.has("Button", name), "{name}");
+    }
 }
 
 /// The keys on the newest message.

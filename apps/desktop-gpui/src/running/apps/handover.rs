@@ -6,12 +6,16 @@
 
 use std::fmt;
 
+use yapp_domain::AppId;
+
 /// What to hand to whoever runs the bot.
 pub struct Handover {
     /// The bot it's for, as people see it.
     pub bot: String,
     token: Option<Secret>,
     webhook_secret: Option<Secret>,
+    /// The app, while it's registered and not installed yet.
+    registered: Option<AppId>,
 }
 
 struct Secret {
@@ -39,7 +43,22 @@ impl Handover {
             bot,
             token: token.map(Secret::new),
             webhook_secret: webhook_secret.map(Secret::new),
+            registered: None,
         }
+    }
+
+    /// The webhook secret of `app`, called `name`: it's registered, and still to be installed.
+    pub fn registered(name: String, app: AppId, webhook_secret: String) -> Self {
+        Handover {
+            registered: Some(app),
+            ..Handover::new(name, None, Some(webhook_secret))
+        }
+    }
+
+    /// The webhook secret, if it's that of `app`, which is installed now.
+    pub fn secret_of(self, app: AppId) -> Option<String> {
+        let its = self.registered == Some(app);
+        self.webhook_secret.filter(|_| its).map(|s| s.text)
     }
 
     pub fn has_token(&self) -> bool {
