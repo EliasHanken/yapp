@@ -43,6 +43,9 @@ const OVERLAP: usize = 2;
 /// A way that brings nothing while the other does is left by itself after 15 rounds
 /// (`switch::UNMATCHED`), counted from when it has died away.
 const APART: usize = 20;
+/// So many rounds round a change a silence may come from it: half a second, where a change itself
+/// takes [`OVERLAP`].
+const NEAR: usize = 50;
 
 /// A frame, before its gate and after it.
 #[derive(Debug, Clone, Copy)]
@@ -369,22 +372,39 @@ impl Since {
     /// neither way brought it: her computer or the network stood still, which no change of
     /// ways can help. One way brings the start and the end of such a hole before the other.
     /// So there, and only there, her voice on the way that isn't on is no loss for as long as
-    /// that way may be waited for. What came by the way that is on always is.
+    /// that way may be waited for. What came by the way that is on always is. And far from any
+    /// change a packet that came late by the way that's on is no loss of a change either.
     fn lost(&self) -> usize {
         let silent = |round: &[Played]| round.iter().all(|p| !p.loud);
-        let runs = self.0.chunk_by(|a, b| silent(a) == silent(b));
-        let lost = runs.filter(|run| silent(&run[0])).map(|run| {
+        let changes = self.changes();
+        let mut at = 0;
+        let runs = self.0.chunk_by(|a, b| silent(a) == silent(b)).map(|run| {
+            at += run.len();
+            (at - run.len()..at, run)
+        });
+        let lost = runs.filter(|(_, run)| silent(&run[0])).map(|(at, run)| {
+            let near = at.start.saturating_sub(NEAR)..at.end + NEAR;
+            let changes = changes.iter().any(|change| near.contains(change));
             let rounds = |is: fn(&[Played]) -> bool| run.iter().filter(|r| is(r)).count();
             let hole = rounds(|round| round.iter().all(|p| !p.came)) > 0;
             let held_back = rounds(|round| round.iter().any(|p| p.came && p.on));
             let there = rounds(|round| round.iter().any(|p| p.came));
-            if hole && there - held_back <= APART {
+            if (hole || !changes) && there - held_back <= APART {
                 held_back
             } else {
                 there
             }
         });
         lost.max().unwrap_or(0)
+    }
+
+    /// The rounds from which on the other way is the one to be heard.
+    fn changes(&self) -> Vec<usize> {
+        let on = |round: &[Played]| round.iter().find(|p| p.on).map(|p| p.way);
+        let ways = self.0.iter().enumerate();
+        let ways: Vec<_> = ways.filter_map(|(at, r)| Some((at, on(r)?))).collect();
+        let changed = ways.windows(2).filter(|two| two[0].1 != two[1].1);
+        changed.map(|two| two[1].0).collect()
     }
 
     /// The most rounds in which she was heard both ways in one change. On a busy machine the
@@ -419,7 +439,7 @@ impl Since {
 /// What the tests below take for a loss, and what not.
 #[test]
 fn a_silence_is_only_a_loss_if_there_was_something_to_hear() {
-    // As [`shown`] writes it, with the relay on.
+    // As [`shown`] writes it, with the relay on; and after a change `q` is the relay, which isn't.
     let round = |word: &str| -> Vec<Played> {
         let frame = |way, came, on, loud| Played {
             way,
@@ -431,18 +451,27 @@ fn a_silence_is_only_a_loss_if_there_was_something_to_hear() {
             'R' => frame(Way::Relay, true, true, true),
             'r' => frame(Way::Relay, true, true, false),
             '-' => frame(Way::Relay, false, true, false),
+            'q' => frame(Way::Relay, true, false, false),
+            'D' => frame(Way::Direct, true, true, true),
             'd' => frame(Way::Direct, true, false, false),
             _ => frame(Way::Direct, false, false, false),
         });
         frames.collect()
     };
+    let late = |rounds: usize| format!("Rd -d -d {}qD", "Rd ".repeat(rounds));
     let waited_for = |rounds: usize| format!("Rd -= {}Rd", "-d ".repeat(rounds));
     for (played, lost) in [
         (waited_for(APART).as_str(), 0),
         (waited_for(APART + 1).as_str(), APART + 1),
         ("Rd Rd Rd", 0),
         ("Rd rd Rd", 1),
-        ("Rd -d Rd", 1),
+        // A late packet is the change's fault only near one.
+        ("Rd -d Rd", 0),
+        ("Rd -d qD", 1),
+        ("qD qD -d Rd", 1),
+        (late(NEAR).as_str(), 0),
+        (late(NEAR - 1).as_str(), 2),
+        ("Rd qd qd qD", 2),
         ("Rd r= Rd", 1),
         ("Rd rd Rd rd rd Rd", 2),
         // A hole in what she says, on one way just before the other.

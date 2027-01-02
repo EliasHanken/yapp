@@ -282,6 +282,74 @@ fn the_list_of_channels_follows_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_list_of_who_is_kept_out_follows_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    let people: Vec<_> = (0..20).map(|i| person(&format!("P{i:02}"))).collect();
+    o.shell(|s, window, cx| {
+        let channel = s.channel.expect("open");
+        s.open_kept_out(channel, window, cx);
+    });
+    o.run_jobs();
+    o.shell(|s, _, cx| s.pretend_kept_out(people, cx));
+    o.cx.run_until_parked();
+    let row = |i| (format!("Let P{i:02} back in"), format!("let-back-in-{i}"));
+    let rows: Vec<_> = (0..20).map(row).collect();
+    tab_shows_each(&mut o, "kept-out-list", &rows);
+}
+
+#[gpui::test]
+fn the_pages_of_settings_follow_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    o.cx.run_until_parked();
+    let drawn = a11y_tree::tree(o.cx);
+    let tabs = drawn.with_role("Tab").into_iter();
+    let rows: Vec<_> = tabs
+        .map(|tab| tab.label.clone().unwrap())
+        .map(|name| (name.clone(), format!("settings-tab-{name}")))
+        .collect();
+    tab_shows_each(&mut o, "settings-tabs", &rows);
+}
+
+#[gpui::test]
+fn whats_found_in_settings_follows_the_arrows(cx: &mut TestAppContext) {
+    use crate::paged::Paged as _;
+    let mut o = at_home(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    o.shell(|s, window, cx| {
+        s.toggle_settings(window, cx);
+        let panel = s.settings_panel().expect("Settings");
+        let field = panel.read(cx).frame().finder.input.clone();
+        window.focus(&field.focus_handle(cx), cx);
+    });
+    o.cx.simulate_input("s");
+    o.cx.run_until_parked();
+    let count = a11y_tree::tree(o.cx).with_role("ListBoxOption").len();
+    let seen = |o: &mut Opened<'_>, i: usize| {
+        o.cx.run_until_parked();
+        let list = o.cx.debug_bounds("settings-tabs").unwrap();
+        let row = o.cx.debug_bounds(format!("settings-found-{i}").leak());
+        let row = row.unwrap();
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    };
+    assert!(seen(&mut o, 0) && !seen(&mut o, count - 1), "too few");
+    for i in 1..count {
+        o.cx.simulate_keystrokes("down");
+        assert!(seen(&mut o, i), "{i} of {count}, going down");
+    }
+    // Round to the first, and back to the last.
+    o.cx.simulate_keystrokes("down");
+    assert!(seen(&mut o, 0));
+    o.cx.simulate_keystrokes("up");
+    assert!(seen(&mut o, count - 1));
+    // What's typed next begins at the top again.
+    o.cx.simulate_keystrokes("backspace");
+    o.cx.simulate_input("e");
+    assert!(seen(&mut o, 0));
+}
+
+#[gpui::test]
 fn a_long_list_of_messages_follows_tab(cx: &mut TestAppContext) {
     let mut o = at_home(cx);
     o.shell(|s, window, cx| {
@@ -348,6 +416,16 @@ fn with_a_picture(cx: &mut TestAppContext, file: crate::attachments::LocalFile) 
     let mut said = message(home.channels[0].id, 1, &person("Mira"), "look");
     said.attachments = vec![cat];
     let mut o = open(cx, vec![home], vec![said]);
+    // Drawing the message asked for it, in vain. Once that's over, nothing comes over `file`.
+    let over = crate::form::testing::run_jobs_until(&o.rt, o.cx, |cx| {
+        o.shell.read_with(cx, |s, _| {
+            matches!(
+                s.local_files.get(&id),
+                Some(crate::attachments::LocalFile::Failed)
+            )
+        })
+    });
+    assert!(over, "the picture was never asked for");
     o.shell(|s, window, cx| {
         s.local_files.insert(id, file);
         s.focus_composer(window, cx);
@@ -392,8 +470,6 @@ fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
         (s.client.clone(), row.attachments[0].clone())
     });
     let damaged = yapp_picture_notes::samples::cut_off(yapp_picture_notes::Kind::Gif);
-    // Drawing the message asked for it already, in vain: once that's over, it's here.
-    o.run_jobs();
     (o.rt.block_on(client.pretend_downloaded(&cat, damaged))).expect("kept");
     o.shell(|s, _, cx| {
         s.local_files.clear();
@@ -427,8 +503,6 @@ fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppCon
     let whole = yapp_picture_notes::samples::plain(yapp_picture_notes::Kind::Png);
     std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
     let mut o = with_a_picture(cx, LocalFile::Loading);
-    // Drawing the message asked for it already, in vain: once that's over, it's here.
-    o.run_jobs();
     o.shell(|s, _, cx| {
         for kept in s.local_files.values_mut() {
             *kept = LocalFile::Ready(file.clone());
