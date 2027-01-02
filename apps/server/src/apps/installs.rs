@@ -15,9 +15,9 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Scope};
-use yapp_domain::{AppId, InstallationId, Power, UserId, WorkspaceId};
+use yapp_domain::{AppId, GameId, GameLabel, InstallationId, Power, UserId, WorkspaceId};
 use yapp_protocol::apps::{
-    AppActionDto, Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest,
+    AppActionDto, AppGameDto, Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest,
     InstallationDto, PendingUpgradeDto,
 };
 use yapp_protocol::http::AuditAction;
@@ -52,7 +52,11 @@ macro_rules! installations_where {
             "u.avatar_id AS bot_avatar, i.trying, i.last_delivery_at, i.last_delivery_error, ",
             "CASE WHEN a.made THEN a.developer_id END AS made_by, ",
             "NOT a.official AND NOT EXISTS (SELECT 1 FROM bot_tokens t ",
-            "WHERE t.installation_id = i.id) AS needs_token, a.webhook_url ",
+            "WHERE t.installation_id = i.id) AS needs_token, a.webhook_url, ",
+            "ARRAY(SELECT g.name FROM games g WHERE a.made AND NOT a.agent AND g.app_id = a.id ",
+            "ORDER BY g.id) AS games, ",
+            "ARRAY(SELECT g.id FROM games g WHERE a.made AND NOT a.agent AND g.app_id = a.id ",
+            "ORDER BY g.id) AS game_ids ",
             "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
             "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
             "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes, lv.manifest FROM app_versions lv ",
@@ -835,6 +839,22 @@ struct InstallationRow {
     made_by: Option<Uuid>,
     needs_token: bool,
     webhook_url: Option<String>,
+    /// Of the same games, in the same order.
+    games: Vec<String>,
+    game_ids: Vec<Uuid>,
+}
+
+/// Games, by name.
+fn named(ids: &[Uuid], names: &[String]) -> Vec<AppGameDto> {
+    let games = ids.iter().zip(names).filter_map(|(id, name)| {
+        Some(AppGameDto {
+            id: GameId::from_uuid(*id),
+            name: GameLabel::parse(name).ok()?,
+        })
+    });
+    let mut games: Vec<AppGameDto> = games.collect();
+    games.sort_by_cached_key(|game| (game.name.as_str().to_lowercase(), game.id));
+    games
 }
 
 impl InstallationRow {
@@ -884,6 +904,7 @@ impl InstallationRow {
                     .host_str()
                     .map(str::to_owned)
             }),
+            games: named(&self.game_ids, &self.games),
         })
     }
 }

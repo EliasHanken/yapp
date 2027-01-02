@@ -48,8 +48,9 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 const NOT_A_WORD: &str = "the game's program wrote a line that says nothing to a table, so it was \
      left out. Each is JSON, such as {\"say\":{\"table\":\"…\",\"to\":\"all\",\"m\":1}}. What isn't for \
      a table goes to its errors";
-const NO_TABLES: &str = "the game's program isn't let to any table yet. Its app needs the right \
-     \"games\", and whoever runs the server names the app in the game's note. This goes on asking";
+const NO_TABLES: &str = "the game's program isn't let to any table yet. Whoever runs the server \
+     names the app in the game's note. Then, in YAPP, tick the box on the app's page that lets it \
+     run the game. This goes on asking";
 
 /// How long things take: a test may have them shorter.
 #[derive(Clone, Copy, Debug)]

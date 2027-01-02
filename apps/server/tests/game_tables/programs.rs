@@ -135,7 +135,7 @@ impl Evening {
     }
 
     /// What whoever runs the server does, as they approve the game.
-    async fn names_program(&self, game: GameId, app: Option<AppId>) {
+    pub(super) async fn names_program(&self, game: GameId, app: Option<AppId>) {
         sqlx::query("UPDATE games SET app_id = $2 WHERE id = $1")
             .bind(game.as_uuid())
             .bind(app.map(|app| app.as_uuid()))
@@ -199,7 +199,7 @@ impl Evening {
         r.json().await.unwrap()
     }
 
-    async fn takes_back(&self, who: &Player, ws: WorkspaceId, app: AppId) {
+    pub(super) async fn takes_back(&self, who: &Player, ws: WorkspaceId, app: AppId) {
         let r = self.player_at(Method::DELETE, &who.token, ws, app).await;
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }

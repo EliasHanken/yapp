@@ -6,7 +6,7 @@
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use yapp_app_manifest::Manifest;
-use yapp_domain::{AppId, InstallationId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{AppId, GameId, InstallationId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     InstallAppResponse, InstallationDto, ListInstallationsResponse, RegisterAppResponse,
 };
@@ -168,9 +168,28 @@ impl Ctx {
             .expect("installed")
     }
 
+    /// Whoever runs the server adds the game `name`, whose program is `app`.
+    pub async fn names(&self, app: AppId, name: &str) -> GameId {
+        let id = GameId::new();
+        sqlx::query(
+            "INSERT INTO games (id, name, maker, version, licence, kind, by_keyboard, package, \
+                 size, digest, app_id) \
+             VALUES ($1, $2, 'Ada', '1', 'MIT', 'web', true, $1, 1, $3, $4)",
+        )
+        .bind(id.as_uuid())
+        .bind(name)
+        .bind("0f".repeat(32))
+        .bind(app.as_uuid())
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        id
+    }
+
     pub async fn act(&self, token: &str, id: InstallationId, what: &str) -> reqwest::Response {
         let body = match what {
             "token" | "link" => json!({ "proof": { "password": super::support::PW } }),
+            "games" => json!({ "games": [] }),
             _ => json!({}),
         };
         self.post_json(token, &format!("/v1/installations/{id}/{what}"), &body)

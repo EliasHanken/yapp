@@ -34,9 +34,11 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_content::page::{self, Live, Page};
-use yapp_app_content::tree::{has_button, has_row_button};
+use yapp_app_content::tree::{Named, has_button, has_row_button, name};
 use yapp_app_manifest::{Manifest, Scope, WidgetSlot};
-use yapp_domain::{AppId, ChannelId, InstallationId, Power, SessionId, UserId, WorkspaceId};
+use yapp_domain::{
+    AppId, ChannelId, GamePlayerId, InstallationId, Power, SessionId, UserId, WorkspaceId,
+};
 use yapp_protocol::agent_tabs::PanelJobDto;
 use yapp_protocol::events::Event;
 use yapp_protocol::http::{AuditAction, UserDto};
@@ -58,6 +60,7 @@ use crate::authz::{self, readable_predicate};
 use crate::channel_settings;
 use crate::db;
 use crate::error::AppError;
+use crate::games::players;
 use crate::moderation::{self, BanLock, lock_bans};
 use crate::profiles::user_dto;
 use crate::standing;
@@ -517,7 +520,18 @@ pub async fn page(
         }
         None => None,
     };
-    Ok(match page.content {
+    let content = match page.content {
+        Some(Json(mut content)) => {
+            let said = Named::on(&content).people;
+            let named = players::named(&mut conn, installation, channel, &said).await?;
+            if !named.is_empty() {
+                name(&mut content, &named);
+            }
+            Some(content)
+        }
+        None => None,
+    };
+    Ok(match content {
         None => PanelAnswer::Unchanged {
             rev,
             sent_at,
@@ -526,7 +540,7 @@ pub async fn page(
         },
         Some(content) => PanelAnswer::Page {
             rev,
-            content: content.0,
+            content,
             changed_at,
             sent_at,
             quiet_since,
@@ -534,6 +548,50 @@ pub async fn page(
             job,
         },
     })
+}
+
+/// A player takes back `number`: a page of `installation`'s with it has another `rev` from then
+/// on, as it's nobody's name there any more ([`players::named`]). Which those are, for
+/// [`tell_unnamed`] once it's saved.
+///
+/// Before the number goes: uninstalling an app takes its panels and then its numbers, too.
+pub(crate) async fn unnamed(
+    tx: &mut PgConnection,
+    installation: InstallationId,
+    number: GamePlayerId,
+) -> Result<Vec<Place>, AppError> {
+    // No page comes in between and names them until the number is gone.
+    sqlx::query(
+        "SELECT FROM app_panels WHERE installation_id = $1 ORDER BY channel_id, panel_id FOR UPDATE",
+    )
+    .bind(installation.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    let changed: Vec<(Uuid, String)> = sqlx::query_as(concat!(
+        "UPDATE app_panels SET rev = ",
+        next_rev!(),
+        " WHERE installation_id = $1 AND position($2 IN content::text) > 0 \
+         RETURNING channel_id, panel_id"
+    ))
+    .bind(installation.as_uuid())
+    .bind(number.to_string())
+    .fetch_all(tx)
+    .await?;
+    let changed = changed.into_iter();
+    Ok(changed
+        .map(|(channel, panel)| Place {
+            channel: ChannelId::from_uuid(channel),
+            installation,
+            panel,
+        })
+        .collect())
+}
+
+/// Whoever looks at these pages is to read them anew. Returns at once.
+pub(crate) fn tell_unnamed(state: &AppState, places: Vec<Place>) {
+    for place in places {
+        page_changed(state, place);
+    }
 }
 
 /// `GET /v1/channels/{id}/panels/available`: what `person` could add there.

@@ -624,7 +624,8 @@ An invite link opened in a browser shows a plain page that names the workspace, 
 the app's downloads and opens the link in the app. If the link is only for people who
 already have an account, it says so, and which one to ask for instead. Set
 `YAPP_DOWNLOADS_URL` to where people get the app (an https address, such as your releases
-page); without it the page has no download links.
+page; of a list of releases on GitHub it shows the app's alone); without it the page has
+no download links.
 
 Apps send crash reports to the server they're signed in to, and only if the person agreed
 (Settings › Privacy). A report holds the app version, the system, and where in the app it
