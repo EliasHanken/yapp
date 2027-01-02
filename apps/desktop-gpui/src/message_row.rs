@@ -135,7 +135,7 @@ impl Shell {
         let (working_ball, work) = work.map(|here| (here.ball, here.work)).unzip();
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
-            (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
+            (false, true) => Some(self.render_attachments_editing(&row.attachments, pane, cx)),
             (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
         let edit_around = (self.editing.as_ref())

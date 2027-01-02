@@ -89,7 +89,7 @@ impl Shell {
     /// nor where a thread, something large or the chat beside a call has the room.
     pub(crate) fn room_for_details(&self) -> bool {
         self.window_is.width >= DETAILS_FROM
-            && self.thread.is_none()
+            && self.what_is_beside().is_none()
             && !self.in_for_you()
             && !self.watching_large()
             && !matches!(self.chat_is(), Some(Chat::Beside(_)))

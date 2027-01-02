@@ -14,6 +14,9 @@
 //! Apple's is late or fails, and gives way again when it's back ([`finder`]). Everything
 //! after that is the same for both.
 //!
+//! **On Windows 11** the same can be had from the Windows ML that's part of it, which runs
+//! our own model in a fraction of the time ([`windows_ml`]). Off for now: `windows_ml::ON`.
+//!
 //! **Never unblurred.** Only [`CameraLook::None`], chosen by the person, sends frames
 //! as captured. Otherwise a frame goes out composited with a mask made from a frame at
 //! most [`ladder::FRESH`] (250 ms) older, or else *fully* blurred (an image background:
@@ -41,6 +44,8 @@ mod scale;
 mod tally;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "windows")]
+mod windows_ml;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -100,6 +105,8 @@ pub(crate) fn finders() -> Finders {
     Finders {
         #[cfg(target_os = "macos")]
         system: apple::outline(),
+        #[cfg(target_os = "windows")]
+        system: windows_ml::outline(),
         ..selfie()
     }
 }

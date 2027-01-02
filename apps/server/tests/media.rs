@@ -223,6 +223,7 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
         grant.sources, pass.sources,
         "the app is told what it may send"
     );
+    assert_eq!(grant.share_max_kbps, Some(20_000), "unless set otherwise");
     let lasts = pass.expires_at - pass.not_before;
     assert!(
         lasts > time::Duration::ZERO && lasts <= time::Duration::seconds(60),
@@ -241,6 +242,23 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
     let fresh: MediaGrantDto = r.json().await.unwrap();
     assert_eq!(fresh.room, room.to_string(), "for the room you're in");
     assert_eq!(fresh.sources, speak_and_share);
+}
+
+/// What whoever runs the server set, with a seat's first pass and with each later one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pass_says_how_much_a_share_may_use(pool: PgPool) {
+    let config = Config {
+        most_share_mbit: 12,
+        ..with_backend(&Arc::default())
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let _ws = connect(&c, &alice).await;
+    let first = c.join(&alice, room).await.media.expect("a media pass");
+    let later: MediaGrantDto = c.media_token(&alice).await.json().await.unwrap();
+    assert_eq!(first.share_max_kbps, Some(12_000));
+    assert_eq!(later.share_max_kbps, Some(12_000));
 }
 
 /// Joining right after leaving: the passes from before were just voided.

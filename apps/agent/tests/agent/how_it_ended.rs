@@ -94,11 +94,11 @@ fn after_a_result() -> Vec<Case> {
             title: "Guard",
             does: after(json!({ "step": { "tool": "Read", "mode": "acceptEdits" } })),
             changed: "Not finished, after less than a minute.",
-            new: Some("**Not all of it is done.** Something wasn't right on my computer"),
-            page: "**Not all of it is done.** Something wasn't right on my computer",
+            new: Some("**Not all of it is done.** Something isn't right on my computer"),
+            page: "**Not all of it is done.** Something isn't right on my computer",
             tab: [
                 "Not finished",
-                "Not all of it is done. Something wasn't right on my computer",
+                "Not all of it is done. Something isn't right on my computer",
             ],
         },
         Case {

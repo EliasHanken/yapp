@@ -490,8 +490,8 @@ steps = [
     "Run build_macos.sh, build_linux.sh or build_windows.cmd with --arch arm64 or --arch x64. It fetches WebRTC, with this FFmpeg in src/third_party/ffmpeg, and builds it.",
     "Change FFmpeg there and run the script again.",
     "Get YAPP's source at the tag of your version, which is desktop-v and its number, and what it takes to build it: https://github.com/EliasHanken/yapp/blob/main/docs/development.md",
-    "Run scripts/libwebrtc.sh there, and copy .libwebrtc/webrtc-a6e4448/.sha256 into the folder you built, such as mac-arm64-release. YAPP isn't built without that file.",
-    "Set LK_CUSTOM_WEBRTC to the whole path of that folder, and run cargo build -p yapp-gpui.",
+    "Set LK_CUSTOM_WEBRTC to the whole path of the folder you built, such as mac-arm64-release, and YAPP_OWN_WEBRTC to 1. That says you built it yourself: otherwise YAPP is only built with LiveKit's.",
+    "Run cargo build -p yapp-gpui. If you change FFmpeg again later, run cargo clean -p webrtc-sys before it: cargo doesn't see that the library in the folder is another one.",
 ]
 note = "In WebRTC, for H.264 video. It's Chromium's copy. Its notice brings the texts of the GPL too, for parts of FFmpeg that aren't in this build: FFmpeg itself says in it that it's under LGPL version 2.1 or later."
 
