@@ -584,10 +584,8 @@ impl Direct {
                 _ = beats.tick() => path.beat(),
                 () = quiet => {}
             }
-            let took_over = route.took_over();
-            if took_over {
-                pulse.distrust();
-            }
+            // The relay may have taken over after this side said that it's quiet, or before.
+            let took_over = route.took_over() && pulse.distrust();
             // Read before the clock: a beat that comes in between isn't in the future.
             let last = path.last_beat();
             let turn = pulse.look(Instant::now(), last);

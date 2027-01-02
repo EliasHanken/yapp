@@ -209,9 +209,16 @@ impl Call {
 
     /// They connect directly.
     async fn connect(&mut self) {
+        self.connect_on(&tokio::runtime::Handle::current()).await;
+    }
+
+    /// They connect directly, and bob's app watches the connection on `his` runtime.
+    async fn connect_on(&mut self, his: &tokio::runtime::Handle) {
         let offer = self.ada.offer(TRY, "bob").await.unwrap();
         let offer = self.wire.plug(0, &offer);
-        let answer = self.bob.answer(TRY, "ada", offer).await.unwrap();
+        let bob = self.bob.clone();
+        let answer = his.spawn(async move { bob.answer(TRY, "ada", offer).await });
+        let answer = answer.await.unwrap().unwrap();
         let answer = self.wire.plug(1, &answer);
         self.ada.accept(TRY, answer).await.unwrap();
         works(&mut self.bob_news).await;
@@ -634,8 +641,9 @@ async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     call.plays(Way::Relay).await;
     let since = call.since();
     eprintln!(
-        "cut: noticed after {noticed:?}, {} rounds lost",
-        since.lost()
+        "cut: noticed after {noticed:?}, {} rounds lost: {}",
+        since.lost(),
+        shown(&since.0)
     );
     since.assert_lost_at_most(10);
 
@@ -644,6 +652,47 @@ async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     call.plays(Way::Relay).await;
     call.goes_direct().await;
     call.end();
+}
+
+/// On a busy computer the app may come late to everything, and the sound plays on. Whoever
+/// listens hears no more of that than the cut itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_is_bridged_as_fast_while_the_app_stands_still() {
+    let his = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut call = Call::new().await;
+    call.connect_on(his.handle()).await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    let (stands, still) = tokio::sync::oneshot::channel();
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    his.spawn(async move {
+        stands.send(()).unwrap();
+        // Its only thread, until the test is done with it.
+        let _ = waits.recv();
+    });
+    still.await.unwrap();
+    call.since();
+    call.wire.cut(true);
+    call.plays(Way::Relay).await;
+    let since = call.since();
+    assert!(
+        call.bob_news.try_recv().is_err(),
+        "the app knows nothing of it"
+    );
+    eprintln!("cut: {} rounds lost: {}", since.lost(), shown(&since.0));
+    since.assert_lost_at_most(10);
+    // It hears of it once it goes on.
+    drop(goes_on);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Quiet);
+    // Once: what it hears next is that it works again.
+    call.wire.cut(false);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Works);
+    call.end();
+    his.shutdown_background();
 }
 
 #[tokio::test(flavor = "multi_thread")]

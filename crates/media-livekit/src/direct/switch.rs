@@ -11,7 +11,8 @@
 //!
 //! While the direct way plays, the relay's copy is held against it. Sound there with none
 //! here means the direct way has gone wrong, whatever the reason, and the relay takes over
-//! at once.
+//! at once. So it does when the direct way's beats stop ([`Switch::beats`]): whoever else
+//! watches those may be late on a busy computer, and the sound plays on.
 
 /// How someone's voice reaches you.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,8 @@ pub(super) struct Switch {
     waited: u32,
     /// The relay's frames with sound since the direct way last had any.
     unmatched: u32,
+    /// The direct way still brings beats, or never said that it does.
+    beats: bool,
 }
 
 /// What comes of a frame.
@@ -77,7 +80,8 @@ pub(super) struct Switch {
 pub(super) struct Heard {
     /// Whether this frame's stream is the one heard.
     pub(super) this: bool,
-    /// The relay has just taken over from a direct way without the sound it should have.
+    /// The relay has just taken over from a direct way without the sound or the beats it
+    /// should have.
     pub(super) took_over: bool,
 }
 
@@ -94,6 +98,7 @@ impl Default for Switch {
             direct: nothing_yet,
             waited: 0,
             unmatched: 0,
+            beats: true,
         }
     }
 }
@@ -101,6 +106,11 @@ impl Default for Switch {
 impl Switch {
     pub(super) fn hears(&self) -> Way {
         self.hears
+    }
+
+    /// Whether the direct way still brings beats, as of the next frame.
+    pub(super) fn beats(&mut self, still: bool) {
+        self.beats = still;
     }
 
     /// A frame came by `way`, with sound in it or not (`loud`).
@@ -118,7 +128,12 @@ impl Switch {
         other.absent = other.absent.saturating_add(1);
         let (this, other) = (*this, *other);
 
-        let took_over = self.unmatched(way, loud);
+        // Whether or not anything is missing yet: for a while the jitter buffer makes up what
+        // doesn't come any more.
+        let gone = !self.beats
+            && want != Want::RelayAtOnce
+            && (self.hears, way) == (Way::Direct, Way::Relay);
+        let took_over = self.unmatched(way, loud) || gone;
         if took_over {
             self.hears = Way::Relay;
         }
@@ -283,6 +298,28 @@ mod tests {
             }
         }
         assert_eq!(took_over, Some(UNMATCHED - 1), "after 150 ms");
+    }
+
+    #[test]
+    fn a_direct_way_without_beats_gives_way_to_a_relay_that_is_there() {
+        for direct_first in [true, false] {
+            let mut switch = Switch::default();
+            both(&mut switch, 400, Want::Direct, direct_first, TALKING);
+            switch.beats(false);
+            // The relay is away: what the direct way still has is played.
+            for _ in 0..10 {
+                assert!(switch.frame(Way::Direct, true, Want::Direct).this);
+            }
+            let relay = switch.frame(Way::Relay, true, Want::Direct);
+            assert!(relay.this && relay.took_over, "{relay:?}");
+            assert_eq!(switch.hears(), Way::Relay);
+        }
+        // Asked to, it doesn't do it by itself.
+        let mut switch = Switch::default();
+        both(&mut switch, 400, Want::Direct, false, TALKING);
+        switch.beats(false);
+        let relay = switch.frame(Way::Relay, true, Want::RelayAtOnce);
+        assert!(relay.this && !relay.took_over, "{relay:?}");
     }
 
     #[test]

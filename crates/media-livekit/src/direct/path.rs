@@ -125,6 +125,7 @@ impl Path {
             Some(livekit::webrtc::media_stream_track::MediaStreamTrack::Audio(track)) => track,
             _ => return Err(failed("it plays no voice")),
         };
+        let route = gate.route();
         theirs.set_playout_processor(Box::new(gate));
         let ear = ear.map(|(who, hear)| headless::listen(theirs.clone(), who, hear));
 
@@ -144,7 +145,9 @@ impl Path {
             let heard = heard.clone();
             move |message| {
                 if message.data == HERE {
-                    *lock(&heard.last_beat) = Some(Instant::now());
+                    let now = Instant::now();
+                    *lock(&heard.last_beat) = Some(now);
+                    route.beat(now);
                 } else {
                     heard.over.store(true, Ordering::SeqCst);
                 }
