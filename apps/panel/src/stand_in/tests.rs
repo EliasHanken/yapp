@@ -1,12 +1,19 @@
 //! Two tabs and a program at the stand-in table, over real connections.
 
+use std::collections::VecDeque;
+
 use futures_util::stream::FusedStream as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::time::{pause, timeout};
-use tokio_tungstenite::client_async;
+use tokio::time::{Instant, pause, timeout};
+use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::{WebSocketStream, client_async};
+use yapp_web_game::link::talk::{Door, Heard, Who};
 
+use super::line::MOST_WAITS;
+use super::table::Goes;
 use super::*;
 
 const SOON: Duration = Duration::from_secs(10);
@@ -385,6 +392,9 @@ async fn a_player_is_opened_from_the_page_with_the_buttons_alone() {
         answer.contains("location.replace(\"/index.html\")"),
         "{answer}"
     );
+    let asks = format!("GET {path}");
+    let elsewhere = env.asks(At::Game, &asks, "Host: evil.example\r\n", "");
+    assert!(elsewhere.await.starts_with("HTTP/1.1 403"));
     let guessed = env.gets_at(At::Game, "/.yapp/player/1", from).await;
     assert!(guessed.starts_with("HTTP/1.1 403"), "{guessed}");
 }
@@ -466,6 +476,128 @@ async fn the_game_cannot_fill_what_its_maker_gives_to_an_ai() {
 }
 
 #[tokio::test]
+async fn an_error_that_repeats_hides_no_other() {
+    let env = Env::new(&[GAME]).await;
+    let mut door = Door::of_the_window();
+    let mut fails = |message: &str| {
+        let wrong = json!({"wrong": {"failed": {"message": message, "file": "", "at": 0}}});
+        env.stand.posted(&mut door, &wrong.to_string());
+    };
+    for _ in 0..1000 {
+        fails("drawing");
+    }
+    fails("another");
+    let wrong = env.wrong();
+    assert!(
+        wrong.contains("\"drawing\"") && wrong.contains("\"another\""),
+        "{wrong}"
+    );
+}
+
+#[test]
+fn the_newest_of_what_is_wrong_is_kept() {
+    let mut all = Vec::new();
+    for nth in 0..60 {
+        assert!(keep(&mut all, &nth.to_string(), MOST_WRONG));
+        assert!(!keep(&mut all, &nth.to_string(), MOST_WRONG));
+    }
+    assert_eq!((all.len(), all[0].as_str()), (50, "10"));
+}
+
+#[tokio::test]
+async fn a_tab_that_does_not_keep_up_hears_only_the_newest_now() {
+    let env = Env::new(&[GAME]).await;
+    let m = |text| yapp_web_game::link::talk::Message::new(text).unwrap();
+    let now = |seat, text| Heard::Now {
+        from: Who::Seat(seat),
+        m: m(text),
+    };
+    let (past, later) = (Instant::now(), Instant::now() + SOON);
+    let say = Heard::Say {
+        from: Who::Seat(2),
+        m: m("0"),
+    };
+    let waits = [
+        (past, now(2, "1")),
+        (past, say),
+        (past, now(3, "1")),
+        (later, now(2, "2")),
+    ];
+    let mut waits = VecDeque::from(waits);
+    env.stand.only_newest(1, &mut waits, Who::Seat(2));
+    // Another's stays, what was said too, and what isn't due yet.
+    env.stand.only_newest(1, &mut waits, Who::Seat(2));
+    let left: Vec<_> = waits.iter().map(|(_, one)| one.to_line()).collect();
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert!(
+        left[0].contains("say") && left[2].contains("\"m\":2"),
+        "{left:?}"
+    );
+}
+
+#[tokio::test]
+async fn there_is_an_end_to_how_many_connections_are_answered_at_once() {
+    let env = Env::new(&[GAME]).await;
+    let mut idle = Vec::new();
+    for _ in 0..MOST_LINES {
+        idle.push(env.stream(At::Game).await);
+    }
+    let waits = env.gets("/index.html");
+    let mut waits = std::pin::pin!(waits);
+    let soon = timeout(Duration::from_millis(200), &mut waits).await;
+    assert!(soon.is_err(), "it was answered beside all those");
+    // The page with the buttons has its own.
+    assert!(env.now().await.is_object());
+    drop(idle);
+    assert!(waits.await.starts_with("HTTP/1.1 200"));
+}
+
+#[tokio::test]
+async fn nobody_holds_a_connection_by_asking_or_reading_slowly() {
+    let env = Env::new(&[GAME]).await;
+    // More than a computer keeps on the way.
+    let size = 24 * 1024 * 1024;
+    std::fs::write(env.folder.path().join("big.js"), vec![b' '; size]).unwrap();
+    env.gets("/index.html").await;
+    let mut asks = env.stream(At::Game).await;
+    let mut reads = env.stream(At::Game).await;
+    let port = env.stand.ports.game;
+    let big = format!("GET /big.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    reads.write_all(big.as_bytes()).await.unwrap();
+    asks.write_all(b"GET /").await.unwrap();
+    let mut first = [0; 16];
+    reads.read_exact(&mut first).await.unwrap();
+    pause();
+    let mut came = Vec::new();
+    let an_hour = Duration::from_secs(3600);
+    let _ = timeout(an_hour, asks.read_to_end(&mut came)).await.unwrap();
+    assert_eq!(came, b"");
+    sleep(an_hour).await;
+    let _ = timeout(an_hour, reads.read_to_end(&mut came))
+        .await
+        .unwrap();
+    assert!(came.len() < size, "it waited for all of it to be read");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_that_says_too_much_is_told_so() {
+    let script = r#"while read -r line; do
+case "$line" in '{"say"'*)
+    table=${line#*'"table":"'}; i=0
+    while [ $i -lt 5000 ]; do i=$((i + 1)); echo '{"now":{"table":"'${table%%'"'*}'","m":1}}'; done ;;
+esac
+done"#;
+    let note = "run = [\"true\"]\n[game]\nrun = [\"sh\", \"game.sh\"]\n";
+    let env = Env::new(&[GAME, ("panel.toml", note), ("game.sh", script)]).await;
+    let mut player = env.player().await;
+    let runs = |h: &Value| h.to_string().contains("\"program\":true");
+    player.hears(runs).await;
+    player.says("program", json!(1)).await;
+    env.is_wrong("says more than it may").await;
+}
+
+#[tokio::test]
 async fn a_folder_without_a_page_says_what_is_missing() {
     let env = Env::new(&[("play.js", "1")]).await;
     let answer = env.gets("/index.html").await;
@@ -512,6 +644,7 @@ async fn what_is_wrong_with_the_program_stays_when_the_page_is_opened_anew() {
 async fn a_broken_note_is_told_and_what_to_do_then() {
     let env = Env::new(&[GAME, ("panel.toml", "run = ")]).await;
     env.is_wrong("Then start yapp-panel play again.").await;
+    assert_eq!(env.wrong().lines().count(), 1, "{}", env.wrong());
     env.gets("/index.html").await;
     env.is_wrong("The game's program isn't there").await;
 }
