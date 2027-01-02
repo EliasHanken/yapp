@@ -25,6 +25,8 @@ mod tests;
 
 /// How high the strip is until it was drawn once.
 const STRIP: f32 = 54.0;
+/// The line under it, which isn't in what's measured.
+const LINE: f32 = 1.0;
 /// What of the stage isn't tiles, until it stood once: the air round them and their controls.
 const AROUND: f32 = 83.0;
 /// A face without a place in the strip begins this much smaller than its tile.
@@ -163,7 +165,7 @@ impl Opening {
         if !self.moves() {
             return stage;
         }
-        let strip = strip.map_or(STRIP, |strip| f32::from(strip.size.height));
+        let strip = strip.map_or(STRIP, |strip| f32::from(strip.size.height) + LINE);
         let now = px(between(strip, self.high, self.at()));
         stage.h(now).min_h(now.min(px(STAGE_MIN))).overflow_hidden()
     }
