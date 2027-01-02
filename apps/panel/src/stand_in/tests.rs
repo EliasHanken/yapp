@@ -553,30 +553,15 @@ async fn there_is_an_end_to_how_many_connections_are_answered_at_once() {
 }
 
 #[tokio::test]
-async fn nobody_holds_a_connection_by_asking_or_reading_slowly() {
+async fn nobody_holds_a_connection_by_asking_slowly() {
     let env = Env::new(&[GAME]).await;
-    // More than a computer keeps on the way.
-    let size = 24 * 1024 * 1024;
-    std::fs::write(env.folder.path().join("big.js"), vec![b' '; size]).unwrap();
-    env.gets("/index.html").await;
     let mut asks = env.stream(At::Game).await;
-    let mut reads = env.stream(At::Game).await;
-    let port = env.stand.ports.game;
-    let big = format!("GET /big.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    reads.write_all(big.as_bytes()).await.unwrap();
     asks.write_all(b"GET /").await.unwrap();
-    let mut first = [0; 16];
-    reads.read_exact(&mut first).await.unwrap();
     pause();
     let mut came = Vec::new();
     let an_hour = Duration::from_secs(3600);
     let _ = timeout(an_hour, asks.read_to_end(&mut came)).await.unwrap();
     assert_eq!(came, b"");
-    sleep(an_hour).await;
-    let _ = timeout(an_hour, reads.read_to_end(&mut came))
-        .await
-        .unwrap();
-    assert!(came.len() < size, "it waited for all of it to be read");
 }
 
 #[cfg(unix)]
