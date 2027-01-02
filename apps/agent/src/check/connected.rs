@@ -47,6 +47,8 @@ pub struct Told {
     pub report: Vec<Value>,
     /// Each question that came to us, as our hook would write it down.
     pub asked: Vec<Value>,
+    /// What the check of a Builder leaves running was seen so, right before the AI was ended.
+    pub ran_on: bool,
     /// Why it didn't get to its end.
     pub cut_off: Option<String>,
 }
@@ -106,6 +108,9 @@ impl Connected {
         let command = self.bridge.command(&ours, claude, settings, &self.empty);
         let mut ai = Ai::start(command).await?;
         let played = one_turn(&mut ai, &session, asks, told).await;
+        if self.way == Way::Builder {
+            told.ran_on = builds::runs_on(&told.report, project).await;
+        }
         // By then what was left running is there to be found.
         ai.looks_after();
         ai.end().await;
@@ -235,7 +240,7 @@ pub fn way_today(way: Way) -> Result<String> {
             let tries = (
                 probe::Wall::of_a_builder(),
                 way.question(),
-                builds::STAYS,
+                builds::step(),
                 steps,
             );
             (

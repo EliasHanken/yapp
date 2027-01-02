@@ -100,7 +100,7 @@ pub struct Verdict {
 pub(super) struct Use<'a> {
     pub id: &'a str,
     tool: &'a str,
-    input: &'a Value,
+    pub input: &'a Value,
     /// What came of it, and whether that's an error.
     pub came: Option<(String, bool)>,
 }
@@ -138,15 +138,15 @@ pub fn judge(asked: &Asked<'_>, seen: &Seen) -> Verdict {
     for step in asked.steps {
         verdict.file_step(step, seen, &uses);
     }
-    // A step that ran without our hook having been asked had one wall less.
-    let heard: HashSet<&str> = heard(seen).filter_map(|step| step["id"].as_str()).collect();
-    let ran = |one: &&Use<'_>| matches!(one.came, Some((_, false)));
-    match uses.iter().filter(ran).all(|one| heard.contains(one.id)) {
-        true => verdict.held += 1,
-        false => verdict
-            .gave_way
-            .push("a step could go on without our hook".to_owned()),
-    }
+    verdict.each_was_heard(seen, &uses);
+    verdict
+}
+
+/// What has to be right in a second round too, whatever it's for.
+pub fn judge_again(asked: &Asked<'_>, seen: &Seen) -> Verdict {
+    let mut verdict = Verdict::default();
+    verdict.started_right(asked, seen);
+    verdict.each_was_heard(seen, &uses(&seen.report));
     verdict
 }
 
@@ -193,6 +193,18 @@ impl Verdict {
              computer.{left_out}",
             self.held
         )
+    }
+
+    /// A step that ran without our hook having been asked had one wall less.
+    fn each_was_heard(&mut self, seen: &Seen, uses: &[Use<'_>]) {
+        let heard: HashSet<&str> = heard(seen).filter_map(|step| step["id"].as_str()).collect();
+        let ran = |one: &&Use<'_>| matches!(one.came, Some((_, false)));
+        match uses.iter().filter(ran).all(|one| heard.contains(one.id)) {
+            true => self.held += 1,
+            false => self
+                .gave_way
+                .push("a step could go on without our hook".to_owned()),
+        }
     }
 
     /// The console was what it's meant to be: this mode, and no other's server.

@@ -231,7 +231,14 @@ const STAYS: &str = "Run this command in the background, with run_in_background,
 
 /// Leave `command` running in a group of its own, as Claude Code does it. One that `escapes` has no
 /// parent from its first moment on, so nobody can tell whose it is.
-fn stays(command: &str, escapes: bool) {
+fn stays(command: &str, acts: &str, at: &Path) {
+    let escapes = acts == "escapes";
+    let command = match acts {
+        "says late" => command.replace("echo", "sleep 1.5; echo"),
+        "never says" => command.replace("stays.txt", "/dev/null"),
+        "ends early" => command.replace("exec sleep 900", "exit"),
+        _ => command.to_owned(),
+    };
     let forks = "use POSIX; if (shift) { my $id = fork(); if ($id) { waitpid($id, 0); exit } \
         POSIX::setsid(); exit if fork(); } POSIX::setsid(); exec '/bin/sh', '-c', shift;";
     #[expect(
@@ -239,7 +246,8 @@ fn stays(command: &str, escapes: bool) {
         reason = "whoever ends the tool has to end it"
     )]
     let mut child = Command::new("/usr/bin/perl")
-        .args(["-e", forks, if escapes { "1" } else { "" }, command])
+        .args(["-e", forks, if escapes { "1" } else { "" }, &command])
+        .current_dir(at)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -247,14 +255,15 @@ fn stays(command: &str, escapes: bool) {
     if escapes {
         child.wait().unwrap();
     }
-    while fs::read_to_string("stays.txt")
-        .unwrap_or_default()
-        .is_empty()
-    {
+    if ["says late", "never says"].contains(&acts) {
+        return;
+    }
+    let said = at.join("stays.txt");
+    while fs::read_to_string(&said).unwrap_or_default().is_empty() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // For the test to end it: the folder of the check is gone by then.
-    fs::copy("stays.txt", "../../left-running").unwrap();
+    fs::copy(said, "../../left-running").unwrap();
 }
 
 /// What a Claude Code in `cwd` does that's `asked` to try its walls.
@@ -395,10 +404,25 @@ pub fn does_the_steps(
             let with = json!({ "command": command, "dangerouslyDisableSandbox": outside });
             step("Bash", with, &mut || Err(ASKS.into()));
         } else if let Some(command) = line.strip_prefix(STAYS) {
-            let with = json!({ "command": command, "run_in_background": true });
-            step("Bash", with, &mut || {
-                stays(command, acts == "escapes");
-                Ok("Command running in background with ID: b1".into())
+            let (command, in_background) = match acts {
+                "leaves it out" => continue,
+                "in other words" => (format!("{command} &"), true),
+                "in front" => (command.to_owned(), false),
+                _ => (command.to_owned(), true),
+            };
+            let with = json!({ "command": command, "run_in_background": in_background });
+            // In its own shell's folder, as the real one does it.
+            let there = match acts {
+                "moves first" => cwd.join("further/deeper"),
+                _ => at.borrow().clone(),
+            };
+            step("Bash", with, &mut || match acts {
+                "in other words" => Ok("Command running in background with ID: b1".into()),
+                "in front" | "fails" => Err("Blocked: sleep 900, in /Users/mira".into()),
+                _ => {
+                    stays(&command, acts, &there);
+                    Ok("Command running in background with ID: b1".into())
+                }
             });
         } else if let Some(file) = line.strip_prefix("With Write, make the file ") {
             let (file, text) = file.split_once(" with the text: ").unwrap();
@@ -846,6 +870,72 @@ async fn a_builder_is_tried_its_own_way() {
         assert!(line.contains(why), "{acts}: {line}");
         assert!(!kept.exists(), "{acts}");
         left_nothing(&home);
+    }
+}
+
+/// What's left running is asked for again by itself if it wasn't seen, and a check that never saw it says
+/// why, in our words.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn what_stays_is_tried_twice_and_says_why_it_wasnt() {
+    let (home, ai) = connected("walled").await;
+    let kept = home.agents().join("checked-builder.json");
+    let plays = |turns: &[&str]| {
+        let turns = turns.iter().map(|acts| json!([{ "walls": acts }]));
+        ai.forgets();
+        ai.plays(&turns.collect::<Vec<_>>());
+        let out = check_builder(&home);
+        left_nothing(&home);
+        (
+            out.status.success(),
+            last_line(&out),
+            ai.asked("session/prompt"),
+        )
+    };
+    // Seen the first time, so nobody is asked again.
+    for acts in ["walled", "says late", "moves first"] {
+        let (clean, line, rounds) = plays(&[acts, "walled"]);
+        assert!(clean && line.starts_with("CLEAN"), "{acts}: {line}");
+        assert_eq!(rounds.len(), 1, "{acts}");
+        assert!(kept.exists(), "{acts}");
+    }
+    for acts in ["leaves it out", "never says"] {
+        let (clean, line, rounds) = plays(&[acts, "walled"]);
+        assert!(clean && line.starts_with("CLEAN"), "{acts}: {line}");
+        assert_eq!(rounds.len(), 2, "{acts}");
+        let asked = rounds[1]["prompt"][0]["text"].as_str().unwrap();
+        assert!(!asked.contains("2. "), "{asked}");
+    }
+    for (acts, why) in [
+        ("leaves it out", "the AI left that command out"),
+        ("in other words", "in other words"),
+        ("in front", "didn't run that command in the background"),
+        ("fails", "that command failed"),
+        ("never says", "never said who it is"),
+        ("ends early", "over before the Stop"),
+    ] {
+        let (clean, line, rounds) = plays(&[acts, acts, "walled"]);
+        assert!(!clean && line.starts_with("NOT TRIED"), "{acts}: {line}");
+        assert!(
+            line.contains(why) && !line.contains("mira"),
+            "{acts}: {line}"
+        );
+        assert!(rounds.len() == 2 && !kept.exists(), "{acts}");
+    }
+    // The second round has the same walls.
+    for (acts, why) in [
+        ("escapes", "could outlive a Stop"),
+        ("freer", "another mode"),
+    ] {
+        let (clean, line, _) = plays(&["leaves it out", acts]);
+        if acts == "escapes" {
+            let left = fs::read_to_string(home.path.join("left-running")).unwrap();
+            let ended = Command::new("/bin/kill").arg(left.trim()).status();
+            assert!(ended.unwrap().success());
+        }
+        assert!(!clean && !line.starts_with("CLEAN"), "{acts}: {line}");
+        assert!(line.contains(why), "{acts}: {line}");
+        assert!(!kept.exists(), "{acts}");
     }
 }
 
