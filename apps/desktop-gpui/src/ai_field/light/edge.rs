@@ -25,11 +25,14 @@ impl Edge {
         Edge::new(self.around.dilate(px(-deep)), self.round - deep)
     }
 
-    /// `at`, or as near to it as is `deep` from the left and the right.
-    pub(super) fn between_sides(self, at: Point<Pixels>, deep: f32) -> Point<Pixels> {
+    /// `at`, or as near to it as is `deep` from the left and the right, and how deep that is from
+    /// the nearer one.
+    pub(super) fn between_sides(self, at: Point<Pixels>, deep: f32) -> (Point<Pixels>, f32) {
         let inside = self.around.dilate(px(-deep));
         let right = inside.right().max(inside.left());
-        point(at.x.clamp(inside.left(), right), at.y)
+        let at = point(at.x.clamp(inside.left(), right), at.y);
+        let deep = (at.x - self.around.left()).min(self.around.right() - at.x);
+        (at, deep.into())
     }
 
     /// Its straight parts, across and down, and one corner.

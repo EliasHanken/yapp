@@ -209,10 +209,13 @@ the way cost.
 `drawing ai <folder> <fixture>` does the same for the message field that asks an agent: pictures
 of it in dark and light and at each moment of its light, a frame as it turns to AI and back, a minute
 of each of those moments as the app's own timers have them drawn, and an hour in which the agent
-works. On 2027-01-02, a release build: 0.75 % of a core while the light breathes and somebody is
-there, 2.2 % while the agent thinks, 2.1 to 2.5 % while it builds, and nothing at all in the chat,
-while the agent waits for you, and once nobody did anything for 30 seconds. `drawing fields <folder> <fixture>` puts pictures of every other message field in a
-folder: a channel's, a thread's and a direct message's, with a command and with code.
+works. On 2027-01-02, a release build on a busy Mac: 0.75 % of a core while the light breathes and
+somebody is there, 1.7 to 2.3 % while the agent thinks or builds, 2.9 % over the hour (2.8 before the
+light breathed), and nothing at all in the chat, while the agent waits for you, and once nobody did
+anything for 30 seconds.
+
+`drawing fields <folder> <fixture>` puts pictures of every other message field in a folder: a
+channel's, a thread's and a direct message's, with a command and with code.
 
 `drawing beside <folder>` puts pictures of the panel beside a channel in a folder, with agents at
 work and at rest, and people. It needs no fixture, and prints what an hour costs with all of them at

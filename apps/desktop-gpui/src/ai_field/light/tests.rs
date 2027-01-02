@@ -310,18 +310,21 @@ fn its_clocks_ring_together() {
     assert!(ALONE < 30 * SECOND);
 }
 
-/// It's gone before the sheet under the field ends.
+/// It's gone before the sheet under the field ends, which would cut it off there.
 #[test]
 fn it_goes_out_within_the_sheet() {
-    let around = Bounds::new(point(px(16.0), px(20.0)), size(px(300.0), px(90.0)));
+    /// How far the sheet goes on beside the field.
+    const BESIDE: f32 = 16.0;
+    let around = Bounds::new(point(px(0.0), px(0.0)), size(px(700.0), px(146.0)));
     let edge = Edge::new(around, 18.0);
     for dots in [GLOW, RIM] {
         for i in 0..200 {
-            let at = edge.under(dots.deep).at(i as f32 / 200.0 * edge.long());
-            let at = f32::from(edge.between_sides(at, dots.sides).x);
-            // Of a soft edge nobody sees more than one and a half times its softness.
-            let reach = dots.wide / 2.0 + 1.5 * dots.soft;
-            assert!(at - reach > -4.0 && at + reach < 336.0, "{at}");
+            let at = edge.under(dots.under).at(i as f32 / 200.0 * edge.long());
+            let (_, deep) = edge.between_sides(at, dots.deep);
+            let dot = dots.at(deep);
+            // Two times its softness away from a soft edge there's a fiftieth of it.
+            let room = deep + BESIDE - dot.wide / 2.0;
+            assert!(room > 2.0 * dot.soft, "{deep}: {room}");
         }
     }
 }

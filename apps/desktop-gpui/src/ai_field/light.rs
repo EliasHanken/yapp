@@ -196,54 +196,92 @@ fn part(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
 }
 
-/// Small dots along the edge: how far apart, how deep under it, how wide, how soft and how
-/// strong.
+/// Small dots along the edge.
 struct Dots {
     apart: f32,
+    /// How deep under the edge they lie.
+    under: f32,
+    dot: Dot,
+    /// One at the left or the right. The sheet that the field is on ends a little beside it and
+    /// would cut the light off, so there it's held `deep` inside, and is as small and as soft as
+    /// it has to be to be gone before that.
+    beside: Dot,
     deep: f32,
-    /// At least so deep from the left and the right: what lies beside the sheet that the field
-    /// is on would cut it off.
-    sides: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Dot {
     wide: f32,
     soft: f32,
     strong: f32,
 }
 
+/// So far from the left and the right the dots are as everywhere.
+const AWAY: f32 = 43.0;
+
+impl Dots {
+    /// One that lies so `deep` from the nearer of the left and the right.
+    fn at(&self, deep: f32) -> Dot {
+        let t = part((deep - self.deep) / (AWAY - self.deep));
+        let between = |beside: f32, rest: f32| beside + (rest - beside) * t;
+        Dot {
+            wide: between(self.beside.wide, self.dot.wide),
+            soft: between(self.beside.soft, self.dot.soft),
+            strong: between(self.beside.strong, self.dot.strong),
+        }
+    }
+}
+
 /// What's seen round the field.
 const GLOW: Dots = Dots {
     apart: 24.0,
-    deep: 0.0,
-    sides: 30.0,
-    wide: 44.0,
-    soft: 17.0,
-    strong: 0.26,
+    under: 0.0,
+    dot: Dot {
+        wide: 44.0,
+        soft: 17.0,
+        strong: 0.26,
+    },
+    beside: Dot {
+        wide: 30.0,
+        soft: 5.5,
+        strong: 0.39,
+    },
+    deep: 11.0,
 };
 /// A fine bright line. So close, and so far under the field, that they're one even rim.
-const RIM: Dots = Dots {
-    apart: 7.0,
-    deep: 8.0,
-    sides: 8.0,
-    wide: 18.0,
-    soft: 2.5,
-    strong: 0.7,
+const RIM: Dots = {
+    let dot = Dot {
+        wide: 18.0,
+        soft: 2.5,
+        strong: 0.7,
+    };
+    Dots {
+        apart: 7.0,
+        under: 8.0,
+        dot,
+        beside: dot,
+        deep: 8.0,
+    }
 };
 
 fn paint(moment: &Moment, edge: Edge, window: &mut Window) {
     for dots in [GLOW, RIM] {
-        let under = edge.under(dots.deep);
+        let under = edge.under(dots.under);
         let many = (edge.long() / dots.apart) as usize;
         for i in 0..many {
             let s = i as f32 / many as f32;
             let at = under.at(s * under.long());
             let (color, bright) = moment.shines(s, [at.x.into(), at.y.into()]);
-            let strong = (bright * dots.strong).min(1.0);
+            let (at, deep) = edge.between_sides(at, dots.deep);
+            let dot = dots.at(deep);
+            let strong = (bright * dot.strong).min(1.0);
             if strong < 0.004 {
                 continue;
             }
-            let side = px(dots.wide);
-            let spot = Bounds::centered_at(edge.between_sides(at, dots.sides), size(side, side));
+            let side = px(dot.wide);
+            let spot = Bounds::centered_at(at, size(side, side));
             let shadow =
-                BoxShadow::new(px(0.0), px(0.0), color.opacity(strong)).blur_radius(px(dots.soft));
+                BoxShadow::new(px(0.0), px(0.0), color.opacity(strong)).blur_radius(px(dot.soft));
             window.paint_drop_shadows(spot, Corners::all(side / 2.0), &[shadow]);
         }
     }
