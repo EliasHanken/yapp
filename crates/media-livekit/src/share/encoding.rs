@@ -6,8 +6,8 @@
 //!   larger picture and hardly from more bits; a game the other way round.
 //! - **Never more than the server allows** ([`Sends::most_bitrate`]). A size that needs more isn't
 //!   sent, but the largest below it that doesn't; Smooth always is, with what there is.
-//! - **4K only from a Mac**, whose chip encodes it. Elsewhere the processor does it all, and
-//!   can't.
+//! - **4K only from a Mac**, whose chip encodes it. Elsewhere the processor does it, and can't;
+//!   on Windows the chip does up to 1080p60 (`chip`).
 //! - **What is smaller keeps its pictures.** A screen or window that one of the smaller sizes
 //!   holds as it is has as many a second as that, also where 4K was asked for.
 //! - **No larger than somebody uses**, and smaller while pictures get lost: see [`super::steps`].

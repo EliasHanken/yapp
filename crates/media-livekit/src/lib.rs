@@ -276,6 +276,18 @@ impl CallEngine for LiveKitEngine {
         self.screens.support()
     }
 
+    /// A Mac's does it anyway, and on Linux none does.
+    #[cfg(target_os = "windows")]
+    fn can_share_on_chip(&self) -> bool {
+        true
+    }
+
+    /// For all engines of the app.
+    #[cfg(target_os = "windows")]
+    fn shares_on_chip(&self, on: bool) {
+        share::chip::use_chip(on);
+    }
+
     fn has_camera(&self) -> bool {
         self.cameras.is_some()
     }

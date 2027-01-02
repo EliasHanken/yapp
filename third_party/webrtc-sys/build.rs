@@ -65,6 +65,10 @@ fn main() {
     if is_desktop {
         rust_files.push("src/desktop_capturer.rs");
     }
+    // YAPP
+    if target_os == "windows" {
+        rust_files.push("src/own_h264.rs");
+    }
 
     let mut builder = cxx_build::bridges(rust_files);
 
@@ -150,6 +154,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=webrtc");
     match target_os.as_str() {
         "windows" => {
+            builder.file("src/own_h264.cpp"); // YAPP
             println!("cargo:rustc-link-lib=dylib=msdmo");
             println!("cargo:rustc-link-lib=dylib=wmcodecdspuuid");
             println!("cargo:rustc-link-lib=dylib=dmoguids");

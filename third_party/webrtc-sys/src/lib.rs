@@ -30,6 +30,8 @@ pub mod jsep;
 pub mod media_stream;
 pub mod media_stream_track;
 pub mod opus_codec;
+#[cfg(target_os = "windows")]
+pub mod own_h264;
 pub mod packet_trailer;
 pub mod peer_connection;
 pub mod peer_connection_factory;

@@ -47,6 +47,8 @@ const FOR_THE_APP: &[&str] = &[
     "video.camera_settings",
     CAMERA_EFFECT,
     "video.effect_settings",
+    // What encodes your shares: it's the computer's graphics chip.
+    "share.chip",
     // Keys.
     "voice.push_to_talk_key",
     "voice.aside_key",
