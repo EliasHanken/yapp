@@ -43,7 +43,7 @@ pub(super) fn add_tables(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn json(value: &impl Serialize) -> Result<String> {
+pub(super) fn json(value: &impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(value).map_err(std::io::Error::other)?)
 }
 

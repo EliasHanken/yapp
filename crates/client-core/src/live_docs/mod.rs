@@ -10,10 +10,12 @@
 //! - **Nothing is written twice.** An edit is on disk with its id before it's sent, so after an
 //!   answer that got lost, or an app that ended before it came, it's sent again with that id, and
 //!   the server does it once.
+//! - **A page opened lately can be read** without a connection, as the server had it ([`kept`]).
 //! - Others' cursors, and who has the page open, are in memory only.
 //! - Texts are never logged.
 
 pub(crate) mod comments;
+pub(crate) mod kept;
 mod lists;
 mod page;
 #[cfg(test)]
@@ -37,10 +39,12 @@ use yapp_protocol::docs_live::{
 };
 use yapp_protocol::http::ErrorCode;
 
+use self::kept::Keeping;
 pub use self::lists::{DocsOpenNow, OpenBy, WatchingDocs};
 pub(crate) use self::page::Unsent;
 use self::page::{Page, Sent};
 use crate::api::{ApiError, transport};
+use crate::cache::doc_pages::KeptPage;
 use crate::cache::docs::UnsentDoc;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::docs::DocSaved;
@@ -87,6 +91,9 @@ pub struct LiveDocNow {
     pub state: LiveState,
     /// Its title, and whether you may change it. `None` until it was opened once.
     pub doc: Option<DocSummaryDto>,
+    /// It's as this device kept it, and the server had it so then (Unix milliseconds): it can be
+    /// read, and written in once the server has answered.
+    pub kept_at: Option<i64>,
     /// The last that the server took since it said what's in `doc`; none if nobody wrote.
     pub wrote: Option<LastWrote>,
     /// Who has it open, you too: those who may change it first, and of each kind who came first.
@@ -238,7 +245,11 @@ impl LiveDoc {
 
 impl Drop for LiveDoc {
     fn drop(&mut self) {
-        self.open.lock().page.drop_view(self.view);
+        {
+            let mut going = self.open.lock();
+            going.page.drop_view(self.view);
+            going.is_left();
+        }
         self.open.wake.notify_one();
     }
 }
@@ -272,6 +283,8 @@ struct NewCopy {
 struct Going {
     page: Page,
     doc: Option<DocSummaryDto>,
+    /// The page on this device's disk.
+    keeping: Keeping,
     wrote: Option<LastWrote>,
     people: Vec<DocPersonDto>,
     more_people: u32,
@@ -332,6 +345,9 @@ enum Step {
     Wait(Option<Instant>),
     Copy(NewCopy),
     Keep(Option<Box<(DocSummaryDto, Unsent)>>),
+    /// Keep the page itself, which was opened since that was done last.
+    KeepPage(Box<KeptPage>, bool),
+    ForgetPage,
     Open(OpenDocRequest),
     Missed(u64),
     Threads,
@@ -347,6 +363,7 @@ impl Going {
         Going {
             page: Page::default(),
             doc: None,
+            keeping: Keeping::default(),
             wrote: None,
             people: Vec::new(),
             more_people: 0,
@@ -418,6 +435,7 @@ impl Going {
             changes: self.changes,
             state,
             doc: self.doc.clone(),
+            kept_at: self.keeping.shown_from,
             wrote: self.wrote,
             people: self.people.clone(),
             more_people: self.more_people,
@@ -431,9 +449,9 @@ impl Going {
     fn may_write(&self) -> std::result::Result<(), CantWrite> {
         match &self.doc {
             _ if self.gone => Err(CantWrite::Gone),
-            None => Err(CantWrite::NotYet),
-            Some(doc) if doc.may_change != Some(true) => Err(CantWrite::ReadsOnly),
-            Some(_) => Ok(()),
+            _ if !self.is_known() => Err(CantWrite::NotYet),
+            Some(doc) if doc.may_change == Some(true) => Ok(()),
+            _ => Err(CantWrite::ReadsOnly),
         }
     }
 
@@ -472,6 +490,16 @@ impl Going {
             }
         }
         let is_used = self.page.has_views() || self.page.has_unsent();
+        if std::mem::take(&mut self.keeping.forgets) {
+            return Step::ForgetPage;
+        }
+        // As it's left, or the connection went.
+        if self.keeping.due.is_some()
+            && (!self.connected || !is_used)
+            && let Some((page, is_new)) = self.newest_page()
+        {
+            return Step::KeepPage(Box::new(page), is_new);
+        }
         if !is_used && (!self.opened || !self.connected) {
             return Step::Done;
         }
@@ -485,7 +513,7 @@ impl Going {
         if !self.opened {
             (self.people_heard, self.may_change_heard) = (false, None);
             self.asked_at = Some(now);
-            let have = self.doc.is_some().then(|| self.page.number());
+            let have = self.is_known().then(|| self.page.number());
             return Step::Open(OpenDocRequest { have });
         }
         if self.page.is_behind() {
@@ -528,6 +556,15 @@ impl Going {
             }
             not_before(due);
         }
+        // Last: nothing that's written waits for it.
+        if let Some(due) = self.keeping.due {
+            if due <= now
+                && let Some((page, is_new)) = self.newest_page()
+            {
+                return Step::KeepPage(Box::new(page), is_new);
+            }
+            not_before(due);
+        }
         Step::Wait(wait)
     }
 
@@ -540,6 +577,7 @@ impl Going {
 
     /// It's asked anew who this device is to the server.
     fn cut_off(&mut self) {
+        self.stops_being_live();
         self.turn += 1;
         self.opened = false;
         self.next = None;
@@ -573,6 +611,7 @@ impl Going {
             } => Duration::from_secs(retry_after_s.unwrap_or(5).clamp(1, 600)),
             _ => {
                 self.trouble = true;
+                self.show_kept();
                 let longer = AGAIN_FIRST.saturating_mul(1 << self.unanswered.min(8));
                 self.unanswered += 1;
                 longer.min(AGAIN_LONGEST)
@@ -590,6 +629,8 @@ impl Going {
     /// It isn't open there any more. Asked at once, but not over and over.
     fn open_again(&mut self) {
         self.cut_off();
+        // Nor is it known whether you still see it.
+        self.keeping.due = None;
         self.next = self.asked_at.map(|at| at + APART);
     }
 
@@ -600,6 +641,7 @@ impl Going {
         self.cut_off();
         self.gone = true;
         self.doc = None;
+        self.keeping = Keeping::forgotten();
     }
 
     fn was_opened(&mut self, turn: u64, answer: std::result::Result<OpenDocResponse, ApiError>) {
@@ -635,6 +677,7 @@ impl Going {
             self.copy(had, WhyCopied::ReadsOnly);
         }
         self.doc = Some(answer.doc);
+        self.was_given();
         // It says who wrote last.
         self.wrote = None;
         if turn != self.turn {
@@ -658,6 +701,7 @@ impl Going {
                 by: last.user_id,
                 at: OffsetDateTime::now_utc(),
             });
+            self.page_changed();
         }
         self.page.hear(edits)
     }
@@ -665,6 +709,9 @@ impl Going {
     /// You may change it from now on, or not any more.
     fn hear_may_change(&mut self, may: bool) {
         self.may_change_heard = Some(may);
+        if !self.is_known() {
+            return;
+        }
         let Some(doc) = self.doc.as_mut().filter(|d| d.may_change != Some(may)) else {
             return;
         };
@@ -759,7 +806,7 @@ impl LiveDocs {
             None => {
                 let going = match sh.cache.unsent_docs(Some(id)) {
                     Ok(kept) => (kept.first()).map_or_else(
-                        || Going::new(connected),
+                        || Going::with_page(kept::read(sh, id), connected),
                         |kept| Going::kept(kept, connected),
                     ),
                     Err(e) => {
@@ -818,6 +865,7 @@ impl LiveDocs {
                 let mut going = open.lock();
                 going.connected = false;
                 going.cut_off();
+                going.show_kept();
             }
             open.wake.notify_one();
             open.changed();
@@ -873,7 +921,7 @@ impl LiveDocs {
     pub(crate) fn edited(sh: &Shared, edited: DocEdited) {
         LiveDocs::tell(sh, edited.doc_id, |going| {
             going.page.goes_to(edited.number);
-            if going.doc.is_none() {
+            if !going.is_known() {
                 return going.page.hold(edited.edits);
             }
             if going.hear(edited.edits).is_err() {
@@ -921,6 +969,7 @@ impl LiveDocs {
         LiveDocs::tell(sh, doc, |going| {
             if let Some(doc) = &mut going.doc {
                 doc.title = title;
+                going.page_changed();
             }
         });
     }
@@ -982,7 +1031,12 @@ async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
         };
         let on_disk = matches!(
             step,
-            Step::Wait(_) | Step::Read | Step::Copy(_) | Step::Keep(_)
+            Step::Wait(_)
+                | Step::Read
+                | Step::Copy(_)
+                | Step::Keep(_)
+                | Step::KeepPage(..)
+                | Step::ForgetPage
         );
         let step = take_step(&sh, &open, &path, step, turn);
         let step = async {
@@ -1000,6 +1054,10 @@ async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
         if done {
             return;
         }
+    }
+    let page = open.lock().newest_page();
+    if let Some((page, is_new)) = page {
+        kept::keep(&sh, page, is_new).await;
     }
     let mut tries = 0;
     // The app closes: what isn't sent, or not answered, is sent at the next start.
@@ -1133,6 +1191,14 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             keep(sh, open, unsent.map(|kept| *kept)).await;
             return false;
         }
+        Step::KeepPage(page, is_new) => {
+            kept::keep(sh, *page, is_new).await;
+            return false;
+        }
+        Step::ForgetPage => {
+            kept::forget(sh, open.id).await;
+            return false;
+        }
         Step::Open(request) => {
             let answer = async {
                 let path = format!("{path}/open");
@@ -1192,7 +1258,10 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
                 // The server lets go of whoever has no connection.
                 tracing::debug!("closing a doc failed: {e}");
             }
-            open.lock().cut_off();
+            let mut going = open.lock();
+            going.cut_off();
+            // It was kept as it was left.
+            going.keeping.due = None;
             return false;
         }
         Step::Done => return sh.live_docs.let_go(open),
@@ -1230,6 +1299,12 @@ impl ClientHandle {
             let turn = going.turn;
             going.was_opened(turn, Ok(answer));
         });
+    }
+
+    /// Pretend that the server answered that there's no `doc`, or that you don't see it.
+    #[cfg(feature = "testing")]
+    pub fn pretend_doc_gone(&self, doc: DocId) {
+        LiveDocs::tell(&self.shared, doc, Going::is_gone);
     }
 
     /// Pretend that the connection went, for the pages that are open.

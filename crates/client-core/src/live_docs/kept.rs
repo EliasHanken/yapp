@@ -1,0 +1,221 @@
+//! The pages opened last, kept on this device to be read without a connection (#1249).
+//!
+//! - **Only what the server said** is kept, and when. What you wrote on top has its own place.
+//! - **Shown only without a connection**, and read only: with one, the page comes from the server,
+//!   so nobody sees one they lost. Its whole text is asked for anew then, never what's missing in
+//!   this one: a page that lay here for weeks may be from before a backup was restored.
+//! - **The server decides** who sees a page. What it says is gone, or doesn't list any more, goes
+//!   from the disk as well: on each connection it's asked ([`connected`]).
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
+use yapp_domain::{DocId, WorkspaceId};
+use yapp_protocol::docs::{DocSummaryDto, DocsResponse};
+use yapp_protocol::http::ErrorCode;
+
+use super::{Going, LiveDocs};
+use crate::api::ApiError;
+use crate::cache::doc_pages::KeptPage;
+use crate::engine::{Shared, now_ms};
+use crate::fetching::fetch_until_held;
+use crate::panels::a_moment;
+
+/// What others write in a page is kept after so long, once for all of it.
+const KEEP_PAGE_AFTER: Duration = Duration::from_secs(30);
+
+/// How it goes with a page that's open, on this device's disk.
+#[derive(Default)]
+pub(super) struct Keeping {
+    /// What's there of it, until it's shown or the server gives the page.
+    on_disk: Option<KeptPage>,
+    /// That's what is here, and the server had it so then.
+    pub(super) shown_from: Option<i64>,
+    /// When the page is to be kept as it is.
+    pub(super) due: Option<Instant>,
+    /// Somebody opened it since it was kept.
+    is_new: bool,
+    /// The server had it as it is here at least until then.
+    seen_ms: i64,
+    /// It's to go from the disk.
+    pub(super) forgets: bool,
+}
+
+impl Keeping {
+    /// The page is gone, or you don't see it any more.
+    pub(super) fn forgotten() -> Keeping {
+        Keeping {
+            forgets: true,
+            ..Keeping::default()
+        }
+    }
+}
+
+impl Going {
+    pub(super) fn with_page(page: Option<KeptPage>, connected: bool) -> Going {
+        let mut going = Going::new(connected);
+        going.keeping.on_disk = page;
+        if !connected {
+            going.show_kept();
+        }
+        going
+    }
+
+    /// The server said what's here, and not only this device's disk.
+    pub(super) fn is_known(&self) -> bool {
+        self.doc.is_some() && self.keeping.shown_from.is_none()
+    }
+
+    /// The server can't be asked: without anything here, what's on the disk is shown.
+    pub(super) fn show_kept(&mut self) {
+        if self.doc.is_some() || self.gone {
+            return;
+        }
+        if let Some(page) = self.keeping.on_disk.take() {
+            self.page.start_anew(0, page.text);
+            self.doc = Some(page.doc);
+            self.keeping.shown_from = Some(page.seen_ms);
+        }
+    }
+
+    /// The server gave the page.
+    pub(super) fn was_given(&mut self) {
+        self.keeping = Keeping {
+            due: Some(Instant::now()),
+            is_new: self.page.has_views(),
+            seen_ms: now_ms(),
+            ..Keeping::default()
+        };
+    }
+
+    /// Others wrote in it, or it's called something else.
+    pub(super) fn page_changed(&mut self) {
+        if self.opened {
+            let due = Instant::now() + KEEP_PAGE_AFTER;
+            self.keeping.due.get_or_insert(due);
+        }
+    }
+
+    /// Nobody may look at it here any more.
+    pub(super) fn is_left(&mut self) {
+        if self.opened && !self.page.has_views() {
+            self.keeping.due = Some(Instant::now());
+        }
+    }
+
+    /// From now on nobody tells this device what's new in it.
+    pub(super) fn stops_being_live(&mut self) {
+        if self.opened {
+            (self.keeping.due, self.keeping.seen_ms) = (Some(Instant::now()), now_ms());
+        }
+    }
+
+    /// The page as the server has it, if that's to be kept, and whether it was opened since that
+    /// was done last.
+    pub(super) fn newest_page(&mut self) -> Option<(KeptPage, bool)> {
+        let due = self.keeping.due.take();
+        if !self.is_known() || !(self.opened || due.is_some()) {
+            return None;
+        }
+        let page = KeptPage {
+            doc: self.doc.clone()?,
+            text: self.page.theirs().to_owned(),
+            seen_ms: match self.opened {
+                true => now_ms(),
+                false => self.keeping.seen_ms,
+            },
+        };
+        Some((page, std::mem::take(&mut self.keeping.is_new)))
+    }
+}
+
+#[cfg(feature = "testing")]
+impl crate::client::ClientHandle {
+    /// Pretend that the page `doc` was opened here before, and said `text` then, for an app's
+    /// tests with an offline client.
+    pub async fn pretend_doc_kept(&self, doc: DocSummaryDto, text: &str, seen_ms: i64) {
+        let text = text.to_owned();
+        keep(&self.shared, KeptPage { doc, text, seen_ms }, true).await;
+    }
+
+    /// The text that's kept of the page `doc` on this device's disk.
+    pub fn keeps_doc_page(&self, doc: DocId) -> Option<String> {
+        Some(read(&self.shared, doc)?.text)
+    }
+}
+
+/// What's kept of the page `id`.
+pub(super) fn read(sh: &Shared, id: DocId) -> Option<KeptPage> {
+    let page = sh.cache.doc_page(id);
+    page.unwrap_or_else(|e| {
+        tracing::warn!("reading a kept page failed: {e}");
+        None
+    })
+}
+
+pub(super) async fn keep(sh: &Shared, page: KeptPage, is_new: bool) {
+    if let Err(e) = sh.cache.keep_doc_page(page, is_new).await {
+        tracing::warn!("keeping a page failed: {e}");
+    }
+}
+
+pub(super) async fn forget(sh: &Shared, id: DocId) {
+    if let Err(e) = sh.cache.forget_doc_page(id).await {
+        // The next connection asks for it again.
+        tracing::warn!("forgetting a page failed: {e}");
+    }
+}
+
+/// The server lists these docs of `workspace` and no others: what's kept of the others goes, and
+/// one that's open is asked for again.
+pub(crate) async fn listed(
+    sh: &Shared,
+    workspace: WorkspaceId,
+    docs: &[DocSummaryDto],
+) -> crate::error::Result<()> {
+    let seen: HashSet<DocId> = docs.iter().map(|doc| doc.id).collect();
+    for open in sh.live_docs.all() {
+        let is_lost = {
+            let going = open.lock();
+            let of = going.doc.as_ref().map(|doc| doc.workspace_id);
+            going.opened && of == Some(workspace) && !seen.contains(&open.id)
+        };
+        if is_lost {
+            LiveDocs::over(sh, open.id);
+        }
+    }
+    sh.cache.keep_only_docs(workspace, seen).await
+}
+
+/// There's a new connection: the server is asked which of the kept pages you still see, until it
+/// has answered. Without docs there you see none.
+pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
+    fetch_until_held(sh, "which kept pages you see", move |sh| async move {
+        if !has_docs {
+            return sh.cache.forget_doc_pages().await;
+        }
+        let workspaces = sh.cache.workspaces_of_doc_pages()?;
+        if !workspaces.is_empty() {
+            // Everyone connects again at once after the server restarted.
+            tokio::time::sleep(a_moment()).await;
+        }
+        for workspace in workspaces {
+            let path = format!("/v1/workspaces/{workspace}/docs");
+            let docs = match sh.api.get_json::<DocsResponse>(&path).await {
+                Ok(answer) => answer.docs,
+                Err(ApiError::Status {
+                    code: ErrorCode::NotFound | ErrorCode::Forbidden,
+                    ..
+                }) => Vec::new(),
+                Err(e) => return Err(e.into()),
+            };
+            listed(&sh, workspace, &docs).await?;
+        }
+        Ok(())
+    });
+}

@@ -974,6 +974,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             } else {
                 sh.forget_reminders();
             }
+            // Nor that a page that's kept here was deleted, or closed to you.
+            live_docs::kept::connected(sh, ready.features.iter().any(|f| f == DOCS));
             // Nor did what's coming, or your answers to it.
             crate::channel_events::connected(sh, ready.features.iter().any(|f| f == EVENTS));
             // Scheduled messages changed meanwhile weren't heard: fetch them.

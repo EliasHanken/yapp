@@ -24,6 +24,7 @@ use gpui::{
     Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
 };
+use time::OffsetDateTime;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
 use yapp_domain::{
@@ -68,7 +69,7 @@ pub(super) enum Status {
     /// Something is, in words: in a narrow window, and in full.
     OnItsWay(&'static str, &'static str),
     /// And what that means.
-    NotConnected(&'static str),
+    NotConnected(Cow<'static, str>),
 }
 
 pub(crate) enum TogetherEvent {
@@ -298,8 +299,14 @@ impl Together {
         !is_there || (self.about()).is_some_and(|doc| doc.may_change != Some(true))
     }
 
+    /// What's here is what this device kept of it: it can be written in once the server answered.
+    fn is_kept(&self) -> bool {
+        self.now.kept_at.is_some()
+    }
+
     pub(crate) fn may_write(&self) -> bool {
-        (self.about()).is_some_and(|doc| doc.may_change == Some(true))
+        let may = (self.about()).is_some_and(|doc| doc.may_change == Some(true));
+        may && !self.is_kept()
     }
 
     /// The text is shown as it reads, and not to write in.
@@ -730,15 +737,25 @@ impl Together {
     }
 
     /// How it goes with what you write; none for who only reads, while there's nothing to know.
-    pub(super) fn status(&self) -> Option<Status> {
-        self.about()?;
+    /// `when` says when something was: `(then, now)` in milliseconds.
+    pub(super) fn status(&self, when: impl Fn(i64, i64) -> String) -> Option<Status> {
+        let about = self.about()?;
         let writes = self.may_write();
         match self.now.state {
             LiveState::Gone => None,
-            LiveState::Offline if writes => {
-                Some(Status::NotConnected("What you write is kept here."))
-            }
-            LiveState::Offline => Some(Status::NotConnected("This may not be the newest.")),
+            LiveState::Offline => Some(Status::NotConnected(match self.now.kept_at {
+                Some(at) => {
+                    let now = OffsetDateTime::now_utc().unix_timestamp() * 1000;
+                    let from = format!("This is from {}.", when(at, now));
+                    match about.may_change {
+                        Some(true) => format!("{from} You can write here once you’re connected."),
+                        _ => from,
+                    }
+                    .into()
+                }
+                None if writes => "What you write is kept here.".into(),
+                None => "This may not be the newest.".into(),
+            })),
             // Asked anew now and then, which is no news.
             LiveState::Live | LiveState::Opening if !writes => None,
             LiveState::Live | LiveState::Opening => Some(match self.adding {
@@ -872,6 +889,7 @@ impl TakesPictures for Together {
                 doc: self.live.id(),
                 text,
             }),
+            None if self.is_kept() => Err("You can write here once you’re connected."),
             None => Err("You can only read this page."),
         }
     }

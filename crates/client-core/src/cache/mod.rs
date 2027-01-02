@@ -5,6 +5,7 @@
 
 mod channel_events;
 mod codec;
+pub(crate) mod doc_pages;
 pub(crate) mod docs;
 mod drafts;
 mod follows;
@@ -64,7 +65,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 41;
+const SCHEMA_VERSION: i64 = 42;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -492,6 +493,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.execute_batch(remembered::TABLE)?;
+            conn.execute_batch(doc_pages::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
@@ -541,6 +543,14 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                  PRAGMA user_version = 41;
                  COMMIT;",
             )?;
+            Ok(())
+        }
+        41 => {
+            // v42: the pages opened last, to read without a connection (#1249).
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(doc_pages::TABLE)?;
+            tx.pragma_update(None, "user_version", 42)?;
+            tx.commit()?;
             Ok(())
         }
         35 => {
@@ -1023,6 +1033,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             drop_all(conn)?;
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.execute_batch(remembered::TABLE)?;
+            conn.execute_batch(doc_pages::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
