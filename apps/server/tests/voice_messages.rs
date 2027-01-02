@@ -3,9 +3,8 @@
 //! Opus's: the server has no codec.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/recordings.rs"]
-mod recordings;
-#[path = "support/mod.rs"]
+use crate::shared::recordings;
+#[path = "support/own.rs"]
 mod support;
 
 use std::path::Path;

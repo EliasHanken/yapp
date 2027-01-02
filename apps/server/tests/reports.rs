@@ -4,7 +4,7 @@
 //! and a report can't be used to learn about what you can't read.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use reqwest::StatusCode;

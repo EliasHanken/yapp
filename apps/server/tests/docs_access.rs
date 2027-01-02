@@ -2,12 +2,8 @@
 //! whoever doesn't see one is told nothing of it, by any route, and nobody locks themselves out.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/tree.rs"]
-mod tree;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};

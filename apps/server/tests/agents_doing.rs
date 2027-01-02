@@ -2,18 +2,9 @@
 //! it and who never does, everything that ends it, whose word is taken, and how often it's told.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/agents.rs"]
-mod agent_support;
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::agent_support;
+use crate::shared::bot_gateway as bot_ws;
+use crate::shared::support;
 
 use std::time::Duration;
 
@@ -24,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ws, comes_true, next_matching};
 use tokio_tungstenite::tungstenite::Message;
-use yapp_domain::{ChannelId, ClientMessageId, MessageId};
+use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::agent_doing::{AgentDoing, AgentDoingKind, MOST_HELPERS, MOST_JOBS};
 use yapp_protocol::agent_tabs::TabAgentDto;
 use yapp_protocol::gateway::ServerFrame;
@@ -61,24 +52,6 @@ fn quick() -> Config {
 }
 
 impl Agents {
-    /// A message of `person`'s to the agents here.
-    async fn order(&self, person: &str, channel: ChannelId) -> MessageId {
-        let to_them = json!({ "body": "@skipper @forge a dark theme" });
-        self.says(person, channel, to_them).await
-    }
-
-    async fn says(&self, person: &str, channel: ChannelId, mut body: Value) -> MessageId {
-        body["client_message_id"] = json!(ClientMessageId::new());
-        let path = format!("/v1/channels/{channel}/messages");
-        let ask = self.c.http.post(self.c.url(&path)).bearer_auth(person);
-        let ask = ask.header("yapp-features", FEATURES.join(","));
-        let r = ask.json(&body).send().await.unwrap();
-        let (status, text) = (r.status(), r.text().await.unwrap());
-        assert!(status.is_success(), "{text}");
-        let sent: Value = serde_json::from_str(&text).unwrap();
-        serde_json::from_value(sent["id"].clone()).unwrap()
-    }
-
     async fn say(
         &self,
         agent: &Linked,

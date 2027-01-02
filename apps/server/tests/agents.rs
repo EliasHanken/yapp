@@ -3,18 +3,10 @@
 //! not have it any more.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/agents.rs"]
-mod agent_support;
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::agent_support;
+use crate::shared::app_support;
+use crate::shared::bot_gateway as bot_ws;
+use crate::shared::support;
 
 use std::time::Duration;
 
@@ -51,7 +43,7 @@ impl Agents {
     }
 
     /// `agent` changes `message` in `channel` to `text`.
-    async fn change(
+    async fn change_message(
         &self,
         agent: &Linked,
         channel: ChannelId,
@@ -1061,27 +1053,27 @@ async fn an_agent_changes_only_its_own_messages(pool: PgPool) {
     let working = a.posted(&agent, here, "Working").await;
     let alices = a.c.said(&a.alice, here, "mine").await;
 
-    let changed: BotMessageDto = ok(a.change(&agent, here, working, "Done").await).await;
+    let changed: BotMessageDto = ok(a.change_message(&agent, here, working, "Done").await).await;
     assert_eq!((changed.id, &*changed.body), (working, "Done"));
     assert!(changed.edited_at.is_some(), "people see that it changed");
 
     let forbidden = StatusCode::FORBIDDEN;
-    let r = a.change(&agent, here, alices, "hijacked").await;
+    let r = a.change_message(&agent, here, alices, "hijacked").await;
     refused(r, forbidden, "forbidden").await;
-    let r = a.change(&other, here, working, "hijacked").await;
+    let r = a.change_message(&other, here, working, "hijacked").await;
     refused(r, forbidden, "forbidden").await;
     // Nor through another channel, or one that it isn't in.
     let new = json!({ "name": "elsewhere", "kind": "public" });
     let path = format!("/v1/workspaces/{}/channels", a.ws());
     let new: CreateChannelResponse = ok(a.c.post_json(&a.alice, &path, &new).await).await;
     let elsewhere = new.channel.id;
-    let r = a.change(&agent, elsewhere, working, "x").await;
+    let r = a.change_message(&agent, elsewhere, working, "x").await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
-    let r = a.change(&agent, private, working, "x").await;
+    let r = a.change_message(&agent, private, working, "x").await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
     // It's no way around how long a message may be.
     let long = "a".repeat(MAX_BODY_CHARS + 1);
-    let r = a.change(&agent, here, working, &long).await;
+    let r = a.change_message(&agent, here, working, &long).await;
     refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;
     // And what it said can't be taken away.
     let path = format!("/v1/bot/channels/{here}/messages/{working}");
@@ -1104,17 +1096,17 @@ async fn an_agents_change_takes_what_its_message_takes(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let id = a.posted(&agent, here, "Working").await;
     for text in ["Reads", "Runs"] {
-        let _: BotMessageDto = ok(a.change(&agent, here, id, text).await).await;
+        let _: BotMessageDto = ok(a.change_message(&agent, here, id, text).await).await;
     }
     let scopes = "UPDATE app_versions SET scopes = $1";
     let only = |scopes: &[&str]| scopes.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let without = sqlx::query(scopes).bind(only(&["messages:read"]));
     assert!(without.execute(&a.c.pool).await.unwrap().rows_affected() > 0);
-    let r = a.change(&agent, here, id, "Done").await;
+    let r = a.change_message(&agent, here, id, "Done").await;
     refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
     let with = sqlx::query(scopes).bind(only(&["messages:read", "messages:write"]));
     with.execute(&a.c.pool).await.unwrap();
-    let r = a.change(&agent, here, id, "Done").await;
+    let r = a.change_message(&agent, here, id, "Done").await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -1163,12 +1155,14 @@ async fn what_an_agent_changes_notifies_nobody(pool: PgPool) {
     };
     let quiet = a.posted(&agent, here, "Working").await;
     for text in ["Working for @alice", "Working", "For @alice and @bob"] {
-        let _: BotMessageDto = ok(a.change(&agent, here, quiet, text).await).await;
+        let _: BotMessageDto = ok(a.change_message(&agent, here, quiet, text).await).await;
         assert!(called().await.is_empty(), "{text}");
     }
     let loud = a.posted(&agent, here, "@alice look").await;
     assert_eq!(called().await, ["alice"]);
-    let r = a.change(&agent, here, loud, "@alice look, it's done").await;
+    let r = a
+        .change_message(&agent, here, loud, "@alice look, it's done")
+        .await;
     let _: BotMessageDto = ok(r).await;
     assert_eq!(called().await, ["alice"]);
 }

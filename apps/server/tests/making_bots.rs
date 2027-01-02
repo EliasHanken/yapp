@@ -2,12 +2,8 @@
 //! alone, and until they let everyone use it nobody else can use it, or find out its command.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::bot_gateway as bot_ws;
+use crate::shared::support;
 
 use std::time::Duration;
 
