@@ -22,17 +22,15 @@ use crate::ui::focus::reachable;
 
 /// What a key of its own does on a row the arrows are on, so Tab needn't pass it on every
 /// row: the keys are said as the list takes the keys.
-const BY_ITS_OWN_KEY: [&str; 6] = [
+const BY_ITS_OWN_KEY: [&str; 4] = [
     // E, in For you (`activity/page.rs`).
     "Done: ",
     // A, on a message (`message_row/keyboard.rs`).
     "'s profile",
     // M, on a message, has it in its menu.
     "Copy code",
-    // ⇧F10, or the Menu key, on a page in Docs and on a person.
+    // ⇧F10, or the Menu key, on a page in Docs.
     "Menu for ",
-    "Actions for ",
-    "More for ",
 ];
 
 /// What in `node` can be pressed, but not what's inside of that.
@@ -73,8 +71,10 @@ impl Walk {
         let bars = bars.filter(|bar| bar.label.as_deref() == Some("Message actions"));
         let tools = bars.flat_map(|bar| pressable(&tree, bar));
         self.reached.extend(tools.map(which));
-        for n in tree.nodes.into_iter().filter(|n| n.accepts("Click")) {
-            self.seen.entry(which(&n)).or_insert(n);
+        // Elsewhere on the page it's about the row they're on, and another round of Tab.
+        let lists = tree.nodes.iter().filter(|n| is_list(&n.role));
+        for n in lists.flat_map(|list| pressable(&tree, list)) {
+            self.seen.entry(which(n)).or_insert_with(|| n.clone());
         }
     }
 
@@ -152,7 +152,13 @@ pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|window, cx| window.focus(&on, cx));
         cx.simulate_keystrokes("tab");
     }
-    let Walk { mut reached, seen } = walk;
+    let Walk {
+        mut reached,
+        mut seen,
+    } = walk;
+    for n in tree.nodes.iter().filter(|n| n.accepts("Click")) {
+        seen.insert(which(n), n.clone());
+    }
     // Tabs and choices they go to two of, or to the only one: each has a page of its own.
     let choices = |n: &&A11yNode| ["TabList", "RadioGroup"].contains(&n.role.as_str());
     for list in tree.nodes.iter().filter(choices) {
