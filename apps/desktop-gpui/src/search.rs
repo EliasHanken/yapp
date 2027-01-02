@@ -1708,7 +1708,7 @@ mod tests {
         let mut selected = Some(2);
         take_server_messages(&mut hits, &mut selected, vec![]);
         assert_eq!(kinds(&hits), ["# general", "Open settings"]);
-        assert_eq!(selected, Some(0), "the message it was on is gone");
+        assert_eq!(selected, None, "the message it was on is gone");
     }
 
     #[test]

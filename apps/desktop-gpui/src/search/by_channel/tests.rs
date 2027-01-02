@@ -1,12 +1,13 @@
 //! What was said, found channel by channel, as the server answers.
 
-use gpui::{Context, Entity, IntoElement, Render, TestAppContext, Window};
+use gpui::{Bounds, Context, Entity, IntoElement, Pixels, Render, TestAppContext, Window};
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::{MessageDto, SearchResponse, UserDto};
 
 use crate::a11y_tree;
 use crate::motion::frames::{a_second, frame, until_still};
-use crate::search::SearchOverlay;
+use crate::palette::Command;
+use crate::search::{Hit, SearchOverlay};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 /// Home with #general, #plans and #random, and a search for "boat" in which the message in
@@ -21,7 +22,12 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     fn begin(cx: &'a mut TestAppContext) -> Self {
-        let home = workspace("Home", Role::Member, &["general", "plans", "random"]);
+        Self::begin_in(cx, "Home", "general")
+    }
+
+    /// The same in `community`, where #general has the name `first`.
+    fn begin_in(cx: &'a mut TestAppContext, community: &str, first: &str) -> Self {
+        let home = workspace(community, Role::Member, &[first, "plans", "random"]);
         let channels = [0, 1, 2].map(|i| home.channels[i].id);
         let ann = person("Ann");
         let held = message(channels[0], 2, &ann, "boat two");
@@ -81,9 +87,19 @@ impl<'a> Search<'a> {
         .collect()
     }
 
-    fn top(&mut self, what: &'static str) -> f32 {
+    fn bounds(&mut self, what: &'static str) -> Bounds<Pixels> {
         let bounds = self.o.cx.debug_bounds(what);
-        f32::from(bounds.unwrap_or_else(|| panic!("{what} is drawn")).top())
+        bounds.unwrap_or_else(|| panic!("{what} is drawn"))
+    }
+
+    fn top(&mut self, what: &'static str) -> f32 {
+        f32::from(self.bounds(what).top())
+    }
+
+    fn headings(&mut self) -> Vec<String> {
+        let tree = a11y_tree::tree(self.o.cx);
+        let headings = tree.with_role("Heading").into_iter();
+        headings.filter_map(|n| n.label.clone()).collect()
     }
 }
 
@@ -91,7 +107,7 @@ impl<'a> Search<'a> {
 fn each_channels_messages_are_together_the_newest_first(cx: &mut TestAppContext) {
     let mut search = Search::begin(cx);
     search.answers_from_two();
-    assert_eq!(search.listed(), ["five*", "three", "four", "two"]);
+    assert_eq!(search.listed(), ["five", "three", "four", "two*"]);
     let order = [
         "found-in-0",
         "hit-0",
@@ -141,6 +157,122 @@ fn the_choice_stays_on_its_message_as_others_come(cx: &mut TestAppContext) {
     let three = vec![newest, search.held.clone(), other];
     search.answers(three, false);
     assert_eq!(search.listed(), ["five", "two", "one*"]);
+}
+
+/// What's lit is what Enter opens, also when nobody chose it.
+#[gpui::test]
+fn the_first_one_stays_chosen_as_others_come(cx: &mut TestAppContext) {
+    for keys in [None, Some("down up")] {
+        let mut search = Search::begin(cx);
+        let other = search.said(0, 1, "boat one");
+        let both = vec![search.held.clone(), other.clone()];
+        search.answers(both, false);
+        if let Some(keys) = keys {
+            search.o.cx.simulate_keystrokes(keys);
+        }
+        assert_eq!(search.listed(), ["two*", "one"], "{keys:?}");
+        let newest = search.said(1, 5, "boat five");
+        let three = vec![newest, search.held.clone(), other];
+        search.answers(three, false);
+        assert_eq!(search.listed(), ["five", "two*", "one"], "{keys:?}");
+    }
+}
+
+#[gpui::test]
+fn without_the_one_that_was_chosen_enter_opens_nothing(cx: &mut TestAppContext) {
+    let mut search = Search::begin(cx);
+    assert_eq!(search.listed(), ["two*"]);
+    let five = search.said(1, 5, "boat five");
+    search.answers(vec![five], true);
+    assert_eq!(search.listed(), ["five"]);
+    let is_open = |search: &mut Search| search.o.shell(|s, _, _| s.search_overlay().is_some());
+    search.o.cx.simulate_keystrokes("enter");
+    assert!(is_open(&mut search));
+    search.o.cx.simulate_keystrokes("down");
+    assert_eq!(search.listed(), ["five*"], "until you choose again");
+    search.o.cx.simulate_keystrokes("enter");
+    assert!(!is_open(&mut search));
+}
+
+#[gpui::test]
+fn two_by_one_person_at_the_same_time_are_told_apart(cx: &mut TestAppContext) {
+    let mut search = Search::begin(cx);
+    let twin = MessageDto {
+        created_at: search.held.created_at,
+        ..search.said(0, 3, "boat three")
+    };
+    let both = vec![twin, search.held.clone()];
+    search.answers(both, false);
+    assert_eq!(search.listed(), ["three", "two*"]);
+    let (first, stands) = (search.top("hit-0"), search.top("hit-1"));
+    a_second(search.o.cx);
+    assert!(first > search.top("hit-0"), "it came");
+    assert_eq!(stands, search.top("hit-1"));
+}
+
+/// Such as an action that fits once you're in a call.
+#[gpui::test]
+fn what_has_settled_stands_when_a_row_comes_above_it(cx: &mut TestAppContext) {
+    let mut search = Search::begin(cx);
+    search.answers_from_two();
+    a_second(search.o.cx);
+    search.overlay.update(search.o.cx, |s, cx| {
+        s.hits.insert(0, Hit::Command(Command::Settings));
+        cx.notify();
+    });
+    search.o.cx.run_until_parked();
+    let rows = ["found-in-1", "hit-1", "hit-2", "found-in-3", "hit-3"];
+    let at_first = rows.map(|row| search.top(row));
+    a_second(search.o.cx);
+    assert_eq!(at_first, rows.map(|row| search.top(row)));
+}
+
+#[gpui::test]
+fn a_message_from_a_channel_not_known_here_is_one_more(cx: &mut TestAppContext) {
+    let mut search = Search::begin(cx);
+    let elsewhere = message(ChannelId::new(), 9, &search.ann, "boat nine");
+    let found = vec![
+        elsewhere,
+        search.said(1, 5, "boat five"),
+        search.held.clone(),
+    ];
+    search.answers(found, false);
+    assert_eq!(search.listed(), ["five", "two*"]);
+    let tree = a11y_tree::tree(search.o.cx);
+    let said = ("Polite", "The newest 2 messages in 2 channels");
+    assert!(tree.said().contains(&said), "{:?}", tree.said());
+}
+
+#[gpui::test]
+fn a_channels_heading_says_how_many_it_has(cx: &mut TestAppContext) {
+    let mut search = Search::begin(cx);
+    assert_eq!(search.headings(), ["# general, Home"], "not known yet");
+    search.answers_from_two();
+    let both = ["# plans, Home, 2 messages", "# general, Home, 2 messages"];
+    assert_eq!(search.headings(), both);
+    let one = vec![search.held.clone()];
+    search.answers(one, false);
+    assert_eq!(search.headings(), ["# general, Home, 1 message"]);
+    let one = vec![search.held.clone()];
+    search.answers(one, true);
+    assert_eq!(search.headings(), ["# general, Home"], "there are more");
+}
+
+#[gpui::test]
+fn a_long_community_gives_way_before_the_channels_name(cx: &mut TestAppContext) {
+    let long = "The friends of wooden boats and everything else that floats ".repeat(3);
+    let name = "found-in-0-name";
+    let mut search = Search::begin(cx);
+    let whole = search.bounds(name).size.width;
+    let mut search = Search::begin_in(cx, &long, "general");
+    assert_eq!(search.bounds(name).size.width, whole);
+    let heading = search.bounds("found-in-0");
+    assert!(search.bounds("found-in-0-community").right() <= heading.right());
+    // Alone it's as long as there's room, and no longer.
+    let long = "general-".repeat(12);
+    let mut search = Search::begin_in(cx, "Home", &long);
+    let heading = search.bounds("found-in-0");
+    assert!(search.bounds(name).right() <= heading.right());
 }
 
 #[gpui::test]
