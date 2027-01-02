@@ -400,8 +400,15 @@ impl Shell {
         cx.defer_in(window, |this, _, cx| {
             let works = this.agents_to_ask().into_iter().map(|agent| agent.bot.id);
             let works = works.filter(|agent| this.agent_does(*agent).is_some());
+            // Of the job that the line would speak of.
+            let job = |agent| {
+                this.client
+                    .agent_doing(this.channel?, agent)
+                    .first()
+                    .map(|one| one.order)
+            };
             let out: HashSet<UserId> = works
-                .filter(|agent| !this.is_work_in_sight(*agent))
+                .filter(|agent| !this.is_work_in_sight(*agent, job(*agent)))
                 .collect();
             if this.ai_field.out_of_sight != out {
                 this.ai_field.out_of_sight = out;

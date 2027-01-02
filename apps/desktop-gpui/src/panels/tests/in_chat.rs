@@ -512,6 +512,8 @@ fn words_that_the_work_stands_for_arent_read_out(cx: &mut TestAppContext) {
 struct Serves {
     page: std::sync::Arc<std::sync::Mutex<PanelPage>>,
     asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Each picture, once it has one.
+    picture: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
 }
 
 impl Serves {
@@ -525,10 +527,14 @@ fn served<'a>(cx: &'a mut TestAppContext, first: PanelPage) -> (Opened<'a>, Chan
     let serves = Serves {
         page: std::sync::Arc::new(std::sync::Mutex::new(first)),
         asked: std::sync::Arc::default(),
+        picture: std::sync::Arc::default(),
     };
     let (page, asked) = (serves.page.clone(), serves.asked.clone());
+    let picture = serves.picture.clone();
     let answer = move |request: crate::form::testing::Asked| {
         let is_page = request.path.contains("/panels/");
+        let is_picture = request.path.contains("/pictures/");
+        let picture = picture.lock().unwrap().clone().filter(|_| is_picture);
         let body = match is_page {
             true => {
                 asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -544,10 +550,13 @@ fn served<'a>(cx: &'a mut TestAppContext, first: PanelPage) -> (Opened<'a>, Chan
                 };
                 (200, serde_json::to_vec(&answer).expect("an answer"))
             }
-            false => (
-                403,
-                br#"{"error": {"code": "forbidden", "message": "no"}}"#.to_vec(),
-            ),
+            false => match picture {
+                Some(picture) => (200, picture),
+                None => (
+                    403,
+                    br#"{"error": {"code": "forbidden", "message": "no"}}"#.to_vec(),
+                ),
+            },
         };
         async move { body }
     };
@@ -977,10 +986,7 @@ fn only_the_picture_that_is_shown_is_kept(cx: &mut TestAppContext) {
     let [one, two, late] = [(); 3].map(|()| DocPictureId::new());
     let asked = std::sync::Arc::new(AtomicUsize::new(0));
     let counts = asked.clone();
-    let mut png = Vec::new();
-    image::RgbaImage::new(2, 2)
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .expect("a picture");
+    let png = a_png();
     let serves = move |request: crate::form::testing::Asked| {
         let is_late = request.path.ends_with(&late.to_string());
         let fails = is_late && counts.fetch_add(1, Ordering::SeqCst) == 0;
@@ -1093,18 +1099,6 @@ fn the_line_under_the_field_doesnt_repeat_the_work(cx: &mut TestAppContext) {
         let channel_id = channel;
         s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx)
     });
-    let scrolls = |o: &mut Opened<'_>, item_ix: usize| {
-        o.shell(|s, _, cx| {
-            let list = &s.list.as_ref().unwrap().state;
-            let offset_in_item = px(0.0);
-            list.scroll_to(gpui::ListOffset {
-                item_ix,
-                offset_in_item,
-            });
-            cx.notify();
-        });
-        crate::motion::frames::a_second(o.cx);
-    };
     scrolls(&mut o, 90);
     assert_eq!(line(&mut o), 1, "nothing else says it");
     scrolls(&mut o, 0);
@@ -1135,4 +1129,187 @@ fn a_job_that_was_cut_off_doesnt_say_what_was_to_come() {
     let open = ("Not finished", RowTone::Warning);
     assert!(says(open, "Needs you: which blue it is"));
     assert!(says(open, "Not all of it is done. Not done: the menus"));
+}
+
+fn scrolls(o: &mut Opened<'_>, item_ix: usize) {
+    o.shell(|s, _, cx| {
+        let list = &s.list.as_ref().unwrap().state;
+        let offset_in_item = px(0.0);
+        list.scroll_to(gpui::ListOffset {
+            item_ix,
+            offset_in_item,
+        });
+        cx.notify();
+    });
+    crate::motion::frames::a_second(o.cx);
+}
+
+/// An agent has two jobs far from each other. The line leaves it to the work in sight only if that's
+/// of the job that the line speaks of, which is the older one under way.
+#[gpui::test]
+fn the_line_under_the_field_goes_by_the_job(cx: &mut TestAppContext) {
+    let (mut o, channel, atlas) = asks_atlas(cx);
+    o.shell(|s, window, cx| s.turn_to_ai(false, window, cx));
+    let me = o.shell(|s, _, _| s.client.user());
+    let kim = person("Kim");
+    let first = message(channel, 1, &me, "@atlas add a dark theme");
+    let second = message(channel, 103, &me, "@atlas and a light one");
+    arrives(&mut o, first.clone());
+    arrives(&mut o, answer(&first, 2, &atlas, PROMISE));
+    let between = (3..103).map(|n| message(channel, n, &kim, "And what else?"));
+    o.rt.block_on(o.cache.apply_messages(between.collect()))
+        .expect("kept");
+    arrives(&mut o, second.clone());
+    arrives(&mut o, answer(&second, 104, &atlas, PROMISE));
+    let has = |o: &mut Opened<'_>, first_says: (&str, RowTone), first_over| {
+        let tabs = [(&first, first_says, first_over), (&second, WORKING, false)];
+        o.shell(|s, _, cx| {
+            let tabs = tabs.map(|(order, says, over)| {
+                let tab = tab_of(&atlas, order.id, over);
+                let page = PanelShows::Page(held(says, plan()));
+                s.panels.held.insert(PanelKey::from(&tab), page);
+                tab
+            });
+            s.panels_listed(channel, tabs.to_vec(), cx);
+            cx.notify();
+        });
+        crate::motion::frames::a_second(o.cx);
+    };
+    let line = |o: &mut Opened<'_>| {
+        assert!(is_seen(o, "work-head"));
+        o.shell(|s, _, _| s.render_agents_at_work().len())
+    };
+    does(&mut o, &second, &atlas, Some(AgentDoingKind::Reading));
+    for ended in [
+        ("Done", RowTone::Good),
+        ("Stopped", RowTone::Off),
+        ("Cut off", RowTone::Bad),
+    ] {
+        has(&mut o, ended, true);
+        scrolls(&mut o, 0);
+        assert_eq!(line(&mut o), 1, "{ended:?} is all that one sees");
+        scrolls(&mut o, 102);
+        assert_eq!(line(&mut o), 0, "{ended:?}");
+    }
+    does(&mut o, &first, &atlas, Some(AgentDoingKind::Editing));
+    has(&mut o, WORKING, false);
+    assert!(first.id < second.id);
+    scrolls(&mut o, 0);
+    assert_eq!(line(&mut o), 0, "it's the first one's");
+    scrolls(&mut o, 102);
+    assert_eq!(line(&mut o), 1, "the line speaks of the first one");
+}
+
+fn a_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("a picture");
+    png
+}
+
+/// The page of a job that's done, and made `picture` of `doc`.
+fn done_with(doc: DocId, picture: DocPictureId) -> PanelPage {
+    let mut page = held(("Done", RowTone::Good), plan());
+    page.job.as_mut().unwrap().made.pages = vec![MadePageDto {
+        doc,
+        title: "The shop".into(),
+        picture: Some(picture),
+        says: None,
+    }];
+    page
+}
+
+fn picture_of(o: &mut Opened<'_>, job: (MessageId, UserId)) -> Option<DocPictureId> {
+    let shown = o.shell(|s, _, _| s.panels.in_chat.works[&job].as_ref()?.borrow().picture());
+    shown.map(|picture| DocPictureId::from_uuid(uuid::Uuid::from_u128(picture.id)))
+}
+
+/// Nothing else draws the chat once a job is over, and its picture is asked for again all the same.
+#[gpui::test]
+fn a_picture_that_didnt_come_is_asked_for_again_by_itself(cx: &mut TestAppContext) {
+    let picture = DocPictureId::new();
+    let (mut o, channel, serves) = served(cx, done_with(DocId::new(), picture));
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    lists(&mut o, channel, &tab_of(&agent, order.id, true));
+    let passes = |o: &mut Opened<'_>, seconds| {
+        let time = std::time::Duration::from_secs(seconds);
+        o.cx.executor().advance_clock(time);
+        o.run_jobs();
+    };
+    // Until what looks after the job itself has stopped, which draws once more.
+    for _ in 0..4 {
+        passes(&mut o, 61);
+    }
+    assert_eq!(picture_of(&mut o, (order.id, agent.id)), None);
+    assert!(o.shell(|s, _, _| {
+        let mut all = s.panels.in_chat.pictures.values();
+        all.any(|one| matches!(one, Fetched::Failed(_)))
+    }));
+    assert!(o.shell(|s, _, _| s.panels.in_chat.clock.is_none()));
+    *serves.picture.lock().unwrap() = Some(a_png());
+    passes(&mut o, 61);
+    o.run_jobs();
+    assert_eq!(picture_of(&mut o, (order.id, agent.id)), Some(picture));
+}
+
+/// The picture of one page never stands for another's that didn't come: only while that's on its way.
+#[gpui::test]
+fn a_picture_of_another_page_goes_if_the_next_doesnt_come(cx: &mut TestAppContext) {
+    let [one, other, again] = [(); 3].map(|()| DocPictureId::new());
+    let [page, next] = [(); 2].map(|()| DocId::new());
+    let (mut o, channel, serves) = served(cx, done_with(page, one));
+    *serves.picture.lock().unwrap() = Some(a_png());
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let job = (order.id, agent.id);
+    let tab = tab_of(&agent, order.id, true);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    lists(&mut o, channel, &tab);
+    o.run_jobs();
+    crate::motion::frames::a_second(o.cx);
+    assert_eq!(picture_of(&mut o, job), Some(one));
+    *serves.picture.lock().unwrap() = None;
+    // Of the same page it stays, also if the next one doesn't come.
+    has_page(&mut o, &tab, done_with(page, again));
+    o.run_jobs();
+    crate::motion::frames::a_second(o.cx);
+    assert_eq!(picture_of(&mut o, job), Some(one));
+    o.shell(|s, _, cx| {
+        let shows = PanelShows::Page(done_with(next, other));
+        s.panels.held.insert(PanelKey::from(&tab), shows);
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    assert_eq!(picture_of(&mut o, job), Some(one), "the next is on its way");
+    o.run_jobs();
+    crate::motion::frames::a_second(o.cx);
+    assert_eq!(picture_of(&mut o, job), None);
+}
+
+/// Why it was cut off is said in the server's words, and in nobody else's.
+#[test]
+fn a_job_that_was_cut_off_says_why() {
+    let why = |(says, tone): (&str, RowTone), note: &str| {
+        let mut page = held((says, tone), plan());
+        let WidgetNode::Rows { rows } = &mut page.content[0] else {
+            panic!("its top");
+        };
+        rows[0].note = Some(format!("Ida asked for it. {note}"));
+        of(Some(&page), None, true).expect("a job").sentence
+    };
+    let known = "Its program ended in the middle";
+    let cut = ("Cut off", RowTone::Bad);
+    assert_eq!(why(cut, known).as_deref(), Some(known));
+    assert_eq!(why(cut, "Write to me on my page"), None);
+    assert_eq!(
+        why(cut, "Its program ended in the middle. Write to me"),
+        None
+    );
+    assert_eq!(why(("Stopped", RowTone::Off), "Ida stopped it"), None);
+    assert_eq!(why(("Done", RowTone::Good), known), None);
 }

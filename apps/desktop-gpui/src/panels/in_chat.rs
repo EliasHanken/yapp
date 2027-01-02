@@ -74,8 +74,8 @@ pub(super) struct InChat {
     pub(super) pictures: HashMap<(DocId, DocPictureId), Fetched>,
     /// Who was at work under each message when that was drawn last, before a first answer.
     under: HashMap<MessageId, Vec<UserDto>>,
-    /// Whose work is in sight in what's drawn now: at least its large line, whole.
-    in_sight: Rc<RefCell<HashSet<UserId>>>,
+    /// The jobs under way whose work is in sight in what's drawn now: at least its large line, whole.
+    in_sight: Rc<RefCell<HashSet<Job>>>,
     /// The messages whose words the work stands for, by their rows, and what of those stays.
     stands_for: HashMap<i64, Option<String>>,
     /// Draws the chat now and then while a job in it isn't over, as each is asked for as it's drawn.
@@ -245,7 +245,8 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
     let all = work.count.map_or(says.steps.len() as u32, |(_, all)| all);
     if over {
         says.foot = foot(&work.word, work.more.as_deref(), all);
-        says.sentence = work.sentence.clone();
+        let why = work.why_cut_off().map(str::to_owned);
+        says.sentence = work.sentence.clone().or(why);
         says.not_checked = work.not_checked.clone();
         if says.stands == Stands::Done {
             says.head.1.clone_from(&says.foot);
@@ -674,8 +675,7 @@ impl Shell {
         {
             here.picture = match self.picture_made(made.doc, id, cx) {
                 Some(picture) => picture,
-                // The one before it stands until then, also if that was of another page.
-                None => self.picture_drawn(job, place),
+                None => self.picture_until_then(job, place, (made.doc, id)),
             };
         }
         let now = cx.background_executor().now();
@@ -701,6 +701,12 @@ impl Shell {
         let work = work.clone();
         work.borrow_mut().stays(true, now);
         let mut here = self.draw_work(job, work, does, (key, made.map(|made| made.doc)), cx);
+        if live.is_some() && !over {
+            here.work = (div().relative())
+                .child(self.tells_in_sight(job))
+                .child(here.work)
+                .into_any_element();
+        }
         here.says_it_all = says_it_all;
         Some(here)
     }
@@ -723,13 +729,13 @@ impl Shell {
         Some(here)
     }
 
-    /// Over the large line of `agent`'s work: whether one sees that.
-    fn tells_in_sight(&self, agent: UserId) -> impl IntoElement + use<> {
+    /// Over the large line of the work of `job`: whether one sees that.
+    fn tells_in_sight(&self, job: Job) -> impl IntoElement + use<> {
         let in_sight = self.panels.in_chat.in_sight.clone();
         let tells = move |at: gpui::Bounds<gpui::Pixels>, window: &mut Window, _: &mut App| {
             let seen = window.content_mask().bounds;
             if seen.contains(&at.origin) && at.bottom() <= seen.bottom() {
-                in_sight.borrow_mut().insert(agent);
+                in_sight.borrow_mut().insert(job);
             }
         };
         let place = canvas(tells, |_, _, _, _| {});
@@ -745,8 +751,13 @@ impl Shell {
         self.panels.in_chat.in_sight.borrow_mut().clear();
     }
 
-    pub(crate) fn is_work_in_sight(&self, agent: UserId) -> bool {
-        self.panels.in_chat.in_sight.borrow().contains(&agent)
+    /// Whether the work of `agent` for `order` is under way in sight; without one, any of its work.
+    pub(crate) fn is_work_in_sight(&self, agent: UserId, order: Option<MessageId>) -> bool {
+        let in_sight = self.panels.in_chat.in_sight.borrow();
+        match order {
+            Some(order) => in_sight.contains(&(order, agent)),
+            None => in_sight.iter().any(|(_, who)| *who == agent),
+        }
     }
 
     fn draw_work(
@@ -779,10 +790,7 @@ impl Shell {
         WorkHere {
             ball: self.render_working_ball(job, does, now),
             work: div()
-                .relative()
                 .pt(px(UNDER_NAME - 22.0))
-                // One that's over says nothing of what it does by now.
-                .children(does.map(|_| self.tells_in_sight(agent)))
                 .child(element)
                 .into_any_element(),
             came,
@@ -1004,6 +1012,9 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 // This task ends as its picture takes its place, so that's another one's.
                 this.let_go_once_faded(cx);
+                if matches!(got, Fetched::Failed(_)) {
+                    this.draw_after_a_while(cx);
+                }
                 this.panels.in_chat.pictures.insert((doc, id), got);
                 cx.notify();
             });
@@ -1013,6 +1024,31 @@ impl Shell {
             .pictures
             .insert((doc, id), Fetched::Coming(task));
         None
+    }
+
+    /// What didn't come is asked for again as it's drawn, and a job that's over may draw nothing by
+    /// itself.
+    fn draw_after_a_while(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ASK_EVERY).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// What stands in the work of `job` while picture `id` of `doc` isn't here: the one before it.
+    /// One of another page only as long as `id` is on its way, or it would pass for a picture of `doc`.
+    fn picture_until_then(
+        &self,
+        job: Job,
+        place: Place,
+        (doc, id): (DocId, DocPictureId),
+    ) -> Option<Picture> {
+        let before = self.picture_drawn(job, place)?;
+        let pictures = &self.panels.in_chat.pictures;
+        let of_it = DocPictureId::from_uuid(uuid::Uuid::from_u128(before.id));
+        let comes = matches!(pictures.get(&(doc, id)), Some(Fetched::Coming(_)));
+        (comes || pictures.contains_key(&(doc, of_it))).then_some(before)
     }
 
     /// The picture in the work of `job` as it's drawn in `place`.

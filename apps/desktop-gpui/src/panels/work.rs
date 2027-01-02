@@ -33,6 +33,9 @@ const WAITS: &str = "Waits for its owner";
 /// (`apps/agent/src/job/shown.rs`).
 const NOT_ALL: [&str; 2] = ["Needs you:", "Not all of it is done."];
 
+/// Why a job was cut off, in the server's own words.
+const PROGRAM_ENDED: &str = "Its program ended in the middle";
+
 impl Stands {
     pub(super) fn is_over(self) -> bool {
         !matches!(self, Stands::Working | Stands::Waits)
@@ -136,6 +139,12 @@ impl Work {
         };
         work.sentence = work.sentence.filter(has_last_word);
         Some(work)
+    }
+
+    /// Why it was cut off. Only the words that are known: anything else may be somebody's.
+    pub(super) fn why_cut_off(&self) -> Option<&str> {
+        let why = self.more.as_deref().filter(|why| *why == PROGRAM_ENDED);
+        why.filter(|_| self.stands == Stands::Trouble)
     }
 
     /// What a job's `page` says. The steps are those the server names beside it, if it does: it
