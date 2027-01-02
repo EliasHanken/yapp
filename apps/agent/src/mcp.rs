@@ -39,7 +39,7 @@ use crate::settings::{
     ADD_PICTURE, ADD_TO_ANSWER, ASK, ASKS, COMMAND, EDIT_PAGE, FILE, HELLO, HOOK, MAKE_PAGE, OURS,
     PAGES, READ_CHANNEL, READ_PAGE, READ_REQUEST, REPLY, SAY, SERVER, SHOW, STOPPED, TAKE_TASK,
 };
-use crate::yapp::{self, Heard, Post, Wish, Wishes};
+use crate::yapp::{self, Heard, Post, StopSaid, Wish, Wishes};
 
 /// The revision with channels. A server on the newer one can't have any.
 pub(crate) const REVISION: &str = "2025-11-25";
@@ -384,6 +384,7 @@ struct Console {
     posts: u64,
     /// Its person said stop to the `yapp-agent` before this one.
     stopped: bool,
+    stop_said: StopSaid,
     /// There was one before this, in the same console, and what it didn't hear.
     again: Option<Since>,
 }
@@ -395,6 +396,7 @@ impl Console {
             guard,
             again,
             stopped: way.is_stopped(),
+            stop_said: StopSaid::default(),
             made: way.made(),
             way,
             channel: None,
@@ -880,6 +882,23 @@ impl Console {
                 // A Stop is kept before it counts as read, and nothing goes in before both.
                 let out = self.all(then);
                 self.way.has_read(&words);
+                out
+            }
+            Heard::Stop(stop) => {
+                let Some(channel) = &mut self.channel else {
+                    return Vec::new();
+                };
+                channel.is_alive(now);
+                let then = match self.stop_said.is_new(&stop) {
+                    true => channel.stops_with_all(stop.at, now),
+                    false => Vec::new(),
+                };
+                let over = channel.has_ended_all();
+                let out = self.all(then);
+                if let Some(wish) = self.stop_said.answer(&stop, over) {
+                    // If it's full, the server asks again.
+                    let _ = self.way.wishes.try_send(wish);
+                }
                 out
             }
             Heard::Looked(id, looked) => self.looked(id, &looked),

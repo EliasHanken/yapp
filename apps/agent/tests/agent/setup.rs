@@ -123,6 +123,11 @@ impl Env {
         ask(&at, session, path, body).await
     }
 
+    pub async fn look(&self, path: &str) -> Value {
+        let at = format!("http://{}{path}", self.server.addr);
+        send("GET", &at, &self.session, None).await
+    }
+
     /// Alice's page, with this in it: its id.
     pub async fn page(&self, title: &str, text: &str) -> String {
         let docs = format!("/v1/workspaces/{}/docs", self.ws);

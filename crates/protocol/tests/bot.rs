@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, ClientMessageId, MessageId, Seq, UserId};
+use yapp_domain::{AgentStopId, ChannelId, ClientMessageId, MessageId, Seq, UserId};
+use yapp_protocol::agent_stop::{BotStopDto, SayAgentStopRequest};
 use yapp_protocol::bot::*;
 use yapp_protocol::http::ErrorCode;
 
@@ -79,6 +80,25 @@ fn golden_bot_api() {
                 },
             ],
             has_more: false,
+            stop: None,
+        },
+    );
+    check(
+        "bot_history_response_stop",
+        &BotHistoryResponse {
+            messages: Vec::new(),
+            has_more: false,
+            stop: Some(BotStopDto {
+                id: AgentStopId::from_uuid(uid(60)),
+                at: datetime!(2027-01-02 11:00:00 UTC),
+            }),
+        },
+    );
+    check(
+        "say_agent_stop_request",
+        &SayAgentStopRequest {
+            id: AgentStopId::from_uuid(uid(60)),
+            over: true,
         },
     );
     check(

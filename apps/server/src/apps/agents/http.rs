@@ -12,6 +12,7 @@ use yapp_domain::{
 };
 use yapp_protocol::agent_doing::SayAgentDoingRequest;
 use yapp_protocol::agent_offer::SayAgentOfferRequest;
+use yapp_protocol::agent_stop::{AgentStopsResponse, SayAgentStopRequest};
 use yapp_protocol::agent_tabs::{
     AllowTabsRequest, EndTabRequest, JobPage, KeepTabRequest, MakeTabRequest, TabAgentDto,
     TabAgentsResponse,
@@ -25,7 +26,7 @@ use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::making::LinkCodeDto;
 use yapp_protocol::panels::{PanelDto, SetPanelResponse};
 
-use super::{NewAgent, doing, offers};
+use super::{NewAgent, doing, offers, stops};
 use crate::app::AppState;
 use crate::apps::bot::AgentOrBot;
 use crate::apps::panels::jobs;
@@ -42,6 +43,7 @@ const MAX_CHANGES_BODY: usize = MAX_DOC_CHANGES_BYTES * 6 + 4 * 1024;
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/workspaces/{id}/agents", get(list).post(make))
+        .route("/v1/account/agents/stop", get(how_stopped).post(stop_all))
         .route("/v1/agents/{bot}/link", post(link))
         .route("/v1/agents/{bot}/places", put(let_in))
         .route("/v1/agents/{bot}/places/docs/{doc}", delete(take_out))
@@ -66,6 +68,7 @@ pub(crate) fn bot_routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(docs::MAX_BODY_BYTES)),
         )
         .route("/v1/bot/offer", put(say_offer))
+        .route("/v1/bot/stop", put(say_stop))
         .route("/v1/bot/docs/{id}", get(page))
         .route("/v1/bot/docs/{id}/readers", get(page_readers))
         .route("/v1/bot/channels/{id}/readers", get(channel_readers))
@@ -334,6 +337,39 @@ async fn say_offer(
     let Json(said) = body.map_err(json_error)?;
     to_the_end(async move {
         offers::says(&state, &bot, said).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn stop_all(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<AgentStopsResponse>, AppError> {
+    let owner = session.user.id;
+    state.limit_change(owner)?;
+    to_the_end(async move { stops::stop_all_of(&state, owner).await })
+        .await
+        .map(|agents| Json(AgentStopsResponse { agents }))
+}
+
+async fn how_stopped(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<AgentStopsResponse>, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    let agents = stops::of(&mut conn, session.user.id).await?;
+    Ok(Json(AgentStopsResponse { agents }))
+}
+
+async fn say_stop(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    body: Result<Json<SayAgentStopRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(said) = body.map_err(json_error)?;
+    to_the_end(async move {
+        stops::says(&state, &bot, said).await?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

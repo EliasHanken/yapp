@@ -10,7 +10,7 @@ use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
-    AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WAYS,
+    AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_STOP, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WAYS,
     AGENTS_WRITE, ANSWER_LATER, ASKS, BOT_FORWARDED, BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE,
     MESSAGE_CARDS, MESSAGE_CARDS_2, PANEL_CHARTS, PANELS, PANELS_2,
 };
@@ -108,6 +108,7 @@ impl BotPrincipal {
                     AGENTS_DOING,
                     AGENTS_TAB_2,
                     AGENTS_WAYS,
+                    AGENTS_STOP,
                 ]
             }))
             .chain((asks && self.owner.is_none()).then_some(ASKS))

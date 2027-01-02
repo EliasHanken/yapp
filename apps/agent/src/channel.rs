@@ -379,6 +379,8 @@ pub struct Channel {
     turn: Option<Turn>,
     steps: Steps,
     stop: Option<Stop>,
+    /// When the owner stopped all of their agents last.
+    stopped_at: Option<OffsetDateTime>,
     /// Claude Code started us again while its console goes on: what runs may be from YAPP.
     again: bool,
     boards: Vec<Board>,
@@ -419,6 +421,7 @@ impl Channel {
             turn: None,
             steps: Steps::default(),
             stop: stopped.then(|| Stop::from_before(now)),
+            stopped_at: None,
             again: false,
             boards: Vec::new(),
             jobs: Jobs::default(),
@@ -487,7 +490,7 @@ impl Channel {
         let last = last.map(|one| one.id);
         let mut says = asks_now.then(|| ONLY_ASKS.to_owned());
         let mut then = match stop.map(|one| one.id) {
-            Some(id) => self.stops(id, now),
+            Some(id) => self.stops(Some(id), now),
             // There may have been one among those that we don't see any more.
             None if misses && self.stop.is_none() => {
                 self.stop = Some(Stop {
@@ -543,7 +546,7 @@ impl Channel {
             && let Some(alone) = says_stop(&message.body)
             && (alone || self.is_busy())
         {
-            return self.stops(id, now);
+            return self.stops(Some(id), now);
         }
         if let Some(mode) = says_mode(&message.body, &self.me.username)
             && match mode {
@@ -553,6 +556,11 @@ impl Channel {
             }
         {
             return self.switches(message, mode);
+        }
+        // It was read only after the Stop, and is from before it.
+        if word == Word::Order && self.stopped_at.is_some_and(|at| message.created_at <= at) {
+            self.given.insert(id, true);
+            return say(shown::STOPPED_BEFORE_IT);
         }
         let seq = match (word, message.seq) {
             (Word::Order, Some(seq)) if right => seq,
@@ -641,7 +649,7 @@ impl Channel {
             Came::Letter(..) => self.go_on(now),
             // What it does for the one that was stopped ends as well.
             Came::Stop if self.stop.is_none() && self.works_for_another() => {
-                self.stops(message.id, now)
+                self.stops(Some(message.id), now)
             }
             Came::Stop => {
                 if self.letter(self.looking).is_some() {
@@ -740,8 +748,26 @@ impl Channel {
         })
     }
 
-    /// The owner said stop, with the message `id`.
-    fn stops(&mut self, id: MessageId, now: Instant) -> Vec<Do> {
+    /// The owner stops all of their agents, `at` that time: as with a message that says it, but that
+    /// nothing here answers it. Nothing that was written before it goes in any more.
+    pub fn stops_with_all(&mut self, at: OffsetDateTime, now: Instant) -> Vec<Do> {
+        self.stopped_at = Some(at);
+        let waited = self.waiting.iter().map(|order| order.id);
+        let waited = self.asides.iter().copied().chain(waited);
+        let waited: Vec<_> = self.looking.into_iter().chain(waited).collect();
+        let mut then = self.stops(None, now);
+        let says = |id| Do::Say(id, shown::STOPPED_BEFORE_IT.to_owned());
+        then.extend(waited.into_iter().map(says));
+        self.and_shown(then, now)
+    }
+
+    /// Whether nothing runs any more since the owner's Stop, as far as we can tell.
+    pub fn has_ended_all(&self) -> bool {
+        self.stop.as_ref().is_none_or(|stop| stop.over)
+    }
+
+    /// The owner said stop, with the message `id` if it was one.
+    fn stops(&mut self, id: Option<MessageId>, now: Instant) -> Vec<Do> {
         let before = self.stop.take().filter(|stop| !stop.over);
         let (since, already) = before.map_or((now, 0), |stop| (stop.since, stop.dropped));
         let waited = self.waiting.len() + self.asides.len();
@@ -751,19 +777,19 @@ impl Channel {
             self.given.insert(aside, true);
         }
         self.looking = None;
-        self.boards.push(Board::new(id, true));
+        self.boards.extend(id.map(|id| Board::new(id, true)));
         // From here on the pages of its jobs say that, and nothing else.
         let owner = &self.me.owner_name;
         let why = format!("**Stopped.** {owner} stopped me, so nothing more is written here.");
         self.jobs.all_mut().for_each(|job| job.stops(&why));
         // It counts once, and it's answered here.
-        self.given.insert(id, true);
+        self.given.extend(id.map(|id| (id, true)));
         // Its answer is no longer wanted.
         if let Some(open) = &self.open {
             self.given.insert(open.id, true);
         }
         self.stop = Some(Stop {
-            by: Some(id),
+            by: id,
             since,
             over: false,
             refused: false,
@@ -780,11 +806,16 @@ impl Channel {
     fn has_stopped(&mut self) {
         let Some(stop) = &mut self.stop else { return };
         let first = !std::mem::replace(&mut stop.over, true);
+        let is_answered = stop.by.is_some();
         let dropped = dropped(stop.dropped);
         self.turn = None;
         self.again = false;
         self.steps.all_over();
-        self.close("**Stopped**");
+        match is_answered {
+            true => self.close("**Stopped**"),
+            // Nothing else in the channel says so.
+            false => self.close_and_say("**Stopped**"),
+        }
         // It waited for the other agent, so nothing was open.
         self.jobs.puts_away();
         if !first {
@@ -908,7 +939,7 @@ impl Channel {
                 Word::Order if right => return self.give(message, now),
                 Word::Order => vec![Do::Say(id, NOT_RIGHT.to_owned())],
                 Word::Changed if says_stop(&message.body).is_some() => {
-                    return self.stops(id, now);
+                    return self.stops(Some(id), now);
                 }
                 Word::Changed
                     if says_mode(&message.body, &self.me.username) == Some(Mode::AskMe) =>

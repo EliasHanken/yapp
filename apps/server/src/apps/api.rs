@@ -30,7 +30,7 @@ use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::ComponentDto;
 
 use crate::app::AppState;
-use crate::apps::agents::{offers, orders};
+use crate::apps::agents::{offers, orders, stops};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
@@ -38,6 +38,7 @@ use crate::apps::live::known_to;
 use crate::apps::making::bots;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
+use crate::features::ClientFeatures;
 use crate::messaging::{self, Content, Page, Revision};
 use crate::{authz, workspaces};
 
@@ -120,27 +121,36 @@ pub fn me(state: &AppState, bot: &BotPrincipal) -> Result<BotSelfDto, AppError> 
     Ok(bot.to_dto(state.config.asks))
 }
 
-/// A page of `channel`'s history, so many messages at most. `knows_ways`: its program knows that an
-/// order may come with a choice.
+/// A page of `channel`'s history, so many messages at most. `knows`: what its program goes by, such as
+/// that an order may come with a choice.
 pub async fn history(
     state: &AppState,
     bot: &BotPrincipal,
     channel: ChannelId,
     (page, limit): (Page, u16),
-    knows_ways: bool,
+    knows: ClientFeatures,
 ) -> Result<BotHistoryResponse, AppError> {
     count(state, bot, Use::Read)?;
     require(bot, Scope::MessagesRead)?;
     let mut conn = state.pool.acquire().await?;
     may_read(&mut conn, bot, channel).await?;
-    offers::reads(&mut conn, bot, knows_ways).await?;
+    offers::reads(&mut conn, bot, knows.agents_ways).await?;
     drop(conn);
     let (messages, has_more) =
         messaging::history(&state.pool, bot.user.id, channel, page, limit).await?;
     let mut conn = state.pool.acquire().await?;
     let mut messages = bot_messages(&mut conn, &messages).await?;
-    orders::on(&mut conn, bot, knows_ways, &mut messages).await?;
-    Ok(BotHistoryResponse { messages, has_more })
+    orders::on(&mut conn, bot, knows.agents_ways, &mut messages).await?;
+    // After its messages: an order that it reads here and that's older than a Stop comes with it.
+    let stop = match knows.agents_stop {
+        true => stops::told_to(&mut conn, bot).await?,
+        false => None,
+    };
+    Ok(BotHistoryResponse {
+        messages,
+        has_more,
+        stop,
+    })
 }
 
 /// Show an agent as typing, as a person is. Any other bot has no use for it: it answers at once,

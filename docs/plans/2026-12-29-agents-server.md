@@ -175,6 +175,8 @@ A change to a page counts as a write in `apps/limits.rs` (30 a minute, 5,000 a d
 
 ### Stop
 
+**Built first** (`agents.stop.v1`): `POST /v1/account/agents/stop` and `GET` of the same, `apps/server/src/apps/agents/stops.rs`. It tells the owner's agents to stop and takes nothing from them ([ADR-0022, 6](../adr/0022-agents.md#6-stop)). The agent hears of it in `stop` of `GET /v1/bot/channels/{id}/messages`, and answers with `PUT /v1/bot/stop` `{id, over}`. What follows, for one agent and for who runs the community, is still to come.
+
 **Who.** `installs::set_enabled` asks for `ManageApps` through `managed`, which would refuse an owner who lost it. For an agent it goes by these instead, **inside
 `set_enabled`**, since `/v1/installations/{id}/disable` and `/enable` end there too:
 

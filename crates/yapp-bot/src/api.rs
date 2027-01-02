@@ -20,6 +20,7 @@ use url::Url;
 use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
 use yapp_protocol::agent_doing::SayAgentDoingRequest;
 use yapp_protocol::agent_offer::SayAgentOfferRequest;
+use yapp_protocol::agent_stop::SayAgentStopRequest;
 use yapp_protocol::agent_tabs::{EndTabRequest, JobHow, JobPage, MakeTabRequest};
 use yapp_protocol::agents::{
     AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
@@ -500,6 +501,15 @@ impl Client {
     pub async fn offers(&self, offer: &SayAgentOfferRequest) -> Result<()> {
         let url = self.url(&["offer"]);
         self.send(Method::PUT, url, Some(offer)).await.map(drop)
+    }
+
+    /// For an agent (`messages:read`): that it heard its owner's Stop, which came with
+    /// [`BotHistoryResponse::stop`], or that nothing it began runs any more. `not_found` once there's a
+    /// newer one. A server sends one only to a program that names
+    /// [`AGENTS_STOP`](yapp_protocol::version::AGENTS_STOP) ([`Client::knowing`]).
+    pub async fn say_stop(&self, said: &SayAgentStopRequest) -> Result<()> {
+        let url = self.url(&["stop"]);
+        self.send(Method::PUT, url, Some(said)).await.map(drop)
     }
 
     /// For an agent: that job is over, so it does nothing for it any more.

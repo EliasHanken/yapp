@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId,
+    ChannelId, DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId, WorkspaceId,
 };
 use yapp_protocol::agent_offer::*;
+use yapp_protocol::agent_stop::*;
 use yapp_protocol::agent_tabs::*;
 use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
@@ -552,6 +553,25 @@ fn golden_agent_offer() {
             computer: agent.computer,
         },
     );
+}
+
+#[test]
+fn golden_agent_stops() {
+    let agent = agent();
+    check(
+        "agent_stops_response",
+        &AgentStopsResponse {
+            agents: vec![AgentStopDto {
+                bot: agent.bot,
+                workspace_id: WorkspaceId::from_uuid(Uuid::from_u128(31)),
+                asked_at: datetime!(2027-01-02 11:00:00 UTC),
+                state: AgentStopState::NoComputer,
+                heard_at: agent.heard_at,
+            }],
+        },
+    );
+    let newer: AgentStopState = serde_json::from_value(json!("dreams")).unwrap();
+    assert_eq!(newer, AgentStopState::Unknown);
 }
 
 #[test]

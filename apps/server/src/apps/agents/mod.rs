@@ -19,6 +19,7 @@
 //!   kind of work it does for a job ([`doing`]).
 //! - **With an order** its owner may choose what it does with it, and the model ([`offers`],
 //!   [`orders`]).
+//! - **Its owner stops all of theirs** at once ([`stops`]).
 //! - **On the bot API** it reaches what's meant for agents ([`super::bot::AgentOrBot`]) and nothing
 //!   else.
 
@@ -27,6 +28,7 @@ pub mod http;
 pub(in crate::apps) mod offers;
 pub(crate) mod orders;
 pub(crate) mod readers;
+pub(in crate::apps) mod stops;
 
 use std::collections::BTreeSet;
 

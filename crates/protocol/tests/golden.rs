@@ -550,7 +550,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::GAMES_NAMES),
+        Some(&yapp_protocol::version::AGENTS_STOP),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -602,6 +602,7 @@ fn negotiation() {
         "account.comments.v1"
     );
     assert_eq!(yapp_protocol::version::AGENTS_WAYS, "agents.ways.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_STOP, "agents.stop.v1");
 }
 
 #[test]
@@ -4313,11 +4314,11 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, AGENTS_DOING, AGENTS_TAB, AGENTS_WRITE, APPS_ANSWER, CALLS_DIRECT, DOCS_COMMENTS,
-        DOCS_SEARCH, FEATURES, GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
-        VOICE_ASIDE, app_features,
+        AGENTS, AGENTS_DOING, AGENTS_STOP, AGENTS_TAB, AGENTS_WRITE, APPS_ANSWER, CALLS_DIRECT,
+        DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE,
+        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, AGENTS_STOP]);
     let named = app_features();
     assert!(named.contains(&APPS_ANSWER), "the app makes them");
     assert!(named.contains(&LINES), "the app draws them");

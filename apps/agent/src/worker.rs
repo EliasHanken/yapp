@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
 use uuid::Uuid;
 use yapp_bot::Card;
-use yapp_bot::types::{AgentModelDto, BotMessageDto};
+use yapp_bot::types::{AgentModelDto, BotMessageDto, BotStopDto};
 use yapp_domain::{MessageId, UserId};
 
 use crate::acp::{self, Ai, Asked, End, Kind, Question, TaskHow, Tells};
@@ -65,7 +65,7 @@ use crate::tools::{Call, Desk};
 use crate::wants::Wants;
 use crate::ways::Choice;
 use crate::words::{Me, Word};
-use crate::yapp::{self, Heard, Post, Wish, Wishes};
+use crate::yapp::{self, Heard, Post, StopSaid, Wish, Wishes};
 use crate::{at_home, look, own_git, place, settings, setup, start, tool};
 use builds::Becomes;
 use docs::Docs;
@@ -411,6 +411,7 @@ struct Worker {
     said_ready: Option<Instant>,
     /// When a Stop could have come last.
     last_heard: Instant,
+    stop_said: StopSaid,
 }
 
 /// Run the agent in `own` until its program is ended, or the server doesn't know it any more.
@@ -491,6 +492,7 @@ pub async fn run(own: &Own) -> Result<()> {
         told_strangers: None,
         said_ready: None,
         last_heard: Instant::now(),
+        stop_said: StopSaid::default(),
     };
     tokio::spawn(yapp::run(
         client,
@@ -862,6 +864,7 @@ impl Worker {
                     self.word(message).await;
                 }
             }
+            Heard::Stop(stop) => self.stops_with_all(&stop),
             Heard::Looked(id, looked) => self.has_looked(id, &looked),
             Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
             Heard::Page(..) | Heard::Wrote(..) => {
@@ -894,7 +897,7 @@ impl Worker {
         let is_ours = |id: MessageId| ours.contains(&id);
         let took = self.door.take(Came::new(message), &me, is_ours, works, now);
         let text = match took {
-            Ok(Said::Stop(id)) => return self.stops(id),
+            Ok(Said::Stop(id)) => return self.stops_with(id),
             Ok(Said::Order(order)) => return self.order(order),
             Err(No::Word(Word::Stranger)) => {
                 let lately = |at: Instant| at.elapsed() < TELLS_STRANGERS;
@@ -907,6 +910,7 @@ impl Worker {
             Err(No::Word(Word::PassedOn)) => shown::PASSED_ON.to_owned(),
             Err(No::Word(Word::Changed)) => shown::CHANGED.to_owned(),
             Err(No::Word(Word::Old)) => shown::OLD.to_owned(),
+            Err(No::Stopped) => shown::STOPPED_BEFORE_IT.to_owned(),
             Err(No::Unsigned) => shown::UNSIGNED.to_owned(),
             Err(No::Unkept) => shown::UNKEPT.to_owned(),
             Err(No::Again | No::Word(Word::Nothing | Word::Order)) => return,
@@ -967,20 +971,50 @@ impl Worker {
         }
     }
 
-    /// Its owner says stop: nothing that waits is begun, and the AI is ended.
-    fn stops(&mut self, id: MessageId) {
+    /// Its owner stops all of their agents. The server is told how it is with that, each time it asks.
+    fn stops_with_all(&mut self, stop: &BotStopDto) {
+        if self.stop_said.is_new(stop) {
+            // It holds in here all the same.
+            if let Err(why) = self.door.shuts_out_before(stop) {
+                tell(&format!("When you stopped me couldn't be kept: {why:#}"));
+            }
+            let waited: Vec<_> = (self.looks.iter().chain(&self.waiting))
+                .map(Order::id)
+                .collect();
+            self.stops();
+            for order in waited {
+                self.says(order, shown::STOPPED_BEFORE_IT.to_owned());
+            }
+        }
+        let over = self.now.is_none() && matches!(self.at, At::Rest);
+        if let Some(wish) = self.stop_said.answer(stop, over) {
+            // If it's full, the server asks again.
+            let _ = self.wishes.try_send(wish);
+        }
+    }
+
+    /// Its owner says stop, with the message `id`.
+    fn stops_with(&mut self, id: MessageId) {
         let waited = !self.waiting.is_empty() || self.looks.is_some();
+        if self.now.is_none() {
+            let text = match waited {
+                true => shown::STOPPED_EARLY,
+                false => shown::NOTHING_RUNS,
+            };
+            self.says(id, text.to_owned());
+        }
+        self.stops();
+    }
+
+    /// Nothing that waits is begun, and the AI is ended.
+    fn stops(&mut self) {
         self.waiting.clear();
         self.looks = None;
         self.looks_at = None;
         let owner = self.owner();
         self.docs.stops(&owner);
         let Some(now) = &mut self.now else {
-            let text = match waited {
-                true => shown::STOPPED_EARLY,
-                false => shown::NOTHING_RUNS,
-            };
-            return self.says(id, text.to_owned());
+            return;
         };
         now.in_line.clear();
         if now.question.take().is_some() {

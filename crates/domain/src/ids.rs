@@ -208,6 +208,10 @@ id_type!(
     DeliveryId
 );
 id_type!(
+    /// One Stop that its owner said to an agent (ADR-0022, 6).
+    AgentStopId
+);
+id_type!(
     /// One person's use of an app's command or button (ADR-0016, M3 slice 5): answered
     /// once, only by that installation's bot, within seconds.
     InteractionId

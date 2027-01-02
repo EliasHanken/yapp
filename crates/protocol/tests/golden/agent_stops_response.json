@@ -1,0 +1,15 @@
+{
+  "agents": [
+    {
+      "asked_at": "2027-01-02T11:00:00Z",
+      "bot": {
+        "display_name": "Claude",
+        "id": "00000000-0000-0000-0000-000000000002",
+        "username": "claude"
+      },
+      "heard_at": "2026-12-28T20:52:00Z",
+      "state": "no_computer",
+      "workspace_id": "00000000-0000-0000-0000-00000000001f"
+    }
+  ]
+}

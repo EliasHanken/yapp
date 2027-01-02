@@ -542,6 +542,11 @@ pub const KEYS: &str = "keys.v1";
 /// names it in [`FEATURES_HEADER`]: one that doesn't is told of no order with a choice.
 pub const AGENTS_WAYS: &str = "agents.ways.v1";
 
+/// Somebody stops all of their agents at once, and hears which of them have ([`crate::agent_stop`]).
+/// Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`. An agent names it in
+/// [`FEATURES_HEADER`]: one that doesn't isn't told of such a Stop.
+pub const AGENTS_STOP: &str = "agents.stop.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -656,6 +661,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_SCORE,
     AGENTS_WAYS,
     GAMES_NAMES,
+    AGENTS_STOP,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -666,7 +672,9 @@ pub const FEATURES: &[&str] = &[
 /// a debug build of the app names it too with `YAPP_TEST_DIRECT=on`. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `agents.stop.v1` is here until the app has its button.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, AGENTS_STOP];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

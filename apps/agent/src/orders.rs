@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use time::OffsetDateTime;
-use yapp_bot::types::BotMessageDto;
+use yapp_bot::types::{BotMessageDto, BotStopDto};
 use yapp_domain::{MessageId, Seq, UserId};
 
 use crate::own::Own;
@@ -123,6 +123,8 @@ pub enum No {
     Word(Word),
     /// It isn't newer than the last one that was taken.
     Again,
+    /// Its owner stopped all of their agents after it.
+    Stopped,
     /// This agent wants a signature.
     Unsigned,
     /// It couldn't be written down as taken, so it could be given twice.
@@ -134,6 +136,8 @@ pub enum No {
 pub struct Door {
     own: Own,
     trust: Trust,
+    /// When the owner stopped all of their agents last, since this program began.
+    stopped_at: Option<OffsetDateTime>,
 }
 
 impl Door {
@@ -141,7 +145,23 @@ impl Door {
         Ok(Door {
             own: own.clone(),
             trust: Trust::read(own)?,
+            stopped_at: None,
         })
+    }
+
+    /// The owner stopped all of their agents at that time. What they wrote before it is no order any
+    /// more, also after a restart.
+    pub fn shuts_out_before(&mut self, stop: &BotStopDto) -> anyhow::Result<()> {
+        self.stopped_at = Some(stop.at);
+        if self.trust.newest.is_some_and(|newest| newest.at > stop.at) {
+            return Ok(());
+        }
+        self.trust.newest = Some(Newest {
+            at: stop.at,
+            // No message has this one: what counts is the time.
+            id: MessageId::from_uuid(stop.id.as_uuid()),
+        });
+        self.trust.keep(&self.own)
     }
 
     /// Whether what came is the owner's word to the agent. `works` says that a job is going on: then
@@ -164,6 +184,9 @@ impl Door {
         }
         if word != Word::Order {
             return Err(No::Word(word));
+        }
+        if self.stopped_at.is_some_and(|at| by.created_at <= at) {
+            return Err(No::Stopped);
         }
         if self.trust.wants_signatures {
             return Err(No::Unsigned);
@@ -268,6 +291,29 @@ mod tests {
         ] {
             assert!(!order.is_still(not));
         }
+    }
+
+    #[test]
+    fn what_was_written_before_a_stop_for_all_is_no_order() {
+        let env = Env::new(false);
+        let before = message(&env.me, env.me.owner, "@atlas look");
+        let stop = BotStopDto {
+            id: yapp_domain::AgentStopId::new(),
+            at: before.created_at + time::Duration::SECOND,
+        };
+        let mut door = Door::of(&env.own).unwrap();
+        door.shuts_out_before(&stop).unwrap();
+        let now = stop.at + time::Duration::SECOND;
+        let mut take = |message| door.take(Came::new(message), &env.me, |_| false, false, now);
+        assert_eq!(take(&before), Err(No::Stopped));
+        // Also after a restart.
+        assert_eq!(env.take(&before), Err(No::Again));
+        let mut after = message(&env.me, env.me.owner, "@atlas and now?");
+        after.created_at = now;
+        assert!(matches!(take(&after), Ok(Said::Order(_))));
+        // The server tells of it once more, after a newer order: that one still counts as taken.
+        door.shuts_out_before(&stop).unwrap();
+        assert_eq!(env.take(&after), Err(No::Again));
     }
 
     #[test]

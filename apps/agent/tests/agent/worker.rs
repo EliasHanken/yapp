@@ -515,6 +515,77 @@ async fn stop_is_the_owners_and_ends_all_of_it(pool: PgPool) {
     assert!(nothing[0].starts_with("Nothing runs"), "{nothing:?}");
 }
 
+/// Its owner stops all of their agents, in the app and not in the channel: what it does ends, what it
+/// started too, what waited doesn't begin, and the server hears that only once it's so.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_for_all_agents_ends_all_of_it_too(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    let how_it_is = async |work: &Work| {
+        let stops = work.env.look("/v1/account/agents/stop").await;
+        // Nobody runs Atlas, so that one never answers.
+        let of = |name: &str| {
+            let mut all = stops["agents"].as_array().unwrap().iter();
+            let its = all.find(|one| one["bot"]["username"] == name).unwrap();
+            its["state"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(of("atlas-bot"), "asked");
+        of("forge-bot")
+    };
+    let stop = async |work: &Work| {
+        let asked = work.env.ask("/v1/account/agents/stop", &json!({})).await;
+        assert_eq!(asked["agents"].as_array().unwrap().len(), 2);
+        let begun = Instant::now();
+        while how_it_is(work).await != "stopped" {
+            assert!(begun.elapsed() < Duration::from_secs(15));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let one = |answers: &[String]| !answers.is_empty();
+    let stopped = |answers: &[String]| answers.iter().any(|one| one.starts_with("Stopped after"));
+    let ask = json!({ "ask": { "call": { "toolCallId": "1", "kind": "execute",
+        "rawInput": { "command": "make it" } } } });
+    // At work with something it started, and while it asks at the computer.
+    for (steps, asks) in [
+        (json!([begin(), { "child": true }, { "work": "" }]), false),
+        (json!([begin(), { "child": true }, ask]), true),
+    ] {
+        work.ai.forgets();
+        work.ai.plays(&[steps]);
+        let order = work.write("@forge look at the shop").await;
+        work.until(&pool, &order, one).await;
+        let waits = work.write("@forge and the cellar").await;
+        if asks {
+            work.asks_here("make it").await;
+        }
+        let begun = Instant::now();
+        while work.ai.notes("child").is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        stop(&work).await;
+        let child = work.ai.notes("child").remove(0).to_string();
+        let there = Command::new("/bin/kill").args(["-0", &child]).output();
+        assert!(!there.unwrap().status.success(), "{child} still runs");
+        work.until(&pool, &order, stopped).await;
+        assert_eq!(work.ai.asked("session/prompt").len(), 1);
+        let told = work.until(&pool, &waits, one).await;
+        assert_eq!(told, ["Stopped before this was done."]);
+    }
+    // What's asked of it while it isn't there, and before the Stop, doesn't begin later. It hears of
+    // both at its start.
+    work.cut_off();
+    let before = work.write("@forge look again").await;
+    work.env.ask("/v1/account/agents/stop", &json!({})).await;
+    assert_eq!(how_it_is(&work).await, "asked");
+    work.ai.forgets();
+    work.start().await;
+    assert_eq!(how_it_is(&work).await, "stopped");
+    assert!(work.answers(&pool, &before).await.is_empty());
+    work.ai.plays(&[json!([{ "say": "Four things." }])]);
+    let next = work.write("@forge how many?").await;
+    assert_eq!(work.until(&pool, &next, one).await, ["Four things."]);
+}
+
 /// The terminal's window is closed in the middle of a job, and nothing can be written there.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn without_its_terminal_all_of_it_ends(pool: PgPool) {

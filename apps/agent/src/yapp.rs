@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use url::Url;
 use yapp_bot::types::{
-    AGENTS_WAYS, BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId, MESSAGE_CARDS_2,
+    AGENTS_STOP, AGENTS_WAYS, BOT_FORWARDED, BotHistoryResponse, BotMessageDto, BotSelfDto,
+    BotStopDto, ClientMessageId, MESSAGE_CARDS_2, SayAgentStopRequest,
 };
 use yapp_bot::{BotToken, Card, Client, Error, Message, Page};
 use yapp_domain::{DocId, MessageId, Seq};
@@ -38,6 +39,9 @@ pub enum Heard {
     Open(Me, Vec<BotMessageDto>),
     /// What was said since, maybe nothing: it also shows that YAPP is there.
     Words(Vec<BotMessageDto>),
+    /// Its owner stops all of their agents. It comes before the words that were read with it, and again
+    /// with each read until the server knows that it's over.
+    Stop(BotStopDto),
     /// What became of a [`Post`] with this `id`.
     Posted(u64, Result<MessageId, String>),
     /// The message with this id as it stands now, or nothing if it's gone.
@@ -56,7 +60,7 @@ impl Heard {
     /// Whether a Stop would have come along with it. What became of our own posts says nothing of
     /// that: it comes too while the server can't be reached, as a failure.
     pub fn brings_words(&self) -> bool {
-        matches!(self, Heard::Open(..) | Heard::Words(_))
+        matches!(self, Heard::Open(..) | Heard::Words(_) | Heard::Stop(_))
     }
 }
 
@@ -68,6 +72,31 @@ pub enum Wish {
     Post(Post),
     /// Read this message once more.
     Look(MessageId, Seq),
+    /// Say how it is with its owner's Stop for all of their agents. It's said again when the server
+    /// asks again.
+    Stop(SayAgentStopRequest),
+}
+
+/// What it said last of its owner's Stop for all of their agents.
+#[derive(Debug, Default)]
+pub struct StopSaid(Option<SayAgentStopRequest>);
+
+impl StopSaid {
+    /// Whether `stop` is one that it hasn't heard of.
+    pub fn is_new(&self, stop: &BotStopDto) -> bool {
+        self.0.is_none_or(|said| said.id != stop.id)
+    }
+
+    /// The server tells of `stop`, and it's `over` or not. What's to be said of that, if it's anything
+    /// new, or the server doesn't know yet that it's over.
+    pub fn answer(&mut self, stop: &BotStopDto, over: bool) -> Option<Wish> {
+        let before = self.0.filter(|said| said.id == stop.id);
+        // What runs now may be from the next order.
+        let over = over || before.is_some_and(|said| said.over);
+        let now = SayAgentStopRequest { id: stop.id, over };
+        self.0 = Some(now);
+        (over || before != Some(now)).then_some(Wish::Stop(now))
+    }
 }
 
 /// What the console wants.
@@ -91,9 +120,9 @@ pub struct Post {
 }
 
 /// The way to YAPP with this agent's `token`. It says that this program goes by what's chosen with an
-/// order: the server keeps such an order from one that doesn't.
+/// order, and by a Stop for all of its owner's agents: the server keeps both from one that doesn't.
 pub fn client(server: &Url, token: BotToken) -> yapp_bot::Result<Client> {
-    Client::knowing(server.as_str(), token, &[AGENTS_WAYS])
+    Client::knowing(server.as_str(), token, &[AGENTS_WAYS, AGENTS_STOP])
 }
 
 /// For whoever starts the console: why their words won't get through now, if that's so.
@@ -166,15 +195,21 @@ async fn go_between(
             looked => break looked?,
         }
     };
-    let before = loop {
+    let BotHistoryResponse { messages, stop, .. } = loop {
         match client.history(config.channel, Page::Latest, AT_ONCE).await {
             Err(e) if passes(&e) => sleep(AFTER_A_FAILURE).await,
-            page => break page?.messages,
+            page => break page?,
         }
     };
-    let mut last = newest(&before);
-    if heard.send(Heard::Open(me.clone(), before)).await.is_err() {
-        return Ok(());
+    let mut last = newest(&messages);
+    let opens = [
+        Some(Heard::Open(me.clone(), messages)),
+        stop.map(Heard::Stop),
+    ];
+    for what in opens.into_iter().flatten() {
+        if heard.send(what).await.is_err() {
+            return Ok(());
+        }
     }
     // Side by side: a post that takes long must not hold up a Stop that comes in meanwhile.
     tokio::select! {
@@ -203,11 +238,17 @@ async fn listen(
                 ask.reset_after(AFTER_A_FAILURE);
                 continue;
             }
-            page => page?.messages,
+            page => page?,
         };
-        *last = newest(&page).or(*last);
-        if heard.send(Heard::Words(page)).await.is_err() {
-            return Ok(());
+        *last = newest(&page.messages).or(*last);
+        let came = [
+            page.stop.map(Heard::Stop),
+            Some(Heard::Words(page.messages)),
+        ];
+        for what in came.into_iter().flatten() {
+            if heard.send(what).await.is_err() {
+                return Ok(());
+            }
         }
     }
 }
@@ -223,6 +264,10 @@ async fn speak(
         let done = match wish {
             Wish::Typing => {
                 let _ = client.typing(config.channel).await;
+                continue;
+            }
+            Wish::Stop(said) => {
+                let _ = client.say_stop(&said).await;
                 continue;
             }
             Wish::Post(post) => Heard::Posted(post.id, say(client, config, &post).await),
@@ -312,7 +357,29 @@ mod tests {
     use super::*;
     use crate::config::List;
     use serde_json::json;
+    use yapp_domain::AgentStopId;
     use yapp_domain::{ChannelId, UserId, WorkspaceId};
+
+    /// Once it's over it stays so, whatever the next order begins: the server may have missed the word.
+    #[test]
+    fn a_stop_thats_over_is_said_again_and_never_taken_back() {
+        let at = time::OffsetDateTime::now_utc();
+        let of = |id| BotStopDto { id, at };
+        let (first, second) = (of(AgentStopId::new()), of(AgentStopId::new()));
+        let says = |stop: &BotStopDto, over| {
+            let id = stop.id;
+            Some(Wish::Stop(SayAgentStopRequest { id, over }))
+        };
+        let mut said = StopSaid::default();
+        assert!(said.is_new(&first));
+        assert_eq!(said.answer(&first, false), says(&first, false));
+        assert!(!said.is_new(&first));
+        assert_eq!(said.answer(&first, false), None);
+        assert_eq!(said.answer(&first, true), says(&first, true));
+        assert_eq!(said.answer(&first, false), says(&first, true));
+        assert!(said.is_new(&second));
+        assert_eq!(said.answer(&second, false), says(&second, false));
+    }
 
     /// An agent that pauses without its server mustn't take its own failures for a sign of it.
     #[test]

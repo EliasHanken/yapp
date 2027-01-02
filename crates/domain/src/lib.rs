@@ -92,13 +92,13 @@ pub use game::{
     MAX_GAME_LABEL_CHARS, MAX_GAME_SCORE_CHARS, MAX_GAME_SEATS, MAX_GAMES,
 };
 pub use ids::{
-    AccessTokenId, AppId, AskId, AskRunId, AttachmentId, ChannelEventId, ChannelId, ClientAskId,
-    ClientMessageId, CustomEmojiId, DeliveryId, DocCommentId, DocEditId, DocId, DocMentionId,
-    DocPictureId, FriendRequestId, GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError,
-    InstallationId, InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId,
-    ProfileImageId, ProgramTableId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId,
-    SectionId, SessionId, SoundId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId,
-    WorkspaceId, spread,
+    AccessTokenId, AgentStopId, AppId, AskId, AskRunId, AttachmentId, ChannelEventId, ChannelId,
+    ClientAskId, ClientMessageId, CustomEmojiId, DeliveryId, DocCommentId, DocEditId, DocId,
+    DocMentionId, DocPictureId, FriendRequestId, GameId, GamePlayerId, GameTableId, HeldMessageId,
+    IdParseError, InstallationId, InteractionId, InviteId, LookPictureId, MessageId, PasskeyId,
+    PollOptionId, ProfileImageId, ProgramTableId, RecoveryBatchId, ReportId, RoleId,
+    ScheduledMessageId, SectionId, SessionId, SoundId, StickerId, TerminalId, UserId, WebhookId,
+    WordFilterEntryId, WorkspaceId, spread,
 };
 pub use known::Known;
 pub use look::{

@@ -689,6 +689,52 @@ fn stop_lasts_until_the_owners_next_order() {
     assert_eq!(step(&mut channel, "2", "Read", now), May::GoOn);
 }
 
+/// The owner stops all of their agents: what it does ends as with a word in the channel, and no message
+/// there is answered.
+#[test]
+fn a_stop_for_all_holds_as_one_for_it_alone() {
+    let me = me();
+    let now = Instant::now();
+    let (mut channel, order) = at_work(&me, now);
+    let there = MessageId::new();
+    let waits = said(&me, me.owner, "@atlas and this");
+    channel.heard(&waits, true, now);
+    let late = said(&me, me.owner, "@atlas that too");
+    let at = OffsetDateTime::now_utc();
+    let done = channel.stops_with_all(at, now);
+    assert_eq!(done[0], Do::Stopped(true));
+    assert_eq!(answered(&done[1..], &waits), shown::STOPPED_BEFORE_IT);
+    assert!(!channel.has_ended_all() && channel.is_stopped());
+    // Written before it, and read after it.
+    let then = channel.heard(&late, true, now);
+    assert_eq!(answered(&then, &late), shown::STOPPED_BEFORE_IT);
+    let (may, done) = channel.wants_to("1", "Bash", now);
+    refused(&may);
+    assert!(channel.has_ended_all());
+    let Do::Show(shown) = &done[0] else {
+        panic!("{done:?}");
+    };
+    assert_eq!(shown.answers, order.id);
+    assert!(shown.text.starts_with("**Stopped**"), "{}", shown.text);
+    channel.showed(shown.answers, Some(there), now);
+    assert_eq!(channel.tick(now + GIVEN_UP), []);
+    // The next order goes in.
+    let next = said(&me, me.owner, "@atlas do this instead");
+    let then = channel.heard(&next, true, now);
+    assert_eq!(pushed(&then)["meta"], json!({ "from": "yapp-agent" }));
+}
+
+#[test]
+fn a_stop_for_all_says_nothing_where_nothing_runs() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = greeted(&me);
+    let done = channel.stops_with_all(OffsetDateTime::now_utc(), now);
+    assert_eq!(done, [Do::Stopped(true)]);
+    assert!(channel.has_ended_all());
+    refused(&step(&mut channel, "1", "Read", now));
+}
+
 /// Claude Code starts us anew, and the console is still the same.
 #[test]
 fn a_stop_holds_after_our_own_restart() {

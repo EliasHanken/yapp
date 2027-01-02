@@ -543,7 +543,7 @@ pub async fn bot_history(
     let channel = parse_id::<ChannelId>(&channel)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     let page = (q.page()?, q.limit());
-    api::history(&state, &bot, channel, page, features.agents_ways)
+    api::history(&state, &bot, channel, page, features)
         .await
         .map(Json)
 }

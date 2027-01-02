@@ -810,6 +810,8 @@ pub fn whose(owner: &str) -> String {
 
 pub const NOTHING_RUNS: &str = "Nothing runs, so there's nothing to stop.";
 pub const STOPPED_EARLY: &str = "Stopped.";
+/// To an order from before its owner stopped all of their agents. It may have begun with it.
+pub const STOPPED_BEFORE_IT: &str = "Stopped before this was done.";
 pub const PASSED_ON: &str = "That's passed on from elsewhere, so I don't take it as your word.";
 pub const CHANGED: &str = "That message was changed, so I leave it. Write it again as a new one.";
 pub const MAYBE_DONE: &str = "My work ended right when this came, and I can't tell whether it still \
