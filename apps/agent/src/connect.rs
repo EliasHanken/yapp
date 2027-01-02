@@ -29,6 +29,9 @@ use crate::unused::Unused;
 use crate::{at_home, config, own_git, start};
 
 const USED_UP: &str = "The line is used up. Get a new one in YAPP";
+/// The server ended its old token as it gave one for the line.
+const WAS_HERE: &str = "The agent that was here has no token any more, since the line was used. It \
+    needs a new line too.";
 
 /// What was said on the command line.
 #[derive(Debug, Clone)]
@@ -79,7 +82,7 @@ pub async fn run(
     let connected = async {
         let agent = Agent::look(&line, client, token, channel, folder, here, secrets).await;
         let agent = agent.context(USED_UP)?;
-        set_up(agent, &line, agents, &around, talk).await
+        set_up(agent, &line, agents, &around, &unused, talk).await
     };
     let (agent, own_key) = match connected.await {
         Ok(connected) => connected,
@@ -90,7 +93,6 @@ pub async fn run(
             return Err(why);
         }
     };
-    unused.is_used();
     if agent.config.ai.as_ref().map(Ai::level) == Some(Level::Builder)
         && let Some(word) = own_git::word()
     {
@@ -104,16 +106,34 @@ pub async fn run(
 
 /// Ask what's left to ask, and write all of it: the agent, and the fingerprint of its own key.
 async fn set_up(
-    mut agent: Agent,
+    agent: Agent,
     line: &Line,
     agents: &Path,
     around: &Around,
+    unused: &Unused,
     talk: &mut Talk<impl BufRead, impl Write>,
 ) -> Result<(Agent, Fingerprint)> {
     let own = Own::named(agents, &agent.found.agent)?;
-    agent.config.tabs = Before::of(&own).tabs;
-    config::has_its_folder_alone(&own, &agent.config.folder).context(USED_UP)?;
-    let before = Trust::before(&own)?;
+    let was_here = own.config().exists();
+    let done = set_up_in(&own, agent, line, around, unused, talk).await;
+    if done.is_err() && was_here {
+        talk.say(WAS_HERE)?;
+    }
+    done
+}
+
+async fn set_up_in(
+    own: &Own,
+    mut agent: Agent,
+    line: &Line,
+    around: &Around,
+    unused: &Unused,
+    talk: &mut Talk<impl BufRead, impl Write>,
+) -> Result<(Agent, Fingerprint)> {
+    let agents = own.all();
+    agent.config.tabs = Before::of(own).tabs;
+    config::has_its_folder_alone(own, &agent.config.folder).context(USED_UP)?;
+    let before = Trust::before(own)?;
     if let Some(ai) = &mut agent.config.ai
         && level::IS_HERE
     {
@@ -121,11 +141,11 @@ async fn set_up(
         ai.level = Some(asked.context(USED_UP)?);
     }
 
-    talk.say(&agent.told(&own, around, line, before.as_ref()))?;
+    talk.say(&agent.told(own, around, line, before.as_ref()))?;
     setup::forget_what_was_typed();
     let mut answer = talk.ask("Go on? [y/N, m for more]")?.to_lowercase();
     if matches!(answer.as_str(), "m" | "more") {
-        talk.say(&agent.more(&own, line))?;
+        talk.say(&agent.more(own, line))?;
         answer = talk.ask("Go on? [y/N]")?.to_lowercase();
     }
     if !matches!(answer.as_str(), "y" | "yes") {
@@ -137,7 +157,9 @@ async fn set_up(
         let fetched = bridge::fetch(agents, &agent.node).await;
         fetched.context(USED_UP)?;
     }
-    let key = agent.write(&own, before, line.owner_key)?;
+    let key = unused.is_used_by(|| agent.write(own, before, line.owner_key));
+    let key =
+        key.with_context(|| format!("The agent isn't set up, or not all of it. {USED_UP}"))?;
     Ok((agent, key))
 }
 
@@ -342,7 +364,11 @@ impl Agent {
             told += "\nFetches once: what lets YAPP speak to Claude Code, 22 MB.";
         }
         if own.config().exists() {
-            told += &format!("\nThis replaces what's in {}", own.path().display());
+            told += &format!(
+                "\nThis replaces what's in {}. What was there has no token any more, since the line \
+                 was used: without a yes it needs a new line too.",
+                own.path().display()
+            );
         }
         told.extend(Before::of(own).word.map(|word| format!("\n{word}")));
         told

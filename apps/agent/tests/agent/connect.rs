@@ -302,6 +302,37 @@ async fn connected_anew_it_trusts_no_more_than_before(pool: PgPool) {
         "{said}"
     );
     assert_eq!(Trust::read(&own).unwrap(), trust);
+    // Its old token ended with the line, which it says before the question and after the no.
+    let (asked, after) = said.rsplit_once("Go on?").unwrap();
+    assert!(
+        asked.contains("without a yes it needs a new line too"),
+        "{said}"
+    );
+    assert!(
+        after.contains("The agent that was here has no token any more"),
+        "{said}"
+    );
+}
+
+/// Something in the way while it's written.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_agent_thats_written_in_part_says_so_and_has_no_token(pool: PgPool) {
+    let env = Env::new(&pool).await;
+    env.home.claude_is_signed_in(KEY);
+    let shop = env.home.shop();
+    let own = env.own_of("forge-bot");
+    let line = env.new_agent("Forge").await;
+    fs::create_dir_all(own.start().join("in-the-way")).unwrap();
+    let (well, said) = env.connect(&line, &shop, "y\n").await;
+    assert!(
+        !well && said.contains("isn't set up, or not all of it"),
+        "{said}"
+    );
+    let works = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
+         JOIN users u ON u.id = i.bot_id WHERE u.username = 'forge-bot'",
+    );
+    assert_eq!(works.fetch_one(&pool).await.unwrap(), 0);
 }
 
 /// Its owner turned its tabs off. Set up and connected anew it says so, and they stay off. Settings that
