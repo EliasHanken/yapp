@@ -16,6 +16,7 @@ probe = []
 yapp-bot = { path = "../yapp-bot" }
 yapp-domain = { path = "../domain" }
 yapp-protocol = { path = "../protocol" }
+yapp-quiet-start = { path = "../quiet-start" }
 anyhow = "1"
 cozy-chess = "=0.3.4"
 fastrand = "2"
@@ -23,9 +24,13 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = { version = "0.3", features = ["serde-well-known"] }
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 tracing = "0.1"
 uuid = "1"
+
+[target.'cfg(unix)'.dependencies]
+# The chess engine's priority.
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
 yapp-app-manifest = { path = "../app-manifest" }
