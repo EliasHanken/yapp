@@ -156,7 +156,6 @@ impl SearchOverlay {
         });
         let small = |words: String| {
             div()
-                .flex_none()
                 .text_size(px(t.size.caption))
                 .text_color(c.muted)
                 .child(words)
@@ -174,15 +173,31 @@ impl SearchOverlay {
             .pb(Theme::space(1))
             .text_size(px(t.size.small))
             .child(
+                // The community gives way first, the channel's name last.
                 div()
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(channel.label.clone()),
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .child(
+                        div()
+                            .debug_selector(|| format!("found-in-{ix}-name"))
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(channel.label.clone()),
+                    )
+                    .child(
+                        small(channel.context.clone())
+                            .debug_selector(|| format!("found-in-{ix}-community"))
+                            .min_w_0()
+                            .truncate(),
+                    ),
             )
-            .child(small(channel.context.clone()))
-            .child(div().flex_1())
-            .children(count.map(small));
+            .children(count.map(|count| small(count).flex_none()));
         let turn = self.arrivals.channels.get(&channel.id).copied();
         Some(self.comes(("search-channel-comes", ix), heading, turn))
     }
