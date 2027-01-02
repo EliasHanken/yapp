@@ -74,7 +74,8 @@ fn a_chip_encodes_key_frames_when_asked_and_ends_cleanly() {
     const NVIDIA: u32 = 0x10de;
     const INTEL: u32 = 0x8086;
     const AMD: u32 = 0x1002;
-    let chips: [(&str, fn(u32) -> bool); 3] = [
+    type Makers = fn(u32) -> bool;
+    let chips: [(&str, Makers); 3] = [
         ("NVIDIA", |maker| maker == NVIDIA),
         ("Intel", |maker| maker == INTEL),
         ("AMD", |maker| maker == AMD),
