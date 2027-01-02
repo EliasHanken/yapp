@@ -3,10 +3,19 @@
 use gpui::{Modifiers, MouseButton};
 
 use super::*;
+use crate::shell_fixture::{message, person};
 
 fn mic(o: &mut Opened<'_>) -> gpui::Point<gpui::Pixels> {
     let at = o.cx.debug_bounds("composer-voice").expect("the button");
     at.center()
+}
+
+/// A channel with something in its list: where there's nothing, the keys can't go there, and come
+/// back to the field.
+fn with_a_list(cx: &mut TestAppContext) -> Opened<'_> {
+    open_with(cx, true, |channel| {
+        vec![message(channel, 1, &person("Ann"), "Lunch, anyone?")]
+    })
 }
 
 /// Nobody writes, and then there's a double click `at` a place in the field.
@@ -53,7 +62,7 @@ fn begun_with_the_mouse_its_stop_has_the_keys(cx: &mut TestAppContext) {
 /// A double click into the resting field is for writing, and records nothing.
 #[gpui::test]
 fn a_double_click_into_the_resting_field_records_nothing(cx: &mut TestAppContext) {
-    let mut o = open(cx, true);
+    let mut o = with_a_list(cx);
     let at = mic(&mut o);
     double_click_at_rest(&mut o, at);
     assert_eq!(o.now(), Now::Nothing);
@@ -62,7 +71,7 @@ fn a_double_click_into_the_resting_field_records_nothing(cx: &mut TestAppContext
 /// A double click into the resting field where emoji comes opens nothing either.
 #[gpui::test]
 fn a_double_click_into_the_resting_field_opens_no_emoji(cx: &mut TestAppContext) {
-    let mut o = open(cx, true);
+    let mut o = with_a_list(cx);
     let at =
         o.cx.debug_bounds("composer-emoji")
             .expect("the button")
