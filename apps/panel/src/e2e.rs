@@ -147,10 +147,14 @@ impl Env {
     pub async fn start(&self, client: Client, link: Link) -> JoinHandle<Error> {
         let panel = Panel::in_folder(self.folder.path()).unwrap();
         let program = Program::find(panel.run, self.folder.path()).await.unwrap();
+        let game = match panel.game {
+            Some(run) => Some(Program::find(run, self.folder.path()).await.unwrap()),
+            None => None,
+        };
         let said = Arc::clone(&self.said);
         let out: Output = Arc::new(move |text| said.lock().unwrap().push(text));
         let (how, times) = ((panel.kind, panel.every), self.times);
-        tokio::spawn(async move { serve(client, program, how, &link, out, times).await })
+        tokio::spawn(async move { serve(client, (program, game), how, &link, out, times).await })
     }
 
     /// The words on Bob's page.
@@ -323,6 +327,43 @@ async fn the_program_never_runs_twice_at_the_same_moment(pool: PgPool) {
     );
     assert!(!env.said().to_lowercase().contains("bob"), "{}", env.said());
     assert!(!env.said().contains("number"), "{}", env.said());
+    running.abort();
+}
+
+/// The page shows what the game's program keeps, out of the same folder, and the game isn't let to
+/// any table until somebody names its app. Both end with the helper.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_helper_keeps_a_game_and_its_panel(pool: PgPool) {
+    let toml = "run = ['sh', 'panel.sh']\nevery = '10s'\n[game]\nrun = ['sh', 'game.sh']\n";
+    let page = format!("{PAGE} page \"$(cat best 2>/dev/null)\"");
+    let game = "trap 'echo saved > notes; exit' TERM; echo 'Mira 12' > best
+        while :; do sleep 0.05; done";
+    let files = [
+        ("panel.toml", toml),
+        ("panel.sh", page.as_str()),
+        ("game.sh", game),
+    ];
+    let widget = "[[widgets]]\nid = \"thursday\"\nslot = \"channel.panel\"\ntitle = \"Thursday\"\n";
+    let mut env = Env::with(pool, &["widgets", "games"], widget, &files).await;
+    env.times.game.not_there = LOOK;
+    let running = env.run().await;
+    eventually("the game's notes", async || {
+        env.wrote("best") == "Mira 12\n"
+    })
+    .await;
+    env.add(env.s.a_general, "shown").await;
+    env.shows(env.s.a_general, "Mira 12").await;
+    eventually("why it's at no table", async || {
+        env.said().contains("names the app in the game's note")
+    })
+    .await;
+    let path = format!("/v1/installations/{}/disable", env.app.installation.id);
+    let origin = origin(&env.srv);
+    ask(&env.http, &origin, "POST", &env.alice, &path, Value::Null).await;
+    eventually("it ends in its own time", async || {
+        env.wrote("notes") == "saved\n"
+    })
+    .await;
     running.abort();
 }
 
