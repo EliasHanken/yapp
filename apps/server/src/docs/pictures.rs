@@ -9,6 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -155,14 +157,46 @@ pub async fn picture(
     .fetch_optional(&mut *conn)
     .await?;
     let (content_type, size) = row.ok_or(AppError::NotFound)?;
-    if view.may_change(Some(doc)).is_err() {
-        let now = live::text_now(&mut conn, doc).await?;
-        if !now.text.contains(&picture_address(picture)) {
-            return Err(AppError::NotFound);
-        }
+    if view.may_change(Some(doc)).is_err() && !names(&mut conn, doc, picture).await? {
+        return Err(AppError::NotFound);
     }
     drop(conn);
     pictures::send(state, &picture.to_string(), &content_type, size).await
+}
+
+/// Whether the text of `doc` names `picture` now.
+async fn names(db: &mut PgConnection, doc: DocId, picture: DocPictureId) -> Result<bool, AppError> {
+    let now = live::text_now(db, doc).await?;
+    Ok(now.text.contains(&picture_address(picture)))
+}
+
+/// Which of `pictures` `doc` shows now, and are its own. For somebody who sees that doc. Its text is
+/// read once for all of them, and not at all if none is its own.
+pub(crate) async fn shown_on(
+    db: &mut PgConnection,
+    doc: DocId,
+    pictures: &[DocPictureId],
+) -> Result<HashSet<DocPictureId>, AppError> {
+    let asked: Vec<Uuid> = pictures.iter().map(|one| one.as_uuid()).collect();
+    let own: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM workspace_doc_pictures WHERE id = ANY($1) AND doc_id = $2",
+    )
+    .bind(&asked)
+    .bind(doc.as_uuid())
+    .fetch_all(&mut *db)
+    .await?;
+    if own.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let now = match live::text_now(db, doc).await {
+        // Deleted this moment.
+        Err(AppError::NotFound) => return Ok(HashSet::new()),
+        now => now?,
+    };
+    let own = own.into_iter().map(DocPictureId::from_uuid);
+    Ok(own
+        .filter(|one| now.text.contains(&picture_address(*one)))
+        .collect())
 }
 
 /// Say that the files of the pictures in `docs`, which are being deleted, are to go too.

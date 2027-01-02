@@ -26,6 +26,7 @@ use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 impl Render for WebhooksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -154,12 +155,8 @@ impl WebhooksPage {
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let body: AnyElement = match &self.webhooks {
-            Remote::Loading => div()
-                .text_color(c.muted)
-                .child("Loading…")
-                .into_any_element(),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => empty_state(
                 Icon::Link,
@@ -224,8 +221,13 @@ impl WebhooksPage {
             .id(("webhook", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
-                "{} (bot), posts in {channel}, last used {last_used}",
-                w.name
+                "{} (bot), posts in {channel}, last used {last_used}{}",
+                w.name,
+                if w.needs_address {
+                    ", needs a new URL"
+                } else {
+                    ""
+                }
             )))
             .child(
                 div()
@@ -234,11 +236,14 @@ impl WebhooksPage {
                     .gap(Theme::space(2))
                     .child(
                         div()
+                            .debug_selector(|| "webhook-name".to_owned())
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(t.size.body))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(w.name.clone()),
                     )
-                    .child(pill::bot_tag(false, &t))
+                    .child(pill::bot_tag(false, &t).flex_none())
                     .child(
                         div()
                             .flex_1()
@@ -248,6 +253,11 @@ impl WebhooksPage {
                             .child(format!("@{}", w.bot.username)),
                     ),
             )
+            .children(w.needs_address.then(|| {
+                div()
+                    .text_color(c.warning)
+                    .child("Needs a new URL: nothing can post to it until it has one.")
+            }))
             .child(
                 property_list(&t)
                     .text_size(px(t.size.small))
@@ -261,15 +271,19 @@ impl WebhooksPage {
                     .flex()
                     .gap(Theme::space(2))
                     .child(
-                        secondary_button(("webhook-renew", ix), "New URL", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
-                        ),
+                        secondary_button(("webhook-renew", ix), "New URL", &t)
+                            .aria_label(SharedString::from(format!("New URL for {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(
-                        danger_button(("webhook-delete", ix), "Delete", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
-                        ),
+                        danger_button(("webhook-delete", ix), "Delete", &t)
+                            .aria_label(SharedString::from(format!("Delete {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
+                            ),
                     ),
             )
     }

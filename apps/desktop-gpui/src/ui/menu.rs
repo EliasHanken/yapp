@@ -190,6 +190,15 @@ impl<A> MenuItem<A> {
         self
     }
 
+    /// What a screen reader says after its words.
+    fn described(&self) -> Option<SharedString> {
+        let hint = self.hint.as_ref().filter(|_| self.keys.is_none());
+        match (hint, &self.detail) {
+            (Some(hint), Some(detail)) => Some(format!("{hint}. {detail}").into()),
+            (one, other) => one.or(other.as_ref()).cloned(),
+        }
+    }
+
     /// The same, with its action as the menu keeps it.
     fn plain(self) -> MenuItem<Action>
     where

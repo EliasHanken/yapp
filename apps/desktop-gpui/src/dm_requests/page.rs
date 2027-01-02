@@ -52,6 +52,7 @@ use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::tabs::Tabs;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{self, back_button, out_of};
 
 /// A picture beside a message or a request, in points.
@@ -95,6 +96,14 @@ impl Answer {
             Answer::Accept => "Accept",
             Answer::Ignore => "Ignore",
             Answer::Block => "Block",
+        }
+    }
+
+    /// The name of its button for `r`: each request has one.
+    fn spoken(self, r: &DmRequestDto, me: UserId) -> String {
+        match (self, block_target(r, me)) {
+            (Answer::Block, Some(user)) => format!("Block {}", shown_name(user)),
+            _ => format!("{} the request from {}", self.label(), names(r, me)),
         }
     }
 
@@ -439,9 +448,10 @@ impl RequestsPage {
         avatar::avatar(user, ready, PICTURE)
     }
 
-    /// Accept · Ignore · Block for `id`; `place` tells the list's buttons from the bar's.
-    fn answers(&self, id: ChannelId, place: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+    /// Accept · Ignore · Block for `r`; `place` tells the list's buttons from the bar's.
+    fn answers(&self, r: &DmRequestDto, place: &'static str, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
+        let (id, me) = (r.id, self.client.user_id());
         let waiting = self.busy();
         div()
             .flex_none()
@@ -458,6 +468,7 @@ impl RequestsPage {
                     Answer::Block => button::danger_button(key, "Block", &t),
                 };
                 button
+                    .aria_label(SharedString::from(answer.spoken(r, me)))
                     .debug_selector(move || name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // Not also a click on the request around it.
@@ -734,21 +745,19 @@ impl RequestsPage {
                             .child(preview),
                     ),
             )
-            .child(self.answers(id, "request-list", cx))
+            .child(self.answers(r, "request-list", cx))
             .into_any_element()
     }
 
     fn render_reading(&self, reading: &Reading, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let messages = match &reading.messages {
             Remote::Loading => div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(c.muted)
-                .child("Loading…")
+                .child(loading("Loading…", &t))
                 .into_any_element(),
             Remote::Failed(why) => load_failed(
                 why.clone(),
@@ -913,7 +922,7 @@ impl RequestsPage {
                             .text_size(px(t.size.small)),
                     ),
             )
-            .child(self.answers(r.id, "request-bar", cx))
+            .child(self.answers(r, "request-bar", cx))
     }
 }
 
@@ -1193,7 +1202,12 @@ mod tests {
             })
             .expect("Mira's request");
         assert!(item.accepts("Click"));
-        for answer in ["Accept", "Ignore", "Block"] {
+        // Each answer names whose request it's for.
+        for answer in [
+            "Accept the request from Mira",
+            "Ignore the request from Mira",
+            "Block Mira",
+        ] {
             assert_eq!(tree.labelled(answer).role, "Button", "{answer}");
         }
     }

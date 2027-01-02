@@ -108,6 +108,13 @@ impl ClientHandle {
         self.shared.server_rooms.store(true, Ordering::Relaxed);
     }
 
+    /// As if the server had them, and you might start one in `workspace`.
+    #[cfg(feature = "testing")]
+    pub fn pretend_may_start_rooms(&self, workspace: WorkspaceId) {
+        self.pretend_server_has_rooms();
+        self.shared.rooms.lock().may_start.insert(workspace);
+    }
+
     /// Make a voice room in `workspace` that ends once everyone has left, `private` to the
     /// people you add or open to the workspace; the one you have open there already, if
     /// you do. In [`workspaces`](Self::workspaces) when this returns; join it with

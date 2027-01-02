@@ -671,6 +671,36 @@ async fn whoever_is_banned_as_they_press_doesnt_sit(pool: PgPool) {
     assert_eq!(e.c.srv.state().hub.players_in(e.general), []);
 }
 
+/// Somebody pauses the game between the two looks, and the server wasn't told of her seat yet.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_presses_as_the_game_is_paused_doesnt_sit(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let app = (e.c)
+        .bot_app(&e.alice, "com.example.duel", &["games"], "")
+        .await;
+    sqlx::query("UPDATE games SET app_id = $2 WHERE id = $1")
+        .bind(e.game.as_uuid())
+        .bind(app.installation.app_id.as_uuid())
+        .execute(&e.c.pool)
+        .await
+        .unwrap();
+    let m = e.alice_asks().await;
+    // She sits, and waits to write it down.
+    let card = "SELECT 1 FROM play_cards WHERE message_id = ANY($1) FOR UPDATE";
+    let held = e.c.hold(card, &[m.id.as_uuid()]).await;
+    let pause = async {
+        sqlx::query("UPDATE app_installations SET enabled = false WHERE id = $1")
+            .bind(app.installation.id.as_uuid())
+            .execute(&e.c.pool)
+            .await
+            .unwrap();
+    };
+    let press = e.c.press(&e.alice, e.general, m.id);
+    let (r, ()) = e.c.overtaken(held, press, pause).await;
+    is_refused(r, StatusCode::FORBIDDEN, "forbidden", "it's paused now").await;
+    assert_eq!(e.c.srv.state().hub.players_in(e.general), []);
+}
+
 // ---- as a message --------------------------------------------------------------------------
 
 #[sqlx::test(migrations = "./migrations")]

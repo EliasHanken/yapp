@@ -26,9 +26,12 @@ pub(super) struct Resting(JoinHandle<()>);
 
 impl Resting {
     /// Of the capture shown, as `turns` says, `fps` times a second while `watched`.
-    pub(super) fn new(turns: Turns, fps: f64, watched: impl Fn() -> bool + Send + 'static) -> Self {
-        let every = Duration::from_secs_f64(1.0 / fps);
-        Resting(tokio::spawn(send_again(turns, every, watched)))
+    pub(super) fn new(
+        turns: Turns,
+        fps: impl Fn() -> u32 + Send + 'static,
+        watched: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
+        Resting(tokio::spawn(send_again(turns, fps, watched)))
     }
 }
 
@@ -38,13 +41,14 @@ impl Drop for Resting {
     }
 }
 
-async fn send_again(turns: Turns, every: Duration, watched: impl Fn() -> bool) {
+async fn send_again(turns: Turns, fps: impl Fn() -> u32, watched: impl Fn() -> bool) {
     loop {
         // Not asked before each: that takes a while.
         if !watched() {
             tokio::time::sleep(STANDS_AFTER).await;
             continue;
         }
+        let every = Duration::from_secs(1) / fps().max(1);
         for _ in 0..10 {
             tokio::time::sleep(turns.again(every)).await;
         }
@@ -61,7 +65,7 @@ mod tests {
     use super::*;
     use crate::capture::Turn;
 
-    const FPS: f64 = 50.0;
+    const FPS: u32 = 50;
 
     /// A picture, and how often it was sent again.
     #[derive(Default)]
@@ -102,7 +106,7 @@ mod tests {
         turns.is_up();
         let watched = Arc::new(AtomicBool::new(true));
         let asked = watched.clone();
-        let resting = Resting::new(turns.clone(), FPS, move || asked.load(Ordering::SeqCst));
+        let resting = Resting::new(turns.clone(), || FPS, move || asked.load(Ordering::SeqCst));
         (turns, turn, watched, resting)
     }
 

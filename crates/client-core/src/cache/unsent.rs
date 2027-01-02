@@ -226,6 +226,7 @@ mod tests {
                 also_in_channel: false,
                 silent: false,
                 held_until_ms: None,
+                choice: None,
                 post_title: None,
             };
             let failed = cache.enqueue_text(channel, ClientMessageId::new(), draft, me(), 1);

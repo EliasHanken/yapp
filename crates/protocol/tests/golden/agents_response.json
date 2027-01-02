@@ -6,10 +6,34 @@
         "id": "00000000-0000-0000-0000-000000000002",
         "username": "claude"
       },
+      "channel": "00000000-0000-0000-0000-000000000003",
+      "computer": "Mac mini",
       "computer_label": "The one in the attic",
       "connected": true,
+      "deep_model": "opus",
       "heard_at": "2026-12-28T20:52:00Z",
       "installation_id": "00000000-0000-0000-0000-000000000015",
+      "models": [
+        {
+          "efforts": [
+            {
+              "id": "low",
+              "name": "Low"
+            },
+            {
+              "id": "high",
+              "name": "High"
+            }
+          ],
+          "id": "opus",
+          "name": "Opus",
+          "usual_effort": "high"
+        },
+        {
+          "id": "haiku",
+          "name": "Haiku"
+        }
+      ],
       "owner": {
         "display_name": "Ada",
         "id": "00000000-0000-0000-0000-000000000001",
@@ -21,9 +45,16 @@
           "may": "read"
         }
       ],
+      "quick_model": "haiku",
       "scopes": [
         "docs:read",
         "docs:write"
+      ],
+      "usual_model": "opus",
+      "ways": [
+        "ask",
+        "plan",
+        "build"
       ]
     },
     {

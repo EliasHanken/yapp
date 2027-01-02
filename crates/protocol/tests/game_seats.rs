@@ -10,9 +10,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, GameDigest, GameId, GameLabel, GameTableId, UserId};
+use yapp_domain::{ChannelId, GameDigest, GameId, GameLabel, GameScore, GameTableId, UserId};
 use yapp_protocol::game_seats::{
-    GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TableWish, TakeGameSeatRequest,
+    GameSeatDto, GameSeatResponse, SeatGameDto, SetGameScoreRequest, SetGamesRequest, TableWish,
+    TakeGameSeatRequest,
 };
 use yapp_protocol::game_tables::{TableHello, TableHere, TablePersonDto};
 use yapp_protocol::games::GameKind;
@@ -59,6 +60,7 @@ fn seat() -> GameSeatDto {
         },
         since: datetime!(2026-12-25 11:20:00 UTC),
         table: None,
+        score: None,
     }
 }
 
@@ -66,7 +68,27 @@ fn table() -> GameTableId {
     GameTableId::from_uuid(uid(20))
 }
 
-fn frames() -> [(&'static str, ServerFrame); 3] {
+/// A seat with what this app can't show is still a seat: the whole snapshot would be lost
+/// otherwise, and with it the connection.
+#[test]
+fn a_score_that_cant_be_read_is_none_and_the_seat_stays() {
+    let mut odd = serde_json::to_value(seat()).unwrap();
+    for score in [
+        json!("9".repeat(41)),
+        json!("5\u{202e}6"),
+        json!(5),
+        json!({}),
+    ] {
+        odd["score"] = score;
+        let read: GameSeatDto = serde_json::from_value(odd.clone()).unwrap();
+        assert_eq!(read, seat());
+    }
+    odd["score"] = json!("4 of 6");
+    let read: GameSeatDto = serde_json::from_value(odd).unwrap();
+    assert_eq!(read.score, Some(GameScore::parse("4 of 6").unwrap()));
+}
+
+fn frames() -> [(&'static str, ServerFrame); 4] {
     [
         (
             "frame_game_snapshot",
@@ -87,6 +109,15 @@ fn frames() -> [(&'static str, ServerFrame); 3] {
             ServerFrame::GameLeft {
                 user_id: UserId::from_uuid(uid(1)),
                 channel_id: channel(),
+                paused: false,
+            },
+        ),
+        (
+            "frame_game_left_paused",
+            ServerFrame::GameLeft {
+                user_id: UserId::from_uuid(uid(1)),
+                channel_id: channel(),
+                paused: true,
             },
         ),
     ]
@@ -133,6 +164,30 @@ fn golden_seats_at_a_table() {
     let read: [TakeGameSeatRequest; 3] =
         serde_json::from_value(golden("take_game_seat_requests_table")).unwrap();
     assert_eq!(read, requests);
+}
+
+#[test]
+fn golden_how_it_goes() {
+    let score = GameScore::parse("4 of 6 tries").unwrap();
+    let seat = GameSeatDto {
+        score: Some(score.clone()),
+        ..seat()
+    };
+    check("frame_game_joined_score", &ServerFrame::GameJoined(seat));
+    let requests = [Some(score), None].map(|score| SetGameScoreRequest {
+        game_id: GameId::from_uuid(uid(9)),
+        table: score.as_ref().map(|_| table()),
+        score,
+    });
+    check("set_game_score_requests", &requests);
+    let golden = golden("set_game_score_requests");
+    let read: [SetGameScoreRequest; 2] = serde_json::from_value(golden.clone()).unwrap();
+    assert_eq!(read, requests);
+    for odd in ["", "4\n6", "4\u{200b}6", &"x".repeat(41)] {
+        let mut bad = golden[0].clone();
+        bad["score"] = json!(odd);
+        assert!(serde_json::from_value::<SetGameScoreRequest>(bad).is_err());
+    }
 }
 
 /// What one side says at a table and the other reads.

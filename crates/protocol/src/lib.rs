@@ -13,6 +13,7 @@
 
 pub mod account;
 pub mod agent_doing;
+pub mod agent_offer;
 pub mod agent_tabs;
 pub mod agents;
 pub mod ai_tokens;
@@ -52,6 +53,7 @@ pub mod http;
 pub mod inbox;
 pub mod interactions;
 pub mod invite;
+pub mod keys;
 mod kinds;
 pub mod lines;
 pub mod link_cards;

@@ -33,7 +33,7 @@ impl Ctx {
         self.post_json(
             token,
             &format!("/v1/workspaces/{ws}/webhooks"),
-            &json!({ "name": name, "channel_id": channel }),
+            &json!({ "name": name, "channel_id": channel, "proof": { "password": support::PW } }),
         )
         .await
     }
@@ -59,8 +59,12 @@ impl Ctx {
     }
 
     async fn regenerate(&self, token: &str, id: WebhookId) -> reqwest::Response {
-        self.post_json(token, &format!("/v1/webhooks/{id}/regenerate"), &json!({}))
-            .await
+        self.post_json(
+            token,
+            &format!("/v1/webhooks/{id}/regenerate"),
+            &json!({ "proof": { "password": support::PW } }),
+        )
+        .await
     }
 
     /// Post `body` as JSON to a hook `path`, with no session.
@@ -688,7 +692,12 @@ async fn the_operator_can_switch_webhooks_off(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_workspace_has_at_most_fifty(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    // Each asks for the password, and those are counted.
+    let config = Config {
+        login_attempts: (1000, Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
     let alice = c.login("alice").await;
     for n in 0..yapp_protocol::webhooks::MAX_WEBHOOKS_PER_WORKSPACE {
         c.webhook(&alice, c.s.ws_a, c.s.a_general, &format!("Hook {n}"))
