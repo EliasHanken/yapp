@@ -2,6 +2,8 @@
 //! channel.
 //! And the note with Undo, which stands where the words fly.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::TestAppContext;
@@ -11,8 +13,10 @@ use yapp_protocol::http::UserDto;
 
 use super::{chat, field, lands, rests, rows, says, words};
 use crate::composer::ComposeTarget;
+use crate::landing::Landing;
 use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::small_moves::arriving::Room;
 
 const WORDS: &str = "On my way";
 
@@ -96,6 +100,44 @@ fn its_note_doesnt_jump_once_all_of_it_has_landed(cx: &mut TestAppContext) {
         "frame, its top, and the words' top: {:?}",
         &tops[..tops.len().min(30)]
     );
+}
+
+/// A row that was to come in and is never drawn, as its thread closed in that moment: the note
+/// doesn't wait for it, and nothing is drawn until the note comes.
+#[gpui::test]
+fn its_note_comes_though_the_row_is_never_drawn(cx: &mut TestAppContext) {
+    let (mut o, ..) = chat(cx, 40);
+    sends(&mut o, 41);
+    assert!(note_is_offered(&mut o));
+    let now = o.cx.executor().now();
+    let drawn = Rc::new(Cell::new(0));
+    let draws = drawn.clone();
+    o.shell(|s, _, cx| {
+        let (_, seen) = s.landings.landed.pop_back().expect("it lands");
+        let unseen = Landing {
+            shared: Rc::default(),
+            room: Room::opens(now, now),
+            began: now,
+            ..seen
+        };
+        s.landings.landed.clear();
+        let nowhere = (ComposeTarget::Thread, i64::MAX);
+        s.landings.landed.push_back((nowhere, unseen));
+        cx.observe_self(move |_, _| draws.set(draws.get() + 1))
+            .detach();
+    });
+    o.cx.run_until_parked();
+    drawn.set(0);
+    assert!(flies(&mut o) && o.cx.debug_bounds("toast").is_none());
+    o.cx.executor().advance_clock(Duration::from_millis(100));
+    o.cx.run_until_parked();
+    assert_eq!(drawn.get(), 0, "nobody asks for anything meanwhile");
+    // No frame is asked for here: it's the clock that brings it.
+    o.cx.executor().advance_clock(Duration::from_millis(900));
+    o.cx.run_until_parked();
+    assert!(!flies(&mut o), "still waited for");
+    assert!(o.cx.debug_bounds("toast").is_some());
+    assert!(drawn.get() > 0);
 }
 
 #[gpui::test]
