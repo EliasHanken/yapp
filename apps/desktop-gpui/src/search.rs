@@ -1,8 +1,8 @@
 //! ⌘K / Ctrl+K: channels by name, people, every action (`palette`), the settings, and
 //! messages, which come last so the rest stays put as they arrive. Cached messages match
 //! at once as you type; once you pause, the server's search (every channel you can read)
-//! replaces them while online. They're listed channel by channel (`by_channel`). Before you type it shows where you were last, so ⌘K Enter
-//! goes back there, and what fits right now.
+//! replaces them while online. They're listed channel by channel (`by_channel`). Before you
+//! type it shows where you were last, so ⌘K Enter goes back there, and what fits right now.
 
 mod by_channel;
 mod filters;
