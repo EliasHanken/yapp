@@ -125,6 +125,8 @@ impl Side {
         if from == 0.0 && self.at == 0.0 && self.turn.is_idle() {
             return false;
         }
+        // What was kept is at the old rate. Starting anew can leave the far ear without sound
+        // for less than 0.3 ms, which is rare enough.
         if rate != self.rate {
             self.rate = rate;
             self.line.fill(0);
