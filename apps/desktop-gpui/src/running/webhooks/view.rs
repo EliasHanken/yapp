@@ -224,8 +224,13 @@ impl WebhooksPage {
             .id(("webhook", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
-                "{} (bot), posts in {channel}, last used {last_used}",
-                w.name
+                "{} (bot), posts in {channel}, last used {last_used}{}",
+                w.name,
+                if w.needs_address {
+                    ", needs a new URL"
+                } else {
+                    ""
+                }
             )))
             .child(
                 div()
@@ -251,6 +256,11 @@ impl WebhooksPage {
                             .child(format!("@{}", w.bot.username)),
                     ),
             )
+            .children(w.needs_address.then(|| {
+                div()
+                    .text_color(c.warning)
+                    .child("Needs a new URL: nothing can post to it until it has one.")
+            }))
             .child(
                 property_list(&t)
                     .text_size(px(t.size.small))
@@ -264,15 +274,19 @@ impl WebhooksPage {
                     .flex()
                     .gap(Theme::space(2))
                     .child(
-                        secondary_button(("webhook-renew", ix), "New URL", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
-                        ),
+                        secondary_button(("webhook-renew", ix), "New URL", &t)
+                            .aria_label(SharedString::from(format!("New URL for {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(
-                        danger_button(("webhook-delete", ix), "Delete", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
-                        ),
+                        danger_button(("webhook-delete", ix), "Delete", &t)
+                            .aria_label(SharedString::from(format!("Delete {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
+                            ),
                     ),
             )
     }

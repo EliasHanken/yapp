@@ -231,8 +231,8 @@ impl LiveKitEngine {
         self
     }
 
-    /// Shares are sent in `size`, where the server allows it. Nothing in the app asks for
-    /// another than the default yet.
+    /// Shares are sent in `size` at most, where the server allows it, and no larger than somebody
+    /// watching can use. Nothing in the app asks for another than the default yet.
     pub fn with_share_size(mut self, size: ShareSize) -> Self {
         self.share_size = size;
         self

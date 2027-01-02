@@ -902,7 +902,8 @@ async fn a_webhook_stops_while_whoever_holds_its_address_is_kept_out(pool: PgPoo
     let here = c.s.a_general;
     c.made_admin(&alice, c.s.bob).await;
     let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
-    let body = json!({ "channel_id": here, "name": "Deploys" });
+    let body =
+        json!({ "channel_id": here, "name": "Deploys", "proof": { "password": support::PW } });
     let r = c.ask(&bob, Method::POST, &path, &body).await;
     let made: WebhookCreatedResponse = r.json().await.unwrap();
     let post = async |path: &str| {
@@ -913,7 +914,14 @@ async fn a_webhook_stops_while_whoever_holds_its_address_is_kept_out(pool: PgPoo
     c.kept(&alice, here, c.s.bob).await;
     assert_eq!(post(&made.secrets.path).await, StatusCode::NOT_FOUND);
     let path = format!("/v1/webhooks/{}/regenerate", made.webhook.id);
-    let r = c.ask(&alice, Method::POST, &path, &json!({})).await;
+    let r = c
+        .ask(
+            &alice,
+            Method::POST,
+            &path,
+            &json!({ "proof": { "password": support::PW } }),
+        )
+        .await;
     let renewed: WebhookCreatedResponse = r.json().await.unwrap();
     assert!(post(&renewed.secrets.path).await.is_success());
 }
@@ -923,7 +931,8 @@ async fn a_webhook_stays_where_it_posts_and_a_maker_in_their_room(pool: PgPool) 
     let c = Ctx::with_config(pool, busy()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let (ws, here) = (c.s.ws_a, c.s.a_general);
-    let body = json!({ "channel_id": here, "name": "Deploys" });
+    let body =
+        json!({ "channel_id": here, "name": "Deploys", "proof": { "password": support::PW } });
     let path = format!("/v1/workspaces/{ws}/webhooks");
     let r = c.ask(&alice, Method::POST, &path, &body).await;
     assert_eq!(r.status(), StatusCode::CREATED);

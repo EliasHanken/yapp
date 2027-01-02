@@ -14,7 +14,8 @@ use yapp_protocol::making::{AppLinkDto, MadeBotDto, MakeBotRequest};
 
 use super::naming::{self, NoCommand};
 use super::{Making, MakingEvent, Place, Start, Step, line, places};
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::{Confirmation, asks, first_prove};
+use crate::password_sheet::Given;
 use crate::running::apps::status::State;
 
 /// The server notes about once a minute that a bot is there. So long after the last time it's
@@ -262,9 +263,31 @@ impl Making {
             name: name.clone(),
             command: (!from_name).then_some(command),
             writes: say.writes,
+            proof: None,
         };
+        let ask = asks::make_your_own(&name, &self.workspace_name);
+        let client = self.client.clone();
+        let asks = first_prove(ask, &client, self, cx, move |this: &mut Self, given, cx| {
+            this.make_the_bot(req.clone(), channel, given, cx)
+        });
+        self.first(asks, cx);
+    }
+
+    fn make_the_bot(
+        &mut self,
+        mut req: MakeBotRequest,
+        channel: ChannelId,
+        mut given: Given,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.step, Step::Say(_)) {
+            return given.over(cx);
+        }
+        req.proof = given.proof();
+        let name = req.name.clone();
         let client = self.client.clone();
         self.ask(
+            given,
             async move { client.make_bot(channel, &req).await },
             move |this, made, cx| {
                 let bot = MadeBotDto {
@@ -327,6 +350,7 @@ impl Making {
         }
         let client = self.client.clone();
         self.ask(
+            Given::nothing(),
             async move { client.open_bot(installation).await },
             |this, (), cx| {
                 if let Step::Start(start) = &mut this.step

@@ -377,8 +377,8 @@ pub fn is_switched_off(e: &yapp_bot::Error) -> bool {
 /// What to say when a token isn't taken: only what's sure.
 pub fn no_longer_linked(name: &str) -> String {
     format!(
-        "This computer isn't linked to {name} any more. Someone linked another one, or removed \
-         the app. {NEW_CODE}"
+        "This computer isn't linked to {name} any more. Someone linked another one, ended its \
+         link, or removed the app. {NEW_CODE}"
     )
 }
 

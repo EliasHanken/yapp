@@ -74,7 +74,7 @@ impl Env {
         let install = json!({
             "app_id": registered.app.id,
             "version": "1.0.0",
-            "scopes": ["commands", "messages:write"],
+            "scopes": ["commands", "messages:write"], "proof": { "password": PW }
         });
         let path = format!("/v1/workspaces/{}/apps", s.ws_a);
         let installed =

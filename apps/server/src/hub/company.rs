@@ -24,13 +24,22 @@ pub struct OnlySound {
     pub since: OffsetDateTime,
 }
 
+/// A screen share that someone watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Watched {
+    /// Since when it has been on: the next one is another.
+    since: OffsetDateTime,
+    /// How many lines of it they can use, where that's more than 1080.
+    up_to: Option<u32>,
+}
+
 /// Who is with whom, in every call.
 #[derive(Debug, Default)]
 pub(super) struct Company {
-    /// Who watches whose screen share (sharer, which of theirs, watcher), and since when that has
-    /// been on: the next one is another. While a watcher's connection is lost they stay, whatever the
-    /// sharer does meanwhile ([`Inner::away`]).
-    watching: BTreeMap<(UserId, ShareSlot, UserId), OffsetDateTime>,
+    /// Who watches whose screen share (sharer, which of theirs, watcher), and how. While a
+    /// watcher's connection is lost they stay, whatever the sharer does meanwhile
+    /// ([`Inner::away`]).
+    watching: BTreeMap<(UserId, ShareSlot, UserId), Watched>,
     /// Who shares only sound, and in which room.
     sounds: BTreeMap<UserId, (ChannelId, OnlySound)>,
     /// The bots that play in a room, which have no seat there.
@@ -59,6 +68,23 @@ impl Call {
             now: VoiceCompanyDto::none(channel),
         }
     }
+}
+
+/// Whether `user` shares something in `call` that somebody can use more than 1080 lines of.
+fn can_send_more(call: &VoiceCompanyDto, user: UserId) -> bool {
+    let mut shares = call.shares.iter().chain(&call.second_shares);
+    shares.any(|share| share.user_id == user && share.up_to.is_some())
+}
+
+/// What of `call` is for `user`, or for everybody who shares no screen: how many lines can be
+/// used is said only to the one whose share it is. With a single watcher it's theirs, and the
+/// others could tell from it how large that person's window is, and when it's hidden.
+fn told_to(call: &VoiceCompanyDto, user: Option<UserId>) -> VoiceCompanyDto {
+    let mut call = call.clone();
+    for share in call.shares.iter_mut().chain(&mut call.second_shares) {
+        share.up_to = share.up_to.filter(|_| Some(share.user_id) == user);
+    }
+    call
 }
 
 /// What one person asks for, each in an order of its own.
@@ -166,10 +192,21 @@ impl Inner {
         let told = std::mem::take(&mut company.told);
         for (channel, call) in calls {
             let none = VoiceCompanyDto::none(channel);
-            if call.now != *told.get(&channel).unwrap_or(&none) {
-                let frame = ServerFrame::VoiceCompany(call.now.clone());
+            let before = told.get(&channel).unwrap_or(&none);
+            if call.now != *before {
+                // Nothing at all where nothing changed for them: that it did is news too.
+                let news = |user| {
+                    let now = told_to(&call.now, user);
+                    (now != told_to(before, user)).then_some(ServerFrame::VoiceCompany(now))
+                };
+                let to_others = news(None);
                 for device in call.devices {
-                    out.for_device(self, device, |c| c.company, &frame);
+                    let user = device.0;
+                    let theirs = [before, &call.now].iter().any(|c| can_send_more(c, user));
+                    let own = theirs.then(|| news(Some(user)));
+                    if let Some(frame) = own.as_ref().unwrap_or(&to_others) {
+                        out.for_device(self, device, |c| c.company, frame);
+                    }
                 }
             }
             if call.now != none {
@@ -212,12 +249,12 @@ impl Inner {
         let together = |a: UserId, b: UserId| {
             a != b && seat(a).is_some_and(|a| seat(b).is_some_and(|b| a.channel == b.channel))
         };
-        company.watching.retain(|(sharer, slot, watcher), since| {
+        company.watching.retain(|(sharer, slot, watcher), watched| {
             if self.away(*watcher) {
                 return true;
             }
             let share = seat(*sharer).and_then(|s| s.shares_screen_since(*slot));
-            share == Some(*since) && together(*sharer, *watcher)
+            share == Some(watched.since) && together(*sharer, *watcher)
         });
         company.sounds.retain(|user, (channel, _)| {
             seat(*user).is_some_and(|s| s.channel == *channel && s.may(|r| r.keeps_only_sound()))
@@ -250,7 +287,7 @@ impl Inner {
                 call.now.silent.push(*user);
             }
         }
-        for (sharer, slot, watcher) in company.watching.keys() {
+        for ((sharer, slot, watcher), watched) in &company.watching {
             // Someone who is away may be kept for a share that is over, or in another room.
             let theirs = self.seats.by_user.get(sharer);
             let on = theirs.is_some_and(|s| s.shares_screen_since(*slot).is_some());
@@ -265,10 +302,14 @@ impl Inner {
                 ShareSlot::Second => &mut call.now.second_shares,
             };
             match shares.last_mut().filter(|s| s.user_id == *sharer) {
-                Some(share) => share.watchers.push(*watcher),
+                Some(share) => {
+                    share.watchers.push(*watcher);
+                    share.up_to = share.up_to.max(watched.up_to);
+                }
                 None => shares.push(WatchedShareDto {
                     user_id: *sharer,
                     watchers: vec![*watcher],
+                    up_to: watched.up_to,
                 }),
             }
         }
@@ -320,7 +361,8 @@ impl Inner {
         let Some((channel, _)) = self.seats.holder(user).filter(|(_, s)| *s == session) else {
             return;
         };
-        let frame = ServerFrame::VoiceCompany(self.company_in(channel));
+        let now = told_to(&self.company_in(channel), Some(user));
+        let frame = ServerFrame::VoiceCompany(now);
         out.for_device(self, (user, session), |c| c.company, &frame);
     }
 }
@@ -351,7 +393,7 @@ impl Hub {
     }
 
     /// `user`'s device `session` watches the screen `sharer` shares in a slot in the call in
-    /// `channel`, as it asked in `turn`.
+    /// `channel`, and can use `up_to` so many lines of it, as it asked in `turn`.
     pub fn watch_share(
         &self,
         user: UserId,
@@ -359,6 +401,7 @@ impl Hub {
         channel: ChannelId,
         turn: u64,
         (sharer, slot): (UserId, ShareSlot),
+        up_to: Option<u32>,
     ) -> Result<(), CompanyRefused> {
         self.with_company(user, session, channel, |inner, seat| {
             let theirs = inner.seats.by_user.get(&sharer);
@@ -369,7 +412,11 @@ impl Hub {
             if !company.takes_turn(user, Asked::Watching(sharer, slot), turn) {
                 return Err(CompanyRefused::Overtaken);
             }
-            Ok(company.watching.insert((sharer, slot, user), since) != Some(since))
+            let watched = Watched {
+                since,
+                up_to: up_to.filter(|lines| *lines > 1080),
+            };
+            Ok(company.watching.insert((sharer, slot, user), watched) != Some(watched))
         })
     }
 
@@ -472,7 +519,8 @@ impl Hub {
         self.finish_voice(out);
     }
 
-    /// Who is with whom in the call in `channel`.
+    /// Who is with whom in the call in `channel`, and all that's known of it: not for an answer
+    /// to anybody, see [`told_to`].
     pub fn voice_company(&self, channel: ChannelId) -> VoiceCompanyDto {
         self.read().company_in(channel)
     }
