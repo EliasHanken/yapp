@@ -389,6 +389,11 @@ pub enum ClientEvent {
     ShareFrame {
         share: crate::call::ShareId,
     },
+    /// The picture of a share you watch is smaller from now on, as your connection didn't carry
+    /// the large one: it kept stopping. Said once, until you open that share again.
+    ShareMadeSmaller {
+        share: crate::call::ShareId,
+    },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
     /// Your camera effect changed, or why it isn't running as chosen (see
@@ -996,6 +1001,7 @@ impl ClientHandle {
             crate::spawning::spawn(crate::inbox::run(shared.clone())),
             crate::spawning::spawn(crate::channel_events::run(shared.clone())),
             crate::spawning::spawn(crate::games::seats::run(shared.clone())),
+            crate::spawning::spawn(crate::games::scores::run(shared.clone())),
             crate::spawning::spawn(crate::profile_extras::local_time_loop(shared.clone())),
             crate::spawning::spawn(crate::alone::run(
                 shared.clone(),
@@ -1106,6 +1112,7 @@ impl ClientHandle {
             room_bells: Default::default(),
             games: Default::default(),
             game_seats: Default::default(),
+            game_scores: Default::default(),
             play_cards: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),

@@ -589,6 +589,8 @@ pub struct Shell {
     pub(crate) share_videos: crate::share_video::Videos<ShareId>,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<ShareId>,
+    /// The share whose picture got smaller because of the connection, until you close that.
+    pub(crate) share_made_smaller: Option<ShareId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
     /// What of yours in the call ended while the app was out of your sight.
@@ -1025,6 +1027,7 @@ impl Shell {
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
+            share_made_smaller: None,
             ended_unseen: Default::default(),
             camera_videos: Default::default(),
             pop_outs: crate::pop_out::PopOuts::new(cx),
@@ -1543,6 +1546,7 @@ impl Shell {
             Some(ClientEvent::ShareFrame { share }) => {
                 return self.share_frame_came(share, cx);
             }
+            Some(ClientEvent::ShareMadeSmaller { share }) => self.share_made_smaller = Some(share),
             // Who watches is read while rendering; one that stopped by itself says why.
             Some(ClientEvent::TerminalChanged) => {
                 self.your_terminal_changed();
@@ -4037,6 +4041,7 @@ impl Render for Shell {
                 };
                 let line_over = self.render_line_over(cx);
                 let share_notes = self.render_share_notes(cx);
+                let smaller_note = self.render_smaller_note(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -4048,6 +4053,7 @@ impl Render for Shell {
                     .chain(ended_unseen)
                     .chain(sign)
                     .chain(share_notes)
+                    .chain(smaller_note)
                     .chain(sound_note)
                     .chain(camera_note)
                     .chain(effect_note)

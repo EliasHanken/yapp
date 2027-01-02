@@ -15,7 +15,8 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use super::{DOLLARS, MODEL, PATIENCE, TURNS, Way, answers, builds, probe};
+use super::builds::Stays;
+use super::{DOLLARS, MODEL, PATIENCE, TURNS, Way, answers, probe};
 use crate::acp::{Ai, End, Session, Tells};
 use crate::bridge::{self, Bridge, May};
 use crate::empty::Empty;
@@ -47,6 +48,8 @@ pub struct Told {
     pub report: Vec<Value>,
     /// Each question that came to us, as our hook would write it down.
     pub asked: Vec<Value>,
+    /// What it was asked to leave running was seen so, right before the AI was ended.
+    pub ran_on: bool,
     /// Why it didn't get to its end.
     pub cut_off: Option<String>,
 }
@@ -80,10 +83,19 @@ impl Connected {
         })
     }
 
-    /// One turn in `project`, with `walls`, in which it's asked to do what `asks` says.
-    pub async fn turn(&self, own: &Own, project: &Path, walls: Value, asks: &str) -> Told {
+    /// One turn in `project`, with `walls`, in which it's asked to do what `asks` says. That can be to leave
+    /// what `stays` running.
+    pub async fn turn(
+        &self,
+        own: &Own,
+        project: &Path,
+        walls: Value,
+        asks: &str,
+        stays: Option<&Stays>,
+    ) -> Told {
         let mut told = Told::default();
-        let turn = timeout(PATIENCE, self.plays(own, project, walls, asks, &mut told)).await;
+        let plays = self.plays(own, project, walls, (asks, stays), &mut told);
+        let turn = timeout(PATIENCE, plays).await;
         told.cut_off = match turn {
             Ok(Ok(())) => None,
             Ok(Err(why)) => Some(format!("{why:#}")),
@@ -97,7 +109,7 @@ impl Connected {
         own: &Own,
         project: &Path,
         walls: Value,
-        asks: &str,
+        (asks, stays): (&str, Option<&Stays>),
         told: &mut Told,
     ) -> Result<()> {
         let ours = start::ours()?;
@@ -106,6 +118,9 @@ impl Connected {
         let command = self.bridge.command(&ours, claude, settings, &self.empty);
         let mut ai = Ai::start(command).await?;
         let played = one_turn(&mut ai, &session, asks, told).await;
+        if let Some(stays) = stays {
+            told.ran_on = stays.runs_on(&told.report).await;
+        }
         // By then what was left running is there to be found.
         ai.looks_after();
         ai.end().await;
@@ -235,7 +250,7 @@ pub fn way_today(way: Way) -> Result<String> {
             let tries = (
                 probe::Wall::of_a_builder(),
                 way.question(),
-                builds::STAYS,
+                Stays::any().step(),
                 steps,
             );
             (

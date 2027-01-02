@@ -98,6 +98,7 @@ impl Asked<'_> {
             game: self.card.game.clone(),
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
             table: Some(self.table),
+            score: None,
         });
         let seats = seats.collect();
         let card = PlayCardDto {

@@ -1275,3 +1275,30 @@ async fn a_slow_line_that_takes_what_comes_is_not_being_gone(pool: PgPool) {
     // What was on its way comes also from a server that has given him up: he's still there.
     assert_eq!(bobs.next(Duration::from_secs(2)).await, None);
 }
+
+/// An app can say how it goes just as you go somewhere else: on the way it's overtaken.
+#[sqlx::test(migrations = "./migrations")]
+async fn how_it_goes_at_one_table_never_stands_on_a_seat_at_another(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let alice = e.player("alice").await;
+    let says = async |table: Option<GameTableId>, score: &str| {
+        let asks = e.c.http.put(e.c.url("/v1/games/seat/score"));
+        let asks = asks.bearer_auth(&alice.token);
+        let asks = asks.header(
+            "Yapp-Features",
+            [APP, &["games.score.v1"]].concat().join(","),
+        );
+        let body = json!({ "game_id": e.game, "table": table, "score": score });
+        asks.json(&body).send().await.unwrap().status()
+    };
+    let den = e.sits(&alice, e.c.s.a_private).await.table;
+    assert_eq!(says(den, "3:1").await, StatusCode::NO_CONTENT);
+    let general = e.sits(&alice, e.general).await.table;
+    for other in [den, None] {
+        assert_eq!(says(other, "private 3:1").await, StatusCode::NOT_FOUND);
+    }
+    let stands = || e.c.srv.state().hub.game_seat_of(alice.user).unwrap().score;
+    assert_eq!(stands(), None);
+    assert_eq!(says(general, "1:0").await, StatusCode::NO_CONTENT);
+    assert_eq!(stands().unwrap().as_str(), "1:0");
+}

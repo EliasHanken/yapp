@@ -179,6 +179,8 @@ struct Conn {
     later: bool,
     /// Negotiated `games.together.v1`.
     games_together: bool,
+    /// Negotiated `games.score.v1` as well.
+    games_score: bool,
     /// Negotiated `lines.live.v1`.
     live_lines: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
@@ -314,6 +316,7 @@ pub struct Registration {
     pub wants_panels: bool,
     pub wants_later: bool,
     pub wants_games_together: bool,
+    pub wants_games_score: bool,
     pub wants_live_lines: bool,
 }
 
@@ -644,6 +647,7 @@ impl Hub {
             wants_panels,
             wants_later,
             wants_games_together,
+            wants_games_score,
             wants_live_lines,
         } = r;
         let handle = Conn {
@@ -678,6 +682,7 @@ impl Hub {
             panels: wants_panels,
             later: wants_later,
             games_together: wants_games_together,
+            games_score: wants_games_together && wants_games_score,
             live_lines: wants_live_lines,
         };
         let mut out = voice::Outbox::default();

@@ -921,7 +921,7 @@ impl AtTable {
             }
             Said::Say { to, m } => (to, false, Heard::Say { from, m }.to_line().into()),
             Said::Now { m } => (To::All, true, Heard::Now { from, m }.to_line().into()),
-            Said::Afresh | Said::Listens => return None,
+            Said::Score { .. } | Said::Afresh | Said::Listens => return None,
         };
         let said = Waiting {
             came: 0,

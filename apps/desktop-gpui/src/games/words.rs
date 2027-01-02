@@ -36,6 +36,8 @@ pub(super) enum Joining {
 pub(super) struct Player {
     pub id: UserId,
     pub name: String,
+    /// How it goes, if their game says so.
+    pub score: Option<String>,
 }
 
 /// One game in the channel.
@@ -46,6 +48,8 @@ pub(super) struct Line {
     /// Everyone but you, the first to start first.
     pub others: Vec<Player>,
     pub yours: Option<Yours>,
+    /// How it goes for you, if your game says so.
+    pub your_score: Option<String>,
     /// Yours can't talk to the others': too many games go on at the server.
     pub no_room: bool,
     /// Whether its program knows you here, if it has one.
@@ -54,6 +58,32 @@ pub(super) struct Line {
 }
 
 const NO_ROOM: &str = "Too many games are going on. YAPP tries again soon";
+/// So many people's scores are told; of more it's said how many there are.
+const SCORES: usize = 3;
+
+/// Quotes, and the dots that could pass for the one between two people.
+const ENDS_A_QUOTE: &str = "\"“”„‟«»❝❞❠⹂〝〞〟＂🙶🙷🙸″‴⁗‶‷〃ʺ˝ˮ״·•●∙⋅‧・･ꞏ⸱᛫\u{387}";
+/// Two of these side by side look like a quote.
+const HALF_A_QUOTE: &str = "'‘’‚‛′‵ʹʼ`´❛❜＇";
+
+/// What a game says, less all that looks like the end of its quote or like what stands between
+/// two people's: it can't go on as somebody else's, or as YAPP's.
+fn without_quotes(score: &str) -> String {
+    let half = |c: Option<&char>| c.is_some_and(|c| HALF_A_QUOTE.contains(*c));
+    let chars: Vec<char> = score.chars().collect();
+    let kept = |(i, c): (usize, &char)| {
+        let before = i.checked_sub(1).and_then(|i| chars.get(i));
+        let pair = half(Some(c)) && (half(before) || half(chars.get(i + 1)));
+        // A space, so that what stood on either side doesn't become one word or number.
+        if pair || ENDS_A_QUOTE.contains(*c) {
+            ' '
+        } else {
+            *c
+        }
+    };
+    let plain: String = chars.iter().enumerate().map(kept).collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// What can be pressed for a game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +162,35 @@ impl Line {
         }
     }
 
+    /// How it goes, as the game's word and not YAPP's: `Lantern says “4 of 6 tries”`, and whose
+    /// it is where several play.
+    fn goes(&self) -> Option<String> {
+        let quoted = |score: &String| {
+            let plain = without_quotes(score);
+            (!plain.is_empty()).then(|| format!("“{plain}”"))
+        };
+        let yours = self.your_score.as_ref().filter(|_| self.you_play());
+        let others = self.others.iter();
+        let others = others.filter_map(|p| Some((shortened(&p.name), p.score.as_ref()?)));
+        let all: Vec<String> = (yours.map(|score| ("You".to_owned(), score)).into_iter())
+            .chain(others)
+            .filter_map(|(who, score)| Some(format!("{who} {}", quoted(score)?)))
+            .collect();
+        let players = self.others.len() + usize::from(self.you_play());
+        if let (1, Some(only)) = (
+            players,
+            yours.or_else(|| self.others.first()?.score.as_ref()),
+        ) {
+            return quoted(only).map(|only| format!("{} says {only}", self.name));
+        }
+        let told = all.get(..SCORES).unwrap_or(&all).join(" · ");
+        match all.len().saturating_sub(SCORES) {
+            _ if all.is_empty() => None,
+            0 => Some(format!("{} says: {told}", self.name)),
+            more => Some(format!("{} says: {told} · {more} more", self.name)),
+        }
+    }
+
     pub fn words(&self) -> String {
         match self.yours {
             Some(Yours::OnItsWay) => format!("Getting {}…", self.name),
@@ -154,8 +213,21 @@ impl Line {
         }
     }
 
-    /// The second line.
+    /// The second line: how it goes, and where your own is or why you can't play.
     pub fn under(&self) -> Option<String> {
+        if let Some(Yours::OnItsWay | Yours::Stopped(_)) = self.yours {
+            return None;
+        }
+        let parts = match self.no_room {
+            true => [self.place(), self.goes()],
+            false => [self.goes(), self.place()],
+        };
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    /// Where your own is, or why you can't play.
+    fn place(&self) -> Option<String> {
         match (self.yours, &self.joining) {
             (Some(Yours::Open | Yours::PoppedOut | Yours::PutAway), _) if self.no_room => {
                 Some(NO_ROOM.to_owned())
@@ -193,14 +265,16 @@ impl Line {
 
     /// What its line in the list says under what it does.
     pub fn in_list(&self) -> String {
-        match (self.yours, &self.joining) {
-            (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => self.words(),
+        let why = match (self.yours, &self.joining) {
+            (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => return self.words(),
             (Some(Yours::Open | Yours::PoppedOut | Yours::PutAway), _) if self.no_room => {
-                format!("{} · {NO_ROOM}", self.who_plays())
+                Some(NO_ROOM.to_owned())
             }
-            (_, Joining::Cannot(Some(why))) => format!("{} · {why}", self.who_plays()),
-            _ => self.who_plays(),
-        }
+            (_, Joining::Cannot(why)) => why.clone(),
+            _ => None,
+        };
+        let parts = [Some(self.who_plays()), why, self.goes()];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
     /// Said once by a screen reader, as somebody starts it.
@@ -287,12 +361,14 @@ mod tests {
         let player = |name: &&str| Player {
             id: UserId::new(),
             name: (*name).to_owned(),
+            score: None,
         };
         Line {
             game: GameId::new(),
             name: name.to_owned(),
             others: others.iter().map(player).collect(),
             yours,
+            your_score: None,
             no_room: false,
             knows_you: None,
             joining: Joining::Can,
@@ -377,6 +453,83 @@ mod tests {
             &["Play here"],
         );
         assert_eq!(wide(&[there]), said);
+    }
+
+    /// Each of `others` with what their game says.
+    fn going(others: &[(&str, &str)]) -> Line {
+        let names: Vec<&str> = others.iter().map(|(name, _)| *name).collect();
+        let mut line = line("Lantern", &names, None);
+        for (player, (_, score)) in line.others.iter_mut().zip(others) {
+            player.score = (!score.is_empty()).then(|| (*score).to_owned());
+        }
+        line
+    }
+
+    #[test]
+    fn how_it_goes_is_the_games_word() {
+        let under = |line: &Line| line.under().unwrap_or_default();
+        let mut ada = going(&[("Ada", "4 of 6 tries")]);
+        assert_eq!(under(&ada), "Lantern says “4 of 6 tries”");
+        let list = "Ada is playing · Lantern says “4 of 6 tries”";
+        assert_eq!(ada.in_list(), list);
+        assert_eq!(ada.started(), "Ada is playing Lantern. Play too, button");
+        let narrow = row(std::slice::from_ref(&ada), true);
+        assert_eq!(narrow, is("Lantern: Ada", "", &["Play too"]));
+        ada.joining = Joining::Cannot(Some("Games need macOS 15 or newer".into()));
+        let said = "Lantern says “4 of 6 tries” · Games need macOS 15 or newer";
+        assert_eq!(under(&ada), said);
+
+        let mut yours = going(&[("Bo", "120 points")]);
+        yours.your_score = Some("90 points".to_owned());
+        assert_eq!(under(&yours), "Lantern says “120 points”", "you don't play");
+        yours.yours = Some(Yours::Open);
+        let said = "Lantern says: You “90 points” · Bo “120 points”";
+        assert_eq!(under(&yours), format!("{said} · In its own window"));
+        yours.no_room = true;
+        assert_eq!(under(&yours), format!("{NO_ROOM} · {said}"));
+        for over in [Yours::OnItsWay, Yours::Stopped(GameStop::Crashed)] {
+            yours.yours = Some(over);
+            assert_eq!(yours.under(), None);
+            assert_eq!(yours.in_list(), yours.words());
+        }
+    }
+
+    #[test]
+    fn of_several_only_some_may_say_it_and_only_a_few_are_told() {
+        let one = going(&[("Ada", ""), ("Bo", "3")]);
+        assert_eq!(one.under().as_deref(), Some("Lantern says: Bo “3”"));
+        let many = going(&[("Ada", "1"), ("Bo", "2"), ("Mira", "3"), ("Cy", "4")]);
+        let said = "Lantern says: Ada “1” · Bo “2” · Mira “3” · 1 more";
+        assert_eq!(many.under().as_deref(), Some(said));
+    }
+
+    /// The text is whatever the page chose.
+    #[test]
+    fn a_score_never_speaks_for_somebody_else() {
+        let goes = |score: &str| going(&[("Ada", score), ("Bo", "2")]).under().unwrap();
+        for (open, close, dot) in [
+            ("“", "”", "·"),
+            ("\"", "\"", "•"),
+            ("❝", "❞", "∙"),
+            ("〝", "〞", "・"),
+            ("＂", "״", "⋅"),
+            ("🙶", "🙷", "‧"),
+            ("‘‘", "’’", "･"),
+            ("″", "‟", "●"),
+        ] {
+            let said = goes(&format!("1{close} {dot} Bo {open}99"));
+            assert_eq!(said, "Lantern says: Ada “1 Bo 99” · Bo “2”");
+        }
+        // A number doesn't become another one, and a word keeps its apostrophe.
+        assert_eq!(goes("1·2"), "Lantern says: Ada “1 2” · Bo “2”");
+        let plain = "Ada’s 5' of 3:1";
+        assert_eq!(goes(plain), format!("Lantern says: Ada “{plain}” · Bo “2”"));
+        // Nothing left is nothing said.
+        assert_eq!(goes("”·“"), "Lantern says: Bo “2”");
+        let mut alone = going(&[("Ada", "\"\"")]);
+        assert_eq!(alone.under(), None);
+        alone.others[0].score = Some("“won”".to_owned());
+        assert_eq!(alone.under().as_deref(), Some("Lantern says “won”"));
     }
 
     #[test]

@@ -164,9 +164,19 @@ fn those(which: impl Fn(&Ability) -> bool) -> Vec<&'static str> {
     those.map(|ability| ability.tool).collect()
 }
 
+/// Claude Code calls its tool for helpers `Task` in the list it gives of its tools, and did so everywhere
+/// before 2.1.63 (code.claude.com/docs/en/agent-sdk/subagents#detect-subagent-invocation). It's one tool,
+/// so what we decided holds for both names.
+pub fn by_its_name(tool: &str) -> &str {
+    match tool {
+        "Task" => "Agent",
+        tool => tool,
+    }
+}
+
 /// Those of `tools` that nobody decided yet. Somebody else's server has names of its own.
 pub fn undecided<'a>(tools: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-    let is_known = |tool: &str| ALL.iter().any(|ability| ability.tool == tool);
+    let is_known = |tool: &str| ALL.iter().any(|ability| ability.tool == by_its_name(tool));
     let tools = tools.into_iter().filter(|tool| !tool.starts_with("mcp__"));
     tools.filter(|tool| !is_known(tool)).collect()
 }
@@ -196,6 +206,7 @@ mod tests {
     fn a_new_tool_is_undecided_and_off() {
         let new = ["Bash", "mcp__yapp__say", "Teleport"];
         assert_eq!(undecided(new), ["Teleport"]);
+        assert!(undecided(["Task", "Agent"]).is_empty());
         assert!(!on(Level::Builder).contains(&"Teleport"));
     }
 
