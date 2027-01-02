@@ -26,10 +26,7 @@ impl Cache {
     pub fn choices_behind(&self, message: MessageId) -> Result<Vec<AgentChoice>> {
         self.inner.reads.with(|conn| {
             let mut find = conn.prepare_cached(
-                // What was written here came after it, so older rows needn't be looked through.
-                "SELECT m.agent_choice FROM messages p JOIN messages m ON m.local_id > p.local_id
-                 WHERE p.id = ?1 AND m.channel_id = p.channel_id AND m.reply_to = ?1
-                   AND m.agent_choice IS NOT NULL",
+                "SELECT agent_choice FROM messages WHERE reply_to = ?1 AND agent_choice IS NOT NULL",
             )?;
             let kept =
                 find.query_map(params![blob(message.as_uuid())], |r| r.get::<_, String>(0))?;

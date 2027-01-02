@@ -137,6 +137,8 @@ CREATE UNIQUE INDEX messages_thread ON messages (thread_root, thread_seq)
 CREATE INDEX messages_live ON messages (channel_id, seq) WHERE seq IS NOT NULL AND NOT deleted;
 -- Your own newest message per channel (read position).
 CREATE INDEX messages_author ON messages (channel_id, author_id, seq);
+-- What was chosen for an agent with the answers to a message: asked for as a plan is drawn.
+CREATE INDEX messages_choice ON messages (reply_to) WHERE agent_choice IS NOT NULL;
 
 CREATE TABLE outbox (
     local_id        INTEGER PRIMARY KEY REFERENCES messages (local_id) ON DELETE CASCADE,

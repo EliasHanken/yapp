@@ -66,7 +66,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 42;
+const SCHEMA_VERSION: i64 = 43;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -578,6 +578,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                 "BEGIN;
                  ALTER TABLE messages ADD COLUMN agent_choice TEXT;
                  PRAGMA user_version = 42;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        42 => {
+            // v43: whether a plan was answered is asked for as it's drawn. Few messages are in
+            // the index.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE INDEX messages_choice ON messages (reply_to) WHERE agent_choice IS NOT NULL;
+                 PRAGMA user_version = 43;
                  COMMIT;",
             )?;
             Ok(())
