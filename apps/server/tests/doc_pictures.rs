@@ -18,6 +18,32 @@ use yapp_picture_notes::samples::{KINDS, PLACE, plain, with_notes};
 use yapp_picture_notes::{Kind, without_notes};
 use yapp_protocol::docs::{DocPictureDto, picture_address};
 
+type Uncommitted = sqlx::Transaction<'static, sqlx::Postgres>;
+
+/// Each place that can name a picture, as the server writes it there.
+const PLACES: [(&str, &str); 5] = [
+    (
+        "what the page says",
+        "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version) SELECT doc, 0, text, 0 FROM it",
+    ),
+    (
+        "a version for History",
+        "INSERT INTO workspace_doc_versions (doc_id, version, title, body) SELECT doc, 2, 'Map', text FROM it",
+    ),
+    (
+        "an edit that isn't in the stored text yet, as when the server stopped right after it",
+        "INSERT INTO workspace_doc_edits (doc_id, number, edit_id, edit) SELECT doc, 1, doc, edit FROM it",
+    ),
+    (
+        "a comment",
+        "INSERT INTO doc_comments (id, doc_id, text) SELECT doc, doc, text FROM it",
+    ),
+    (
+        "the words a comment is about",
+        "INSERT INTO doc_comments (id, doc_id, text, words) SELECT doc, doc, 'Nice', text FROM it",
+    ),
+];
+
 impl Ctx {
     async fn send_picture(&self, token: &str, doc: DocId, bytes: &[u8]) -> reqwest::Response {
         let url = self.url(&format!("/v1/docs/{doc}/pictures"));
@@ -64,6 +90,27 @@ impl Ctx {
         yapp_server::attachments::sweep_unsent(self.srv.state())
             .await
             .unwrap()
+    }
+
+    /// The page `doc` is changed by `statement`, where `$1` is the page, `$2` what names a
+    /// picture and `$3` an edit that puts that in. Not committed yet.
+    async fn uses(
+        &self,
+        doc: DocId,
+        picture: DocPictureId,
+        statement: &'static str,
+    ) -> Uncommitted {
+        let text = format!("![x]({})", picture_address(picture));
+        let edit = serde_json::to_value(DocEdit::replacing(0, 0, text.as_str())).unwrap();
+        let mut tx = self.pool.begin().await.unwrap();
+        // What a statement has no use for has to be there all the same.
+        let all = "SELECT $1::uuid, $2::text, $3::jsonb";
+        let asked = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "WITH it (doc, text, edit) AS ({all}) {statement}"
+        )));
+        let asked = asked.bind(doc.as_uuid()).bind(text).bind(edit);
+        assert_eq!(asked.execute(&mut *tx).await.unwrap().rows_affected(), 1);
+        tx
     }
 
     async fn file_is_there(&self, id: DocPictureId) -> bool {
@@ -243,4 +290,64 @@ async fn a_picture_shows_as_soon_as_its_typed_in(pool: PgPool) {
     send(1, DocEdit::replacing(0, text.len(), "")).await;
     assert!(!c.sees_picture(&bob, map, id).await);
     assert!(c.sees_picture(&alice, map, id).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_picture_stays_while_anything_on_its_page_names_it(pool: PgPool) {
+    let c = Ctx::with_docs(pool).await;
+    let alice = c.login("alice").await;
+    for binned in [false, true] {
+        let mut stay = Vec::new();
+        for (place, statement) in PLACES {
+            let map = c.page(&alice, c.s.ws_a, "Map", None).await;
+            let (used, unused) = (
+                c.picture_in(&alice, map).await,
+                c.picture_in(&alice, map).await,
+            );
+            if binned {
+                let status = c.deleted(&alice, map, 1).await;
+                assert_eq!(status, StatusCode::NO_CONTENT);
+            }
+            c.uses(map, used, statement).await.commit().await.unwrap();
+            stay.push((place, used, unused));
+        }
+        c.a_day_later().await;
+        for (place, used, unused) in stay {
+            assert!(c.file_is_there(used).await, "{place}, in the bin: {binned}");
+            // Somebody may still be writing where an edit isn't in the text: not before it is.
+            let waits = place.starts_with("an edit");
+            assert_eq!(c.file_is_there(unused).await, waits, "beside {place}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_picture_thats_used_while_the_others_are_deleted_stays(pool: PgPool) {
+    let c = Ctx::with_docs(pool).await;
+    let alice = c.login("alice").await;
+    for (place, statement) in PLACES {
+        let map = c.page(&alice, c.s.ws_a, "Map", None).await;
+        let id = c.picture_in(&alice, map).await;
+        let using = c.uses(map, id, statement).await;
+        let sweeps = async { c.a_day_later().await };
+        let commits = async {
+            // Until the one waits for the other. One that doesn't wait is over long before this is.
+            for _ in 0..200 {
+                let waits: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock')",
+                )
+                .fetch_one(&c.pool)
+                .await
+                .unwrap();
+                if waits {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            using.commit().await.unwrap();
+        };
+        tokio::join!(sweeps, commits);
+        assert!(c.file_is_there(id).await, "{place}");
+    }
 }
