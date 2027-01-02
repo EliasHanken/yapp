@@ -98,6 +98,24 @@ async fn a_server_without_an_engine_says_so() {
 }
 
 #[tokio::test]
+async fn an_engine_that_cant_play_here_is_offered_to_nobody() {
+    for (wrong, why) in [("too_new", "signal: 4 (SIGILL)"), ("hangs", "no answer")] {
+        let engines = engines(wrong);
+        let said = engines.try_out(Duration::from_secs(1)).await.unwrap_err();
+        assert!(said.to_string().contains(why), "{wrong}: {said}");
+        let engines = engines.if_they_play(Duration::from_secs(1)).await;
+        assert!(!engines.are_here(), "{wrong}");
+    }
+    let well = engines("well").if_they_play(Duration::from_secs(20)).await;
+    assert!(well.are_here());
+    let all: Vec<_> = (0..MOST).map(|_| well.sit(Computer::Pip)).collect();
+    assert!(
+        all.iter().all(Result::is_ok),
+        "the trial's place is free again"
+    );
+}
+
+#[tokio::test]
 async fn nothing_is_asked_about_a_game_thats_over_or_wasnt_played() {
     let mut position = Position::start();
     let mut mate = Vec::new();

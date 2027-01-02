@@ -92,7 +92,6 @@ pub struct OneOfThem {
     /// What [`Asks::Computer`] calls it.
     pub id: &'static str,
     pub name: &'static str,
-    pub rating: u16,
 }
 
 impl From<Computer> for OneOfThem {
@@ -100,7 +99,6 @@ impl From<Computer> for OneOfThem {
         OneOfThem {
             id: computer.key(),
             name: computer.name(),
-            rating: computer.rating(),
         }
     }
 }

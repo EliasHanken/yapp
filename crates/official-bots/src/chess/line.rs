@@ -61,7 +61,7 @@ async fn at_its_tables(client: Client, mut stops: watch::Receiver<()>) {
                 _ = stops.changed() => Ok(()),
             }
         };
-        sits(&client, Engines::of_this_server(), line).await;
+        sits(&client, Engines::of_this_server().await, line).await;
         tokio::select! {
             _ = stops.changed() => return,
             () = tokio::time::sleep(AGAIN) => {}

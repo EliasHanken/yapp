@@ -13,13 +13,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 use super::openings;
@@ -31,6 +31,8 @@ pub const MOST: usize = 8;
 const THINKS: u32 = 500;
 /// An engine that hasn't answered by then doesn't any more.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// The same as the bots start, when the whole machine may be starting.
+const PATIENCE_AT_START: Duration = Duration::from_secs(10);
 /// A line of an engine's is a few hundred bytes.
 const LONGEST_LINE: u64 = 16 * 1024;
 /// Where the engine is: a file's path. Without it nobody can play a computer.
@@ -85,17 +87,6 @@ impl Computer {
         Computer::ALL.into_iter().find(|one| one.key() == key)
     }
 
-    /// What we guess it plays like, for a person. Only playing will tell.
-    pub fn rating(self) -> u16 {
-        match self {
-            Computer::Crumb => 790,
-            Computer::Pip => 1040,
-            Computer::Moss => 1320,
-            Computer::Quill => 1610,
-            Computer::Granite => 1980,
-        }
-    }
-
     /// Patricia's `Skill_Level`, and how many half moves it looks ahead. With both, each gets
     /// 74 to 89 of 100 points against the one before (measured, #841); by the steps alone
     /// they're too close. Not by positions: then 5.1 doesn't answer.
@@ -143,16 +134,46 @@ impl Engines {
     }
 
     /// The engine of this process, for the bots of all its communities together.
-    pub fn of_this_server() -> Engines {
-        static ONE: OnceLock<Engines> = OnceLock::new();
-        let one = ONE.get_or_init(|| {
+    /// It's asked for one move the first time.
+    pub async fn of_this_server() -> Engines {
+        static ONE: OnceCell<Engines> = OnceCell::const_new();
+        let one = ONE.get_or_init(|| async {
             let engines = Engines::new(std::env::var_os(FILE).map(PathBuf::from));
-            if !engines.are_here() {
+            if engines.are_here() {
+                engines.if_they_play(PATIENCE_AT_START).await
+            } else {
                 tracing::info!("no chess engine ({FILE}): people play each other");
+                engines
             }
-            engines
         });
-        one.clone()
+        one.await.clone()
+    }
+
+    /// Without the engine, if it can't play on this machine: a processor may be too old for
+    /// it. Else each game would begin and be called off.
+    pub(super) async fn if_they_play(self, patience: Duration) -> Engines {
+        match self.try_out(patience).await {
+            Ok(()) => self,
+            Err(error) => {
+                tracing::warn!(%error, "the chess engine can't play here: no computer is offered");
+                Engines::new(None)
+            }
+        }
+    }
+
+    pub(super) async fn try_out(&self, patience: Duration) -> std::io::Result<()> {
+        let Some(program) = &self.program else {
+            return Err(std::io::ErrorKind::NotFound.into());
+        };
+        let asked = Engine::ask(None, program, Computer::Crumb, &[]);
+        let (_, said) = timeout(patience, asked)
+            .await
+            .map_err(|_| std::io::Error::other("no answer"))??;
+        let may = Position::start().moves();
+        match may.iter().any(|mv| mv.to_string() == said) {
+            true => Ok(()),
+            false => Err(std::io::Error::other("its first move can't be played")),
+        }
     }
 
     /// Whether anybody can play a computer on this server.
@@ -245,10 +266,6 @@ fn after(played: &[Move]) -> Option<Position> {
 /// One running program. Dropped, it's ended.
 #[derive(Debug)]
 struct Engine {
-    #[cfg_attr(
-        not(all(test, unix)),
-        expect(dead_code, reason = "ends the program as it goes")
-    )]
     child: Child,
     tells: ChildStdin,
     says: BufReader<ChildStdout>,
@@ -320,9 +337,12 @@ impl Engine {
             let mut line = Vec::new();
             let mut upto = (&mut self.says).take(LONGEST_LINE);
             upto.read_until(b'\n', &mut line).await?;
+            if line.is_empty() {
+                let ended = self.child.wait().await?;
+                return Err(std::io::Error::other(format!("it ended, {ended}")));
+            }
             if line.last() != Some(&b'\n') {
-                // It ended, or writes without an end.
-                return Err(std::io::ErrorKind::UnexpectedEof.into());
+                return Err(std::io::Error::other("it writes without an end"));
             }
             let line = String::from_utf8_lossy(&line);
             let mut words = line.split_whitespace();

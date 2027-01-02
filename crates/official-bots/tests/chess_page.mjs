@@ -80,7 +80,7 @@ const tests = {
   "a computer can be played where nobody else is"() {
     const it = { now: 0, said: [] };
     const state = new State((m) => it.said.push(m), () => it.now);
-    const five = [{ id: "crumb", name: "Crumb", rating: 790 }, { id: "pip", name: "Pip", rating: 1040 }];
+    const five = [{ id: "crumb", name: "Crumb" }, { id: "pip", name: "Pip" }];
     state.here(at(1), PEOPLE.slice(0, 1));
     it.said.length = 0;
     state.hear("waiting");

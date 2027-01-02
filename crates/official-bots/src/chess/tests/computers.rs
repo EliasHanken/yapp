@@ -131,7 +131,7 @@ fn five_are_offered_where_theres_an_engine() {
     room.sit(&[ADA]);
     let five = room.last(ADA, "computers");
     assert_eq!(five.as_array().unwrap().len(), 5);
-    assert_eq!(five[1], json!({"id": "pip", "name": "Pip", "rating": 1040}));
+    assert_eq!(five[1], json!({"id": "pip", "name": "Pip"}));
 
     let mut none = Room::new(Engines::new(None));
     none.sit(&[ADA]);
@@ -285,6 +285,6 @@ fn whoever_plays_gets_no_second_game_and_a_ninth_hears_that_all_are_busy() {
 #[test]
 fn what_a_page_hears_of_them_is_as_it_reads_it() {
     let five = Tells::Computers(vec![super::super::engine::Computer::Crumb.into()]);
-    let said = r#"{"computers":[{"id":"crumb","name":"Crumb","rating":790}]}"#;
+    let said = r#"{"computers":[{"id":"crumb","name":"Crumb"}]}"#;
     assert_eq!(five.to_json(), said);
 }

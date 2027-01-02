@@ -98,12 +98,12 @@ function choice() {
 
 /** Whom to play when nobody's around, over the empty board. */
 function fiveOf(computers) {
-  const all = computers.map(({ id, name, rating }) => {
+  const all = computers.map(({ id, name }) => {
     const line = LINES[id] ?? "";
     const words = `<span class="who"><b>${safe(name)}</b><small>${line}</small></span>`;
-    return `<button data-act="against:${id}">${face(name)}${words}<span class="rating">${rating}</span></button>`;
+    return `<button data-act="against:${id}">${face(name)}${words}</button>`;
   });
-  return `<h2>Play a computer</h2>${all.join("")}`;
+  return `<h2>Play a computer <small>the easiest first</small></h2>${all.join("")}`;
 }
 
 const EMPTY = {

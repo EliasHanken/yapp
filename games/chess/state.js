@@ -44,7 +44,7 @@ class State {
     this.sentAt = 0;
     /** What the bot says instead of the game whose end is still read. */
     this.then = null;
-    /** Whom the player can play when nobody's around: {id, name, rating}. None without an engine. */
+    /** Whom the player can play when nobody's around: {id, name}, the weakest first. None without an engine. */
     this.computers = [];
     /** Sentences for whoever listens, of the last word heard. */
     this.news = [];
