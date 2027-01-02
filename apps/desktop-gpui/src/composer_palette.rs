@@ -6,10 +6,10 @@
 //! composer. Esc or a press outside closes it and the caret goes back.
 
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, Div, Entity, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
-    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, Focusable as _, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
 };
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
@@ -29,7 +29,6 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::message_actions::last_editable;
 use crate::palette::{AppWide, Command, Here};
-use crate::popover::{may_click, pressed_at};
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
@@ -172,7 +171,7 @@ impl Shell {
     /// Whether `target` has its composer, if only behind your call: no page, panel or error
     /// is in its place, nor a note that says why you can't write.
     fn has_composer(&self, target: ComposeTarget) -> bool {
-        let panel = target == ComposeTarget::Channel && self.open_panel().is_some();
+        let panel = target == ComposeTarget::Channel && self.panel_over_the_chat();
         let replaced = panel || self.page_open() || self.gone.is_some();
         self.timeline_of(target).is_some()
             && !replaced
@@ -492,32 +491,14 @@ impl Shell {
         }
     }
 
-    /// A press outside the palette: close it. The ⇧⌘J button that opened it would open it
-    /// again on the same press, so the press is remembered for it.
+    /// A press outside the palette: close it.
     fn actions_press_out(
         &mut self,
-        press: &MouseDownEvent,
+        _: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(palette) = &self.actions {
-            (self.actions_closed_by).closed(may_click(press), palette.target);
-        }
         self.close_actions(window, cx);
-    }
-
-    /// The ⇧⌘J button: toggle the palette, unless this press already closed it.
-    pub(crate) fn actions_button(
-        &mut self,
-        click: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = self.writing_in();
-        let closed_by_this = (self.actions_closed_by).closed_it(pressed_at(click), &target);
-        if !closed_by_this {
-            self.toggle_actions(window, cx);
-        }
     }
 
     /// The palette's card above `target`'s composer, if it's open there. Its parent is

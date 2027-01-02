@@ -2754,6 +2754,7 @@ mod tests {
             token: "join".into(),
             expires_at: time::OffsetDateTime::now_utc() + time::Duration::minutes(1),
             sources: vec![yapp_protocol::share::MediaSource::Microphone],
+            share_max_kbps: None,
         }
     }
 
