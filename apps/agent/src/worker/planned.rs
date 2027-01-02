@@ -16,12 +16,16 @@ const PLAN_SHOWN: usize = 3700;
 /// What's said of the AI's `last_words`, where they're to be a plan, and whether one can build from it.
 pub(super) fn said(last_words: &str, secrets: &[String]) -> (String, bool) {
     let cut_at = |most| Theirs::text(last_words, most, secrets);
-    let Some(shown) = cut_at(PLAN_SHOWN) else {
-        return (shown::no_result(None), false);
-    };
     // With that many, more could have been said that wasn't kept. Blank lines and hidden letters count
-    // there and aren't shown, so what's shown can be short all the same.
+    // there and aren't shown, so what's shown can be short all the same, or nothing.
     let is_kept = last_words.len() < LAST_WORDS;
+    let Some(shown) = cut_at(PLAN_SHOWN) else {
+        let word = match is_kept {
+            true => shown::no_result(None),
+            false => shown::CUT.to_owned(),
+        };
+        return (word, false);
+    };
     let is_whole = is_kept && cut_at(usize::MAX).as_ref() == Some(&shown);
     shown::plan(&shown, is_whole)
 }
@@ -110,6 +114,7 @@ mod tests {
             let (text, is_one) = said(&format!("I'd paint it.{most}\n1. Look"), &[]);
             assert!(!is_one && text.ends_with(CUT), "{text}");
             assert!(text.chars().count() < 200, "{text}");
+            assert_eq!(said(&most, &[]), (CUT.to_owned(), false));
         }
     }
 }
