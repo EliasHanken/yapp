@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The showcase: a throwaway YAPP with four made-up places to walk through, and bots in them
+# The showcase: a throwaway YAPP with five made-up places to walk through, and bots in them
 # that really do something. A club with a game server you can break, a small company, people
-# who build a rocket, and friends who run machines. Everyone in it is made up, and so is the
-# rocket. Its bots are in examples/, to copy. See docs/testing-on-screen.md.
+# who build a rocket, friends who play games, and friends who run machines. Everyone in it is
+# made up, and so is the rocket. Its bots are in examples/, to copy. See docs/testing-on-screen.md.
 #
 # Usage:
 #   scripts/showcase.sh                    up, then app
@@ -11,7 +11,7 @@
 #                                          and those that are there stay as they are
 #   scripts/showcase.sh build              only build all of it, the app too: with YAPP_BUILT=1
 #                                          the others then start without cargo
-#   scripts/showcase.sh app [person]       open the app as mira (who owns all four places) or
+#   scripts/showcase.sh app [person]       open the app as mira (who owns all five places) or
 #                                          someone else, for a second person in a call
 #   scripts/showcase.sh look <steps> <folder> [person]
 #                                          do a file of steps in the app without a window,
@@ -75,7 +75,7 @@ source scripts/lib/media.sh
 # ---- the bots of examples/ --------------------------------------------------------------
 
 # The stories whose places there are, in the order they're made.
-stories="club dev workplace northside"
+stories="club dev workplace arcade northside"
 # Each on a line: its folder in examples/, the story whose place it's in, and the channel its
 # panels go in.
 # Read on a descriptor of its own, or the programs started meanwhile would share it.
@@ -264,7 +264,7 @@ missing_places() {
 
 # Make the places of these stories, with their people and bots. What's there stays as it is.
 make_places() {
-  local games=""
+  local games="" arcade=""
   if [[ ! -f "$dir/seeded" ]]; then
     create_owner
   elif [[ ! -f "$dir/places" ]]; then
@@ -283,6 +283,12 @@ make_places() {
     put_up mossgate
     put_up greenhouse
   fi
+  if [[ " $* " == *" arcade "* ]]; then
+    lab --story arcade bots --only yapp.game-night --only yapp.chess
+    lab --story arcade add-panels --app yapp.game-night --channel games
+    lab --story arcade games --utc-offset "$(date +%z)" &
+    arcade=$!
+  fi
   install_examples "$@"
   start_examples
   if [[ " $* " == *" northside "* ]]; then
@@ -291,6 +297,7 @@ make_places() {
   fi
   if [[ " $* " == *" workplace "* ]]; then lab --story workplace requests; fi
   if [[ -n "$games" ]]; then wait "$games"; fi
+  if [[ -n "$arcade" ]]; then wait "$arcade"; fi
   cat "$dir/making" >>"$dir/places"
   rm "$dir/making"
   touch "$dir/seeded"

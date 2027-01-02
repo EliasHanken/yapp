@@ -235,7 +235,7 @@ anyone writing UI:
 
 ## The showcase
 
-Four made-up places to walk through, with bots in them that really do something: to see what
+Five made-up places to walk through, with bots in them that really do something: to see what
 YAPP can do, and to show it to somebody.
 
 ```sh
@@ -253,10 +253,11 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   has a button.
 - **The places.** The Tin Kettle Club is the lab's. Vane & Crane makes umbrellas: a private
   channel, a decision that's being discussed, and a front desk. Up We Go builds a rocket:
-  mission control, a workshop and a build line. Northside is friends who run machines: a game
+  mission control, a workshop and a build line. The Arcade is for playing: Scores on a tab in
+  #games, with Game night, chess and Lantern. Northside is friends who run machines: a game
   server in #server-room and a rented box in #harbor, both private, and what else they do: printers,
-  a football team, a band. mira owns all four.
-- **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
+  a football team, a band. mira owns all five.
+- **A newer YAPP with a new place** adds it with the next `up`, as The Arcade for a showcase from
   before it, and so with new rooms in Northside, and with a new panel for a room that's there.
   What's there keeps its messages, pages, names and what's unread. A room of your own that has
   the name of a new one stays yours; a new panel for a room of that name goes on a tab there.

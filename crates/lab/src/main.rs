@@ -16,7 +16,7 @@ struct Cli {
     /// The lab's server, on this machine.
     #[arg(long, env = "YAPP_SERVER")]
     server: String,
-    /// Whose place: club, workplace, dev or northside.
+    /// Whose place: club, workplace, dev, arcade or northside.
     #[arg(long, default_value = "club")]
     story: String,
     #[command(subcommand)]
@@ -69,7 +69,11 @@ enum Cmd {
     /// Print the community's name.
     Place,
     /// Add YAPP's own bots.
-    Bots,
+    Bots {
+        /// Only the one with this id. May be given more than once.
+        #[arg(long)]
+        only: Vec<String>,
+    },
     /// Make channels of made-up panels for the sandbox: good ones, some with lines, and
     /// one in each state without a page.
     Panels {
@@ -115,7 +119,7 @@ enum Cmd {
         #[arg(long)]
         always: bool,
     },
-    /// Have some of the club play Game night's games, for its Scores.
+    /// Have some of the people play Game night's games, for its Scores: in the club or in The Arcade.
     Games {
         /// As for `seed`: which day it is.
         #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
@@ -223,8 +227,9 @@ async fn main() -> Result<()> {
         }
         Cmd::Games { utc_offset } => {
             let today = Now::at(utc_offset).day(0);
-            let played = yapp_lab::bots::play_games(&cli.server, &story, today).await?;
-            println!("#mossgate: {played} games played");
+            let evening = yapp_lab::bots::Evening::of(&cli.story)?;
+            let played = yapp_lab::bots::play_games(&cli.server, &story, evening, today).await?;
+            println!("#{}: {played} games played", evening.channel);
         }
         Cmd::Requests => {
             let asked = yapp_lab::bots::ask_the_front_desk(&cli.server, &story).await?;
@@ -249,8 +254,8 @@ async fn main() -> Result<()> {
             panels::take_out(&cli.server, &at.owner, &at.workspace, &title).await?;
             println!("panels: {title} is out of #{}", panels::GOOD);
         }
-        Cmd::Bots => {
-            let bots = yapp_lab::bots::add_official(&cli.server, &story).await?;
+        Cmd::Bots { only } => {
+            let bots = yapp_lab::bots::add_official(&cli.server, &story, &only).await?;
             println!("bots: {}", bots.join(", "));
         }
     }
