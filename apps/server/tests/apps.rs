@@ -971,10 +971,9 @@ async fn an_approval_names_what_the_app_asks_a_yes_for(pool: PgPool) {
     );
 
     let seen = names_all(&first);
+    // Few enough that the password each comes with is never one too many.
     let wrong = [
-        json!([restart]),
         json!([order, restart]),
-        json!([order, order]),
         json!([named("restart", "Send an order")]),
         // What differs only by what one can't see, or hardly.
         json!([named("order", "Send an order ")]),
@@ -997,6 +996,7 @@ async fn an_approval_names_what_the_app_asks_a_yes_for(pool: PgPool) {
     let wrong = [
         json!([order]),
         json!([restart]),
+        json!([order, order]),
         json!([
             named("order", "Restart it"),
             named("restart", "Send an order")
