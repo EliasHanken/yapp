@@ -12,7 +12,8 @@
 //! - one of our springs (`motion::Movement`) on its way: the line it's made at;
 //! - a clock that says so with [`wake::rings`](crate::wake::rings): that line;
 //! - any other clock: the function that drew or its file, from the stack at that moment. Each
-//!   system writes those its own way, so what's on a list never goes by this.
+//!   system writes those its own way, and a computer that only runs the tests may have no names at
+//!   all, so what's on a list never goes by this.
 
 use std::backtrace::Backtrace;
 use std::cell::RefCell;
@@ -135,6 +136,9 @@ pub(crate) fn springs(at: &Location<'_>, value: f32, target: f32) {
     }
 }
 
+/// Who isn't on any list and isn't in the stack either.
+const STRANGER: &str = "a clock nobody told us of";
+
 /// Out of a stack, where the app had the window drawn: its function, its file, or both. On Linux a
 /// closure's frame is called `{async_closure#0}` and no more, and only its file says whose it is.
 fn drawn_by(stack: &str) -> String {
@@ -185,7 +189,12 @@ fn drawn_by(stack: &str) -> String {
             format!("\n    {function}{place}")
         });
         let top: String = top.collect();
-        format!("a clock with none of the app's code in its stack, which begins with{top}")
+        match top.is_empty() {
+            true => format!("{STRANGER}: this computer has no stack with names"),
+            false => {
+                format!("{STRANGER}. None of the app's code is in its stack, which begins{top}")
+            }
+        }
     })
 }
 

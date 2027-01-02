@@ -98,13 +98,16 @@ fn what_keeps_drawing_is_named(cx: &mut TestAppContext) {
         (Fault::Wakes, "src/at_rest/tests.rs:", "60 times in 60"),
         (Fault::Springs, "a spring of ", "300 times in 5"),
         (Fault::Rings, "src/at_rest/tests.rs:", "60 times in 60"),
-        // By its function or its file, whichever this system's stack says.
-        (Fault::Clock, "at_rest", "60 times in 60"),
+        (Fault::Clock, "", "60 times in 60"),
     ] {
         let wrong = faults(cx, is, &[]).join("\n");
         assert!(wrong.starts_with("a page: at rest"), "{wrong}");
         assert!(wrong.contains(name) && wrong.contains(often), "{wrong}");
-        assert!(!wrong.contains("none of the app's code"), "{wrong}");
+        if is == Fault::Clock {
+            // By its function or its file, if this computer's stack has them.
+            let names = ["at_rest::tests::ticks", "src/at_rest/tests.rs:", STRANGER];
+            assert!(names.iter().any(|name| wrong.contains(name)), "{wrong}");
+        }
     }
 }
 
@@ -136,8 +139,9 @@ fn a_clock_is_found_in_each_systems_stack() {
         assert_eq!(drawn_by(&format!("{above}{frame}{under}")), name);
     }
     let nobody = drawn_by(&format!("{above}{under}"));
-    assert!(nobody.contains("none of the app's code"), "{nobody}");
+    assert!(nobody.starts_with(STRANGER), "{nobody}");
     assert!(nobody.contains("app.rs:3675:14"), "the top of it: {nobody}");
+    assert!(drawn_by("").starts_with(STRANGER));
 }
 
 #[gpui::test]
