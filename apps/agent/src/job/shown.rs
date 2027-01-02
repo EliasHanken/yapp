@@ -603,12 +603,38 @@ pub struct Marked {
 
 /// What's on a screen at once, with our own words. More would push its beginning away.
 const ROWS: usize = 16;
-/// So that no terminal breaks a row by itself, where no mark would stand.
+/// How much of it stands in a row, in a window as wide as most.
 const COLUMNS: usize = 72;
+/// The longest that one character is shown as: `\u{10ffff}`.
+const LONGEST: usize = 10;
+
+/// How much of it fits in a row of a window that's `wide`, or 0 where nobody knows. So that no terminal
+/// breaks a row by itself, where no mark would stand. Nothing where not even one character fits.
+fn fits(wide: u16) -> Option<usize> {
+    if wide == 0 {
+        return Some(COLUMNS);
+    }
+    // Beside our mark and its space. The last column stays free: some break a row once it's full.
+    let left = usize::from(wide).saturating_sub(3);
+    (left >= LONGEST).then(|| left.min(COLUMNS))
+}
+
+/// How wide the window is where questions are asked.
+fn window() -> u16 {
+    #[cfg(unix)]
+    let wide = rustix::termios::tcgetwinsize(std::io::stderr()).map_or(0, |size| size.ws_col);
+    #[cfg(not(unix))]
+    let wide = 0;
+    wide
+}
 
 impl Marked {
-    /// Nothing if it's too long to be read.
+    /// For the window as it is now. Nothing if it's too long to be read there.
     pub fn new(command: &str) -> Option<Marked> {
+        Marked::in_rows_of(fits(window())?, command)
+    }
+
+    fn in_rows_of(columns: usize, command: &str) -> Option<Marked> {
         let mut rows = Vec::new();
         let mut lines = 0;
         for line in command.split('\n') {
@@ -619,7 +645,7 @@ impl Marked {
                 // One that isn't ASCII can take the room of two.
                 let takes = shown.chars().map(|c| if c.is_ascii() { 1 } else { 2 });
                 let takes: usize = takes.sum();
-                if wide + takes > COLUMNS {
+                if wide + takes > columns {
                     rows.push(std::mem::replace(&mut row, String::from("+ ")));
                     wide = 0;
                 }
@@ -877,6 +903,30 @@ mod tests {
         let says = how_it_is(Some(&job), MINUTES, Beside::default(), Duration::ZERO);
         let is = "Behind me: The trains\nDidn't work: Which days fit everybody\nNow: Ask everybody";
         assert!(says.contains(is), "{says}");
+    }
+
+    #[test]
+    fn a_narrow_window_breaks_no_row_by_itself() {
+        let long = format!("ls{}; rm -r .", " ".repeat(60));
+        for wide in [40, 24] {
+            let columns = fits(wide).unwrap();
+            let rows = Marked::in_rows_of(columns, &long).unwrap().rows;
+            assert!(rows.len() > 1, "{rows:#?}");
+            assert!(rows.iter().all(|row| row.len() < usize::from(wide)));
+            assert!(rows[1..].iter().all(|row| row.starts_with("+ ")));
+        }
+        let hidden = Marked::in_rows_of(fits(13).unwrap(), "a\u{10ffff}b").unwrap();
+        assert_eq!(hidden.rows(), "| a\n+ \\u{10ffff}\n+ b");
+        // More rows are too many sooner.
+        let longer = "x".repeat(800);
+        assert!(Marked::in_rows_of(fits(80).unwrap(), &longer).is_some());
+        assert!(Marked::in_rows_of(fits(40).unwrap(), &longer).is_none());
+
+        assert_eq!(fits(0), Some(COLUMNS), "nobody knows");
+        assert_eq!(fits(200), Some(COLUMNS));
+        assert_eq!(fits(75), Some(COLUMNS));
+        assert_eq!(fits(74), Some(COLUMNS - 1));
+        assert_eq!(fits(12), None);
     }
 
     #[test]
