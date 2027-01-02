@@ -76,6 +76,7 @@ impl Shell {
                         window.visibility().is_visible()
                     });
                     if seen == Some(true) {
+                        crate::wake::rings();
                         shell.update(cx, |shell, cx| shell.a_second_went(cx));
                     }
                 }

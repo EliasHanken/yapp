@@ -140,7 +140,7 @@ impl RenderOnce for Turning {
             kept.goes_on(now)
         });
         if moves {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let right = self.at_the_right;
         let kept = kept.read(cx);

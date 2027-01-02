@@ -173,7 +173,7 @@ impl Element for Glide {
             })
         });
         if away != STILL {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         window.with_element_offset(away, |window| {
             self.row.prepaint(window, cx);

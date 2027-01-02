@@ -303,7 +303,7 @@ impl Element for Grows {
         };
         let moves = there.moves(now);
         if moves {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let at = way.at(now);
         #[cfg(test)]
@@ -420,7 +420,7 @@ pub(crate) fn leaving() -> impl IntoElement {
         },
         |_, going: Vec<Going>, window, cx| {
             if !going.is_empty() {
-                window.request_animation_frame();
+                crate::wake::again(window);
             }
             for mut one in going {
                 #[cfg(test)]

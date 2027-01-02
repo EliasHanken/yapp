@@ -13182,6 +13182,7 @@ dependencies = [
  "fastrand",
  "flate2",
  "futures-util",
+ "http-body",
  "image",
  "jiff 0.2.46",
  "keyring-core",
@@ -13639,6 +13640,7 @@ dependencies = [
  "cozy-chess",
  "fastrand",
  "reqwest 0.13.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -13651,6 +13653,7 @@ dependencies = [
  "yapp-domain",
  "yapp-game-package",
  "yapp-protocol",
+ "yapp-quiet-start",
  "yapp-web-game",
 ]
 

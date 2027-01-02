@@ -291,6 +291,7 @@ impl DocsPage {
             self.overview.ticks = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(EVERY).await;
+                    crate::wake::rings();
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
                         return;
                     }

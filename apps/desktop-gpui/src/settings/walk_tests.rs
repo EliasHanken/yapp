@@ -7,6 +7,7 @@ use gpui::{Focusable as _, TestAppContext};
 
 use super::tests::{ALL_TABS, everything_on, panel, show_a_secret};
 use super::{SettingsEvent, SettingsTab};
+use crate::at_rest;
 use crate::paged::Paged as _;
 use crate::paged::leaving::testing::escape_from_each_field;
 use crate::reach_tests::wrongs;
@@ -67,4 +68,17 @@ fn the_page_of_an_app_can_be_walked(cx: &mut TestAppContext) {
     let inside = view.read_with(cx, |p, cx| p.inner_page(cx));
     assert!(inside.is_some());
     assert_eq!(wrongs(cx), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn every_page_rests(cx: &mut TestAppContext) {
+    let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+    at_rest::watch(&view, cx);
+    let mut wrong = Vec::new();
+    for tab in ALL_TABS {
+        view.update(cx, |p, cx| p.select_tab(tab, cx));
+        everything_on(&view, cx, &rt, &client);
+        wrong.extend(at_rest::wrongs(cx, &format!("Settings, {tab:?}"), &[]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

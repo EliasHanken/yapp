@@ -4,8 +4,9 @@
 //! act again once it's over. It holds for whichever call you're in meanwhile, and in one
 //! you join.
 
-use std::sync::{Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use super::OneCall;
 use crate::client::ClientHandle;
 use crate::engine::Shared;
 use crate::voice::voice_changed;
@@ -39,6 +40,8 @@ impl Quiet {
 #[must_use = "the call is quiet only while this is kept"]
 pub struct QuietCall {
     shared: Weak<Shared>,
+    /// The client may be gone before this, and another have the call.
+    one_call: OneCall,
     what: CallQuiet,
 }
 
@@ -50,33 +53,42 @@ impl QuietCall {
 
 impl Drop for QuietCall {
     fn drop(&mut self) {
-        let Some(sh) = self.shared.upgrade() else {
-            return;
-        };
         {
-            let mut asked = sh.calls.quiet.lock();
+            let mut asked = self.one_call.quiet().lock();
             if let Some(mine) = asked.iter().position(|w| *w == self.what) {
                 asked.swap_remove(mine);
             }
         }
-        voice_changed(&sh);
+        changed(&self.one_call, self.shared.upgrade());
+    }
+}
+
+/// Says so in the client that asked, and in the one with the call.
+fn changed(one_call: &OneCall, asked: Option<Arc<Shared>>) {
+    let other = one_call.whose();
+    let same = asked.as_ref().map(Arc::as_ptr) == other.as_ref().map(Arc::as_ptr);
+    for sh in asked.iter().chain(other.iter().filter(|_| !same)) {
+        voice_changed(sh);
     }
 }
 
 impl ClientHandle {
-    /// Make the call quiet on this device until the answer is dropped. To go from one
-    /// [`CallQuiet`] to another without a gap, ask for the next before dropping the last.
+    /// Make the call quiet on this device, whichever client of the app has it, until the
+    /// answer is dropped. To go from one [`CallQuiet`] to another without a gap, ask for the
+    /// next before dropping the last.
     pub fn quiet_call(&self, what: CallQuiet) -> QuietCall {
-        self.shared.calls.quiet.lock().push(what);
-        voice_changed(&self.shared);
+        let one_call = self.shared.calls.one_call().clone();
+        one_call.quiet().lock().push(what);
+        changed(&one_call, Some(self.shared.clone()));
         QuietCall {
-            shared: std::sync::Arc::downgrade(&self.shared),
+            shared: Arc::downgrade(&self.shared),
+            one_call,
             what,
         }
     }
 
     /// Whether, and how, the call is quiet on this device now.
     pub fn call_quiet(&self) -> Option<CallQuiet> {
-        self.shared.calls.quiet.now()
+        self.shared.calls.one_call().quiet().now()
     }
 }

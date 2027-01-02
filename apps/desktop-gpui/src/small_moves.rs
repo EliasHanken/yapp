@@ -254,19 +254,26 @@ impl Shell {
             return drawn;
         };
         let id = row.local_id;
-        let now = cx.background_executor().now();
+        let (timeline, now) = (self.timeline_of(pane), cx.background_executor().now());
         let landing = self.landing(pane, &row, cx);
-        // What landed is in its place, and nobody sees what comes behind a page.
-        let stands = self.has_landed(pane, id)
-            || cx.reduce_motion()
-            || self.window_covered()
-            || !(self.timeline_of(pane)).is_some_and(|of| self.news.is_news(of.channel(), row.seq));
+        // Nobody sees what comes behind a page.
+        let still = cx.reduce_motion() || self.window_covered();
+        // What landed is in its place.
+        let stands = still
+            || self.has_landed(pane, id)
+            || !timeline.is_some_and(|of| self.news.is_news(of.channel(), row.seq));
         let edited = (self.editing.as_ref()).is_some_and(|edit| edit.is(row.id));
         let list = match pane {
             ComposeTarget::Channel => self.list.as_mut(),
             ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
         };
-        let arrivals = list.map(|list| &mut list.moves.arrivals);
+        let mut arrivals = list.map(|list| &mut list.moves.arrivals);
+        // Pictures of yours were there before it, and it comes in their room.
+        let flies = landing.is_some();
+        if let Some(room) = (self.pictures_sent).room_of(&row, timeline, flies, still, now) {
+            arrivals.iter_mut().for_each(|a| a.stands(id));
+            return room.around(drawn, now);
+        }
         if let Some(landing) = landing {
             arrivals.into_iter().for_each(|a| a.stands(id));
             return landing.around(drawn, now);

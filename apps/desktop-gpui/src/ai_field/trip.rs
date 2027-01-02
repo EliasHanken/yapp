@@ -128,7 +128,7 @@ impl Element for Aloft {
         let Some(ball) = self.ball.take() else {
             return;
         };
-        window.request_animation_frame();
+        crate::wake::again(window);
         let to = bounds.origin + point(px(self.half), px(self.half));
         // Gone under the channel's head when it's scrolled there.
         if to.y < window.content_mask().bounds.top() {

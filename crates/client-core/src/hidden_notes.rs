@@ -7,12 +7,15 @@ use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use yapp_domain::ChannelId;
+use bytes::Bytes;
+use tokio::sync::watch;
+use yapp_domain::{AttachmentId, ChannelId};
 use yapp_picture_notes::{self as picture, without_notes};
 use yapp_protocol::http::AttachmentDto;
 use yapp_video_file::{self as video, Video};
 
 use crate::client::ClientHandle;
+use crate::counted::counted;
 use crate::error::{ClientError, Result};
 
 /// A file whose notes can't be taken out, as it was when that was found out: what the person
@@ -22,6 +25,31 @@ pub struct StuckFile {
     pub path: PathBuf,
     length: u64,
     changed: Option<SystemTime>,
+}
+
+/// How far a file is on its way up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoingUp {
+    pub size: u64,
+    /// As much as this device has handed on. The server may not have all of that yet.
+    pub sent: u64,
+    /// The server has it, as this.
+    pub there: Option<AttachmentId>,
+}
+
+impl GoingUp {
+    /// A file of `size` bytes that's still to go.
+    pub fn of(size: u64) -> Self {
+        GoingUp {
+            size,
+            sent: 0,
+            there: None,
+        }
+    }
+
+    fn is_there(&mut self, file: &AttachmentDto) {
+        (self.size, self.sent, self.there) = (file.size, file.size, Some(file.id));
+    }
 }
 
 impl StuckFile {
@@ -198,6 +226,18 @@ impl ClientHandle {
         paths: &[PathBuf],
         approved: &[StuckFile],
     ) -> Result<Vec<AttachmentDto>> {
+        let nobody = watch::Sender::default();
+        self.upload_telling(channel, paths, approved, &nobody).await
+    }
+
+    /// [`Self::upload_attachments`], telling how far each file is, in their order.
+    pub async fn upload_telling(
+        &self,
+        channel: ChannelId,
+        paths: &[PathBuf],
+        approved: &[StuckFile],
+        tells: &watch::Sender<Vec<GoingUp>>,
+    ) -> Result<Vec<AttachmentDto>> {
         let mut files = Vec::new();
         for path in paths {
             self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
@@ -212,8 +252,26 @@ impl ClientHandle {
             return Err(ClientError::NotesStay { files });
         }
         let mut uploaded = Vec::with_capacity(paths.len());
-        for path in paths {
-            uploaded.push(self.upload_file(channel, path, approved).await?);
+        for (nth, path) in paths.iter().enumerate() {
+            let tell = tells.clone();
+            let counts = move |bytes: Bytes| {
+                // Without its notes it may be smaller than the file is here.
+                let size = bytes.len() as u64;
+                counted(bytes, move |sent| {
+                    tell.send_modify(|files| {
+                        if let Some(going) = files.get_mut(nth) {
+                            (going.size, going.sent) = (size, sent);
+                        }
+                    });
+                })
+            };
+            let file = (self.upload_file(channel, path, approved, counts)).await?;
+            tells.send_modify(|files| {
+                if let Some(going) = files.get_mut(nth) {
+                    going.is_there(&file);
+                }
+            });
+            uploaded.push(file);
         }
         Ok(uploaded)
     }

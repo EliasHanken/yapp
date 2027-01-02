@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, Img, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _, px,
+    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    StyledImage as _, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::composer::{Attached, Attachment};
@@ -32,6 +32,16 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::note::note;
+
+/// A picture's frame: rounded, a hairline round it, and a backdrop while it loads.
+pub(crate) fn as_card<E: Styled>(frame: E, t: &Theme) -> E {
+    frame
+        .rounded(px(t.radius.md))
+        .overflow_hidden()
+        .border_1()
+        .border_color(t.colors.line)
+        .bg(t.colors.hover)
+}
 
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
@@ -398,6 +408,13 @@ impl Shell {
             .find_map(|f| too_large(&f.name, f.bytes, limit))
     }
 
+    /// Whether the file at `path` of `target`'s draft is being sent.
+    fn is_going(&self, target: ComposeTarget, path: &Path) -> bool {
+        let (of, sent) = (self.timeline_of(target), &self.pictures_sent);
+        // What's in the field while the chat shows those that go came after them.
+        self.is_sending(target) && (!sent.has_some_of(of) || sent.has(of, path))
+    }
+
     /// Take the file at `index` off `target`'s draft.
     pub(crate) fn remove_attachment(
         &mut self,
@@ -405,7 +422,8 @@ impl Shell {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        if self.is_sending(target) {
+        let file = (self.composer(target)).and_then(|c| c.model().attachments().get(index));
+        if file.is_none_or(|file| self.is_going(target, &file.path)) {
             return;
         }
         let removed = (self.composer_mut(target)).and_then(|c| c.model_mut().detach(index));
@@ -662,22 +680,21 @@ impl Shell {
             .debug_selector(move || selector.clone())
             .w(px(w))
             .h(px(h))
-            // A preview card: rounded, a hairline frame, a backdrop while it loads.
-            .when(framed, |d| {
-                d.rounded(px(t.radius.md))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(c.line)
-                    .bg(c.hover)
-            })
+            .when(framed, |d| as_card(d, &t))
             .cursor_pointer()
             .focus_visible(|s| s.border_2().border_color(c.focus_ring));
         let frame = Self::with_file_menu(frame, menu.clone(), cx);
         let opened = file.clone();
-        match (self.local_file(file, cx), self.local_files.get(&id)) {
+        let kept = self.local_file(file, cx);
+        let just_sent = self.picture_just_sent(id, kept.clone(), cx);
+        match (kept, self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
             (Some(path), _) => {
                 let (picture, play) = match gif_play::may_move(&file.content_type) {
+                    _ if just_sent.is_some() => {
+                        let picture = div().size_full().children(just_sent);
+                        (picture.into_any_element(), None)
+                    }
                     true if file.sticker => (self.render_sticker(file, path), None),
                     true => {
                         let source = gif_play::Source::File(path);
@@ -734,7 +751,7 @@ impl Shell {
                 }))
                 .into_any_element(),
             (None, Some(LocalFile::Damaged)) => self.render_file(file, menu, Some(DAMAGED), &t, cx),
-            (None, _) => frame.into_any_element(),
+            (None, _) => frame.children(just_sent).into_any_element(),
         }
     }
 
@@ -835,7 +852,8 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let sending = self.is_sending(target);
+        let of = self.timeline_of(target);
+        let sending = self.is_sending(target) && !self.pictures_sent.has_some_of(of);
         let files = (self.composer(target))
             .map(|c| c.model().attachments().to_vec())
             .unwrap_or_default();
@@ -853,7 +871,11 @@ impl Shell {
             .px(Theme::space(3))
             .pb(px(10.0))
             .child(gliding.top_mark())
-            .children(files.iter().enumerate().map(|(i, file)| {
+            .child(self.pictures_sent.files_are_here(target))
+            .children(files.iter().enumerate().filter_map(|(i, file)| {
+                if self.pictures_sent.has(of, &file.path) {
+                    return None;
+                }
                 let over = too_large(&file.name, file.bytes, limit);
                 let picture = if let Some(path) = self.draft_pictures.of(file) {
                     img(path)
@@ -931,7 +953,7 @@ impl Shell {
                                 })),
                         )
                     });
-                gliding.pushed(place.into(), i, card)
+                Some(gliding.pushed(place.into(), i, card))
             }))
             .when(sending, |d| {
                 d.child(

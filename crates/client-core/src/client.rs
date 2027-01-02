@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use reqwest::Body;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
@@ -33,7 +34,7 @@ use crate::app_settings::AppSettings;
 use crate::cache::{
     Cache, DirectView, MessageView, Mute, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
-use crate::call::CallEngine;
+use crate::call::{CallEngine, OneCall};
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
@@ -72,6 +73,9 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// What all clients of an app share, so that one of them at a time has a call. Without it,
+    /// this one's calls go on beside any others.
+    pub one_call: Option<OneCall>,
     /// Makes text of speech on this computer ([`crate::speech`]). Without one, asking a bot aloud
     /// says that it isn't there.
     pub speech: Option<crate::speech::Speech>,
@@ -94,6 +98,7 @@ impl ClientConfig {
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            one_call: None,
             speech: None,
             features: app_features(),
             alone: AloneTimes::default(),
@@ -1017,6 +1022,9 @@ impl ClientHandle {
             let language = crate::ask::language(&shared.cache);
             shared.calls.asks.set_speech(speech, language.as_deref());
         }
+        if let Some(one_call) = config.one_call.clone() {
+            shared.calls.share_one_call(one_call);
+        }
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
             tasks.push(crate::spawning::spawn(crate::call::ready::when_calm(
@@ -1519,7 +1527,7 @@ impl ClientHandle {
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        self.upload_file(channel, path, &[]).await
+        self.upload_file(channel, path, &[], Body::from).await
     }
 
     pub(crate) async fn upload_file(
@@ -1527,12 +1535,14 @@ impl ClientHandle {
         channel: ChannelId,
         path: &Path,
         approved: &[StuckFile],
+        goes_as: impl FnOnce(Bytes) -> Body,
     ) -> Result<AttachmentDto> {
         let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
         let bytes = read_to_send(path, approved).await?;
-        self.upload_bytes(channel, Upload::File(&name), bytes).await
+        self.upload_as(channel, Upload::File(&name), bytes, goes_as)
+            .await
     }
 
     /// Whether `size` bytes can be uploaded as a file, as far as the server said. Refused
@@ -1576,13 +1586,24 @@ impl ClientHandle {
         what: Upload<'_>,
         bytes: Vec<u8>,
     ) -> Result<AttachmentDto> {
+        self.upload_as(channel, what, bytes, Body::from).await
+    }
+
+    /// [`Self::upload_bytes`], sent as what `goes_as` makes of them.
+    async fn upload_as(
+        &self,
+        channel: ChannelId,
+        what: Upload<'_>,
+        bytes: Vec<u8>,
+        goes_as: impl FnOnce(Bytes) -> Body,
+    ) -> Result<AttachmentDto> {
         self.check_size(what.kind(), bytes.len() as u64)?;
         // Shared from here on: sending and keeping it takes no second copy in memory.
         let bytes = Bytes::from(bytes);
         let uploaded = match self
             .shared
             .api
-            .upload_attachment(channel, what, bytes.clone())
+            .upload_attachment(channel, what, goes_as(bytes.clone()))
             .await
             .map_err(ClientError::from)
         {
@@ -2820,6 +2841,7 @@ impl ClientHandle {
     /// Ends every task and waits for it, so each of them has to end once `cancel` is
     /// cancelled, whatever it's in the middle of (tests/closing.rs).
     async fn stop(&self) {
+        self.shared.calls.one_call().closes(&self.shared);
         crate::call::ready::leaving(&self.shared);
         self.shared.cancel.cancel();
         let tasks: Vec<_> =

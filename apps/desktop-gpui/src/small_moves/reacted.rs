@@ -171,7 +171,7 @@ impl Roll {
             (div().relative().h(line).overflow_hidden())
                 .with_spring(
                     ElementId::Name(id.into()),
-                    NUMBER.to(!self.back).from(false),
+                    NUMBER.begins(false, !self.back),
                     move |place, at| {
                         let at = at.0;
                         place
@@ -397,7 +397,7 @@ impl Element for Strip {
             })
         });
         let mask = moves.then(|| {
-            window.request_animation_frame();
+            crate::wake::again(window);
             let mut mask = window.content_mask();
             // As far as the next message's words, no further.
             let high = at.size.height + self.gap;
