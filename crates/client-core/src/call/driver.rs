@@ -96,6 +96,8 @@ struct Received {
 /// A call that is up, and what it was last told.
 struct Live {
     room: ChannelId,
+    /// How many lines of your share it was told to send at most.
+    share_up_to: u32,
     /// Which stay there it's for ([`crate::voice::Voices::stay`]): the next gets a call of its own.
     stay: u64,
     call: Box<dyn Call>,
@@ -837,6 +839,13 @@ impl Driver {
             let _ = reply.send(Err(ShareError::Busy));
             return;
         }
+        // The system's picker doesn't say what was picked, so that can't be told.
+        let others = (ShareSlot::BOTH.into_iter()).filter(|other| *other != slot);
+        let mut shown = others.filter_map(|other| live.shares[other.index()].shows());
+        if target != ShareTarget::SystemPicker && shown.any(|other| other == target) {
+            let _ = reply.send(Err(ShareError::AlreadyShared));
+            return;
+        }
         if asks == Asks::Switch {
             return self.switch_share(slot, target, reply);
         }
@@ -1082,6 +1091,10 @@ impl Driver {
             live.call.unwatch(&of.user.to_string(), of.slot);
             sh.calls.frames.close(of);
         }
+        let up_to = company::your_share_up_to(sh);
+        if known && std::mem::replace(&mut live.share_up_to, up_to) != up_to {
+            live.call.share_up_to(up_to);
+        }
         if !known {
             for (of, Received { volume, .. }) in &mut live.watching {
                 if std::mem::replace(volume, ShareVolume::SILENT) != ShareVolume::SILENT {
@@ -1190,14 +1203,20 @@ impl Driver {
         let sh = &self.sh;
         let live = self.live.as_ref();
         let want = match live.and_then(|live| live.shares[slot.index()].shows()) {
-            Some(target) => Claim::Sharing(target.kind()),
+            Some(target) => Claim::Sharing {
+                kind: target.kind(),
+                sound: sh.calls.share_has_sound(slot),
+            },
             None => Claim::NotSharing,
         };
         // Only the device holding the seat knows what the server shows of its share.
         let shown = (sh.voice.here().is_some() && sh.voice.seats_known())
             .then(|| sh.voice.of(sh.user.id).and_then(|seat| seat.share(slot)));
         let server = shown.map(|share| match share {
-            Some(share) => Claim::Sharing(share.kind),
+            Some(share) => Claim::Sharing {
+                kind: share.kind,
+                sound: share.sound,
+            },
             None => Claim::NotSharing,
         });
         let telling = &mut self.telling_shares[slot.index()];
@@ -1214,8 +1233,8 @@ impl Driver {
         let sh = self.sh.clone();
         telling.announcing = Some(Box::pin(async move {
             let said = match claim {
-                Claim::Sharing(kind) => {
-                    let req = StartShareRequest { kind };
+                Claim::Sharing { kind, sound } => {
+                    let req = StartShareRequest { kind, sound };
                     sh.api.share_is_on(slot, &req).await
                 }
                 Claim::NotSharing => sh.api.stop_share(slot).await,
@@ -1371,6 +1390,7 @@ async fn connect(
         url: pass.url,
         token: pass.token,
         microphone: pass.sources.contains(&MediaSource::Microphone),
+        share_max_kbps: pass.share_max_kbps,
     };
     let connecting = engine.connect(pass, controls, volumes.clone(), devices.clone(), events);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
@@ -1390,6 +1410,7 @@ async fn connect(
             switch_failed(sh, DeviceKind::Output, output.err().map(|e| e.to_string()));
             Ok(Live {
                 room,
+                share_up_to: super::share::USUAL_LINES,
                 stay,
                 call,
                 events: receiver,

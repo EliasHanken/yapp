@@ -1396,7 +1396,8 @@ async fn a_role_taken_meanwhile_counts_when_adding_something(pool: PgPool) {
                     c.send_png(kim, Method::POST, &path).await
                 }
                 "webhook" => {
-                    let body = json!({ "name": "Deploys", "channel_id": c.s.a_general });
+                    let body = json!({ "name": "Deploys", "channel_id": c.s.a_general,
+                        "proof": { "password": support::PW } });
                     c.post_json(&kim.token, &at("webhooks"), &body).await
                 }
                 "word" => {

@@ -89,6 +89,12 @@ impl ClientHandle {
         self.shared.agent_doings.server.load(Ordering::Relaxed)
     }
 
+    /// The server says what an agent does.
+    #[cfg(feature = "testing")]
+    pub fn pretend_agent_doing(&self, now: agent_doing::AgentDoing) {
+        received(&self.shared, now);
+    }
+
     /// What `agent` does in `channel` now: one for each of its jobs there, the one that was asked for
     /// first first. Nothing for an agent you've blocked, while disconnected, and from an older server.
     /// [`ClientEvent::AgentDoingChanged`] says when to ask again.
@@ -100,6 +106,19 @@ impl ClientHandle {
         let jobs = held.iter();
         jobs.filter(|((there, who, _), _)| (*there, *who) == (channel, agent))
             .map(|(_, doing)| *doing)
+            .collect()
+    }
+
+    /// The agents that are at work now on what the message `order` in `channel` asks for, but for
+    /// those you've blocked.
+    pub fn agents_doing_for(&self, channel: ChannelId, order: MessageId) -> Vec<UserId> {
+        let held = self.shared.agent_doings.lock();
+        let of_it = held
+            .keys()
+            .filter(|(there, _, of)| (*there, *of) == (channel, order));
+        let agents = of_it.map(|(_, agent, _)| *agent);
+        agents
+            .filter(|agent| !self.shared.blocks.contains(*agent))
             .collect()
     }
 }

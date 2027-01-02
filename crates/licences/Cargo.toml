@@ -1,0 +1,19 @@
+[package]
+name = "yapp-licences"
+version = "0.0.1"
+description = "What YAPP is built with, by whom and under which licence, packed into the program."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# As in yapp-client-core, which has it in the app already.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+
+[build-dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+
+[lints]
+workspace = true

@@ -152,7 +152,7 @@ impl Shell {
     /// Whether the messages are where they can be read, as of the last draw.
     pub(crate) fn chat_in_sight(&self) -> bool {
         match self.chat_is() {
-            None | Some(Chat::Below) => !self.thread_covers_the_chat(),
+            None | Some(Chat::Below) => !self.side_covers_the_chat(),
             Some(Chat::Beside(_)) => self.thread.is_none(),
             Some(Chat::LastMessage | Chat::Away) => false,
         }
@@ -171,6 +171,7 @@ impl Shell {
                 self.close_thread(window, cx);
             }
             self.leave_panel(cx);
+            self.doc_beside_leaves(cx);
         }
         self.put_chat(place, cx);
     }
@@ -197,6 +198,7 @@ impl Shell {
         }
         if !self.chat_in_sight() {
             self.leave_thread(cx);
+            self.leave_panel(cx);
         }
         self.stage_look.chat_asked_for |= self.chat_unseen();
         self.show_what_came_meanwhile(cx);

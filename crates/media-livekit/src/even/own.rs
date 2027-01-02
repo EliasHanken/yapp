@@ -31,13 +31,14 @@ impl Own {
         gain(&self.at) == 0.0
     }
 
-    /// One 10 ms frame, in place, its `channels` interleaved. A change goes evenly over
-    /// one frame, as a jump would click. At 100 % the frame stays exactly as it came.
-    pub(super) fn process(&mut self, channels: usize, samples: &mut [i16]) {
+    /// One 10 ms frame, in place, its `channels` interleaved, at `part` of your volume (from 0
+    /// to 1). A change goes evenly over one frame, as a jump would click. At all of 100 % the
+    /// frame stays exactly as it came.
+    pub(super) fn process(&mut self, part: f32, channels: usize, samples: &mut [i16]) {
         if channels == 0 {
             return;
         }
-        let to = gain(&self.at);
+        let to = gain(&self.at) * part;
         let from = std::mem::replace(&mut self.was, to);
         if from == 1.0 && to == 1.0 && self.turn.is_idle() {
             return;

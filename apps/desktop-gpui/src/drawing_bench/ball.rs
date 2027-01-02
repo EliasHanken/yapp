@@ -42,7 +42,11 @@ impl Render for Sheet {
         };
         let cells: Vec<_> = match self.patterns {
             Some(state) => (Pattern::ALL.into_iter())
-                .map(|pattern| cell(format!("{pattern:?}"), pattern, state))
+                .map(|pattern| {
+                    let rests = Pattern::FULL.contains(&pattern);
+                    let only = if rests { "" } else { ", at work only" };
+                    cell(format!("{pattern:?}{only}"), pattern, state)
+                })
                 .collect(),
             None => (State::ALL.into_iter())
                 .map(|state| cell(format!("{state:?}"), Pattern::Even, state))
@@ -63,13 +67,17 @@ impl Render for Sheet {
 }
 
 /// With the graphics card, for pictures.
-fn with_pictures() -> HeadlessAppContext {
+pub(super) fn with_pictures() -> HeadlessAppContext {
     let text = gpui_platform::current_platform(true).text_system();
     let assets = Arc::new(crate::icons::Assets);
     HeadlessAppContext::with_platform(text, assets, gpui_platform::current_headless_renderer)
 }
 
-fn save(cx: &mut HeadlessAppContext, window: AnyWindowHandle, to: &Path) -> Result<(), String> {
+pub(super) fn save(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    to: &Path,
+) -> Result<(), String> {
     let picture = cx.capture_screenshot(window);
     let picture = picture.map_err(|e| format!("{e:#}"))?;
     picture.save(to).map_err(|e| e.to_string())
@@ -81,7 +89,8 @@ pub fn run(folder: &Path, fixture: Option<&Path>) -> Result<(), String> {
     for (name, dark, patterns) in [
         ("states-dark", true, None),
         ("states-light", false, None),
-        ("patterns", true, Some(State::Idle)),
+        ("patterns-dark", true, Some(State::Idle)),
+        ("patterns-light", false, Some(State::Idle)),
         ("patterns-editing", true, Some(State::Editing)),
     ] {
         let mut cx = with_pictures();
@@ -109,10 +118,10 @@ pub fn run(folder: &Path, fixture: Option<&Path>) -> Result<(), String> {
     fixture.map_or(Ok(()), |fixture| job(folder, fixture))
 }
 
-/// The agent works for an hour with its page open, as the app's own timers have it drawn: how
+/// The agent works for an hour with its page open, or asked from the field, as the app's own timers have it drawn: how
 /// much of a processor that takes, in the first minute and in all. What the graphics card does
 /// isn't in it.
-fn an_hour(chat: &mut super::Chat) {
+pub(super) fn an_hour(chat: &mut super::Chat) {
     const FRAME: Duration = Duration::from_millis(5);
     let minute = |chat: &mut super::Chat| {
         let from = Instant::now();
@@ -129,7 +138,7 @@ fn an_hour(chat: &mut super::Chat) {
 }
 
 fn job(folder: &Path, fixture: &Path) -> Result<(), String> {
-    let (mut chat, client, _rt) = super::open(fixture, with_pictures)?;
+    let (mut chat, client, _rt) = super::open(fixture, super::WIDE, with_pictures)?;
     let places = client.workspaces().map_err(|e| e.to_string())?;
     let channel = places.iter().flat_map(|w| &w.channels).next();
     let channel = channel.ok_or("a fixture without a channel")?.id;

@@ -1,8 +1,9 @@
-//! Six small movements that say what just changed (idea 18): a new message settles into
-//! its place, a reaction's number rolls to the next, someone joining a call steps in, faces
-//! in a row make room for one that comes, a panel at the side slides from its edge, and a row
-//! that changed places glides to its new one ([`glide`]). They move as the rest of the app does
-//! ([`crate::motion`]), and not at all where the system asks for less motion.
+//! Six small movements that say what just changed (idea 18): the chat makes room for a new
+//! message ([`arriving`]), a reaction comes or goes and its number rolls to the next
+//! ([`reacted`]), someone joining a call steps in, faces in a row make room for one that comes, a
+//! panel at the side slides from its edge, and a row that changed places glides to its new one
+//! ([`glide`]). Words that change have a way too ([`turning`]). They move as the rest of the
+//! app does ([`crate::motion`]), and not at all where the system asks for less motion.
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
 //! opened with its channel stands still ([`JustNow`]).
@@ -11,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -18,17 +20,21 @@ use gpui::{
     ParentElement as _, Pixels, Styled as _, Window, div, px,
 };
 use yapp_client_core::cache::MessageView;
-use yapp_domain::{ChannelId, ReactionEmoji, UserId};
+use yapp_domain::{ChannelId, UserId};
 
 use crate::composer::ComposeTarget;
-use crate::motion::{LEAVING, NUMBER, SMALL};
+use crate::motion::{LEAVING, SMALL};
 use crate::shell::Shell;
 
+pub(crate) mod arriving;
 mod found;
 pub(crate) use self::found::Found;
 pub(crate) mod glide;
+pub(crate) mod reacted;
 #[cfg(test)]
 mod tests;
+pub(crate) mod turning;
+use self::arriving::Arrivals;
 
 /// How long something counts as having just happened: until the longest of them is at rest.
 const JUST_NOW: Duration = Duration::from_millis(420);
@@ -38,7 +44,7 @@ const SETTLE_FROM: Pixels = px(8.0);
 const STEP_FROM: Pixels = px(10.0);
 const SLIDE_FROM: Pixels = px(28.0);
 
-/// More new messages than this at once is catching up, not talking: they stand still.
+/// More new messages or reactions than this at once is catching up, not talking: they stand still.
 const MOST_SETTLING: usize = 3;
 
 /// What "just now" is told by: the time, which `look` holds still while it photographs a
@@ -73,7 +79,7 @@ impl<K: Eq + Hash> JustNow<K> {
     }
 
     /// All of it, in no order.
-    fn all(&self, now: Instant) -> impl Iterator<Item = &K> {
+    pub(crate) fn all(&self, now: Instant) -> impl Iterator<Item = &K> {
         let just = move |at: &Instant| now.saturating_duration_since(*at) < JUST_NOW;
         (self.0.iter()).filter_map(move |(what, at)| just(at).then_some(what))
     }
@@ -84,66 +90,48 @@ impl<K: Eq + Hash> JustNow<K> {
 }
 
 /// What just moved in a list of messages.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct RowMoves {
-    /// Messages that just came at its end, by their local id.
-    settling: JustNow<i64>,
-    /// The reactions as they were last read, to tell a number that changed.
-    numbers: HashMap<(i64, ReactionEmoji), u32>,
-    /// The numbers that just changed, and what they were.
-    rolling: HashMap<(i64, ReactionEmoji), (u32, Instant)>,
+    /// Messages that just came at its end.
+    arrivals: Arrivals,
+    pub(crate) reactions: reacted::Reactions,
 }
 
 impl RowMoves {
     /// The list went from `before` rows to `after`, `prepended` of them older ones, its
-    /// end in view or not. The new ones at the end settle; `id` says which each is.
+    /// end in view or not. The new ones at the end arrive; `id` says which each is.
     pub(crate) fn grew(
         &mut self,
         [before, prepended, after]: [usize; 3],
         end_in_view: bool,
-        mut id: impl FnMut(usize) -> Option<i64>,
+        id: impl FnMut(usize) -> Option<i64>,
     ) {
         let first = before + prepended;
-        let new = after.saturating_sub(first);
-        if !end_in_view || before == 0 || new == 0 || new > MOST_SETTLING {
+        if !end_in_view || before == 0 || after <= first {
             return;
         }
-        let now = time();
-        for ix in first..after {
-            if let Some(id) = id(ix) {
-                self.settling.note(id, now);
-            }
-        }
+        // Of a whole lot, the last are enough to see that it is one.
+        let rows = (first..after).rev().take(MOST_SETTLING + 1);
+        let mut rows: Vec<i64> = rows.filter_map(id).collect();
+        rows.reverse();
+        self.arrivals.came(rows);
     }
 
-    /// `rows` were read again: note the numbers that changed since they were last.
+    /// What was missed is fetched, until what this gives is let go of: it doesn't arrive.
+    #[must_use]
+    pub(crate) fn catch_up(&self) -> Rc<()> {
+        self.arrivals.catch_up()
+    }
+
+    /// `rows` were read again: note what changed since they were last.
     pub(crate) fn read(&mut self, rows: &[MessageView]) {
-        let now = time();
-        (self.rolling).retain(|_, (_, at)| now.saturating_duration_since(*at) < JUST_NOW);
-        for row in rows {
-            for reaction in &row.reactions {
-                let which = (row.local_id, reaction.emoji.clone());
-                let was = self.numbers.insert(which.clone(), reaction.count);
-                if let Some(was) = was.filter(|was| *was != reaction.count) {
-                    self.rolling.insert(which, (was, now));
-                }
-            }
-        }
+        let rows = rows.iter().map(|row| (row.local_id, &row.reactions[..]));
+        self.reactions.read(rows, time());
     }
 
     /// The rows read so far were let go of: what they were like no longer counts.
     pub(crate) fn forget(&mut self) {
-        self.numbers.clear();
-    }
-
-    pub(crate) fn settles(&self, row: i64) -> bool {
-        self.settling.has(&row, time())
-    }
-
-    /// What the number of `emoji` on `row` was until just now, if it changed.
-    pub(crate) fn rolled_from(&self, row: i64, emoji: &ReactionEmoji) -> Option<u32> {
-        let (was, at) = self.rolling.get(&(row, emoji.clone()))?;
-        (time().saturating_duration_since(*at) < JUST_NOW).then_some(*was)
+        self.reactions.forget();
     }
 }
 
@@ -217,6 +205,12 @@ impl SidePanel {
         self.last = now;
     }
 
+    /// What's open in `channel` came its own way (`beside_chat.rs`).
+    pub(crate) fn is_there(&mut self, channel: Option<ChannelId>) {
+        self.last = channel.map(|channel| (channel, true));
+        self.opened = None;
+    }
+
     pub(crate) fn just_opened(&self) -> bool {
         self.opened.is_some_and(just_now)
     }
@@ -242,7 +236,7 @@ impl Shell {
         (self.stepped_in).follow(call, people, self.client.voice_complete());
     }
 
-    /// Row `ix` of `pane`'s list, settling into place when it just came.
+    /// Row `ix` of `pane`'s list, in the room the list makes for it when it just came.
     pub(crate) fn render_moving_row(
         &mut self,
         pane: ComposeTarget,
@@ -250,26 +244,40 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.render_row(pane, ix, window, cx);
-        let id = self.list_of(pane).and_then(|list| list.row(ix));
-        match id.map(|row| row.local_id) {
-            Some(id) if self.moves_in(pane).is_some_and(|m| m.settles(id)) => settling(row, id),
-            _ => row,
+        let drawn = self.render_row(pane, ix, window, cx);
+        let Some(row) = self.list_of(pane).and_then(|list| list.row(ix)) else {
+            return drawn;
+        };
+        let id = row.local_id;
+        let now = cx.background_executor().now();
+        let landing = self.landing(pane, &row, cx);
+        // What landed is in its place, and nobody sees what comes behind a page.
+        let stands = self.has_landed(pane, id)
+            || cx.reduce_motion()
+            || self.window_covered()
+            || !(self.timeline_of(pane)).is_some_and(|of| self.news.is_news(of.channel(), row.seq));
+        let edited = (self.editing.as_ref()).is_some_and(|edit| edit.is(row.id));
+        let list = match pane {
+            ComposeTarget::Channel => self.list.as_mut(),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
+        };
+        let arrivals = list.map(|list| &mut list.moves.arrivals);
+        if let Some(landing) = landing {
+            arrivals.into_iter().for_each(|a| a.stands(id));
+            return landing.room().around(drawn, false, now);
+        }
+        let Some(arrivals) = arrivals else {
+            return drawn;
+        };
+        // Nor does what you write in move: the list would scroll to your caret meanwhile.
+        if edited || (stands && arrivals.is_new(id)) {
+            arrivals.stands(id);
+        }
+        match arrivals.room(id, now) {
+            Some(room) => room.around(drawn, true, now),
+            None => drawn,
         }
     }
-}
-
-/// A new message, coming the last few points up into its place.
-pub(crate) fn settling(row: AnyElement, id: i64) -> AnyElement {
-    let id = ElementId::NamedInteger("settling".into(), id as u64);
-    div()
-        .relative()
-        .w_full()
-        .child(row)
-        .with_spring(id, SMALL.once(), |row, at| {
-            row.top(SETTLE_FROM * (1.0 - at.0)).opacity(at.0.min(1.0))
-        })
-        .into_any_element()
 }
 
 /// Someone who just joined, coming in from the side.
@@ -349,30 +357,4 @@ pub(crate) fn sliding_over(sidebar: Div, just_opened: bool) -> AnyElement {
             .into_any_element(),
         false => sidebar.id(id).into_any_element(),
     }
-}
-
-/// A number that was `was` until just now: the old one rolls out as the new comes in,
-/// upward when it grew. `line` is a line's height.
-pub(crate) fn rolling(was: u32, number: u32, line: Pixels) -> AnyElement {
-    let from = match number > was {
-        true => line,
-        false => -line,
-    };
-    let id = |which: &str| ElementId::Name(format!("{which}-{was}-{number}").into());
-    let old: Div = div().absolute().left_0().child(was.to_string());
-    div()
-        .relative()
-        .h(line)
-        .overflow_hidden()
-        .child(
-            old.with_spring(id("rolls-out"), NUMBER.once(), move |n, at| {
-                n.top(-from * at.0).opacity(1.0 - at.0)
-            }),
-        )
-        .child(div().relative().child(number.to_string()).with_spring(
-            id("rolls-in"),
-            NUMBER.once(),
-            move |n, at| n.top(from * (1.0 - at.0)).opacity(at.0),
-        ))
-        .into_any_element()
 }

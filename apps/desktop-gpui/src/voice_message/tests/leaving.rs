@@ -65,10 +65,12 @@ fn signing_out_says_that_it_goes_too(cx: &mut TestAppContext) {
     let says_so = |o: &mut Opened<'_>| {
         o.update(|s, window, cx| s.toggle_settings(window, cx));
         from_settings(o, SettingsEvent::SignOut);
-        let said = o.update(|s, _, cx| {
-            let dialog = &s.confirming.as_ref().expect("a question").dialog;
-            let detail = &dialog.read(cx).asks().detail;
-            detail.contains("Your voice message isn't sent")
+        let said = o.update(|s, _, _| {
+            let question = s.confirming.as_ref().expect("a question");
+            question
+                .asks()
+                .detail
+                .contains("Your voice message isn't sent")
         });
         o.cx.simulate_keystrokes("escape");
         o.cx.simulate_keystrokes("escape");

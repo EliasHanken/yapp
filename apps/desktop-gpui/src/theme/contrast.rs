@@ -29,14 +29,11 @@ impl Need {
 
 /// Every surface that holds text.
 #[cfg(test)]
-const SURFACES: [Token; 6] = [
-    Token::Bg,
-    Token::Sidebar,
-    Token::Panel,
-    Token::Raised,
-    Token::Hover,
-    Token::Selected,
-];
+const SURFACES: [Token; 4] = [Token::Bg, Token::Sidebar, Token::Panel, Token::Raised];
+
+/// What lies see-through on any of them, under words of its own.
+#[cfg(test)]
+const LAID_OVER: [Token; 3] = [Token::Hover, Token::Selected, Token::Fill];
 
 /// Every pairing the views draw: (foreground, background, need).
 #[cfg(test)]
@@ -54,7 +51,7 @@ fn pairings() -> Vec<(Token, Token, Need)> {
     for surface in [Bg, Raised] {
         pairs.push((Faint, surface, Need::Mark));
     }
-    for surface in [Bg, Sidebar, Panel, Raised, Hover] {
+    for surface in SURFACES {
         for words in [AccentText, Danger, Success, Warning] {
             pairs.push((words, surface, Need::Words));
         }
@@ -71,6 +68,10 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         // What a chart says at a step.
         (Bg, Text, Need::Words),
         (Text, Rail, Need::Words),
+        (OnAct, Act, Need::Words),
+        (Act, Bg, Need::Mark),
+        (Act, Sidebar, Need::Mark),
+        (Act, Panel, Need::Mark),
         (Text, AccentPill, Need::Words),
         (AccentText, AccentPill, Need::Words),
         // Who wrote the message you were brought to and when (`small_moves/found.rs`).
@@ -80,6 +81,11 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (Soft, AccentPill, Need::Words),
         // A dot in a list, on the row the keys are on.
         (AccentText, Selected, Need::Mark),
+        (AccentText, Hover, Need::Words),
+        (Danger, Hover, Need::Words),
+        (Success, Hover, Need::Words),
+        (Warning, Hover, Need::Words),
+        (Text, Fill, Need::Words),
         // The icon of what you've cut off (`ui/look.rs`).
         (Danger, DangerPill, Need::Mark),
         // What came and went in a page, and what they're underlined and struck through with.
@@ -95,7 +101,7 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (AccentText, MentionMe, Need::Words),
         (Text, Selection, Need::Words),
         (OnStrong, AccentStrong, Need::Words),
-        (OnStrong, DangerStrong, Need::Words),
+        (OnDanger, DangerStrong, Need::Words),
         (ToastText, Toast, Need::Words),
         (ToastMuted, Toast, Need::Words),
         (ToastAction, Toast, Need::Words),
@@ -237,6 +243,28 @@ mod tests {
     fn on(theme: &Theme, fg: Hsla, bg: Token) -> f32 {
         let bg = over(theme.colors.get(bg), theme.colors.bg);
         ratio(over(fg, bg.into()), bg)
+    }
+
+    #[test]
+    fn words_read_on_what_lies_see_through_on_every_surface_in_both_themes() {
+        let mut failures = Vec::new();
+        for dark in [false, true] {
+            let c = Theme::load(dark).colors;
+            for surface in SURFACES {
+                for laid in LAID_OVER {
+                    let under = over(c.get(laid), c.get(surface));
+                    for words in [Token::Text, Token::Soft, Token::Muted, Token::Danger] {
+                        let got = ratio(c.get(words).into(), under);
+                        if got < Need::Words.ratio() {
+                            failures.push(format!(
+                                "dark {dark}: {words:?} on {laid:?} on {surface:?} is {got:.2}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     #[test]

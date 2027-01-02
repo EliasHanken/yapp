@@ -25,6 +25,7 @@ use crate::ui::pill;
 use crate::ui::row::named;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::shortcut;
+use crate::ui::tooltip::Tips as _;
 use crate::unread::{self, Attention};
 use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
 use crate::workspace_menu::{Hangs, MenuFor};
@@ -217,7 +218,7 @@ impl Shell {
                 d.child(
                     IconButton::new("new-workspace", Icon::Add, "New workspace")
                         .round(corner(t.layout.rail_tile))
-                        .framed(c.line)
+                        .over(c.fill)
                         .build(&t)
                         .debug_selector(|| "new-workspace".into())
                         .track_focus(&self.rail.keys[self.workspaces.len()])
@@ -239,12 +240,10 @@ impl Shell {
             .w(px(t.layout.rail_width))
             .h_full()
             .bg(c.rail)
-            .border_r_1()
-            .border_color(c.line)
             .flex()
             .flex_col()
             .items_center()
-            .when(yours.is_some(), |d| d.pt(Theme::space(1)))
+            .when(yours.is_some(), |d| d.pt(Theme::space(2)))
             .children(yours.into_iter().flatten())
             .child(icons)
             .children(self.render_call_in_rail(cx))
@@ -303,7 +302,7 @@ impl Shell {
             }))
             .on_mouse_exit(cx.listener(|this, _, _, _| this.left_window_from_icon()))
             .on_mouse_move(cx.listener(move |this, _, _, cx| this.moved_on_icon(id, cx)))
-            .tooltip(pointed::card(
+            .tip_in_place(pointed::card(
                 cx.weak_entity(),
                 id,
                 keys::WORKSPACE.keys.get(i).copied(),
@@ -495,9 +494,9 @@ mod tests {
         right_click(&mut o, "ws-1");
         assert_eq!(
             rows(&mut o)[..3],
-            ["Run Work…", "Invite people", "New channel"]
+            ["Work settings…", "What's going on", "Invite people"]
         );
-        o.cx.simulate_keystrokes("home down down enter");
+        o.cx.simulate_keystrokes("home down down down enter");
         let dialog = o.shell(|s, _, _| s.modal_view::<NewItemDialog>(ModalKind::NewItem));
         let item = dialog
             .expect("open")

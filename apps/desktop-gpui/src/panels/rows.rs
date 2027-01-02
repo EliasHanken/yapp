@@ -26,7 +26,7 @@ use crate::shell::Shell;
 use crate::small_moves::glide::Gliding;
 use crate::theme::{Theme, ThemeColors};
 use crate::ui::grid::{self, Grid, GridKey, Step};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::ui_font::{number_font, width_of};
 
 /// A row's button with the keys is in this: the arrows leave it, Enter presses it.
@@ -591,7 +591,7 @@ impl Shell {
                 let fill = match row.tone {
                     Some(RowTone::Warning) => c.warning,
                     Some(RowTone::Bad) => c.danger,
-                    _ => c.accent,
+                    _ => c.text,
                 };
                 bar(share, fill, &t)
                     .mt(px(5.0))
@@ -600,7 +600,7 @@ impl Shell {
                     .children(next.map(|next| moving::seen(next, cx)))
             }))
             .children(under.map(|button| div().mt(px(6.0)).child(button)))
-            .when(cut && long, |d| d.tooltip(Tooltip::builder(whole, t)));
+            .when(cut && long, |d| d.tip(Tooltip::builder(whole, t)));
         let after = columns.after.map(|width| {
             let shape = row.tone.and_then(shape);
             let ink = row.tone.map_or(c.text, |tone| ink(tone, &c));
@@ -782,7 +782,7 @@ fn you(key: &str, t: &Theme) -> impl IntoElement {
         .text_color(c.on_strong)
         .text_size(px(t.size.caption))
         .font_weight(FontWeight::SEMIBOLD)
-        .tooltip(Tooltip::builder(
+        .tip(Tooltip::builder(
             "Your row. YAPP marks it, not the bot.",
             *t,
         ))

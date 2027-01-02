@@ -2,11 +2,14 @@
 //! out, never guessed.
 
 use serde_json::Value;
+use yapp_bot::types::AgentDoingKind;
 
 use crate::steps::names_a_refusal;
 
 /// The most tasks of a plan that are kept.
 const TASKS: usize = 50;
+/// The name of the step that Claude Code's bridge makes of compacting. Its kind is only `think`.
+const COMPACT: &str = "compact";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
@@ -59,7 +62,12 @@ pub enum How {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub id: String,
+    /// The tool said so, and didn't only tell more of one that it began before.
+    pub begins: bool,
     pub kind: Option<Kind>,
+    /// The same for people who wait, and nothing is decided by it. Nothing if it isn't said again, or
+    /// if the step is a helper's.
+    pub does: Option<AgentDoingKind>,
     pub file: Option<String>,
     pub how: Option<How>,
     /// It failed, and what came of it says that something refused it.
@@ -72,6 +80,8 @@ impl Step {
         let file = call["locations"][0]["path"].as_str();
         Some(Step {
             id: id.to_owned(),
+            begins: call["sessionUpdate"] == "tool_call",
+            does: does(call),
             kind: call["kind"].as_str().map(|kind| match kind {
                 "read" => Kind::Read,
                 "edit" => Kind::Edit,
@@ -91,6 +101,48 @@ impl Step {
                     .any(|came| names_a_refusal(&came.to_string())),
         })
     }
+
+    /// The protocol's own word for compacting, as the step that it's for a tool without that word.
+    pub(super) fn compacts(update: &Value) -> Option<Step> {
+        let id = update["compactionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())?;
+        let how = match update["status"].as_str()? {
+            "in_progress" => How::Open,
+            "completed" | "cancelled" => How::Done,
+            "failed" => How::Failed,
+            _ => return None,
+        };
+        Some(Step {
+            id: id.to_owned(),
+            begins: how == How::Open,
+            kind: Some(Kind::Other),
+            does: Some(AgentDoingKind::Compacting),
+            file: None,
+            how: Some(how),
+            refused: false,
+        })
+    }
+}
+
+/// By the protocol's kinds of tools, so it's the same whoever made the AI tool.
+fn does(call: &Value) -> Option<AgentDoingKind> {
+    if call["_meta"]["claudeCode"]["toolName"] == COMPACT {
+        return Some(AgentDoingKind::Compacting);
+    }
+    Some(match call["kind"].as_str() {
+        Some("read") => AgentDoingKind::Reading,
+        Some("edit" | "delete" | "move") => AgentDoingKind::Editing,
+        Some("execute") => AgentDoingKind::Running,
+        Some("search") => AgentDoingKind::Searching,
+        Some("fetch") => AgentDoingKind::LookingUp,
+        Some("think") => AgentDoingKind::Thinking,
+        // `other`, `switch_mode`, and what comes after this was written.
+        Some(_) => AgentDoingKind::Working,
+        // A step that began without one is `other`.
+        None if call["sessionUpdate"] == "tool_call" => AgentDoingKind::Working,
+        None => return None,
+    })
 }
 
 /// The whole command of a step, if it says it. Its title doesn't count: that's made to be looked at.
@@ -149,5 +201,55 @@ mod tests {
             assert!(!refused("completed", said));
         }
         assert!(!refused("failed", "Exit code 1"));
+    }
+
+    #[test]
+    fn each_kind_of_tool_is_a_kind_of_work() {
+        let does = |kind: Value| {
+            let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "1", "kind": kind });
+            Step::read(&call).unwrap().does.unwrap()
+        };
+        for (kind, is) in [
+            ("read", AgentDoingKind::Reading),
+            ("edit", AgentDoingKind::Editing),
+            ("delete", AgentDoingKind::Editing),
+            ("move", AgentDoingKind::Editing),
+            ("execute", AgentDoingKind::Running),
+            ("search", AgentDoingKind::Searching),
+            ("fetch", AgentDoingKind::LookingUp),
+            ("think", AgentDoingKind::Thinking),
+            ("other", AgentDoingKind::Working),
+            ("switch_mode", AgentDoingKind::Working),
+            ("dances", AgentDoingKind::Working),
+        ] {
+            assert_eq!(does(kind.into()), is, "{kind}");
+        }
+        assert_eq!(does(Value::Null), AgentDoingKind::Working);
+        // What's told of it later needn't say it again.
+        let more = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "1" });
+        let more = Step::read(&more).unwrap();
+        assert_eq!((more.begins, more.does), (false, None));
+    }
+
+    #[test]
+    fn compacting_is_known_by_both_of_its_forms() {
+        let step = json!({ "sessionUpdate": "tool_call", "toolCallId": "1", "kind": "think",
+            "status": "in_progress", "_meta": { "claudeCode": { "toolName": "compact" } } });
+        let step = Step::read(&step).unwrap();
+        assert_eq!(step.does, Some(AgentDoingKind::Compacting));
+        for (status, how) in [
+            ("in_progress", Some(How::Open)),
+            ("completed", Some(How::Done)),
+            ("cancelled", Some(How::Done)),
+            ("failed", Some(How::Failed)),
+            ("_paused", None),
+        ] {
+            let update = json!({ "sessionUpdate": "compaction_update", "compactionId": "1",
+                "status": status });
+            let step = Step::compacts(&update);
+            assert_eq!(step.as_ref().and_then(|step| step.how), how, "{status}");
+            let all_compact = step.is_none_or(|s| s.does == Some(AgentDoingKind::Compacting));
+            assert!(all_compact, "{status}");
+        }
     }
 }

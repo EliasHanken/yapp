@@ -67,6 +67,9 @@ pub mod types {
         AppId, ChannelId, ClientMessageId, DeliveryId, DocChange, DocEditId, DocId, DocPictureId,
         InstallationId, InteractionId, MessageId, UserId, WorkspaceId,
     };
+    pub use yapp_protocol::agent_doing::{
+        AgentDoingKind, HOLDS_FOR_S, MOST_HELPERS, SayAgentDoingRequest, helpers_of,
+    };
     pub use yapp_protocol::agent_tabs::{
         FileIs, JobFile, JobFiles, JobHow, JobMade, JobPage, JobStep, LinesChanged, MakeTabRequest,
         StepCount, StepHow,
@@ -93,7 +96,8 @@ pub mod types {
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
     pub use yapp_protocol::version::{
-        AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, BOT_FORWARDED, MESSAGE_CARDS_2,
+        AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, BOT_FORWARDED,
+        MESSAGE_CARDS_2,
     };
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

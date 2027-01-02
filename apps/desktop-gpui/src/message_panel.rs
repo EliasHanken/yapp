@@ -4,8 +4,9 @@
 
 use gpui::{
     App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -22,9 +23,10 @@ use crate::search::{ChannelEntry, Target};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{empty_state, moves_row, not_connected};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
@@ -104,6 +106,8 @@ pub struct PanelKind {
     pub empty: &'static str,
     /// ...with what goes there.
     pub hint: &'static str,
+    /// Said of an empty one while there's no connection, for a list that's as last heard.
+    pub once_connected: Option<&'static str>,
     /// It's filled from a message's own actions: when empty, it leads to the messages.
     pub from_a_message: bool,
     /// Rows have a button to take them off the list (unsave, unpin)...
@@ -123,6 +127,7 @@ pub const MENTIONS: PanelKind = PanelKind {
     title: "Your mentions",
     empty: "No mentions yet",
     hint: "Messages kept on this device that mention you show here.",
+    once_connected: None,
     from_a_message: false,
     removable: false,
     remove_label: "",
@@ -133,6 +138,7 @@ pub const SAVED: PanelKind = PanelKind {
     title: "Saved messages",
     empty: "Nothing saved yet",
     hint: "Save a message from its actions to find it here.",
+    once_connected: None,
     from_a_message: true,
     removable: true,
     remove_label: "Unsave",
@@ -143,6 +149,7 @@ pub const PINNED: PanelKind = PanelKind {
     title: "Pinned messages",
     empty: "Nothing pinned yet",
     hint: "What everyone here should find again goes here.",
+    once_connected: None,
     from_a_message: false,
     removable: false,
     remove_label: "Unpin",
@@ -172,6 +179,7 @@ pub struct MessagePanel {
     taken_off: Vec<MessageId>,
     client: ClientHandle,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     theme: Theme,
 }
 
@@ -208,6 +216,7 @@ impl MessagePanel {
             taken_off: Vec::new(),
             client,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             theme,
         }
     }
@@ -222,6 +231,10 @@ impl MessagePanel {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let PanelKind { empty, hint, .. } = self.kind;
+        let then = self.kind.once_connected;
+        if let Some(page) = then.and_then(|then| not_connected(&self.client, then, &self.theme)) {
+            return page;
+        }
         let pick = (self.kind.from_a_message && self.pickable).then(|| {
             secondary_button("panel-pick", "Pick a message", &self.theme)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::PickMessage)))
@@ -261,8 +274,9 @@ impl Render for MessagePanel {
                 .children(rows.into_iter().map(|(i, row)| {
                     let (channel, target) = (row.channel, row.target);
                     let remove = row.message.filter(|_| self.kind.removable);
-                    div()
+                    let shown = div()
                         .id(("panel-row", i))
+                        .debug_selector(|| format!("panel-row-{i}"))
                         .role(Role::ListItem)
                         .aria_label(row.name())
                         .map(reachable)
@@ -329,7 +343,8 @@ impl Render for MessagePanel {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(row.text.clone()),
-                        )
+                        );
+                    in_view(("panel-row-in-view", i), shown)
                 }))
                 .into_any_element(),
         };
@@ -370,11 +385,13 @@ impl Render for MessagePanel {
             )
             .child(
                 div()
+                    .on_children_prepainted(follow(&self.scroll))
                     .id("mentions-list")
+                    .debug_selector(|| "panel-list".to_owned())
                     .role(Role::List)
                     .p(Theme::space(2))
                     .child(body)
-                    .scrolls(&t),
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }
@@ -468,6 +485,7 @@ pub(crate) mod tests {
                 body: body.into(),
                 created_at_ms: 0,
                 state: DeliveryState::Sent,
+                held_until_ms: None,
                 edited: false,
                 attachments: Vec::new(),
                 reactions: Vec::new(),
@@ -582,6 +600,7 @@ pub(crate) mod tests {
             poll: None,
             event: None,
             play: None,
+            ask: None,
             silent: false,
             link_cards: None,
         }

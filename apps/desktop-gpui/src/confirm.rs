@@ -15,7 +15,10 @@ use gpui::{
     Styled as _, Window, actions, div, px,
 };
 
+use yapp_client_core::ClientHandle;
+
 use crate::form;
+use crate::password_sheet::{Given, OnPassword};
 use crate::theme::Theme;
 use crate::ui::button;
 
@@ -48,6 +51,8 @@ pub struct Confirmation {
     pub no: &'static str,
     /// No has the keys at first: Enter says it.
     pub stay: bool,
+    /// Yes takes your password: this runs with it, in place of `on_yes`.
+    pub on_password: Option<OnPassword>,
     /// The action loses nothing: it isn't in red.
     pub harmless: bool,
 }
@@ -68,7 +73,28 @@ impl Confirmation {
             other: None,
             no: CANCEL,
             stay: false,
+            on_password: None,
             harmless: false,
+        }
+    }
+
+    /// Ask before something is made that works without signing in, with your password where
+    /// `client`'s server takes it (`password_sheet.rs`), and on yes run `run`.
+    pub fn for_a_key<V: 'static>(
+        ask: Ask,
+        client: &ClientHandle,
+        cx: &Context<V>,
+        run: impl Fn(&mut V, Given, &mut Context<V>) + 'static,
+    ) -> Self {
+        if !client.server_has_keys() {
+            return Self::new(ask, cx, move |view, _, cx| run(view, Given::nothing(), cx));
+        }
+        let view = cx.entity().downgrade();
+        Confirmation {
+            on_password: Some(Rc::new(move |given, _, cx| {
+                let _ = view.update(cx, |view, cx| run(view, given, cx));
+            })),
+            ..Self::new(ask, cx, |_, _, _| {})
         }
     }
 
@@ -105,6 +131,22 @@ impl Confirmation {
         self.other = Some((label, on_view(cx, other)));
         self
     }
+}
+
+/// The question to ask before `run`, where `client`'s server takes your password for it. Where
+/// it doesn't there's nothing to ask, and `run` is done.
+pub fn first_prove<V: 'static>(
+    ask: Ask,
+    client: &ClientHandle,
+    view: &mut V,
+    cx: &mut Context<V>,
+    run: impl Fn(&mut V, Given, &mut Context<V>) + 'static,
+) -> Option<Confirmation> {
+    if client.server_has_keys() {
+        return Some(Confirmation::for_a_key(ask, client, cx, run));
+    }
+    run(view, Given::nothing(), cx);
+    None
 }
 
 /// `run` on the view `cx` belongs to, if it's still open.
@@ -150,11 +192,6 @@ pub struct ConfirmDialog {
 }
 
 impl ConfirmDialog {
-    #[cfg(test)]
-    pub fn asks(&self) -> &Ask {
-        &self.ask
-    }
-
     pub fn new(ask: Ask, theme: Theme, cx: &mut Context<Self>) -> Self {
         ConfirmDialog {
             ask,
@@ -179,6 +216,11 @@ impl ConfirmDialog {
     pub fn or_not(mut self, no: &'static str, stay: bool) -> Self {
         (self.no, self.stay) = (no, stay);
         self
+    }
+
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
     }
 
     /// Its action loses nothing, if so.
@@ -239,7 +281,7 @@ impl Render for ConfirmDialog {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .rounded(px(t.radius.md))
+            .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
             .bg(c.panel)

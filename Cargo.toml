@@ -26,6 +26,7 @@ members = [
     "crates/global-keys",
     "crates/helper-program",
     "crates/lab",
+    "crates/licences",
     "crates/marks",
     "crates/mcp-lines",
     "crates/media-livekit",

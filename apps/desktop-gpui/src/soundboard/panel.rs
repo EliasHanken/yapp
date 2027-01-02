@@ -28,6 +28,7 @@ use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
 use crate::ui::button::ghost_button;
 use crate::ui::check_box::check_row;
+use crate::ui::focus::says_disabled;
 use crate::ui::load_failed::retry_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
@@ -294,7 +295,10 @@ impl SoundPanel {
             .px(Theme::space(2))
             .rounded(px(t.radius.sm))
             .when(lit, |d| d.aria_active_descendant().bg(c.selected))
-            .when(ready, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)))
+            .map(|d| match ready {
+                true => d.cursor_pointer().hover(|s| s.bg(c.hover)),
+                false => says_disabled(d),
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.lit = ix;
                 this.play(id, cx);

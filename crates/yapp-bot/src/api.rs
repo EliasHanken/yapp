@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
 use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
+use yapp_protocol::agent_doing::SayAgentDoingRequest;
 use yapp_protocol::agent_tabs::{EndTabRequest, JobHow, JobPage, MakeTabRequest};
 use yapp_protocol::agents::{
     AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
@@ -450,6 +451,32 @@ impl Client {
     fn tab_url(&self, channel: ChannelId, order: MessageId, more: &[&str]) -> Url {
         let (channel, order) = (channel.to_string(), order.to_string());
         self.url(&[&["channels", &channel, "tabs", &order], more].concat())
+    }
+
+    /// For an agent (`messages:write`): what kind of work it does now for the job that its owner's
+    /// message `order` began, in that message's channel. It holds for
+    /// [`HOLDS_FOR_S`](yapp_protocol::agent_doing::HOLDS_FOR_S), so say it again before that. `conflict`
+    /// once the job is over, and with too many under way. A server knows this if it names
+    /// [`AGENTS_DOING`](yapp_protocol::version::AGENTS_DOING) among the agent's features.
+    pub async fn say_agent_doing(
+        &self,
+        channel: ChannelId,
+        order: MessageId,
+        doing: &SayAgentDoingRequest,
+    ) -> Result<()> {
+        let url = self.doing_url(channel, order);
+        self.send(Method::PUT, url, Some(doing)).await.map(drop)
+    }
+
+    /// For an agent: that job is over, so it does nothing for it any more.
+    pub async fn end_agent_doing(&self, channel: ChannelId, order: MessageId) -> Result<()> {
+        let url = self.doing_url(channel, order);
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
+    fn doing_url(&self, channel: ChannelId, order: MessageId) -> Url {
+        let (channel, order) = (channel.to_string(), order.to_string());
+        self.url(&["channels", &channel, "doing", &order])
     }
 
     /// What the bot keeps under `key`, or `None` if nothing. Storage is this

@@ -202,6 +202,48 @@ by the app's own timers, 30 times a second. On 2027-01-01, a release build on a 
 (load 12), the processor's work alone: 0.35 ms a frame in the middle, 0.66 ms at the 95th
 percentile, and over the hour 0.7 % of a core, no more in the last minute than in the first.
 
+`drawing card <folder>` needs no fixture. What an agent made, a thread and a picture open from the
+chat and go back: pictures of both ways, dark and light, wide and narrow, and what the frames on
+the way cost.
+
+`drawing ai <folder> <fixture>` does the same for the message field that asks an agent: pictures
+of it in dark and light and at each moment of its light, a frame as it turns to AI and back, a minute
+of each of those moments as the app's own timers have them drawn, and an hour in which the agent
+works. On 2027-01-02, a release build on a busy Mac: 0.75 % of a core while the light breathes and
+somebody is there, 1.7 to 2.3 % while the agent thinks or builds, 2.9 % over the hour (2.8 before the
+light breathed), and nothing at all in the chat, while the agent waits for you, and once nobody did
+anything for 30 seconds.
+
+`drawing fields <folder> <fixture>` puts pictures of every other message field in a folder: a
+channel's, a thread's and a direct message's, with a command and with code.
+
+`drawing beside <folder>` puts pictures of the panel beside a channel in a folder, with agents at
+work and at rest, and people. It needs no fixture, and prints what an hour costs with all of them at
+rest and with one at work.
+
+`drawing sends <folder> <fixture>` sends a message to people and one to an agent, dark and light:
+pictures of the words on their way to their row, and how long each frame of that takes. On 2027-01-01,
+a release build on a busy Mac (load 11 to 13), six times: 0.6 to 1.0 ms a frame in the middle, 1.5 ms at
+most at the 95th percentile, and 2.2 ms for the slowest of 3,192.
+
+`drawing gifs <fixture>` adds six GIFs to a chat, one after the other, whose frames stay for 100,
+100, 100, 70, 50 and 40 ms (#872), and lets 20 seconds go by on a screen of 60 and of 240 Hz. It says
+how many pictures of the window a second that makes, which parts are drawn for them, and what one
+drawing costs for everything, for the messages and for a small view. On 2027-01-01, a release build on
+a busy Mac (load 10), the processor's work alone, three runs in turns with the build before:
+
+| Screen | GIFs each at their own moment | In step |
+|---|---|---|
+| 60 Hz | 49.3 pictures a second, 1.3 to 1.6 % of a core | 40.0, 1.0 to 1.3 % |
+| 240 Hz | 76.5 pictures a second, 1.7 to 2.4 % of a core | 48.6, 1.2 to 1.7 % |
+
+Of the cached parts only the messages are drawn for them. That takes 0.24 ms in the middle, and the
+least one can draw in the window 0.12 ms.
+
+`drawing work <folder>` puts pictures of an agent at work in a folder, from the order in the chat
+to what came of it: dark and light, in a wide and a narrow window, and each change on its way in `moves`.
+It needs no fixture.
+
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The
 goal is 16 ms. On 2026-12-28, a debug build (`cargo build -p yapp-desktop --example drawing

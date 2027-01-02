@@ -34,7 +34,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareKind, ShareSlot};
 
-use super::{Calls, SoundOf};
+use super::{Calls, SoundOf, TileSize};
 use crate::engine::Shared;
 
 /// How long an engine waits for the person in the system's picker before giving up.
@@ -211,6 +211,9 @@ pub enum ShareError {
     /// The server is too old for a second share: nothing was captured.
     #[error("this server takes one shared screen from each person")]
     OneOnly,
+    /// Your other share shows that already: nothing was captured.
+    #[error("you already share that")]
+    AlreadyShared,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]
@@ -457,6 +460,26 @@ pub(super) struct YourShare {
     pub(super) started: ShareStarted,
 }
 
+/// The lines there are of a share's picture, by its size; the smallest is always sent.
+const LINES: [u32; 3] = [USUAL_LINES, 1440, 2160];
+pub(crate) const USUAL_LINES: u32 = 1080;
+
+/// The most of them this computer asks for. Windows decodes on the processor, and what 4K costs
+/// it there isn't measured yet (#1064).
+const MOST_LINES: u32 = if cfg!(target_os = "windows") {
+    1440
+} else {
+    2160
+};
+
+/// How many lines a share needs to be sharp where it's drawn at `size`, if more than the usual.
+pub(super) fn lines_of_use(size: TileSize) -> Option<u32> {
+    let high = size.height.min(size.width * 9 / 16);
+    let enough = LINES.into_iter().find(|lines| *lines >= high);
+    let lines = enough.unwrap_or(MOST_LINES).min(MOST_LINES);
+    (lines > USUAL_LINES).then_some(lines)
+}
+
 /// The shares you asked to watch: which, and since when it has been on (`None`: that
 /// wasn't known yet as you opened it).
 pub(crate) type Watching = HashMap<ShareId, Option<OffsetDateTime>>;
@@ -508,6 +531,18 @@ mod tests {
     use super::*;
     use yapp_domain::ChannelId;
     use yapp_protocol::share::ShareDto;
+
+    #[test]
+    fn a_share_shown_larger_than_1080_lines_can_use_more() {
+        let lines = |width, height| lines_of_use(TileSize { width, height });
+        assert_eq!(lines(640, 360), None);
+        assert_eq!(lines(1920, 1080), None);
+        assert_eq!(lines(2400, 1350), Some(1440));
+        assert_eq!(lines(1800, 1400), None, "high, but not wide");
+        for (width, height) in [(3200, 1800), (7680, 4320)] {
+            assert_eq!(lines(width, height), Some(MOST_LINES));
+        }
+    }
 
     fn frame(width: u32) -> ShareFrame {
         ShareFrame {
@@ -587,6 +622,7 @@ mod tests {
             sharing: sharing.then_some(ShareDto {
                 kind: Some(ShareKind::Window),
                 since: OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -662,6 +698,7 @@ mod tests {
         let on = |minute: u64| ShareDto {
             kind: Some(ShareKind::Screen),
             since: OffsetDateTime::UNIX_EPOCH + Duration::from_secs(minute * 60),
+            sound: false,
         };
         let seat = |first, second| VoiceStateDto {
             user_id: ada,

@@ -423,7 +423,7 @@ impl LinesBox {
             .flex()
             .overflow_x_scroll()
             .track_scroll(&self.tabs_scroll)
-            .child(pill(Look::new(c.accent, 0.0)))
+            .child(pill(Look::new(c.text, 0.0)))
             .children(tabs)
             .into_any_element()
     }

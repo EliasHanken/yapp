@@ -2,17 +2,22 @@
 //! fields, a webhook's card and actions, and the URL box that offers to copy secrets
 //! without ever showing them.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 use time::macros::datetime;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::webhooks::NewWebhook;
-use yapp_domain::{ChannelId, UserId, WebhookId, WorkspaceId};
+use yapp_domain::{ChannelId, Role, Standing, UserId, WebhookId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::webhooks::WebhookDto;
 
-use super::{Copyable, Shown, WebhooksPage, new_webhook, outlived};
+use super::{Copyable, Shown, WebhooksEvent, WebhooksPage, new_webhook, outlived};
 use crate::a11y_tree;
-use crate::form::testing::press;
+use crate::confirm::Confirmation;
+use crate::form::testing::{ClosesWindow, client_served, press, run_jobs_until};
+use crate::password_sheet::testing::{again, give, says};
 use crate::remote::Remote;
 use crate::theme::Theme;
 
@@ -36,6 +41,7 @@ fn github(channel: ChannelId) -> WebhookDto {
         created_by: Some(user("ada", "Ada", false)),
         created_at: datetime!(2026-12-19 09:00:00 UTC),
         last_used_at: None,
+        needs_address: false,
     }
 }
 
@@ -89,7 +95,7 @@ fn a_webhook_shows_where_it_posts_and_offers_a_new_url_and_delete(cx: &mut TestA
 
     let tree = a11y_tree::tree(cx);
     tree.labelled("GitHub (bot), posts in #deploys, last used Never");
-    for action in ["New URL", "Delete", "Make webhook"] {
+    for action in ["New URL for GitHub", "Delete GitHub", "Make webhook"] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }
     assert_eq!(tree.labelled("Name").role, "TextInput");
@@ -283,4 +289,177 @@ fn a_url_is_enough_to_have_copied_and_github_takes_both() {
         shown.copied = copied.to_vec();
         assert_eq!(shown.is_copied(), enough, "{copied:?}");
     }
+}
+
+/// What a server said to each request, and what it was sent.
+type Sent = std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
+
+struct Asking<'a> {
+    view: gpui::Entity<WebhooksPage>,
+    _closes: ClosesWindow,
+    rt: tokio::runtime::Runtime,
+    cx: &'a mut VisualTestContext,
+    client: ClientHandle,
+    sent: Sent,
+    asked: Rc<RefCell<Vec<Confirmation>>>,
+    _dir: tempfile::TempDir,
+}
+
+/// The page on a server that takes "right" for the password, where `GitHub` has no URL.
+fn asking(cx: &mut TestAppContext) -> Asking<'_> {
+    cx.update(crate::keys::bind_keys);
+    let sent = Sent::default();
+    let log = sent.clone();
+    let channel = ChannelId::new();
+    let mut hook = github(channel);
+    hook.needs_address = true;
+    let listed = hook.clone();
+    let (rt, client, dir) = client_served(move |request| {
+        let answer = match request.method.as_str() {
+            "GET" => (200, serde_json::json!({"webhooks": [listed]}).to_string()),
+            _ => {
+                let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+                let right = body["proof"]["password"] == "right";
+                log.lock().unwrap().push((request.path, body));
+                match right {
+                    true => (200, made(&listed)),
+                    false => (403, WRONG.to_owned()),
+                }
+            }
+        };
+        async move { answer }
+    });
+    let friends = (WorkspaceId::new(), "Friends".to_owned());
+    client.pretend_all_to_run(friends.0, Standing::built_in(Role::Owner));
+    client.pretend_server_has_keys(true);
+    let (handle, shown) = (crate::job::Jobs::on(rt.handle()), client.clone());
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut p = WebhooksPage::new(handle, shown, Theme::load(false), friends, cx);
+        p.set_channels(vec![(channel, "deploys".into())], cx);
+        p.webhooks = Remote::Loaded(vec![hook]);
+        p
+    });
+    let asked: Rc<RefCell<Vec<Confirmation>>> = Rc::default();
+    let hears = asked.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &WebhooksEvent, _| {
+            let WebhooksEvent::Confirm(question) = event;
+            hears.borrow_mut().push(question.clone());
+        })
+        .detach();
+    });
+    Asking {
+        _closes: ClosesWindow::of(cx),
+        view,
+        cx,
+        rt,
+        client,
+        sent,
+        asked,
+        _dir: dir,
+    }
+}
+
+const WRONG: &str = r#"{"error":{"code":"wrong_password","message":"-"}}"#;
+
+fn made(hook: &WebhookDto) -> String {
+    serde_json::json!({
+        "webhook": hook,
+        "secrets": {"path": "/v1/hooks/id/yapp_wh_test-not-real", "github_secret": SECRET},
+    })
+    .to_string()
+}
+
+/// A wrong password leaves the name as it was; the right one makes it.
+#[gpui::test]
+fn a_new_webhook_takes_your_password(cx: &mut TestAppContext) {
+    // What's named last goes first.
+    let Asking {
+        _dir,
+        rt,
+        _closes,
+        view,
+        cx,
+        client,
+        sent,
+        asked,
+    } = asking(cx);
+    let name =
+        |cx: &mut VisualTestContext| view.read_with(cx, |p, cx| p.name.read(cx).text().to_owned());
+    view.update(cx, |p, cx| {
+        p.name.update(cx, |n, cx| n.set_text("Deploys", cx))
+    });
+    press(cx, "webhook-create");
+    assert!(sent.lock().unwrap().is_empty(), "it asks first");
+    let question = asked.borrow_mut().pop().expect("a question");
+    assert_eq!(question.ask.title, "Make the webhook Deploys in Friends?");
+    // Left there: nothing is made, and the name is still filled in.
+    assert_eq!(name(cx), "Deploys");
+
+    let sheet = give(&question, "wrong", &rt, &client, cx);
+    assert!(run_jobs_until(&rt, cx, |cx| says(&sheet, cx).is_some()));
+    assert_eq!(says(&sheet, cx).as_deref(), Some("That password is wrong."));
+    assert_eq!(name(cx), "Deploys");
+    view.read_with(cx, |p, _| assert!(p.notice.is_none() && !p.busy));
+
+    again(&sheet, "right", cx);
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |p, _| p.shown.is_some());
+    assert!(run_jobs_until(&rt, cx, shown));
+    assert_eq!(name(cx), "");
+    let sent = sent.lock().unwrap();
+    let bodies: Vec<_> = sent
+        .iter()
+        .map(|(_, b)| (&b["name"], &b["proof"]["password"]))
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            (&"Deploys".into(), &"wrong".into()),
+            (&"Deploys".into(), &"right".into())
+        ]
+    );
+}
+
+#[gpui::test]
+fn one_without_a_url_says_so_and_gets_one(cx: &mut TestAppContext) {
+    // What's named last goes first.
+    let Asking {
+        _dir,
+        rt,
+        _closes,
+        view,
+        cx,
+        client,
+        sent,
+        asked,
+    } = asking(cx);
+    let tree = a11y_tree::tree(cx);
+    tree.labelled("GitHub (bot), posts in #deploys, last used Never, needs a new URL");
+    view.update(cx, |p, cx| {
+        let hook = p.webhooks.loaded().unwrap()[0].clone();
+        p.ask_for_new_url(&hook, cx);
+    });
+    cx.run_until_parked();
+    let question = asked.borrow_mut().pop().expect("a question");
+    assert!(
+        question.ask.detail.contains("It has none now"),
+        "{:?}",
+        question.ask
+    );
+    let _sheet = give(&question, "right", &rt, &client, cx);
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |p, _| p.shown.is_some());
+    assert!(run_jobs_until(&rt, cx, shown));
+    assert!(sent.lock().unwrap()[0].0.ends_with("/regenerate"));
+}
+
+#[gpui::test]
+fn a_long_name_stays_inside_its_card(cx: &mut TestAppContext) {
+    let channel = ChannelId::new();
+    let mut hook = github(channel);
+    hook.name = "A webhook whose name is as long as a name may be, which is 64".into();
+    let (_, cx, _rt) = page(cx, channel, vec![hook]);
+    cx.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(600.0)));
+    cx.run_until_parked();
+    let name = cx.debug_bounds("webhook-name").expect("drawn");
+    assert!(name.right() < gpui::px(300.0), "{name:?}");
 }

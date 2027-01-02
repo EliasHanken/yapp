@@ -432,6 +432,11 @@ pub const VOICE_REACT: &str = "voice.react.v1";
 /// it goes on seeing the first; a server without it has no such routes.
 pub const SHARE_SECOND: &str = "share.second.v1";
 
+/// Whether sound goes along with a share, before anyone opens it: `sound` in a
+/// [`crate::share::StartShareRequest`] and in a [`crate::share::ShareDto`]. An app that knows it
+/// says nothing of sound to a server without it, which would never say it back.
+pub const SHARE_SOUND: &str = "share.sound.v1";
+
 /// A workspace's docs ([`crate::docs`]): their routes under `/v1/workspaces/{id}/docs` and
 /// `/v1/docs/{id}`. A server without it has none of them, and an app offers no Docs there.
 pub const DOCS: &str = "docs.v1";
@@ -461,6 +466,10 @@ pub const DOCS_COMMENTS: &str = "docs.comments.v1";
 /// Finding words in the text of docs ([`crate::docs_search`]). An app without it finds pages by
 /// name only, in the list it has; so does any app on a server without it.
 pub const DOCS_SEARCH: &str = "docs.search.v1";
+/// Deleting an account can take the comments its person wrote in docs along
+/// ([`crate::account::DeleteAccountRequest::delete_comments`]). To a server without it an app
+/// doesn't send that, and says that they stay.
+pub const ACCOUNT_COMMENTS: &str = "account.comments.v1";
 /// What your friends are doing ([`crate::doing`], docs/plans/2026-12-30-playing.md): `PUT
 /// /v1/account/doing` and the frame `friend.doing`, which reaches only connections that name
 /// this. An app says nothing to a server without it; an app without it is answered as on an
@@ -475,6 +484,7 @@ pub const DOCS_FEATURES: &[&str] = &[
     DOCS_LIVE,
     DOCS_COMMENTS,
     DOCS_SEARCH,
+    ACCOUNT_COMMENTS,
 ];
 
 /// Agents ([`crate::agents`], docs/plans/2026-12-29-agents-server.md). Listed only by a server its
@@ -511,6 +521,10 @@ pub const AGENTS_DOING: &str = "agents.doing.v1";
 /// ([`JobStep::failed`](crate::agent_tabs::JobStep::failed)). An older server refuses a page with any
 /// of them. For agents alone, as [`AGENTS_PAGES`]. An app needs no feature for what it's told of it.
 pub const AGENTS_TAB_2: &str = "agents.tab.v2";
+
+/// What works without signing in asks for your password to be made, and is listed
+/// ([`crate::keys`]). A server that has this answers an app that doesn't ask with words for people.
+pub const KEYS: &str = "keys.v1";
 
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
@@ -596,6 +610,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_TABLE,
     GAMES_PROGRAM,
     SHARE_SECOND,
+    SHARE_SOUND,
     DOCS,
     DOCS_TREE,
     DOCS_ACCESS,
@@ -615,6 +630,8 @@ pub const FEATURES: &[&str] = &[
     APPS_ANSWER,
     AGENTS_TAB,
     AGENTS_DOING,
+    KEYS,
+    ACCOUNT_COMMENTS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

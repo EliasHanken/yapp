@@ -18,3 +18,10 @@ pub(crate) fn until_still(cx: &mut VisualTestContext) -> usize {
     assert!(frames < 300, "it never comes to rest");
     frames
 }
+
+/// A second's frames, in which what opens or changes has come to rest. For the whole shell, where
+/// one frame after the other is asked for: the mark of its first frame (`shell::when_painted`) is
+/// given by the window's root, which its tests don't have.
+pub(crate) fn a_second(cx: &mut VisualTestContext) {
+    (0..60).for_each(|_| _ = frame(cx));
+}

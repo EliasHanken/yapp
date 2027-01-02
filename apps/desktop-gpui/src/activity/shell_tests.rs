@@ -25,6 +25,7 @@ use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::friends::tests::{incoming, lists, person};
 use crate::shell::Shell;
 use crate::shell_fixture::{message as in_channel, seq, workspace};
+use crate::ui::sheet::AROUND;
 
 struct Opened<'a> {
     shell: Entity<Shell>,
@@ -373,8 +374,9 @@ fn done_is_said_in_the_corner_and_over_no_row(cx: &mut TestAppContext) {
         assert!(!toast.intersects(&row), "{toast:?} {row:?}");
     }
     let window = o.cx.update(|window, _| window.viewport_size());
-    assert_eq!(toast.right(), window.width - px(16.0));
-    assert_eq!(toast.bottom(), window.height - px(16.0));
+    let from_edge = px(AROUND + 16.0);
+    assert_eq!(toast.right(), window.width - from_edge);
+    assert_eq!(toast.bottom(), window.height - from_edge);
 }
 
 #[gpui::test]
@@ -774,7 +776,7 @@ fn a_forum_is_read_with_its_posts_beside_the_thread(cx: &mut TestAppContext) {
     o.wait();
     assert_eq!(o.unread(), 2);
     o.click("beside-whole");
-    assert!(o.read(|s| s.thread.is_some() && !s.thread_covers_the_chat()));
+    assert!(o.read(|s| s.thread.is_some() && !s.side_covers_the_chat()));
     o.wait();
     assert_eq!(o.unread(), 0);
 }

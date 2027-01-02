@@ -3,6 +3,7 @@
 
 use gpui::Modifiers;
 use yapp_domain::MessageId;
+use yapp_protocol::agent_doing::{AgentDoing, AgentDoingDto, AgentDoingKind};
 use yapp_protocol::agent_tabs::{PanelJobDto, TabAgentDto};
 use yapp_protocol::http::{MessageDto, ReplyRef};
 
@@ -11,9 +12,10 @@ use yapp_protocol::panels::RowTone;
 
 use super::super::doing::doing;
 use super::*;
+use crate::motion::frames::a_second;
 
 /// A tab of Forge, an agent of `owner`, for the job that `order` began.
-fn job(order: MessageId, owner: UserId) -> PanelDto {
+pub(super) fn job(order: MessageId, owner: UserId) -> PanelDto {
     PanelDto {
         bot: UserDto {
             bot: true,
@@ -47,7 +49,7 @@ fn with_a_job<'a>(cx: &'a mut TestAppContext, role: Role, yours: bool) -> (Opene
     (o, channel)
 }
 
-fn arrives(o: &mut Opened<'_>, message: MessageDto) {
+pub(super) fn arrives(o: &mut Opened<'_>, message: MessageDto) {
     let channel_id = message.channel_id;
     let kept = o.cache.apply_messages(vec![message]);
     o.rt.block_on(kept).expect("kept");
@@ -90,7 +92,8 @@ fn the_message_about_a_job_leads_to_its_tab(cx: &mut TestAppContext) {
     let open = |o: &mut Opened<'_>| {
         let tree = a11y_tree::tree(o.cx);
         let buttons = tree.with_role("Button").into_iter();
-        let named = buttons.filter(|b| b.label.as_deref() == Some("Open the tab Dark theme"));
+        let named =
+            buttons.filter(|b| b.label.as_deref() == Some("Open Dark theme beside the chat"));
         named.count()
     };
     assert_eq!(open(&mut o), 0, "there's no tab");
@@ -99,31 +102,238 @@ fn the_message_about_a_job_leads_to_its_tab(cx: &mut TestAppContext) {
     assert_eq!(open(&mut o), 1);
     let button = o.cx.debug_bounds("open-job-tab").expect("the button");
     o.cx.simulate_click(button.center(), Modifiers::default());
-    assert!(tabs(&mut o)[1].1, "it's open");
+    assert!(o.shell(|s, _, _| s.panel_beside_the_chat().is_some()));
+    assert!(tabs(&mut o)[0].1, "the chat is still there");
 }
 
-/// The tab and our own line say what the job is called. Its page doesn't say it once more.
+/// What a page of a job says besides how it stands.
+fn page_of(says: &str, tone: RowTone, note: &str, steps: &[Option<RowTone>]) -> Vec<WidgetNode> {
+    let done = steps.iter().filter(|step| **step == Some(RowTone::Good));
+    let top = PanelRow {
+        title: Some("Dark theme".into()),
+        note: Some(note.into()),
+        value: Some(says.into()),
+        value_note: Some(format!("{} of {} done", done.count(), steps.len())),
+        tone: Some(tone),
+        ..PanelRow::new("job")
+    };
+    let step = |(n, tone): (usize, &Option<RowTone>)| PanelRow {
+        title: Some(format!("Do {}", n + 1)),
+        tone: *tone,
+        ..PanelRow::new(format!("step-{n}"))
+    };
+    let files = (0..2).map(|n| PanelRow {
+        title: Some(format!("src/{n}.css")),
+        note: Some("The dark colours.".into()),
+        ..PanelRow::new(format!("file-{n}"))
+    });
+    let mut content = vec![WidgetNode::Rows { rows: vec![top] }];
+    if !steps.is_empty() {
+        let rows = steps.iter().enumerate().map(step).collect();
+        content.push(WidgetNode::Rows { rows });
+    }
+    content.push(WidgetNode::Rows {
+        rows: files.collect(),
+    });
+    content
+}
+
+/// The open job goes on, or it's over.
+fn is_over(o: &mut Opened<'_>, over: bool) {
+    o.shell(|s, _, cx| {
+        let mut tab = s.panels_here()[0].clone();
+        tab.job.as_mut().unwrap().over = over;
+        s.panels_listed(s.channel.unwrap(), vec![tab], cx);
+    });
+}
+
+/// The server says what the agent of the open job does, or that it does nothing.
+fn does(o: &mut Opened<'_>, kind: Option<AgentDoingKind>) {
+    o.shell(|s, _, cx| {
+        let tab = s.panels_here()[0].clone();
+        let channel_id = s.channel.unwrap();
+        s.client.pretend_agent_doing(AgentDoing {
+            channel_id,
+            agent_id: tab.bot.id,
+            order: tab.job.unwrap().order,
+            doing: kind.map(|kind| AgentDoingDto {
+                kind,
+                helpers: None,
+                since: OffsetDateTime::now_utc(),
+            }),
+        });
+        s.on_event(Some(ClientEvent::AgentDoingChanged { channel_id }), cx);
+    });
+}
+
+const PAST: Option<RowTone> = Some(RowTone::Good);
+const NOW: Option<RowTone> = Some(RowTone::Busy);
+
 #[gpui::test]
-fn a_jobs_page_begins_with_who_asked_for_it(cx: &mut TestAppContext) {
+fn a_job_says_what_its_agent_does_right_now(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    is_over(&mut o, false);
+    let working = page_of(
+        "Working",
+        RowTone::Busy,
+        "Ida asked for it",
+        &[PAST, NOW, None],
+    );
+    answers(&mut o, Ok(page(1, working)));
+    let head = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let heads = tree.with_role("Heading").into_iter();
+        let heads: Vec<String> = heads.filter_map(|head| head.label.clone()).collect();
+        heads.last().cloned().unwrap_or_default()
+    };
+    assert_eq!(head(&mut o), "Do 2");
+    assert!(says(&mut o, "Do 1, done") && says(&mut o, "Do 2, going on"));
+    assert!(says(&mut o, "1 step to come"));
+    does(&mut o, Some(AgentDoingKind::Thinking));
+    assert_eq!(head(&mut o), "Thinking");
+    // Who hears the page is told only when it stands another way.
+    assert!(says(&mut o, "Forge is at work"));
+    does(&mut o, Some(AgentDoingKind::WaitingForYes));
+    assert!(says(&mut o, "Forge: Needs your yes"));
+    assert!(says(&mut o, "Waiting for your yes"));
+    does(&mut o, None);
+    assert_eq!(head(&mut o), "Do 2", "as the page says");
+}
+
+#[gpui::test]
+fn it_says_for_whom_it_waits_before_what_is_to_come(cx: &mut TestAppContext) {
     let (mut o, _) = with_a_job(cx, Role::Member, false);
-    for (called, begins_with) in [
-        ("Dark theme", "Mira asked for it"),
-        ("Another name", "Another name"),
-    ] {
+    open_nth(&mut o, 0);
+    is_over(&mut o, false);
+    let note = "Mira asked for it. The question is at Mira's computer";
+    let waits = page_of("Waits for its owner", RowTone::Warning, note, &[NOW, None]);
+    answers(&mut o, Ok(page(1, waits)));
+    let items: Vec<String> = (a11y_tree::tree(o.cx).with_role("ListItem").into_iter())
+        .filter_map(|item| item.label.clone())
+        .filter(|item| item.contains("Do ") || item.contains("question"))
+        .collect();
+    let question = "Waiting for a yes from its owner, The question is at Mira's computer";
+    assert_eq!(items, ["Do 1, waits", question]);
+    assert!(says(&mut o, "1 step to come"));
+}
+
+#[gpui::test]
+fn what_is_done_folds_and_opens_by_the_keyboard(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    is_over(&mut o, false);
+    let steps = [PAST, PAST, PAST, NOW, None];
+    let working = page_of("Working", RowTone::Busy, "Ida asked for it", &steps);
+    answers(&mut o, Ok(page(1, working)));
+    a_second(o.cx);
+    assert!(!says(&mut o, "Do 1") && says(&mut o, "Do 3"));
+    o.tab_to("1 step done");
+    o.press("enter");
+    a_second(o.cx);
+    assert!(says(&mut o, "Do 1, done"));
+    assert_eq!(focused(&mut o).as_deref(), Some("Only the last ones"));
+    o.press("space");
+    a_second(o.cx);
+    assert!(!says(&mut o, "Do 1"));
+    assert!(!says(&mut o, "src/0.css"), "files are closed");
+    o.tab_to("2 files changed");
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert!(says(&mut o, "src/0.css"));
+}
+
+#[gpui::test]
+fn a_long_plan_says_how_many_are_to_come(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    is_over(&mut o, false);
+    let mut steps = vec![NOW];
+    steps.extend([None; 29]);
+    let working = page_of("Working", RowTone::Busy, "Ida asked for it", &steps);
+    answers(&mut o, Ok(page(1, working)));
+    assert!(!says(&mut o, "Do 5"));
+    o.tab_to("29 steps to come");
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert!(says(&mut o, "Do 5") && says(&mut o, "Do 30"));
+    assert_eq!(focused(&mut o).as_deref(), Some("29 steps to come"));
+}
+
+/// The result comes first, and there's nothing of the plan that isn't on the page.
+#[gpui::test]
+fn a_job_that_is_done_is_one_card(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    is_over(&mut o, false);
+    let steps = [PAST, PAST, NOW];
+    let working = page_of("Working", RowTone::Busy, "Ida asked for it", &steps);
+    answers(&mut o, Ok(page(1, working)));
+    is_over(&mut o, true);
+    let note = "Ida asked for it. It took 12 minutes";
+    let mut done = page_of("Done", RowTone::Good, note, &[]);
+    if let WidgetNode::Rows { rows } = &mut done[0] {
+        rows[0].value_note = Some("3 of 3 done".into());
+    }
+    answers(&mut o, Ok(page(2, done)));
+    a_second(o.cx);
+    assert!(says(&mut o, "Done in 12 minutes, 3 steps"));
+    assert!(!says(&mut o, "Do 3"));
+    let tree = a11y_tree::tree(o.cx);
+    assert!(tree.has("Button", "2 files changed"));
+}
+
+/// Steps that came, folded and gathered are still at once after that, and with less motion asked
+/// for they never move.
+#[gpui::test]
+fn nothing_is_drawn_once_all_is_in_its_place(cx: &mut TestAppContext) {
+    // How often the page is drawn in the next second. The app around it always asks for frames in
+    // a test, so those don't tell.
+    let drawn = |o: &mut Opened<'_>| {
+        let page = |o: &mut Opened<'_>| o.shell(|s, _, cx| s.sections.messages.read(cx).drawn);
+        let before = page(o);
+        for _ in 0..60 {
+            crate::motion::frames::frame(o.cx);
+        }
+        page(o) - before
+    };
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    // After a change the app asks for the tabs again, at a moment of its own, and each answer draws
+    // once, on any panel. Something that moves draws 60 times a second.
+    let rests = |o: &mut Opened<'_>| {
+        drawn(o);
+        (0..6).map(|_| drawn(o)).sum::<usize>() <= 6
+    };
+    for less_motion in [false, true] {
+        o.cx.update(|_, cx| cx.set_reduce_motion(less_motion));
         open_nth(&mut o, 0);
-        let top = PanelRow {
-            title: Some(called.into()),
-            note: Some("Mira asked for it".into()),
-            value: Some("Working".into()),
-            ..PanelRow::new("job")
+        is_over(&mut o, true);
+        let note = "Ida asked for it";
+        let stopped = |rev, steps: &[Option<RowTone>]| {
+            Ok(page(rev, page_of("Stopped", RowTone::Off, note, steps)))
         };
-        let rows = WidgetNode::Rows { rows: vec![top] };
-        answers(&mut o, Ok(page(1, vec![rows])));
-        let said = said(&mut o);
-        let begins = |label: &&String| label.contains("Working");
-        let line = said.iter().find(begins).expect("its first line");
-        assert!(line.starts_with(begins_with), "{line}");
+        answers(&mut o, stopped(1, &[PAST, NOW, None]));
+        assert!(rests(&mut o), "it's there");
+        answers(&mut o, stopped(2, &[PAST, PAST, PAST, NOW, None, None]));
+        let moved = drawn(&mut o);
+        assert_eq!(moved > 5, !less_motion, "drawn {moved} times");
+        assert!(rests(&mut o), "all is in its place");
         o.cx.simulate_keystrokes("escape");
+    }
+}
+
+/// In a narrow window too, all of it is inside the page.
+#[gpui::test]
+fn a_job_fits_a_narrow_window(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    resize(&mut o, NARROW);
+    open_nth(&mut o, 0);
+    let stopped = page_of("Stopped", RowTone::Off, "Ida asked for it", &[PAST, NOW]);
+    answers(&mut o, Ok(page(1, stopped)));
+    let page = o.cx.debug_bounds("panel-page").expect("the page");
+    for part in ["job-work", "work-head", "work-step-0-Do 2", "job-files"] {
+        let part = o.cx.debug_bounds(part).expect(part);
+        assert!(part.left() >= page.left() && part.right() <= page.right());
     }
 }
 
@@ -148,8 +358,10 @@ fn the_ball_of_a_job_does_what_its_page_says() {
             ahead: time::Duration::ZERO,
             job: None,
         };
-        assert_eq!(doing(&tab, None, yours), None, "nothing is known");
-        doing(&tab, Some(&page), yours).expect("the page says it")
+        assert_eq!(doing(&tab, None, yours, now), None, "nothing is known");
+        let later = doing(&tab, Some(&page), yours, now + time::Duration::MINUTE);
+        assert_ne!(later, Some(State::Done), "no longer news");
+        doing(&tab, Some(&page), yours, now).expect("the page says it")
     };
     use RowTone::{Bad, Busy, Good, Off, Warning};
     assert_eq!(does(false, Busy, false, true), State::Working);
@@ -163,9 +375,10 @@ fn the_ball_of_a_job_does_what_its_page_says() {
     }
 }
 
-/// A check says that a job is done just now. One that was done before its page came isn't.
+/// Whoever comes later sees it too, and it stays with the connection gone. What an agent does is
+/// known only from a page that's new.
 #[gpui::test]
-fn a_job_done_long_ago_isnt_celebrated_again(cx: &mut TestAppContext) {
+fn a_job_that_is_done_has_its_check(cx: &mut TestAppContext) {
     use crate::ball::{State, tests::SHOWS};
     use yapp_client_core::ConnectionState::{Offline, Online};
     let (mut o, _) = with_a_job(cx, Role::Member, true);
@@ -200,22 +413,17 @@ fn a_job_done_long_ago_isnt_celebrated_again(cx: &mut TestAppContext) {
     };
     assert_eq!(shows(&mut o), State::Idle, "its page isn't here");
     answers(&mut o, stands(1, RowTone::Good));
-    assert_eq!(shows(&mut o), State::Idle, "it was done before");
-
+    assert_eq!(shows(&mut o), State::Finished);
     is_connected(&mut o, false);
-    assert_eq!(shows(&mut o), State::Idle);
+    assert_eq!(shows(&mut o), State::Finished);
     is_connected(&mut o, true);
-    assert_eq!(shows(&mut o), State::Idle);
-    answers(&mut o, stands(1, RowTone::Good));
-    assert_eq!(shows(&mut o), State::Idle, "nor is it news now");
+    assert_eq!(shows(&mut o), State::Finished);
+    answers(&mut o, stands(2, RowTone::Bad));
+    assert_ne!(shows(&mut o), State::Finished, "it was cut off");
 
     // One at work isn't said to be while nobody knows.
-    o.shell(|s, _, cx| {
-        let mut tab = s.panels_here()[0].clone();
-        tab.job.as_mut().unwrap().over = false;
-        s.panels_listed(s.channel.unwrap(), vec![tab], cx);
-    });
-    answers(&mut o, stands(2, RowTone::Busy));
+    is_over(&mut o, false);
+    answers(&mut o, stands(3, RowTone::Busy));
     assert_eq!(shows(&mut o), State::Working);
     is_connected(&mut o, false);
     assert_eq!(shows(&mut o), State::Idle, "offline");
@@ -223,7 +431,7 @@ fn a_job_done_long_ago_isnt_celebrated_again(cx: &mut TestAppContext) {
     assert_eq!(shows(&mut o), State::Idle, "its page is from before");
     answers(&mut o, Err(yapp_client_core::ClientError::Closed));
     assert_eq!(shows(&mut o), State::Idle, "and there's no newer one");
-    answers(&mut o, stands(3, RowTone::Busy));
+    answers(&mut o, stands(4, RowTone::Busy));
     assert_eq!(shows(&mut o), State::Working);
 }
 

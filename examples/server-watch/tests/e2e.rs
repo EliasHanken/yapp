@@ -129,7 +129,7 @@ impl World {
         let manifest = yapp_app_manifest::Manifest::from_toml(MANIFEST).unwrap();
         let scopes: Vec<String> = manifest.scopes().iter().map(|s| s.to_string()).collect();
         let body = json!({ "app_id": app.app.id, "version": manifest.version().to_string(),
-                           "scopes": scopes });
+                           "scopes": scopes, "proof": { "password": PW } });
         let r = call(
             Method::POST,
             format!("/v1/workspaces/{}/apps", s.ws_a),

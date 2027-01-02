@@ -94,7 +94,8 @@ pub(super) async fn list(
     })
 }
 
-/// Whoever holds `installation`'s token, if they aren't in its workspace any more.
+/// Whoever holds `installation`'s token, if they aren't in its workspace any more. Nobody does once
+/// it has ended.
 async fn token_holder_gone(
     conn: &mut PgConnection,
     installation: InstallationId,
@@ -102,7 +103,9 @@ async fn token_holder_gone(
     let holder: Option<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
          FROM app_installations i JOIN users u ON u.id = i.token_holder \
-         WHERE i.id = $1 AND NOT EXISTS (SELECT 1 FROM memberships m \
+         WHERE i.id = $1 \
+         AND EXISTS (SELECT 1 FROM bot_tokens t WHERE t.installation_id = i.id) \
+         AND NOT EXISTS (SELECT 1 FROM memberships m \
            WHERE m.workspace_id = i.workspace_id AND m.user_id = u.id)",
     )
     .bind(installation.as_uuid())

@@ -63,6 +63,7 @@ fn message() -> MessageDto {
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         link_cards: None,
     }
@@ -105,6 +106,7 @@ fn golden_login() {
             deletion_cancelled: false,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     check(
@@ -121,6 +123,7 @@ fn golden_login() {
             deletion_cancelled: false,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     check(
@@ -523,7 +526,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_DOING),
+        Some(&yapp_protocol::version::ACCOUNT_COMMENTS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -568,6 +571,10 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::AGENTS_TAB, "agents.tab.v1");
     assert_eq!(yapp_protocol::version::AGENTS_DOING, "agents.doing.v1");
     assert_eq!(yapp_protocol::version::AGENTS_TAB_2, "agents.tab.v2");
+    assert_eq!(
+        yapp_protocol::version::ACCOUNT_COMMENTS,
+        "account.comments.v1"
+    );
 }
 
 #[test]
@@ -772,6 +779,7 @@ fn secrets_never_appear_in_debug_output() {
         deletion_cancelled: false,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -1687,6 +1695,7 @@ fn voice_types() {
             sharing: Some(yapp_protocol::share::ShareDto {
                 kind: Some(yapp_protocol::share::ShareKind::Window),
                 since: datetime!(2026-12-22 18:00:00 UTC),
+                sound: false,
             }),
             second_share: None,
             only_sound: None,
@@ -1724,6 +1733,7 @@ fn voice_types() {
                 token: "header.claims.signature".into(),
                 expires_at: time::macros::datetime!(2026-12-14 12:10 UTC),
                 sources: vec![yapp_protocol::share::MediaSource::Microphone],
+                share_max_kbps: None,
             }),
             direct: None,
         },
@@ -1795,6 +1805,22 @@ fn share_types() {
         "start_share_request",
         &StartShareRequest {
             kind: Some(ShareKind::Window),
+            sound: false,
+        },
+    );
+    check(
+        "start_share_request_with_sound",
+        &StartShareRequest {
+            kind: Some(ShareKind::Window),
+            sound: true,
+        },
+    );
+    check(
+        "share_with_sound",
+        &ShareDto {
+            kind: Some(ShareKind::Screen),
+            since: datetime!(2026-12-15 18:30 UTC),
+            sound: true,
         },
     );
     check(
@@ -1811,6 +1837,7 @@ fn share_types() {
             sharing: Some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since: datetime!(2026-12-15 18:30 UTC),
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -1833,6 +1860,20 @@ fn share_types() {
                 MediaSource::ScreenShare,
                 MediaSource::ScreenShareAudio,
             ],
+            share_max_kbps: None,
+        },
+    );
+    // A server whose owner set how much a share may use.
+    check(
+        "media_grant_with_share_limit",
+        &MediaGrantDto {
+            engine: MediaEngine::LiveKit,
+            url: "wss://media.example.org".into(),
+            room: "01900000-0000-7000-8000-000000000003".into(),
+            token: "header.claims.signature".into(),
+            expires_at: datetime!(2027-01-01 18:31 UTC),
+            sources: vec![MediaSource::Microphone, MediaSource::ScreenShare],
+            share_max_kbps: Some(12_000),
         },
     );
 }
@@ -1872,6 +1913,7 @@ fn camera_types() {
                 MediaSource::ScreenShareAudio,
                 MediaSource::Camera,
             ],
+            share_max_kbps: None,
         },
     );
     check(
@@ -2236,6 +2278,7 @@ fn sources_and_kinds_this_app_does_not_know_still_read() {
     let share: ShareDto =
         serde_json::from_str(r#"{"kind":"application","since":"2026-12-15T18:30:00Z"}"#).unwrap();
     assert_eq!(share.kind, Some(ShareKind::Other));
+    assert!(!share.sound, "nobody said that it has any");
     let start: StartShareRequest = serde_json::from_str(r#"{"kind":"application"}"#).unwrap();
     assert_eq!(
         start.kind,
@@ -3288,8 +3331,15 @@ fn account_deletion() {
         password: "delete-pw-secret".into(),
         username: "Alice".into(),
         delete_messages: true,
+        delete_comments: false,
     };
+    // As older servers know it: they'd refuse a field more.
     check("delete_account_request", &req);
+    let with_comments = DeleteAccountRequest {
+        delete_comments: true,
+        ..req.clone()
+    };
+    check("delete_account_request_comments", &with_comments);
     assert!(!format!("{req:?}").contains("delete-pw-secret"));
     check(
         "delete_account_response",
@@ -3308,12 +3358,13 @@ fn account_deletion() {
             deletion_cancelled: true,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     // Off unless asked, and nothing it doesn't know.
     let plain: DeleteAccountRequest =
         serde_json::from_str(r#"{"password":"p","username":"alice"}"#).unwrap();
-    assert!(!plain.delete_messages);
+    assert!(!plain.delete_messages && !plain.delete_comments);
     let extra = r#"{"password":"p","username":"alice","keep_files":true}"#;
     assert!(serde_json::from_str::<DeleteAccountRequest>(extra).is_err());
 }
@@ -3622,6 +3673,7 @@ fn webhook_types() {
         created_by: Some(user()),
         created_at: datetime!(2026-12-19 10:00:00 UTC),
         last_used_at: Some(datetime!(2026-12-19 11:30:00 UTC)),
+        needs_address: false,
     };
     check(
         "webhooks_response",
@@ -3635,9 +3687,15 @@ fn webhook_types() {
         ..webhook.clone()
     };
     check("webhook_never_used", &never_used);
+    let ended = WebhookDto {
+        needs_address: true,
+        ..never_used
+    };
+    check("webhook_needs_address", &ended);
     let req = CreateWebhookRequest {
         name: "GitHub".into(),
         channel_id: ChannelId::from_uuid(uid(3)),
+        proof: None,
     };
     check("create_webhook_request", &req);
     assert!(
@@ -3696,6 +3754,7 @@ fn webhook_types() {
         AuditAction::WebhookCreated,
         AuditAction::WebhookRegenerated,
         AuditAction::WebhookDeleted,
+        AuditAction::WebhookEnded,
     ] {
         let name = serde_json::to_value(action).unwrap();
         assert!(name.as_str().unwrap().starts_with("webhook_"), "{name}");

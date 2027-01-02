@@ -4,14 +4,17 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
-mod agent_doing;
+mod account_key;
+pub mod agent_doing;
 mod agents;
 pub mod ai_tokens;
 mod alone;
 mod api;
+mod app_settings;
 mod appearance;
 mod apps;
 pub mod ask;
+mod asks_in;
 mod at_once;
 mod backlog;
 mod bot_voice;
@@ -59,6 +62,7 @@ mod input_sensitivity;
 pub mod interactions;
 mod kept_files;
 mod kept_here;
+pub mod keys;
 pub mod known_servers;
 mod landing;
 mod left_at;
@@ -133,8 +137,10 @@ mod welcome;
 mod whereabouts;
 mod word_filter;
 
+pub use account_key::AccountKey;
 pub use agent_doing::AgentDoing;
 pub use alone::{AloneBecause, AloneTimes, LeftAlone};
+pub use app_settings::AppSettings;
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;

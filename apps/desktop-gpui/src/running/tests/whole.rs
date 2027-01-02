@@ -18,6 +18,7 @@ mod keys_in_lists;
 mod links;
 mod lists;
 mod look;
+mod narrow;
 mod secrets;
 mod sound_form;
 mod time_out;
@@ -132,6 +133,27 @@ fn a_screen_reader_finds_what_each_page_explains_once(cx: &mut TestAppContext) {
         let tree = a11y_tree::tree(p.cx);
         assert!(tree.has("Note", tab.description()), "{tab:?}");
         assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+    }
+}
+
+/// In the smallest window "Deleted" was cut to "Dele…".
+#[gpui::test]
+fn the_logs_kinds_are_whole_words_in_the_smallest_window(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Log);
+    p.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    p.cx.run_until_parked();
+    for kind in ["All", "Bans", "Deleted", "Roles", "Reports"] {
+        let drawn = p.cx.debug_bounds(format!("log-kind-{kind}").leak());
+        let drawn = drawn.expect("drawn").size.width;
+        let words = p.cx.update(|window, cx| {
+            let small = crate::appearance::theme(window, cx).size.small;
+            let mut font = crate::ui_font::ui_font();
+            font.weight = gpui::FontWeight::SEMIBOLD;
+            crate::ui_font::width_of(window.text_system(), kind, small, font)
+        });
+        // Its frame, and the same room at both sides.
+        let around = (Theme::space(2) + px(1.0)) * 2.0;
+        assert!(drawn >= words + around, "{kind}: {drawn} for {words}");
     }
 }
 

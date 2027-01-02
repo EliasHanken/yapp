@@ -92,7 +92,7 @@ pub(super) fn item<A>(
             (None, _) => Role::MenuItem,
         })
         .aria_label(label.clone())
-        .when_some(item.detail.clone(), |d, detail| d.aria_description(detail))
+        .when_some(item.described(), |d, words| d.aria_description(words))
         .when_some(item.checked, |d, checked| {
             d.aria_toggled(if checked {
                 Toggled::True
@@ -167,7 +167,7 @@ pub(super) fn item<A>(
         )
         .map(|d| match (item.checked, item.switch) {
             (Some(on), true) => d.child(switch(on, t)),
-            (Some(true), false) => d.child(icon(Icon::Check, CHECK.into(), c.accent)),
+            (Some(true), false) => d.child(icon(Icon::Check, CHECK.into(), c.text)),
             _ => d,
         })
         .when(submenu, |d| {

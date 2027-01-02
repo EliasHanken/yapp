@@ -26,8 +26,10 @@ use yapp_protocol::http::{
 use yapp_protocol::roles::WentRoleDto;
 use yapp_protocol::version::app_features;
 
+use crate::account_key::AccountKey;
 use crate::alone::AloneTimes;
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
+use crate::app_settings::AppSettings;
 use crate::cache::{
     Cache, DirectView, MessageView, Mute, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
@@ -56,6 +58,9 @@ pub struct ClientConfig {
     /// that said nothing since the last check is dropped as dead, so a server or
     /// network that stops answering shows as offline within two checks.
     pub link_check: Duration,
+    /// The settings of the whole app, which all its clients share. Without them, each account
+    /// keeps its own.
+    pub app_settings: Option<AppSettings>,
     /// Where the saved session lives. [`ClientConfig::new`] uses a file.
     pub token_store: TokenStore,
     /// Names this client in the User-Agent, which labels its sessions in the session
@@ -84,6 +89,7 @@ impl ClientConfig {
             data_dir,
             request_timeout: Duration::from_secs(10),
             link_check: Duration::from_secs(10),
+            app_settings: None,
             token_store: TokenStore::File,
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
@@ -831,6 +837,7 @@ impl ClientHandle {
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
         let passkeys_removed = resp.passkeys_removed;
+        let bots_and_webhooks_ended = resp.bots_and_webhooks_ended;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -854,6 +861,10 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle.shared.bots_and_webhooks_ended.store(
+            bots_and_webhooks_ended,
+            std::sync::atomic::Ordering::Release,
+        );
         handle
             .shared
             .passkeys
@@ -941,7 +952,15 @@ impl ClientHandle {
         let open_here = open_here::beside_others(&folder, saved.user.id);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache_was_here = cache_file.exists() && !kept_here::is_marked(&folder, saved.user.id);
-        let cache = Cache::open(&cache_file)?;
+        let mut cache = Cache::open(&cache_file)?;
+        let known_servers = KnownServers::in_dir(&config.data_dir);
+        if let Some(app_settings) = &config.app_settings {
+            // From the server used last, and not from one just signed in to.
+            if cache_was_here && known_servers.is_last_used(&config.server_origin) {
+                app_settings.copy_from(&cache);
+            }
+            cache = cache.with_app_settings(app_settings.clone());
+        }
         let api = Api::new(
             http,
             config.server_origin.clone(),
@@ -956,10 +975,11 @@ impl ClientHandle {
             config.link_check,
             cache_file,
             Some(session_storage(config)),
-            Some(KnownServers::in_dir(&config.data_dir)),
+            Some(known_servers),
             false,
         );
         shared.hold_open(open_here);
+        crate::call::went_on_with::with(&shared);
         if beside_another {
             shared.voice.beside_another();
         }
@@ -1033,6 +1053,7 @@ impl ClientHandle {
         let blocks = crate::moderation::Blocks::restored(&cache);
         let extras = crate::profile_extras::Mine::restored(&cache, user.id);
         Arc::new(Shared {
+            account: AccountKey::new(api.base(), user.id),
             open_here: Default::default(),
             cache_was_here: Default::default(),
             api,
@@ -1109,8 +1130,10 @@ impl ClientHandle {
             server_doc_search: Default::default(),
             server_agents: Default::default(),
             server_agents_write: Default::default(),
+            server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
+            server_deletes_comments: Default::default(),
             server_two_factor: Default::default(),
             server_doc_pictures: Default::default(),
             passkeys,
@@ -1147,6 +1170,7 @@ impl ClientHandle {
             landing: Default::default(),
             deletion_cancelled: Default::default(),
             two_factor_turned_off: Default::default(),
+            bots_and_webhooks_ended: Default::default(),
             recovery_code_made: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
@@ -1223,6 +1247,11 @@ impl ClientHandle {
     /// Your id (cheap: for checks per message).
     pub fn user_id(&self) -> UserId {
         self.shared.user.id
+    }
+
+    /// Whose this client is: what the whole app keeps of it goes by this, never by an id alone.
+    pub fn account_key(&self) -> AccountKey {
+        self.shared.account
     }
 
     /// Your username (it never changes), which mentions of you use.
@@ -2617,7 +2646,9 @@ impl ClientHandle {
     }
 
     /// Ask for this account to be deleted, with its `password` and its `username` typed
-    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards.
+    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards, and
+    /// `delete_comments` with them its comments in docs: only if whoever asks was told so,
+    /// where [`ClientHandle::server_deletes_comments`].
     /// Every session ends at once, this one too: call [`ClientHandle::logout`] next to
     /// delete what this device holds. The account goes at the time returned, unless
     /// someone signs in to it before then. Refused while it owns a workspace or apps,
@@ -2627,11 +2658,13 @@ impl ClientHandle {
         password: &str,
         username: &str,
         delete_messages: bool,
+        delete_comments: bool,
     ) -> Result<OffsetDateTime> {
         let req = yapp_protocol::account::DeleteAccountRequest {
             password: password.to_owned(),
             username: username.trim().to_owned(),
             delete_messages,
+            delete_comments,
         };
         let resp = self
             .shared

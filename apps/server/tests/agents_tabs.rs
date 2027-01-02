@@ -1539,6 +1539,46 @@ async fn an_agent_thats_switched_off_has_stopped(pool: PgPool) {
     assert!(!r.status().is_success());
 }
 
+/// Its owner got their account back: the computer it ran on says nothing more. The tab stays, and
+/// so does the yes, for the computer that they link next.
+#[sqlx::test]
+async fn an_agent_whose_owner_got_back_in_says_nothing_more(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let bob = yapp_domain::Username::parse("bob").unwrap();
+    let off = yapp_server::two_factor::turn_off_by_operator(&a.c.pool, &bob).await;
+    assert!(off.unwrap().is_some());
+    let r = a.set_tab(&agent, general, order, page("done")).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let another = a.order(&a.alice, general).await;
+    let r = a.make_tab(&agent, general, another).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert!(!a.only_tab(&a.alice, general).await.job.unwrap().over);
+    let path = format!("/v1/channels/{general}/agent-tabs");
+    let list: TabAgentsResponse = ok(a.c.get(&a.alice, &path).await).await;
+    assert!(list.agents[0].allowed);
+}
+
+/// Its owner is banned: the agent goes, and its tabs and the yes to them with it.
+#[sqlx::test]
+async fn a_ban_takes_the_tabs_of_their_agents(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    a.a_tab(&a.bob, &agent, general).await;
+    let ban = format!("/v1/workspaces/{}/bans/{}", a.ws(), a.c.s.bob);
+    let r = a.ask(Method::PUT, &a.alice, &ban, Some(json!({ "reason": "" })));
+    assert!(r.await.status().is_success());
+    assert!(a.tabs(&a.alice, general).await.is_empty());
+    let sql = "SELECT count(*) FROM agent_tab_channels";
+    let left: i64 = (sqlx::query_scalar(sql).fetch_one(&a.c.pool).await).unwrap();
+    assert_eq!(left, 0);
+}
+
 // ---- Room, and how long ----
 
 /// The orders of the tabs that are in the channel.

@@ -469,7 +469,7 @@ impl EmojiPicker {
                 .rounded(px(t.radius.sm))
                 .border_1()
                 .border_color(if active {
-                    c.accent
+                    c.text
                 } else {
                     gpui::transparent_black()
                 })
@@ -722,7 +722,7 @@ impl Shell {
             EmojiTarget::Edit => EmojiTarget::Edit,
             _ => EmojiTarget::Composer(self.writing_in()),
         };
-        // Only over a message box you may write in, and not over ⌘J's list.
+        // Only over a message box you may write in, and not over ⇧⌘J's list.
         let writing = self.composer_is_shown(self.writing_in(), window);
         match writing && self.actions.is_none() {
             true => self.open_gif_picker_for(target, window, cx),
@@ -840,6 +840,9 @@ impl Shell {
     /// and the name or shortcode being typed shows its matches.
     pub(crate) fn composer_typed(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
         self.wrote_a_message(cx);
+        if target == ComposeTarget::Channel {
+            self.ai_field_typed(cx);
+        }
         // With a command's form open, what's typed is one of its fields.
         if self.form_typed(target, cx) {
             return;

@@ -186,6 +186,7 @@ pub async fn login(
         deletion_cancelled: cancelled && features.account,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     }))
 }
 
@@ -256,6 +257,7 @@ pub async fn delete_account(
             &req.password,
             &req.username,
             req.delete_messages,
+            req.delete_comments,
         )
         .await?;
         for id in ended {
@@ -610,6 +612,7 @@ pub async fn register(
         meta,
         state.config.workspace_sign_up,
         &state.sign_up_ceilings,
+        state.config.most_accounts,
         // Only for apps that show them: no codes exist that nobody saw.
         features.onboarding,
     )
@@ -626,6 +629,7 @@ pub async fn register(
         deletion_cancelled: false,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     }))
 }
 
@@ -684,6 +688,7 @@ pub async fn recover(
         state
             .agents_look_again(|owner, _| owner == recovered.user.id)
             .await;
+        crate::apps::tokens::ended(&state, &recovered.bots_ended).await;
         // The account's sign-in delay was for its old password.
         state
             .login_backoff
@@ -699,6 +704,10 @@ pub async fn recover(
             deletion_cancelled: cancelled && features.account,
             two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
             passkeys_removed: recovered.passkeys_removed && features.passkeys,
+            bots_and_webhooks_ended: match features.keys {
+                true => recovered.bots_ended.len() as u64 + recovered.webhooks_ended,
+                false => 0,
+            },
         }))
     })
     .await
@@ -737,7 +746,7 @@ pub async fn confirm_recovery_codes(
     body: Result<Json<ConfirmRecoveryCodesRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    crate::recovery::confirm(&state.pool, session.user.id, req.batch).await?;
+    crate::recovery::confirm(&state.pool, session.signed(), req.batch).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -998,12 +1007,9 @@ pub async fn ban_member(
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
-        let changed =
+        let who =
             moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
-        state.access_changed(&[changed]).await;
-        // Bots whose token they hold.
-        crate::apps::speaking::changed(&state).await;
-        state.members_changed(workspace);
+        moderation::banned(&state, workspace, &who).await;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

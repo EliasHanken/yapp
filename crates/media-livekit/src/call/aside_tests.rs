@@ -21,7 +21,9 @@ use yapp_protocol::share::MediaSource;
 use super::microphone_tests::{keep, publish_across_a_reconnect, send_it_unasked};
 use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_through, turn};
 use super::relay::Relay;
+use super::voices_tests::{someone, tone_from};
 use super::*;
+use crate::arriving::witness::{Witness, loudest};
 use crate::capture::sound::{SoundOut, SoundSource};
 use crate::capture::{Capture, CaptureError};
 use crate::reception::Numbers;
@@ -707,6 +709,72 @@ async fn those_you_chose_hear_you_and_nobody_else_does() {
     scene.no_leaks();
     let given = scene.eve.given.lock().unwrap().clone();
     assert!(given.is_empty(), "Eve got not even its silence: {given:?}");
+    scene.ends().await;
+}
+
+/// On Bo's side: what others say to all is half as loud, and your word is as it came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_room_steps_back_for_those_you_talk_aside_to() {
+    let Some(mut scene) = Scene::begins(None).await else {
+        return;
+    };
+    let played = Witness::default();
+    (scene.listeners[0].placed.call.voices).witnessed_by(played.clone());
+    // No tone of yours.
+    let dan = someone(&livekit().unwrap(), scene.channel).await;
+    let tone = tone_from(&dan, TrackSource::Microphone, 600.0);
+    let tone = tone.await.unwrap();
+    // How loud each piece of Dan's and of your words was played, of how it came.
+    let pieces = |of_dan: bool| -> Vec<f64> {
+        let frames = played.frames().into_iter();
+        let level = |samples: &[i16]| {
+            let power: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+            power.sqrt()
+        };
+        let whole = frames.filter(|frame| loudest(&frame.came) > 7_000);
+        let theirs = whole.filter(|frame| match tone_in(&frame.came) {
+            None => of_dan,
+            Some(tone) => tone != TO_ALL && !of_dan,
+        });
+        let theirs = theirs.map(|frame| level(&frame.played) / level(&frame.came));
+        theirs.collect()
+    };
+    let comes_to = async |part: f64| {
+        let until = Instant::now() + T;
+        while !(pieces(true).last()).is_some_and(|last| (last - part).abs() < 0.02) {
+            let last = pieces(true).last().copied();
+            assert!(Instant::now() < until, "not {part} but {last:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    comes_to(1.0).await;
+    scene.choose(&["Bo"]).await;
+    scene.is(AsideWay::Ready).await;
+    let down = scene.hold().await;
+    assert!(scene.heard("Bo").comes(down, true).await.is_some());
+    // Words with gaps, as people speak. One tone without any is a voice to Bo's app only if it hears
+    // the silence before it, and on a slow machine your word may be under way when its track comes.
+    let word = scene.said.now.load(Ordering::SeqCst);
+    let speaks = async || -> () {
+        loop {
+            scene.said.says(NOTHING);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            scene.said.says(word);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    };
+    tokio::select! {
+        () = comes_to(0.5) => {}
+        () = speaks() => {}
+    }
+    scene.said.says(word);
+    scene.let_go().await;
+    comes_to(1.0).await;
+    let words = pieces(false);
+    assert!(!words.is_empty() && words.iter().all(|part| *part == 1.0));
+    scene.no_leaks();
+    tone.abort();
+    dan.close().await.ok();
     scene.ends().await;
 }
 

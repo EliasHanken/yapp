@@ -102,7 +102,7 @@ impl Names {
             return;
         };
         self.asked = true;
-        let (client, me) = (client.clone(), client.user_id());
+        let (client, me, whose) = (client.clone(), client.user_id(), client.account_key());
         let job = rt.spawn(async move { client.members(workspace).await });
         cx.spawn(async move |this, cx| {
             let members = job.await;
@@ -111,7 +111,7 @@ impl Names {
                     slot(this).asked = false;
                     return;
                 };
-                nameable::learn(me, workspace, &members, cx);
+                nameable::learn(whose, workspace, &members, cx);
                 let people = members.into_iter().map(|m| m.user);
                 let mut people: Vec<_> = people.filter(|u| !u.bot && u.id != me).collect();
                 people.sort_by(by_name);

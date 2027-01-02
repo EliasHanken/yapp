@@ -36,7 +36,11 @@ const RETRY_CAP: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claim {
     NotSharing,
-    Sharing(Option<ShareKind>),
+    Sharing {
+        kind: Option<ShareKind>,
+        /// Sound goes along with it: only said to a server that knows of it.
+        sound: bool,
+    },
 }
 
 /// Something the server is told about you: a share, or whether your camera is on
@@ -54,7 +58,7 @@ impl Claimed for Claim {
     const TAKES_BACK: Option<Self> = Some(Claim::NotSharing);
 
     fn is_on(self) -> bool {
-        matches!(self, Claim::Sharing(_))
+        matches!(self, Claim::Sharing { .. })
     }
 }
 
@@ -275,8 +279,13 @@ impl<C: Claimed> Announcer<C> {
 mod tests {
     use super::*;
 
-    const WINDOW: Claim = Claim::Sharing(Some(ShareKind::Window));
+    const WINDOW: Claim = sharing(ShareKind::Window, false);
     const OFF: Claim = Claim::NotSharing;
+
+    const fn sharing(kind: ShareKind, sound: bool) -> Claim {
+        let kind = Some(kind);
+        Claim::Sharing { kind, sound }
+    }
 
     fn s(secs: u64) -> Duration {
         Duration::from_secs(secs)
@@ -369,7 +378,7 @@ mod tests {
     #[test]
     fn the_next_share_isnt_told_before_the_last_is_taken_back() {
         let t0 = Instant::now();
-        let screen = Claim::Sharing(Some(ShareKind::Screen));
+        let screen = sharing(ShareKind::Screen, false);
         for next in [WINDOW, screen] {
             let mut a = shown(t0);
             assert_eq!(a.next(OFF, Some(WINDOW), t0), Some(OFF));
@@ -495,11 +504,27 @@ mod tests {
     #[test]
     fn switching_what_is_shared_is_told() {
         let (mut a, t0) = (Announcer::default(), Instant::now());
-        let screen = Claim::Sharing(Some(ShareKind::Screen));
+        let screen = sharing(ShareKind::Screen, false);
         a.next(WINDOW, Some(OFF), t0);
         a.answered(Answer::Done, t0);
         a.next(WINDOW, Some(WINDOW), t0);
         assert_eq!(a.next(screen, Some(WINDOW), t0 + s(1)), Some(screen));
+    }
+
+    #[test]
+    fn its_sound_going_on_or_off_is_told_of_the_same_share() {
+        let t0 = Instant::now();
+        let mut a = shown(t0);
+        let heard = sharing(ShareKind::Window, true);
+        assert_eq!(
+            a.next(heard, Some(WINDOW), t0),
+            Some(heard),
+            "no stop first"
+        );
+        assert!(!a.shows_the_last(), "it goes on");
+        a.answered(Answer::Done, t0);
+        assert_eq!(a.next(heard, Some(heard), t0), None);
+        assert_eq!(a.next(WINDOW, Some(heard), t0), Some(WINDOW));
     }
 
     #[test]

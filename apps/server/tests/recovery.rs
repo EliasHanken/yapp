@@ -498,6 +498,46 @@ async fn changing_the_password_ends_unused_codes(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
+/// The operator turns two-step sign-in off for somebody: none of their codes works any more, those
+/// waiting to be saved neither. New ones are saved as ever.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operators_reset_ends_unused_codes(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let r = c.recover("dana", &dana.codes[0], PW).await;
+    let token = r.json::<LoginResponse>().await.unwrap().token;
+    let r = c.new_codes(&token, PW).await;
+    assert_eq!(r.status(), StatusCode::OK, "these wait to be saved");
+    let name = yapp_domain::Username::parse("dana").unwrap();
+    let off = yapp_server::two_factor::turn_off_by_operator(&c.pool, &name).await;
+    assert!(off.unwrap().is_some());
+
+    let r = c.recover("dana", &dana.codes[1], NEW_PW).await;
+    assert_eq!(error_code(r).await, "invalid_recovery");
+    assert_eq!(c.rows().await, 1, "a used code keeps its record");
+    let token = c.login_as("dana", PW).await;
+    assert_eq!(c.codes_left(&token).await, Some(0));
+    let r = c.new_codes(&token, PW).await;
+    let fresh: RecoveryCodesResponse = r.json().await.unwrap();
+    let r = c.confirm(&token, fresh.batch).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = c.recover("dana", &fresh.recovery_codes[0], NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// Whoever runs the server made a code and then turned two-step sign-in off: the code ends too.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operators_reset_ends_a_code_they_made(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.sign_up("dana", true).await;
+    let code = c.operators_code("dana").await;
+    let name = yapp_domain::Username::parse("dana").unwrap();
+    let off = yapp_server::two_factor::turn_off_by_operator(&c.pool, &name).await;
+    assert!(off.unwrap().is_some());
+    let r = c.recover("dana", &code, NEW_PW).await;
+    assert_eq!(error_code(r).await, "invalid_recovery");
+}
+
 /// A code used while the password is being changed waits for the change, then finds
 /// itself ended: neither waits for the other forever.
 #[sqlx::test(migrations = "./migrations")]
@@ -657,12 +697,13 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
         SessionMeta::default(),
         false,
         &SignUpCeilings::new(30, 10),
+        invites::MOST_ACCOUNTS,
         true,
     )
     .await
     .unwrap();
     let codes = registered.recovery_codes.unwrap();
-    yapp_server::recovery::confirm(&pool, registered.user.id, codes.batch)
+    yapp_server::recovery::confirm_for(&pool, registered.user.id, codes.batch)
         .await
         .unwrap();
     let new_pw = NewPassword::parse(NEW_PW).unwrap();

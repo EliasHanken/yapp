@@ -16,6 +16,7 @@ use yapp_client_core::{UploadKind, size_text};
 use yapp_domain::{MAX_ATTACHMENTS_PER_MESSAGE, Tone, file_name_on_disk};
 use yapp_protocol::http::AttachmentDto;
 
+use crate::beside_chat::{Card, Face};
 use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::file_dialog;
@@ -25,6 +26,7 @@ use crate::icons::{Icon, icon};
 use crate::message_row::RowMenu;
 use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
+use crate::small_moves::glide::Gliding;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -524,7 +526,7 @@ impl Shell {
                     .or_else(|| self.render_video_message(row, pane, f, cx))
                     .unwrap_or_else(|| {
                         let menu = RowMenu::of_file(row.local_id, pane, f.id);
-                        self.render_attachment(f, Some(menu), &t, cx)
+                        self.render_attachment(f, pane, Some(menu), &t, cx)
                     })
             })
             .collect();
@@ -541,6 +543,7 @@ impl Shell {
     pub(crate) fn render_attachments_editing(
         &mut self,
         files: &[AttachmentDto],
+        pane: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -557,7 +560,7 @@ impl Shell {
             if removed.contains(&f.id) {
                 continue;
             }
-            let item = self.render_attachment(f, None, &t, cx);
+            let item = self.render_attachment(f, pane, None, &t, cx);
             let id = f.id;
             items.push(
                 div()
@@ -570,6 +573,7 @@ impl Shell {
                                 .over(c.bg)
                                 .framed(c.line)
                                 .build(&t)
+                                .aria_label(SharedString::from(format!("Remove {}", f.name)))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
                                 ),
@@ -621,6 +625,7 @@ impl Shell {
     fn render_attachment(
         &mut self,
         file: &AttachmentDto,
+        pane: ComposeTarget,
         menu: Option<RowMenu>,
         t: &Theme,
         cx: &mut Context<Self>,
@@ -628,11 +633,11 @@ impl Shell {
         match file.image {
             Some(info) if file.sticker => {
                 let (w, h) = fit_within(info.width, info.height, STICKER_MAX, STICKER_MAX);
-                self.render_image(file, menu, (w, h), false, cx)
+                self.render_image(file, pane, menu, (w, h), false, cx)
             }
             Some(info) => {
                 let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
-                self.render_image(file, menu, (w, h), true, cx)
+                self.render_image(file, pane, menu, (w, h), true, cx)
             }
             None => self.render_file(file, menu, None, t, cx),
         }
@@ -642,6 +647,7 @@ impl Shell {
     fn render_image(
         &mut self,
         file: &AttachmentDto,
+        pane: ComposeTarget,
         menu: Option<RowMenu>,
         (w, h): (f32, f32),
         framed: bool,
@@ -690,14 +696,25 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The row under it would take the keys back for the list.
                         cx.stop_propagation();
-                        this.open_image_viewer(opened.clone(), window, cx)
+                        this.open_image_viewer_from(opened.clone(), pane, window, cx)
                     }))
                     .child(picture);
                 // Beside the frame, not in it: a button in a button can't be told apart.
+                let face = Face {
+                    fill: c.hover,
+                    round: px(if framed { t.radius.md } else { 0.0 }),
+                    picture: None,
+                    draws: None,
+                };
+                let cards = &self.beside.cards;
+                let lies = cards.lies(pane, Card::Picture(id, pane), face);
                 div()
                     .relative()
                     .w(px(w))
+                    // It's in the viewer, or on its way: its place is kept.
+                    .when(self.beside.has_picture(id, pane), |d| d.opacity(0.0))
                     .child(frame)
+                    .child(lies)
                     .children(play)
                     .into_any_element()
             }
@@ -803,6 +820,7 @@ impl Shell {
                     "Save…",
                     t,
                 )
+                .aria_label(SharedString::from(format!("Save {}…", file.name)))
                 .on_click(cx.listener(move |this, _, _, cx| this.save_file(save.clone(), cx))),
             )
             .into_any_element()
@@ -822,8 +840,10 @@ impl Shell {
             .map(|c| c.model().attachments().to_vec())
             .unwrap_or_default();
         let limit = self.client.upload_limit();
+        let gliding = Gliding::default();
         div()
             .id("draft-files")
+            .relative()
             .role(Role::List)
             .aria_label("Files to send")
             .flex()
@@ -832,6 +852,7 @@ impl Shell {
             .gap(Theme::space(2))
             .px(Theme::space(3))
             .pb(px(10.0))
+            .child(gliding.top_mark())
             .children(files.iter().enumerate().map(|(i, file)| {
                 let over = too_large(&file.name, file.bytes, limit);
                 let picture = if let Some(path) = self.draft_pictures.of(file) {
@@ -852,7 +873,9 @@ impl Shell {
                         .child(icon(Icon::File, 16.0, c.soft))
                         .into_any_element()
                 };
-                div()
+                let path = file.path.display();
+                let place = SharedString::from(format!("draft-file-place-{path}"));
+                let card = div()
                     .id(("draft-file", i))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
@@ -901,12 +924,14 @@ impl Shell {
                     .when(!sending, |d| {
                         d.child(
                             icon_button(("draft-file-remove", i), Icon::Close, "Remove file", &t)
+                                .aria_label(SharedString::from(format!("Remove {}", file.name)))
                                 .size(px(22.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_attachment(target, i, cx)
                                 })),
                         )
-                    })
+                    });
+                gliding.pushed(place.into(), i, card)
             }))
             .when(sending, |d| {
                 d.child(

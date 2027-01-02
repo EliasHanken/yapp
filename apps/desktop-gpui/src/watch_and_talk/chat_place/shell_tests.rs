@@ -6,7 +6,9 @@ use yapp_client_core::call::ChatPlace;
 
 use super::Chat;
 use crate::a11y_tree::tree;
+use crate::motion::frames::{a_second, frame};
 use crate::shell_fixture::{Opened, message, person};
+use crate::ui::sheet::AROUND;
 use crate::watch_and_talk::tests::{shows, watching};
 
 const EDGE: &str = "stage-edge";
@@ -78,7 +80,11 @@ fn only_the_call_reads_nothing_and_says_so_to_notifications(cx: &mut TestAppCont
         assert_eq!(told, None, "so a message may be told");
         let stage = ["large-stage", "stage"].into_iter();
         let stage = stage.filter_map(|name| o.cx.debug_bounds(name)).next();
-        assert_eq!(stage.expect("the call").bottom(), px(800.0), "all the room");
+        assert_eq!(
+            stage.expect("the call").bottom(),
+            px(800.0 - AROUND),
+            "all the room"
+        );
     });
     // Folded away, the call leaves the chat.
     o.shell(|s, _, cx| s.fold_or_show_call(cx));
@@ -207,5 +213,36 @@ fn the_stage_has_its_edge_only_over_the_chat(cx: &mut TestAppContext) {
     ] {
         put(&mut o, place);
         assert_eq!(shows(&mut o, EDGE), edge, "{place:?}");
+    }
+}
+
+#[gpui::test]
+fn an_open_thread_stands_still_as_the_call_comes_into_view_and_goes(cx: &mut TestAppContext) {
+    const BOX: &str = "thread-composer-box";
+    let mut o = watching(cx, 1200.0);
+    o.shell(|s, _, cx| s.back_beside_the_others(cx));
+    o.shell(|s, _, cx| s.fold_or_show_call(cx));
+    o.cx.run_until_parked();
+    assert_eq!(is(&mut o), None);
+    o.shell(|s, _, cx| {
+        s.left_at.details_open = false;
+        cx.notify();
+    });
+    o.shell(|s, window, cx| {
+        let root = s.list.as_mut().and_then(|l| l.row(0)).expect("a row");
+        s.open_thread(&root, window, cx);
+    });
+    a_second(o.cx);
+    let stood = o.cx.debug_bounds(BOX).expect("the thread");
+    for call in [true, false] {
+        o.shell(|s, _, cx| s.fold_or_show_call(cx));
+        o.cx.run_until_parked();
+        assert_eq!(is(&mut o).is_some(), call);
+        for n in 0..30 {
+            let now = o.cx.debug_bounds(BOX);
+            assert_eq!(now, Some(stood), "call {call}, frame {n}");
+            assert!(!o.shell(|s, _, _| s.beside.moves()));
+            frame(o.cx);
+        }
     }
 }

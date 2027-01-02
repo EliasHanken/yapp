@@ -620,7 +620,11 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
                     shown(&cli.server)
                 );
             }
-            let done = app::install::install(&c, dir, workspace).await;
+            let ask = app::install::Asks {
+                password,
+                code: || std::env::var("YAPP_CODE").or_else(|_| ask_code()),
+            };
+            let done = app::install::install(&c, dir, workspace, &ask).await;
             c.shutdown().await;
             for line in done? {
                 println!("{}", terminal_safe(&line));
@@ -839,6 +843,7 @@ mod tests {
             body: format!("m{seq}"),
             created_at_ms: 0,
             state: DeliveryState::Sent,
+            held_until_ms: None,
             edited: false,
             attachments: Vec::new(),
             reply_to: None,

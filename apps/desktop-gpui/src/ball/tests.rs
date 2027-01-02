@@ -182,6 +182,41 @@ fn done_is_shown_for_a_moment_and_then_it_rests() {
     assert_eq!(old.shows(), State::Idle, "it was done before you looked");
 }
 
+#[test]
+fn a_finished_piece_of_work_keeps_its_check() {
+    let start = Instant::now();
+    let mut course = Course::new(Some(State::Finished), start);
+    assert_eq!(course.shows(), State::Finished, "long ago too");
+    let later = start + 3 * DONE;
+    assert_eq!(
+        course.go_on(Some(State::Finished), later, Pace::Moves),
+        None
+    );
+    assert_eq!(course.shows(), State::Finished);
+}
+
+/// The dots go: all that's seen of it is the check, as large as the ball.
+#[test]
+fn a_finished_piece_of_work_is_only_its_check() {
+    for n in [64, 160, 400] {
+        let form = Form::new(Pattern::Even, n);
+        let seen: Vec<Dot> = (dots(State::Finished, &form, 0.0).into_iter())
+            .filter(|dot| dot.light > 0.0)
+            .collect();
+        assert!(seen.len() >= 32, "{n}: {}", seen.len());
+        for dot in &seen {
+            let [x, y, _] = dot.at;
+            // How far it is from the nearer of the two strokes.
+            let short = (x - y + 0.74).abs() / 2f32.sqrt();
+            let long = (1.08 * x + 0.96 * y - 0.2616).abs() / 1.08f32.hypot(0.96);
+            assert!(short.min(long) < 0.16, "{n}: a dot beside it at {x}, {y}");
+        }
+        let all = |a: usize| seen.iter().map(move |dot| dot.at[a]);
+        let wide = |a| all(a).fold(f32::MIN, f32::max) - all(a).fold(f32::MAX, f32::min);
+        assert!(wide(0) > 1.4 && wide(1) > 1.0, "{n}");
+    }
+}
+
 /// Nobody knew what it did, and then it's done: that may be long ago.
 #[test]
 fn done_isnt_news_when_it_wasnt_known_what_it_did() {
@@ -228,6 +263,74 @@ fn it_stops_where_it_is_while_nobody_sees_it() {
     go_on(&mut course, State::YourYes, 1, Pace::Stops);
     assert_eq!(course.shows(), State::YourYes);
     assert_eq!(course.much(State::YourYes), 1.0);
+}
+
+/// Halfway between two shapes it would be neither.
+#[test]
+fn a_change_comes_to_its_end_where_nobody_sees_it() {
+    let mut now = Instant::now();
+    let mut course = Course::new(Some(State::Idle), now);
+    let mut go_on = |course: &mut Course, frames, pace| {
+        let mut due = None;
+        for _ in 0..frames {
+            now += FRAME;
+            due = course.go_on(Some(State::Working), now, pace);
+        }
+        due
+    };
+    go_on(&mut course, 3, Pace::Moves);
+    assert!(course.much(State::Working) < 1.0);
+    assert!(go_on(&mut course, 1, Pace::Stops).is_some(), "it goes on");
+    assert_eq!(go_on(&mut course, 60, Pace::Stops), None);
+    let much = [State::Working, State::Idle].map(|state| course.much(state));
+    assert_eq!(much, [1.0, 0.0]);
+}
+
+/// How far it is to the next dot that's seen, over all of the ball's round.
+fn gaps(pattern: Pattern) -> f32 {
+    let dots = dots(State::Idle, &small(pattern), 0.0);
+    let seen: Vec<super::V> = (dots.iter().filter(|dot| dot.light > 0.3))
+        .map(|dot| dot.at)
+        .collect();
+    let all = (-20..=20).flat_map(|x| (-20..=20).map(move |y| [x, y].map(|v| v as f32 / 21.0)));
+    let round: Vec<f32> = all
+        .filter(|[x, y]| x.hypot(*y) < 0.95)
+        .map(|[x, y]| {
+            let far = seen.iter().map(|at| (at[0] - x).hypot(at[1] - y));
+            far.fold(f32::MAX, f32::min)
+        })
+        .collect();
+    round.iter().sum::<f32>() / round.len() as f32
+}
+
+/// In the field, in a menu and beside a name it's a round ball full of dots, for every agent.
+#[test]
+fn at_rest_every_agents_ball_is_full() {
+    let most = Pattern::FULL.map(gaps).into_iter().fold(0.0, f32::max);
+    for broken in [
+        Pattern::Groups,
+        Pattern::Clumps,
+        Pattern::Belt,
+        Pattern::Circles,
+    ] {
+        let its = gaps(broken);
+        assert!(its > most, "{broken:?}: {its}, and {most} in those at rest");
+    }
+    let mut found = Vec::new();
+    for _ in 0..2_000 {
+        let agent = yapp_domain::UserId::new();
+        let its = Pattern::of(agent);
+        assert!(Pattern::FULL.contains(&its), "{its:?}");
+        assert_ne!(its, Pattern::of_helpers(agent));
+        if !found.contains(&its) {
+            found.push(its);
+        }
+    }
+    assert_eq!(
+        found.len(),
+        Pattern::FULL.len(),
+        "each of them is somebody's"
+    );
 }
 
 /// Everybody sees an agent in the same pattern, also in a later version: it's how it's known.

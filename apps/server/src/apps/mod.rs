@@ -9,6 +9,7 @@
 pub mod agents;
 pub mod api;
 pub mod app_log;
+pub mod asks;
 pub mod bot;
 pub mod command_options;
 pub mod commands;
@@ -35,6 +36,7 @@ pub mod secrets;
 pub mod signing;
 pub mod speaking;
 pub mod storage;
+pub(crate) mod tokens;
 pub mod widgets;
 
 pub use installs::is_bot;
@@ -69,4 +71,14 @@ pub async fn changed(state: &AppState, whose: panels::Whose) {
     })
     .await;
     panels::tell_of(state, whose).await;
+    // Only its own asks: the upkeep tells of the others.
+    let whose = match whose {
+        panels::Whose::App(app) => asks::ends::Whose::App(app),
+        panels::Whose::Installation(id) => asks::ends::Whose::Installation(id),
+        // No ask ends by that.
+        panels::Whose::Keeper(..) => return,
+    };
+    if let Err(e) = asks::ends::tell(state, Some(whose)).await {
+        tracing::warn!(error = %e, "telling of asks that a change to an app ended");
+    }
 }

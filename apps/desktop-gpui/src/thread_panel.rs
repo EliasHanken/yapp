@@ -5,6 +5,8 @@
 //! caught up while it's open. Text sent there is queued like any message, so it goes
 //! out offline too, and what's typed and not sent is kept as the thread's draft.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, AppContext as _, Context, ExternalPaths, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role, SharedString,
@@ -39,18 +41,12 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
+use crate::ui::sheet;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
 /// The narrowest that it, and the chat beside it, get.
-const NARROWEST: f32 = 300.0;
-
-/// How wide a thread is beside the chat, with `room` points for the two. `None`: they
-/// don't both fit, and the thread is in the chat's place until it's closed.
-fn beside_the_chat(room: f32) -> Option<f32> {
-    let left = room - NARROWEST;
-    (left >= NARROWEST).then(|| left.min(PANEL_WIDTH))
-}
+pub(crate) const NARROWEST: f32 = 300.0;
 
 /// Under the thread's composer, while "Also send" isn't offered.
 const HINT: &str = "Replies stay in the thread";
@@ -128,6 +124,8 @@ pub(crate) struct ThreadPanel {
     pub(crate) error: Option<String>,
     /// A reply to show once the replies are caught up (it wasn't held here yet).
     reveal: Option<Reply>,
+    /// Held while replies that were said before are still to come: they don't arrive.
+    behind: Option<Rc<()>>,
     /// "Also send to #channel", unchecked each time the thread opens.
     pub(crate) also: AlsoSend,
     /// The replies list's, for moving through them by keyboard (#238).
@@ -151,16 +149,6 @@ impl ThreadPanel {
 }
 
 impl Shell {
-    /// How wide the open thread is beside the chat, if there's room for both.
-    pub(crate) fn thread_beside_the_chat(&self) -> Option<f32> {
-        beside_the_chat(self.room_of_the_channel())
-    }
-
-    /// Whether the open thread is in the chat's place.
-    pub(crate) fn thread_covers_the_chat(&self) -> bool {
-        self.thread.is_some() && !self.call_fills() && self.thread_beside_the_chat().is_none()
-    }
-
     /// Open the thread under `root` (a message in the open channel) with the replies
     /// held here and its draft, catch it up, and put the caret in its composer.
     pub(crate) fn open_thread(
@@ -173,6 +161,7 @@ impl Shell {
             return;
         };
         self.leave_panel(cx);
+        self.doc_beside_leaves(cx);
         self.end_picture_alone();
         if self
             .thread
@@ -267,6 +256,7 @@ impl Shell {
             composer,
             error: None,
             reveal: None,
+            behind: None,
             also: AlsoSend::default(),
             list_focus,
             _subs: subs,
@@ -407,6 +397,26 @@ impl Shell {
         cx.notify();
     }
 
+    /// Draws the thread that goes back into its card, as it was.
+    pub(crate) fn render_leaving_thread(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.as_it_was(|this| this.render_thread_panel(window, cx))
+    }
+
+    /// `draw` with the thread that's open, or else with the one that's leaving.
+    fn as_it_was<R>(&mut self, draw: impl FnOnce(&mut Self) -> R) -> R {
+        if self.thread.is_some() {
+            return draw(self);
+        }
+        self.thread = self.thread_leaves.take();
+        let drawn = draw(self);
+        self.thread_leaves = self.thread.take();
+        drawn
+    }
+
     /// Close the thread, if one is open: keep its draft (what's typed, its files and
     /// quote) and an edit of one of its replies, and stop keeping it caught up.
     pub(crate) fn leave_thread(&mut self, cx: &mut Context<Self>) {
@@ -430,10 +440,12 @@ impl Shell {
                 channel: panel.channel,
                 root: panel.root,
             };
-            let mut composer = panel.composer;
-            composer
-                .take_model()
-                .park(&mut self.parked_drafts, timeline);
+            let mut panel = panel;
+            let draft = panel.composer.take_model();
+            draft.park(&mut self.parked_drafts, timeline);
+            // Nothing happens to it any more.
+            panel._subs.clear();
+            self.thread_leaves = Some(panel);
         }
         if self
             .editing
@@ -442,7 +454,7 @@ impl Shell {
         {
             self.leave_edit(cx);
         }
-        // Its composer's menus and ⌘J palette go with it, or, unseen, they'd still
+        // Its composer's menus and ⇧⌘J palette go with it, or, unseen, they'd still
         // take clicks and Escape.
         if self.tools_for == ComposeTarget::Thread {
             self.add_menu.close();
@@ -461,6 +473,8 @@ impl Shell {
         if self.fixture {
             return;
         }
+        // They were said before: they don't arrive now.
+        let catching_up = (self.thread.as_ref()).map(|panel| panel.list.moves.catch_up());
         let client = self.client.clone();
         let job = self
             .rt
@@ -487,6 +501,7 @@ impl Shell {
                 }
                 cx.notify();
             });
+            drop(catching_up);
         })
         .detach();
     }
@@ -506,6 +521,8 @@ impl Shell {
                 0
             }
         };
+        let lacks_some = (client.thread_hole(panel.root)).is_ok_and(|hole| hole.is_some());
+        panel.behind = lacks_some.then(|| panel.list.moves.catch_up());
         match client.message(panel.root) {
             Ok(Some(root)) => panel.root_row = Some(root),
             Ok(None) => {}
@@ -541,8 +558,6 @@ impl Shell {
             .gap(Theme::space(2))
             .px(Theme::space(4))
             .h(px(t.layout.header_height))
-            .border_b_1()
-            .border_color(c.line)
             .child(
                 div()
                     .text_size(px(t.size.body))
@@ -604,9 +619,6 @@ impl Shell {
                 .h_full()
                 .flex()
                 .flex_col()
-                .border_l_1()
-                .border_color(c.line)
-                .bg(c.bg)
                 .child(header)
                 .children(root)
                 .child(divider)
@@ -633,6 +645,7 @@ impl Shell {
                     .role(Role::List)
                     .aria_label("Replies")
                     .aria_description(crate::message_row::keys_hint(ComposeTarget::Thread))
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -641,14 +654,17 @@ impl Shell {
                         list(
                             state.clone(),
                             cx.processor(|this, ix, window, cx| {
-                                this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
+                                this.as_it_was(|this| {
+                                    this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
+                                })
                             }),
                         )
                         .flex_1()
                         .pb(Theme::space(2))
                         .scrollbar("replies-bar", &state, &t)
                         .on_moved(cx, Self::replies_moved),
-                    ),
+                    )
+                    .child(sheet::soft_top(&state, &t)),
                 )
                 .child(composer)
                 .into_any_element(),

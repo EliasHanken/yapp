@@ -193,7 +193,7 @@ impl Shell {
     }
 
     /// Onto `pane`'s list, at the row the keyboard was on if it's still there, else the
-    /// newest (⇧Tab, or "Go to the messages" in ⌘J).
+    /// newest (⇧Tab, or "Go to the messages" in ⇧⌘J).
     /// Whether it went: not when the list is missing or empty.
     pub(crate) fn go_to_rows(
         &mut self,
@@ -302,7 +302,7 @@ impl Shell {
                 self.open_thread_at(channel, root, Reply::Server(id), window, cx)
             }
             _ => match picture {
-                Some(picture) => self.open_image_viewer(picture.clone(), window, cx),
+                Some(picture) => self.open_image_viewer_from(picture.clone(), pane, window, cx),
                 None => cx.propagate(),
             },
         }
@@ -367,10 +367,11 @@ impl Shell {
         if super::model::more(&can).is_empty() {
             return;
         }
-        // The keys can't go to a link, so its rows are here when it's clear which one: last,
-        // as M, Down and Enter is a habit for the first row and mustn't open a site.
-        let link = self.only_link(&row);
-        let target = RowMenu::of_message(row.local_id, pane).with_link_last(link);
+        // The keys can't go to a link or a code block, so their rows are here: last, as M,
+        // Down and Enter is a habit for the first row and mustn't open a site.
+        let links = self.links_of(&row);
+        let target = RowMenu::of_message(row.local_id, pane).with_links_last(links);
+        let target = target.with_code(self.code_of(&row));
         self.row_menu.keyed(target, window, cx);
         cx.notify();
     }

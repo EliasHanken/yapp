@@ -13,13 +13,13 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
-    Window, actions, div, prelude::FluentBuilder, px,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    Subscription, Task, Window, actions, div, prelude::FluentBuilder, px,
 };
 use std::time::Duration;
 
 use yapp_client_core::panels::PanelKey;
-use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, ParsedQuery, SearchScope};
 use yapp_domain::{ChannelId, MessageId, Seq, Standing, UserId};
 use yapp_protocol::http::UserDto;
 
@@ -48,6 +48,7 @@ use crate::settings::SettingsTab;
 use crate::settings::find::{self, Found};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::theme::contrast::over;
 use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
@@ -328,10 +329,15 @@ pub enum SearchEvent {
 /// How long typing must pause before asking the server.
 const SERVER_PAUSE: Duration = Duration::from_millis(250);
 
+/// Over what search found without a connection.
+const ONLY_HERE: &str = "Only what's on this computer";
+
 /// The server's part of the current query.
 enum ServerSearch {
-    /// Offline, or nothing in the query the server can search for.
+    /// Nothing in the query the server can search for.
     NotAsked,
+    /// Not connected: only what's on this computer is found.
+    OnlyHere,
     Waiting,
     Done,
     Failed(String),
@@ -365,6 +371,11 @@ pub struct SearchOverlay {
     hits: Vec<Hit>,
     /// The one Enter opens. None once the action chosen is gone, until you choose again.
     selected: Option<usize>,
+    /// Where the results are scrolled to.
+    scroll: ScrollHandle,
+    /// The keys moved the choice: it's brought into sight at the next draw, which knows what's
+    /// above it.
+    brings_choice: bool,
     error: Option<String>,
     query_len: usize,
     /// The filter being typed, while its choices are what's listed.
@@ -432,6 +443,8 @@ impl SearchOverlay {
             people: Vec::new(),
             hits: Vec::new(),
             selected: Some(0),
+            scroll: ScrollHandle::new(),
+            brings_choice: false,
             error: None,
             query_len: 0,
             choosing: None,
@@ -508,6 +521,8 @@ impl SearchOverlay {
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
         self.at_rest = false;
+        // What's found now is another list, and the first of it is chosen.
+        self.brings_choice = true;
         if self.offer_choices(cx) {
             return;
         }
@@ -698,8 +713,12 @@ impl SearchOverlay {
         let searchable = words
             .split(|ch: char| !ch.is_alphanumeric())
             .any(|w| w.chars().count() >= 2);
-        if !searchable || self.client.connection() != ConnectionState::Online {
-            self.server = ServerSearch::NotAsked;
+        let connected = self.client.connection() == ConnectionState::Online;
+        if !searchable || !connected {
+            self.server = match searchable {
+                true => ServerSearch::OnlyHere,
+                false => ServerSearch::NotAsked,
+            };
             self._server_task = None;
             return;
         }
@@ -745,6 +764,11 @@ impl SearchOverlay {
                             .collect();
                         take_server_messages(&mut this.hits, &mut this.selected, found);
                     }
+                    Ok(Err(ClientError::Network(_)))
+                        if this.client.connection() != ConnectionState::Online =>
+                    {
+                        this.server = ServerSearch::OnlyHere
+                    }
                     Ok(Err(e)) => {
                         this.server = ServerSearch::Failed(errors::user_message(&e, "the server"))
                     }
@@ -753,6 +777,15 @@ impl SearchOverlay {
                 cx.notify();
             });
         }));
+    }
+
+    /// There's a connection again: ask for what was only looked for here.
+    pub(crate) fn connected(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.server, ServerSearch::OnlyHere) {
+            let query = self.input.read(cx).text().to_owned();
+            self.ask_server(query, cx);
+            cx.notify();
+        }
     }
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -788,6 +821,7 @@ impl SearchOverlay {
         if !self.hits.is_empty() {
             let next = self.selected.map_or(0, |ix| ix + 1);
             self.selected = Some(next % self.hits.len());
+            self.brings_choice = true;
             cx.notify();
         }
     }
@@ -796,6 +830,7 @@ impl SearchOverlay {
         if !self.hits.is_empty() {
             let from = self.selected.unwrap_or(0);
             self.selected = Some((from + self.hits.len() - 1) % self.hits.len());
+            self.brings_choice = true;
             cx.notify();
         }
     }
@@ -890,7 +925,14 @@ impl SearchOverlay {
         let t = self.theme;
         let c = t.colors;
         let selected = Some(ix) == self.selected;
-        let lead = self.lead(hit, if selected { c.selected } else { c.panel });
+        let lead = self.lead(
+            hit,
+            if selected {
+                over(c.selected, c.panel).into()
+            } else {
+                c.panel
+            },
+        );
         let (title, end): (SharedString, Option<String>) = match hit {
             Hit::Channel(ch) => match &ch.kind {
                 EntryKind::Channel(_) => (ch.label.clone().into(), Some(ch.context.clone())),
@@ -1111,11 +1153,12 @@ impl SearchOverlay {
         let filtered = Filter::ALL.into_iter().any(|f| f.is_set(&query));
         let title = match self.server {
             ServerSearch::Done => "No matches",
-            _ => "No matches in the messages kept on this device",
+            _ => "No matches on this computer",
         };
-        let hint = match filtered {
-            true => "The filters may leave out what you're looking for.",
-            false => "Try fewer or other words.",
+        let hint = match (filtered, &self.server) {
+            (true, _) => "The filters may leave out what you're looking for.",
+            (_, ServerSearch::OnlyHere) => "Everything else is searched once you're connected.",
+            _ => "Try fewer or other words.",
         };
         let wider = (filtered && !query.text.is_empty()).then(|| {
             secondary_button("search-wider", "Search without the filters", &t).on_click(
@@ -1154,12 +1197,26 @@ impl Render for SearchOverlay {
             (ServerSearch::NotAsked, true) if self.query_len < MIN_QUERY_CHARS => Some(format!(
                 "Type at least {MIN_QUERY_CHARS} characters to search messages"
             )),
-            (ServerSearch::Done | ServerSearch::NotAsked, true) => None,
+            (ServerSearch::Done | ServerSearch::NotAsked | ServerSearch::OnlyHere, true) => None,
         };
+        // Over what's found: it may be more than fits.
+        let only_here = (matches!(self.server, ServerSearch::OnlyHere) && !self.hits.is_empty())
+            .then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .px(Theme::space(2))
+                    .py(Theme::space(1))
+                    .text_size(px(t.size.small))
+                    .child(icon(Icon::Offline, 14.0, c.warning).flex_none())
+                    .child(note(ONLY_HERE, &t))
+            });
         let nothing = (hint.is_none() && self.hits.is_empty()).then(|| self.render_nothing(cx));
         self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
         let mut rows: Vec<AnyElement> = Vec::with_capacity(self.hits.len());
+        let brings_choice = std::mem::take(&mut self.brings_choice);
         for (i, hit) in self.hits.iter().enumerate() {
             let group = match self.at_rest {
                 true => Hit::group_at_rest,
@@ -1174,8 +1231,14 @@ impl Render for SearchOverlay {
                         .into_any_element(),
                 );
             }
+            if brings_choice && self.selected == Some(i) {
+                // The first one comes with all that's above it.
+                let above = usize::from(only_here.is_some()) + rows.len();
+                self.scroll.scroll_to_item(if i == 0 { 0 } else { above });
+            }
             let row = self
                 .hit_row(i, hit)
+                .debug_selector(|| format!("hit-{i}"))
                 .role(Role::ListItem)
                 .aria_selected(Some(i) == self.selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
@@ -1195,7 +1258,7 @@ impl Render for SearchOverlay {
             .bg(c.panel)
             .border_1()
             .border_color(c.line)
-            .rounded(px(t.radius.md))
+            .rounded(px(t.radius.xl))
             .shadow_lg()
             .overflow_hidden()
             .child(
@@ -1211,11 +1274,13 @@ impl Render for SearchOverlay {
             .child(
                 div()
                     .id("search-results")
+                    .debug_selector(|| "results".into())
                     .role(Role::List)
                     .aria_label("Results")
                     .flex()
                     .flex_col()
                     .p(Theme::space(2))
+                    .children(only_here)
                     .children(rows)
                     .children(nothing)
                     .when_some(hint, |d, h| {
@@ -1230,7 +1295,7 @@ impl Render for SearchOverlay {
                                 .text_size(px(t.size.small)),
                         )
                     })
-                    .scrolls(&t),
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }
@@ -1423,7 +1488,7 @@ mod tests {
         o.cx.simulate_keystrokes("cmd-k");
         o.cx.simulate_input("hello in:design");
         let tree = a11y_tree::tree(o.cx);
-        let none = "No matches in the messages kept on this device";
+        let none = "No matches on this computer";
         assert_eq!(tree.buttons_in(none), ["Search without the filters"]);
         // Past the field and the three filters.
         o.cx.simulate_keystrokes("tab tab tab tab");
@@ -1441,6 +1506,46 @@ mod tests {
             a11y_tree::tree(o.cx).buttons_in(none).is_empty(),
             "no filter to drop"
         );
+    }
+
+    #[gpui::test]
+    fn without_a_connection_search_says_it_only_looked_here_until_there_is_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::a11y_tree;
+        use crate::shell_fixture::{message, open, person, workspace};
+
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let hello = message(home.channels[0].id, 1, &person("Mira"), "hello there");
+        let mut o = open(cx, vec![home], vec![hello]);
+        let away = ConnectionState::Offline { retry_in_ms: 0 };
+        o.shell(|s, _, cx| {
+            s.client.pretend_connection(away);
+            s.follow_connection(cx);
+        });
+        o.cx.simulate_keystrokes("cmd-k");
+        let says = |o: &mut crate::shell_fixture::Opened| {
+            a11y_tree::tree(o.cx).times_said("Only what's on this computer")
+        };
+        assert_eq!(says(&mut o), 0, "nothing is looked for yet");
+        o.cx.simulate_input("hello");
+        assert_eq!(says(&mut o), 1);
+        o.cx.simulate_input("zzz");
+        let tree = a11y_tree::tree(o.cx);
+        assert!(tree.has("Status", "No matches on this computer"));
+        assert_eq!(tree.times_said("once you're connected"), 1);
+
+        // Connected again, it asks by itself.
+        o.cx.simulate_keystrokes("backspace backspace backspace");
+        assert_eq!(says(&mut o), 1);
+        o.shell(|s, _, cx| {
+            s.client.pretend_online();
+            s.follow_connection(cx);
+        });
+        let search = o.shell(|s, _, _| s.search_overlay()).expect("open");
+        let asks = |s: &SearchOverlay, _: &gpui::App| matches!(s.server, ServerSearch::Waiting);
+        assert!(search.read_with(o.cx, asks));
+        assert_eq!(says(&mut o), 0);
     }
 
     /// Someone this device never saw a message of is only in the list of people.
@@ -1611,6 +1716,44 @@ mod tests {
             parse_snippet("open [only"),
             ("open [only".to_string(), None)
         );
+    }
+
+    #[gpui::test]
+    fn the_results_scroll_along_with_the_keys(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let names: Vec<_> = (0..30).map(|i| format!("sound-{i:02}")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let home = workspace("Home", yapp_domain::Role::Member, &names);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, window, cx| s.toggle_search(window, cx));
+        o.cx.simulate_input("sound");
+        o.cx.run_until_parked();
+        let count = (0..)
+            .take_while(|i| o.cx.debug_bounds(format!("hit-{i}").leak()).is_some())
+            .count();
+        let mut sees = |i: usize, when: &str| {
+            o.cx.run_until_parked();
+            let list = o.cx.debug_bounds("results").unwrap();
+            let hit = o.cx.debug_bounds(format!("hit-{i}").leak()).unwrap();
+            let seen = hit.top() >= list.top() && hit.bottom() <= list.bottom();
+            assert_eq!(seen, when != "hidden", "{i} of {count}, {when}");
+            o.cx.simulate_keystrokes(match when {
+                "up" => "up",
+                "last" => "backspace",
+                _ => "down",
+            });
+        };
+        sees(count - 1, "hidden");
+        for i in 1..count {
+            sees(i, "down");
+        }
+        // From the last it goes on at the first.
+        sees(0, "round");
+        sees(1, "up");
+        sees(0, "up");
+        sees(count - 1, "last");
+        // Other words find another list, which begins at its top.
+        sees(0, "typed");
     }
 
     #[gpui::test]

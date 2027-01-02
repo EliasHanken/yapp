@@ -1,5 +1,5 @@
 //! Temporary voice rooms in the app (docs/plans/2026-12-22-temporary-rooms.md): making
-//! one and being in it with one press, from under the workspace's channels, ⌘K or ⌘J;
+//! one and being in it with one press, from under the workspace's channels, ⌘K or ⇧⌘J;
 //! what it says about its messages; and ending it, asked first. In the lists and once
 //! you're in it, a room is a voice channel.
 

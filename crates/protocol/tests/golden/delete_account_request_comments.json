@@ -1,0 +1,6 @@
+{
+  "delete_comments": true,
+  "delete_messages": true,
+  "password": "delete-pw-secret",
+  "username": "Alice"
+}

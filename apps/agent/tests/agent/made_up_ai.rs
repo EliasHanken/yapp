@@ -74,6 +74,13 @@ impl MadeUp {
         fs::write(self.here.join("mode"), mode).unwrap();
     }
 
+    /// Its Claude Code renews itself right when a session is opened: what it says of its version, in
+    /// `file`, is the next of `versions` from then on.
+    pub fn renews(&self, file: &Path, versions: &[&str]) {
+        let renews = json!({ "file": file, "versions": versions });
+        fs::write(self.here.join("renews"), renews.to_string()).unwrap();
+    }
+
     /// What it does in its next turns, also after it was started again. After the last one it says
     /// "Done." each time.
     pub fn plays(&self, turns: &[Value]) {
@@ -177,6 +184,7 @@ impl Playing {
                     serde_json::from_str(&hello).unwrap()
                 }
                 "session/new" => {
+                    self.renews();
                     self.begun = message["params"].clone();
                     self.session = format!("s-{}", std::process::id());
                     let kept = self.here.join("sessions");
@@ -193,6 +201,7 @@ impl Playing {
                         self.put(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                         continue;
                     }
+                    self.renews();
                     self.begun = message["params"].clone();
                     session.clone_into(&mut self.session);
                     // Told again, as a load does.
@@ -210,6 +219,21 @@ impl Playing {
                 _ => json!({}),
             };
             self.put(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        }
+    }
+
+    fn renews(&self) {
+        let kept = self.here.join("renews");
+        let Ok(renews) = fs::read_to_string(&kept) else {
+            return;
+        };
+        let mut renews: Value = serde_json::from_str(&renews).unwrap();
+        let versions = renews["versions"].as_array_mut().unwrap();
+        if !versions.is_empty() {
+            let version = versions.remove(0);
+            let file = renews["file"].as_str().unwrap();
+            fs::write(file, format!("{}\n", version.as_str().unwrap())).unwrap();
+            fs::write(kept, renews.to_string()).unwrap();
         }
     }
 
@@ -292,14 +316,83 @@ impl Playing {
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
             }
+            // The hook for file tools asks about this file.
+            "file" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let mut asked = settings["hooks"]["PreToolUse"][1]["hooks"][0]["input"].clone();
+                assert_eq!(asked["file"], "${tool_input.file_path}");
+                asked["id"] = "a file".into();
+                for name in ["tool", "file"] {
+                    asked[name] = with[name].clone();
+                }
+                // The AI itself doesn't know what the hook says to be known.
+                if let Some(secret) = with.get("secret") {
+                    asked["secret"] = secret.clone();
+                }
+                let said = self.uses("hook", &asked);
+                let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
+                self.note(
+                    "may",
+                    &said["hookSpecificOutput"]["permissionDecisionReason"],
+                );
+            }
             // A command, for which its tool's own question comes after the hook.
             "commands" => {
                 let heard = with.get("heard").unwrap_or(&with["command"]);
-                self.does(&json!({ "runs": { "command": heard, "cwd": with["cwd"] } }));
-                self.may(
-                    &json!(self.session),
-                    &json!({ "toolCallId": "a command", "kind": "execute", "rawInput": with }),
+                let outside = with.get("heard_outside");
+                let outside = outside.unwrap_or(&with["dangerouslyDisableSandbox"]);
+                self.does(
+                    &json!({ "runs": { "command": heard, "cwd": with["cwd"], "outside": outside } }),
                 );
+                let call = bash(with);
+                self.may(&json!(self.session), &call);
+            }
+            // The sandbox's question about a host, in the form that the bridge gives it: a step of its
+            // own, and then whether it may.
+            "site" => {
+                let call = site(with.as_str().unwrap());
+                let mut begins = call.clone();
+                begins["sessionUpdate"] = "tool_call".into();
+                self.update(&begins);
+                self.may(&json!(self.session), &call);
+            }
+            // A question about one of its other tools.
+            "may" => {
+                let call = json!({ "toolCallId": "another", "name": with["tool"], "kind": "other",
+                    "status": "pending", "title": with["tool"], "rawInput": with["with"] });
+                self.may(&json!(self.session), &call);
+            }
+            // Several questions before the first has its answer, as helpers that work side by side
+            // have them. The answers are noted as they come.
+            "at_once" => {
+                let hosts = with.as_array().unwrap();
+                let first = self.asked + 1;
+                for host in hosts {
+                    self.asked += 1;
+                    let asks = self.question(&json!(self.session), &site(host.as_str().unwrap()));
+                    self.put(&json!({ "jsonrpc": "2.0", "id": format!("q{}", self.asked),
+                        "method": "session/request_permission", "params": asks }));
+                }
+                let last = self.asked;
+                for _ in first..=last {
+                    let message = self.input.recv().unwrap();
+                    if message["method"] == "session/cancel" {
+                        return Some("cancelled");
+                    }
+                    self.note("answer", &message["result"]["outcome"]);
+                }
+            }
+            // A dev server whose shell ends at once, in a group of its own.
+            "server" => {
+                let id = self.here.join("server");
+                let leaves = "use POSIX; POSIX::setsid(); my $at = shift; sleep 2; my $id = fork(); \
+                    if (!$id) { POSIX::setsid(); sleep 300; exit } \
+                    open(my $f, '>', $at); print $f $id; close($f); sleep 2;";
+                let mut shell = Command::new("/usr/bin/perl");
+                let ended = shell.args(["-e", leaves]).arg(&id).status();
+                assert!(ended.unwrap().success());
+                let id: u32 = fs::read_to_string(id).unwrap().parse().unwrap();
+                self.note("child", &json!(id));
             }
             // The hook for commands asks about this one.
             "runs" => {
@@ -310,12 +403,24 @@ impl Playing {
                 let at = with.get("cwd").filter(|at| at.is_string());
                 asked["cwd"] = at.unwrap_or(&self.begun["cwd"]).clone();
                 asked["id"] = "a command".into();
+                // A Builder's settings have this, and one that isn't set stays as it stands there.
+                if asked["outside"].is_string() && !with["outside"].is_null() {
+                    asked["outside"] = with["outside"].clone();
+                }
                 let said = self.uses("hook", &asked);
                 let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
                 self.note(
                     "may",
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
+            }
+            // That command is over, or failed.
+            "ran" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let event = with.as_str().unwrap_or("PostToolUse");
+                let mut asked = settings["hooks"][event][0]["hooks"][0]["input"].clone();
+                asked["id"] = "a command".into();
+                self.uses("hook", &asked);
             }
             // All steps of this moment are over.
             "batch" => {
@@ -392,6 +497,15 @@ impl Playing {
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
                 fs::write(file, word("text")).unwrap();
             }
+            // In its folder, with nothing around it.
+            "sh" => {
+                let cwd = self.begun["cwd"].as_str().unwrap();
+                let run = Command::new("/bin/sh")
+                    .args(["-ec", with.as_str().unwrap()])
+                    .current_dir(cwd)
+                    .status();
+                assert!(run.unwrap().success(), "{with}");
+            }
             // It works on until it's cancelled, and takes the words that come meanwhile.
             "work" => loop {
                 let message = self.input.recv().unwrap();
@@ -411,6 +525,30 @@ impl Playing {
                     _ => {}
                 }
             },
+            // A word comes, and its turn ends before it says whether that got in: it says so a
+            // moment later, or never, or it dies.
+            "word" => {
+                let id = loop {
+                    let message = self.input.recv().unwrap();
+                    if message["method"] == "_session/steering" {
+                        break message["id"].clone();
+                    }
+                };
+                match with.as_str().unwrap() {
+                    "late" => {
+                        let mut out = self.out.try_clone().unwrap();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(500));
+                            let result = json!({ "outcome": "injected" });
+                            let said = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                            out.write_all(format!("{said}\n").as_bytes()).unwrap();
+                        });
+                    }
+                    "never" => {}
+                    "dies" => std::process::exit(3),
+                    other => panic!("{other}"),
+                }
+            }
             // It hears nothing any more.
             "hang" => std::thread::sleep(Duration::from_secs(300)),
             "die" => std::process::exit(3),
@@ -420,20 +558,22 @@ impl Playing {
     }
 
     fn may(&mut self, session: &Value, call: &Value) -> bool {
-        let answer = self.asks(
-            "session/request_permission",
-            json!({
-                "sessionId": session,
-                "toolCall": call,
-                "options": [
-                    { "optionId": "always", "name": "Always", "kind": "allow_always" },
-                    { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
-                    { "optionId": "no", "name": "No", "kind": "reject_once" },
-                ],
-            }),
-        );
+        let question = self.question(session, call);
+        let answer = self.asks("session/request_permission", question);
         self.note("answer", &answer);
         answer["optionId"] == "yes"
+    }
+
+    fn question(&self, session: &Value, call: &Value) -> Value {
+        json!({
+            "sessionId": session,
+            "toolCall": call,
+            "options": [
+                { "optionId": "always", "name": "Always", "kind": "allow_always" },
+                { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+                { "optionId": "no", "name": "No", "kind": "reject_once" },
+            ],
+        })
     }
 
     fn tries_the_walls(&mut self, acts: &str) {
@@ -534,11 +674,30 @@ impl Speaks for Playing {
         self.uses("hook", asked).as_str().unwrap().to_owned()
     }
 
-    fn asks(&mut self, id: &str, _: &str, with: &Value) -> bool {
+    fn asks(&mut self, id: &str, tool: &str, with: &Value) -> bool {
         let session = json!(self.session);
-        let call = json!({ "toolCallId": id, "kind": "execute", "rawInput": with });
+        let call = json!({ "toolCallId": id, "name": tool, "kind": "execute", "rawInput": with });
         self.may(&session, &call)
     }
+}
+
+/// A question about a command, as the bridge has it from Claude Code.
+fn bash(with: &Value) -> Value {
+    let mut with = with.clone();
+    // What only our hook is told, and what's for this tool alone.
+    for ours in ["cwd", "heard", "heard_outside"] {
+        with.as_object_mut().unwrap().remove(ours);
+    }
+    json!({ "toolCallId": "a command", "name": "Bash", "kind": "execute", "status": "pending",
+        "rawInput": with })
+}
+
+/// And one of its sandbox's about a host.
+fn site(host: &str) -> Value {
+    json!({ "toolCallId": format!("site-{host}"), "name": "SandboxNetworkAccess",
+        "kind": "other", "status": "pending", "title": host, "rawInput": { "host": host },
+        "content": [{ "type": "content", "content": { "type": "text",
+            "text": format!("```json\n{{\"host\":\"{host}\"}}\n```") } }] })
 }
 
 fn note(saw: &Path, what: &Value) {

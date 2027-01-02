@@ -21,9 +21,10 @@ use yapp_protocol::apps::{
     AppDto, AppLogEntryDto, AppLogResponse, DeveloperInstallationDto, WebhookSecretResponse,
 };
 
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::{Confirmation, asks, first_prove};
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
+use crate::password_sheet::Given;
 use crate::remote::Remote;
 use crate::running::apps::handover::Handover;
 use crate::running::apps::review::Review;
@@ -621,23 +622,45 @@ impl DeveloperPage {
         cx.notify();
     }
 
-    /// Install the open app where its review was for, approving exactly what it showed.
-    fn approve(&mut self, cx: &mut Context<Self>) {
-        let Some((review, workspace)) = self.adding.review.clone().filter(|_| !self.busy) else {
-            return;
-        };
-        let Some(app) = self.open else {
-            return;
-        };
-        let place = self
-            .workspaces
-            .iter()
+    /// What the workspace is called.
+    fn name_of(&self, workspace: WorkspaceId) -> String {
+        (self.workspaces.iter())
             .find(|(id, _)| *id == workspace)
-            .map_or_else(|| "the workspace".to_owned(), |(_, name)| name.clone());
+            .map_or_else(|| "the workspace".to_owned(), |(_, name)| name.clone())
+    }
+
+    /// Install the open app where its review was for, with your password if the server takes it.
+    fn approve(&mut self, cx: &mut Context<Self>) {
+        let Some((review, workspace)) = self.adding.review.as_ref().filter(|_| !self.busy) else {
+            return;
+        };
+        let ask = asks::install_app(&review.name, &self.name_of(*workspace));
+        let (shown, client) = ((review.clone(), *workspace), self.client.clone());
+        let asks = first_prove(ask, &client, self, cx, move |this: &mut Self, given, cx| {
+            this.approved(shown.clone(), given, cx)
+        });
+        if let Some(asks) = asks {
+            self.notice = None;
+            cx.emit(DeveloperEvent::Confirm(asks));
+            cx.notify();
+        }
+    }
+
+    /// Do it, approving exactly what the review `shown` said, if it's still the open one.
+    fn approved(&mut self, shown: (Review, WorkspaceId), mut given: Given, cx: &mut Context<Self>) {
+        let still = !self.busy && self.adding.review.as_ref() == Some(&shown);
+        let (review, workspace) = shown;
+        let Some(app) = self.open.filter(|_| still) else {
+            given.over(cx);
+            self.notice = Some((Said::Top, Err(asks::not_installed(&review.name))));
+            return cx.notify();
+        };
+        let place = self.name_of(workspace);
+        let proof = given.proof();
         let client = self.client.clone();
         let approval = review.approval();
         let job = self.rt.spawn(async move {
-            let done = client.install_app(workspace, app, approval).await?;
+            let done = client.install_app(workspace, app, approval, proof).await?;
             Ok::<_, ClientError>((done.installation.bot.display_name, done.token))
         });
         self.busy = true;
@@ -647,6 +670,9 @@ impl DeveloperPage {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if given.asks_again(&done, cx) {
+                    return cx.notify();
+                }
                 this.install_answered(app, visit, place, answer(done), cx);
             });
         }));

@@ -49,9 +49,9 @@ fn add(o: &mut Opened<'_>, dir: &tempfile::TempDir, name: &str, kind: Kind) {
 }
 
 fn question(o: &mut Opened<'_>) -> Option<String> {
-    o.shell(|s, _, cx| {
+    o.shell(|s, _, _| {
         let confirming = s.confirming.as_ref()?;
-        Some(confirming.dialog.read(cx).asks().title.clone())
+        Some(confirming.asks().title.clone())
     })
 }
 

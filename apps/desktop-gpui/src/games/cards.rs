@@ -41,7 +41,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
 
 /// The widest a card gets, as a poll's.
-const CARD_WIDTH: f32 = 420.0;
+const CARD_WIDTH: f32 = 460.0;
 /// The game's sign.
 const SIGN: f32 = 44.0;
 /// The same on a card that's one line.

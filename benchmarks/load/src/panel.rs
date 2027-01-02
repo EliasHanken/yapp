@@ -55,6 +55,9 @@ slot = "channel.panel"
 title = "Board"
 "#;
 
+/// Of the first seeded user (`seed --profile load`).
+const OWNERS_PASSWORD: &str = "password-load00000-dev";
+
 /// Someone who calls the API with a token.
 #[derive(Clone)]
 struct Caller {
@@ -117,7 +120,7 @@ async fn set_up(owner: &Caller) -> Result<Panel> {
         .await?
         .json()
         .await?;
-    let install = json!({ "app_id": app.app.id, "version": "1.0.0", "scopes": ["widgets"] });
+    let install = json!({ "app_id": app.app.id, "version": "1.0.0", "scopes": ["widgets"], "proof": { "password": OWNERS_PASSWORD } });
     let path = format!("/v1/workspaces/{workspace}/apps");
     let installed: InstallAppResponse = owner
         .done(Method::POST, &path, install)

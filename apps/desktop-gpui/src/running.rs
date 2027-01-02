@@ -833,6 +833,10 @@ impl RunPanel {
                             true => invite_who::SOMEONE_NEW,
                             false => invite_who::WITH_AN_ACCOUNT,
                         };
+                        let whose = match inv.creates_accounts {
+                            true => "someone new",
+                            false => "people with an account",
+                        };
                         let maker = inv
                             .created_by
                             .as_ref()
@@ -844,15 +848,19 @@ impl RunPanel {
                             inv.max_uses,
                             expires_label(inv.expires_at.unix_timestamp() - now_s)
                         );
+                        let revoke = format!("Revoke the link for {whose}, {detail}");
                         div()
                             .flex()
                             .items_center()
                             .gap(Theme::space(3))
                             .child(
+                                // In a small window the details go under what it is.
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .gap(Theme::space(2))
+                                    .flex_wrap()
+                                    .gap_x(Theme::space(2))
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
                                     .child(div().text_color(c.muted).child(detail)),
                             )
@@ -864,6 +872,8 @@ impl RunPanel {
                                         "Revoke",
                                         &t,
                                     )
+                                    .debug_selector(|| "revoke-link".to_owned())
+                                    .aria_label(SharedString::from(revoke))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| this.revoke_link(&invite, cx),
                                     ))
@@ -995,8 +1005,10 @@ pub(crate) fn person_row(
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));
     let picture = avatar::avatar_in(user, picture, ROW_AVATAR, colour);
     div().flex().items_center().gap(Theme::space(3)).child(
+        // As wide as what's left beside the buttons after it: long names are cut, not those.
         div()
             .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -1006,12 +1018,16 @@ pub(crate) fn person_row(
             })
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(user.display_name.clone()),
             )
             .when(user.bot, |d| d.child(crate::ui::pill::bot_tag(official, t)))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_color(c.muted)
                     .child(format!("@{}", user.username)),
             )
@@ -1346,9 +1362,8 @@ impl Render for RunPanel {
             let below = div().flex().flex_col().gap(Theme::space(2)).children(below);
             below.into_any_element()
         });
-        let name = format!("Run {}", self.target.workspace_name);
         let name = match pages::helps_run(self.target.standing, &self.client) {
-            true => name,
+            true => pages::settings_of(&self.target.workspace_name),
             false => self.target.workspace_name.clone(),
         };
         let shown = Shown {

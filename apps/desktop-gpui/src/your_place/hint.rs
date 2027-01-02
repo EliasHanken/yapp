@@ -132,7 +132,7 @@ impl Shell {
             .gap(Theme::space(1))
             .rounded(px(t.radius.lg))
             .border_1()
-            .border_color(c.accent)
+            .border_color(c.edge_focus)
             .bg(c.panel)
             .shadow_lg()
             .occlude()

@@ -3,7 +3,7 @@
 use gpui::{Context, Window};
 use time::OffsetDateTime;
 use yapp_client_core::ConnectionState;
-use yapp_client_core::panels::PanelKey;
+use yapp_client_core::panels::{PanelKey, PanelPage, PanelShows};
 use yapp_domain::{ChannelId, InstallationId, MessageId, UserId};
 use yapp_protocol::agent_tabs::PanelJobDto;
 use yapp_protocol::http::UserDto;
@@ -13,6 +13,100 @@ use yapp_protocol::widgets::WidgetNode;
 use crate::shell::Shell;
 
 impl Shell {
+    /// `channel` is open, with `tab` beside its chat.
+    pub(crate) fn job_tab_for_bench(
+        &mut self,
+        channel: ChannelId,
+        tab: PanelDto,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabs_for_bench(channel, vec![tab], cx);
+    }
+
+    /// `channel` is open, with these `tabs` beside its chat.
+    pub(crate) fn tabs_for_bench(
+        &mut self,
+        channel: ChannelId,
+        tabs: Vec<PanelDto>,
+        cx: &mut Context<Self>,
+    ) {
+        self.connection = ConnectionState::Online;
+        self.client.pretend_server_has_panels(true);
+        self.select_channel(channel, cx);
+        self.panels_listed(channel, tabs, cx);
+    }
+
+    /// The first tab beside the chat is open.
+    pub(crate) fn open_job_for_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_tab(1, window, cx);
+    }
+
+    /// Nothing is beside the page, and these `people` are known in `channel`.
+    pub(crate) fn only_the_page_for_bench(&mut self, channel: ChannelId, people: Vec<UserDto>) {
+        self.left_at.details_open = false;
+        self.channel_people.insert(channel, people);
+    }
+
+    /// What's called `which` on the job's page is unfolded, and nothing else.
+    pub(crate) fn unfold_job_for_bench(&mut self, which: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.panels.open {
+            open.work.later_open = which == Some("job-steps-later");
+            open.work.files_open = which == Some("job-files");
+        }
+        cx.notify();
+    }
+
+    /// The server answers with a page of this `content` for the open tab of `channel`, which is
+    /// `tab` now.
+    pub(crate) fn job_page_for_bench(
+        &mut self,
+        channel: ChannelId,
+        tab: PanelDto,
+        content: Vec<WidgetNode>,
+        cx: &mut Context<Self>,
+    ) {
+        self.panels_listed(channel, vec![tab], cx);
+        let now = OffsetDateTime::now_utc();
+        self.panels.asked += 1;
+        let ask = self.panels.asked;
+        if let Some(open) = &mut self.panels.open {
+            open.asking = Some(ask);
+        }
+        let answer = PanelAnswer::Page {
+            rev: ask,
+            content,
+            changed_at: now,
+            sent_at: now,
+            quiet_since: None,
+            now: Some(now),
+        };
+        self.page_answered(ask, Ok(answer), cx);
+    }
+
+    /// The page of `tab`'s job is here for the chat of `channel`: this `content`.
+    pub(crate) fn job_in_chat_for_bench(
+        &mut self,
+        channel: ChannelId,
+        tab: PanelDto,
+        content: Vec<WidgetNode>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = OffsetDateTime::now_utc();
+        self.panels.asked += 1;
+        let page = PanelPage {
+            rev: self.panels.asked,
+            content,
+            changed_at: now,
+            sent_at: now,
+            quiet_since: None,
+            ahead: time::Duration::ZERO,
+        };
+        let key = PanelKey::from(&tab);
+        self.panels.held.insert(key, PanelShows::Page(page));
+        self.panels_listed(channel, vec![tab], cx);
+        cx.notify();
+    }
+
     /// Opens the tab of a job in `channel`, and gives back its tab.
     pub(crate) fn job_for_bench(
         &mut self,
@@ -45,10 +139,7 @@ impl Shell {
                 goes_at: None,
             }),
         };
-        self.connection = ConnectionState::Online;
-        self.client.pretend_server_has_panels(true);
-        self.select_channel(channel, cx);
-        self.panels_listed(channel, vec![tab.clone()], cx);
+        self.job_tab_for_bench(channel, tab.clone(), cx);
         self.go_to_panel(PanelKey::from(&tab), window, cx);
         tab
     }
@@ -64,7 +155,6 @@ impl Shell {
         if let Some(job) = &mut tab.job {
             job.over = over;
         }
-        self.panels_listed(channel, vec![tab], cx);
         let step = |n: usize, title: &str, says: Option<(&str, RowTone)>| PanelRow {
             lead: Some(n.to_string()),
             title: Some(title.into()),
@@ -90,24 +180,10 @@ impl Shell {
             ),
             step(3, "Look at every page", done.filter(|_| over)),
         ];
-        let now = OffsetDateTime::now_utc();
-        self.panels.asked += 1;
-        let ask = self.panels.asked;
-        if let Some(open) = &mut self.panels.open {
-            open.asking = Some(ask);
-        }
-        let answer = PanelAnswer::Page {
-            rev: ask,
-            content: vec![
-                WidgetNode::Rows { rows: vec![top] },
-                WidgetNode::Rows { rows: plan },
-            ],
-            changed_at: now,
-            sent_at: now,
-            quiet_since: None,
-            now: Some(now),
-            job: None,
-        };
-        self.page_answered(ask, Ok(answer), cx);
+        let content = vec![
+            WidgetNode::Rows { rows: vec![top] },
+            WidgetNode::Rows { rows: plan },
+        ];
+        self.job_page_for_bench(channel, tab, content, cx);
     }
 }

@@ -106,7 +106,7 @@ impl World {
             .post(
                 &alice,
                 &format!("/v1/workspaces/{}/apps", w.s.ws_a),
-                json!({ "app_id": app.app.id, "version": manifest.version().to_string(), "scopes": scopes }),
+                json!({ "app_id": app.app.id, "version": manifest.version().to_string(), "scopes": scopes, "proof": { "password": PW } }),
             )
             .await;
         assert_eq!(r.status(), StatusCode::OK, "install");

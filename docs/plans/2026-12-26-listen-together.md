@@ -1,6 +1,6 @@
 # Listen together
 
-**Status: approved by the founder** (2026-12-26), with all the picks below. Slices 1, 3, 4 and 5 are built, and of 6 who listens. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
+**Status: approved by the founder** (2026-12-26), with all the picks below. All six slices are built. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
 Code read on `feat/share-sound-on` at 7aee767c, which this builds on. **To verify** marks what nobody has tried;
 sizes are guesses.
 
@@ -158,6 +158,9 @@ to the room; the room's voices step back 6 dB, as side talk decided, when someon
   echo canceller knows what is played, and it's the same in a direct one-to-one call.
 - The voice detector runs only with "Everyone equally loud" on today; now for this too, while a share is heard. It changes
   no voice.
+- **The room's 6 dB, as built:** it goes by the same voice, heard in the track that someone talks aside to you in, and not by
+  the sign that the key is down: holding it without a word changes nothing. That track is never turned down. It's there with
+  the switch off too, which is about what's shared. Whoever let go and speaks to the room at once begins at 6 dB down.
 - **The sharer's own music doesn't get quieter for them:** their player plays it, not YAPP. The hint about headphones
   stays, and we don't touch the player's volume, as that could change what everyone hears.
 - **The trap:** Ada plays through loudspeakers, her microphone hears the singer, and the music turns itself down for
@@ -168,6 +171,9 @@ to the room; the room's voices step back 6 dB, as side talk decided, when someon
   and is back after 2.9 s, by at most 2 of 10,000 from one sample to the next. A voice at -40 dBFS counts as one at -22 does.
   The sharer's voice at -24 dBFS counts over music at -14, and one at -28 doesn't: then the music stays as loud. **Still to
   do:** real music and real talk, with loudspeakers beside a microphone.
+- **Measured in slice 2**, the same way: the room is all the way down 0.20 s after the first sound said aside, and all the way
+  back 2.1 s after the last. Through a real LiveKit, with tones, it's at half while they talk, and the word is played sample for
+  sample as it came. **Still to do:** a real aside in a real call.
 - **Weak spots:** a bot that plays music as its voice counts as somebody talking. With two sharers, singing from one's
   loudspeakers can hold the other's share down, if you hear only that one (86 to 89 % of the time in a made-up test). And a
   share's sound that comes 100 ms after the microphone's, with pauses in the music, dips it. Both belong in the try with
@@ -265,7 +271,7 @@ screen (#717), `voice.listen.v1` adds only sound and who listens (#713). The ser
 | Piece | What |
 |---|---|
 | `voice.company` (a frame) | All there is to say about one call: who watches whose share, who shares only sound (`from`, `since`) and who listens to it, and whose app can't say what it watches. `from` is the program's name, 1 to 60 characters, cleaned as display names are; may be missing |
-| `PUT`, `DELETE /v1/voice/watching` | `{ channel_id, user_id }`: you watch that share, or stopped; said before the picture is received. Whose it is stands in the body, as with listening, so in no log of addresses |
+| `PUT`, `DELETE /v1/voice/watching` | `{ channel_id, user_id }`: you watch that share, or stopped; said before the picture is received. Whose it is stands in the body, as with listening, so in no log of addresses. `up_to` (1440 or 2160) if you show it so large that you can use more than 1080 lines, said anew when that changes. The frame has the most of all who watch a share, for the one who shares it and nobody else, and its app sends no more (#1064) |
 | `PUT`, `DELETE /v1/voice/only-sound` | `{ channel_id, from }`, and `{ channel_id }` to stop. From the device with the seat, as shares. Needs the right to share **and** to speak, and shares' rate limit. (`/v1/voice/sound` is the soundboard's) |
 | `PUT`, `DELETE /v1/voice/listening` | `{ channel_id, user_id }`, in the same room, not with a block between you; `{ channel_id }` to stop |
 | `ReclaimVoiceRequest.only_sound` | So it survives our server's restart. Who watches and listens says so again |
@@ -330,11 +336,11 @@ this, someone who knows the law should look.
 |---|---|---|
 | 0 | Trials on the Mac, section 4. Both are done, and taps are decided | half a day |
 | **1** | **Any screen share's sound gets quieter while people talk**, with its switches. No server needed; useful the day it ships | 1 day |
-| 2 | The room gets quieter while someone talks aside to you, with the same part | half a day |
+| 2 | The room gets quieter while someone talks aside to you, with the same part. Built | half a day |
 | 3 | Server and protocol: who shares only sound and who listens, rules, threat model. Nobody sees it yet. Built | 1 day |
 | 4 | Sharing only sound on the Mac, Listen everywhere (Linux too), the sign, keys, menus. Built | 2 days |
 | 5 | Sharing only sound on Windows: the list of programs, the picker's tab. Built | 1–2 days |
-| 6 | "Bo and Mira listen": built. The ♪ on a screen share before you watch it (`ShareDto.sound`): not yet | half a day |
+| 6 | "Bo and Mira listen", and the ♪ on a screen share before you watch it (`ShareDto.sound`). Built | half a day |
 
 Order: 0.0.8's share sound first. Slice 4 is best after the call stage's slice 3 (one sign, menus on tiles), and can go
 into today's bar if that waits. If 0.0.9 gets full, 6 goes first, then 5.

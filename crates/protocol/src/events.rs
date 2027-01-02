@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{AppId, ChannelId, DeliveryId, InstallationId, MessageId, WorkspaceId};
 
+use crate::asks::AskOverData;
 use crate::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
 use crate::interactions::InteractionData;
 use crate::panels::PanelEventData;
@@ -63,6 +64,10 @@ pub enum Event {
     /// Someone took its panel out of a channel (`panels.v1`).
     #[serde(rename = "panel.removed")]
     PanelRemoved(PanelEventData),
+    /// Its ask ended without an answer (`asks.v1`). Sent without a subscription to every app with the
+    /// `asks` scope.
+    #[serde(rename = "ask.over")]
+    AskOver(AskOverData),
     /// An event a newer server sends: acknowledged and skipped. Never sent.
     /// (`#[serde(other)]` can't skip an adjacently tagged variant's `data`, so
     /// [`EventEnvelope`] decodes it by [`Event::KNOWN`].)
@@ -84,6 +89,7 @@ impl Event {
         "app.ping",
         "panel.added",
         "panel.removed",
+        "ask.over",
     ];
 
     /// Its `type`, as manifests name it.
@@ -100,6 +106,7 @@ impl Event {
             Event::Interaction(_) => "interaction",
             Event::PanelAdded(_) => "panel.added",
             Event::PanelRemoved(_) => "panel.removed",
+            Event::AskOver(_) => "ask.over",
             Event::Unknown => "unknown",
         }
     }

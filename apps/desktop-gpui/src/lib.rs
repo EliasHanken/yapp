@@ -10,7 +10,9 @@
 #[cfg_attr(not(test), allow(dead_code))]
 mod a11y_tree;
 mod activity;
+mod agent_word;
 mod ahead;
+mod ai_field;
 mod alone;
 mod app_card;
 mod app_commands;
@@ -24,10 +26,12 @@ mod aside;
 mod ask;
 #[cfg(test)]
 mod at_once_tests;
+mod at_work;
 mod attachments;
 mod avatar;
 mod ball;
 mod bench;
+mod beside_chat;
 mod blocking;
 mod bridge;
 mod call_bar;
@@ -103,11 +107,14 @@ mod editing;
 mod effects_picker;
 mod emoji_picker;
 mod ended_unseen;
+#[cfg(test)]
+mod equal_ids_tests;
 mod errors;
 mod escape;
 mod file_dialog;
 mod file_menu;
 mod files_said;
+mod first_day;
 #[cfg(test)]
 mod first_frame_tests;
 mod first_moves;
@@ -135,6 +142,7 @@ mod invite_offer;
 mod job;
 mod keeping_out;
 mod keys;
+mod landing;
 mod leaving;
 mod lifecycle;
 mod link_card;
@@ -181,6 +189,7 @@ mod palette;
 mod panel_helper;
 mod panels;
 mod passkey_added;
+mod password_sheet;
 mod peace;
 mod people;
 mod person_menu;
@@ -241,6 +250,7 @@ mod shell_fixture;
 mod sidebar;
 mod sign_in;
 mod small_moves;
+mod soft_height;
 mod soundboard;
 mod sounds;
 mod stage;
@@ -250,6 +260,7 @@ mod status_sentence;
 mod staying;
 mod sticker_shelves;
 mod sticker_suggestions;
+mod still_sending;
 mod suggestions;
 mod tabbing;
 mod terminal_door;
@@ -426,7 +437,7 @@ pub fn run() {
         }
         // Started by Windows, it goes straight to its icon, if it can come back from there.
         let shows = !(startup::by_itself(std::env::args()) && staying::begin_away(cx));
-        let inside = size(px(1200.0), px(800.0));
+        let inside = size(px(1240.0), px(840.0));
         let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
             WindowOptions {

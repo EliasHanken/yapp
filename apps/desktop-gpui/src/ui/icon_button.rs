@@ -15,8 +15,8 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::focus::{reachable, ring_around, says_disabled};
 use crate::ui::look::Look;
-use crate::ui::press::{Fill, face};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::press::{Fill, ROUND, face, pointed_fill};
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// An SVG takes its own colour, not its parent's: the button brightens it on hover
 /// through this group.
@@ -174,7 +174,7 @@ impl IconButton {
             Tooltip::with_keys(says, keys.as_deref(), theme)(window, cx)
         };
         let ring_outside = self.ring_outside;
-        let round = self.round.unwrap_or(t.radius.sm);
+        let round = self.round.unwrap_or(ROUND);
         let rest = Fill {
             color: paint.fill.or(self.over),
             line: paint.edge.or(self.framed),
@@ -182,7 +182,7 @@ impl IconButton {
         let lit = match look {
             _ if self.not_yet => rest,
             Look::Rest | Look::OnItsWay { .. } => Fill {
-                color: Some(c.hover),
+                color: Some(pointed_fill(rest.color, t)),
                 ..rest
             },
             Look::CutOff => Fill {
@@ -232,7 +232,7 @@ impl IconButton {
                 true => s.shadow(ring_around(&c)),
                 false => s.border_color(c.focus_ring),
             })
-            .when(!self.no_tooltip, |d| d.tooltip(tooltip))
+            .when(!self.no_tooltip, |d| d.tip(tooltip))
             .map(|d| face.of(d))
             .child(
                 icon(self.glyph, t.layout.icon, ink)

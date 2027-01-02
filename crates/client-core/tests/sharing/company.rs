@@ -2,6 +2,7 @@
 //! picture is received, everyone in the call hears it, and it goes with the watching.
 
 use super::*;
+use yapp_client_core::call::TileSize;
 use yapp_domain::SessionId;
 use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::gateway::ServerFrame;
@@ -16,6 +17,7 @@ struct Shown {
     /// Goes on while the server starts anew.
     media: Arc<FakeMediaServer>,
     proxy: FaultProxy,
+    on_alice: Arc<FakeEngine>,
     on_bob: Arc<FakeEngine>,
     alice: ClientHandle,
     bob: ClientHandle,
@@ -27,8 +29,8 @@ async fn shown(pool: PgPool, features: Vec<&'static str>) -> Shown {
     let env = Env::with_config(pool, config(&media)).await;
     let proxy = FaultProxy::start(env.addr).await;
     let via = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
-    let on_bob = Arc::new(FakeEngine::default());
-    let alice = device(&env, env.origin(), "alice", "alice", &Arc::default()).await;
+    let (on_alice, on_bob) = (Arc::<FakeEngine>::default(), Arc::<FakeEngine>::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
     let config = ClientConfig {
         call_engine: Some(on_bob.clone()),
         features,
@@ -46,6 +48,7 @@ async fn shown(pool: PgPool, features: Vec<&'static str>) -> Shown {
         env,
         media,
         proxy,
+        on_alice,
         on_bob,
         alice,
         bob,
@@ -136,6 +139,33 @@ async fn a_picture_is_received_only_once_the_call_was_told_who_watches(pool: PgP
     let seats = call.alice.voice_in(call.lounge);
     call.bob.pretend_in_voice(call.lounge, seats);
     assert_eq!(call.bob.share_watchers(a), None, "what was so then");
+}
+
+/// What bob shows large goes to the app that shares, by the server, and is told anew after it
+/// changed. One in a small window asks as an app from before that.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_shares_hears_how_large_somebody_shows_it(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    let bob_shows = |width, height| {
+        let size = TileSize { width, height };
+        call.bob.show_their_shares([(a.into(), size)]);
+    };
+    let told = || call.on_alice.calls.lock().unwrap()[0].up_to.clone();
+    bob_shows(800, 450);
+    call.bob.watch_share(a);
+    assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
+    assert_eq!(told(), Vec::<u32>::new(), "as before");
+
+    bob_shows(2560, 1400);
+    assert!(eventually(T, || async { told() == [1440] }).await);
+    assert!(call.receives(), "it goes on");
+    bob_shows(800, 450);
+    assert!(eventually(T, || async { told() == [1440, 1080] }).await);
+    bob_shows(2560, 1400);
+    assert!(eventually(T, || async { told().len() == 3 }).await);
+    call.bob.unwatch_share(a);
+    assert!(eventually(T, || async { told() == [1440, 1080, 1440, 1080] }).await);
 }
 
 /// Bob can't know that alice stopped, and his app goes on receiving what she shares: so he is
@@ -346,6 +376,7 @@ async fn a_name_already_there_doesnt_stand_for_telling(pool: PgPool) {
     list.shares.push(WatchedShareDto {
         user_id: a,
         watchers: vec![b],
+        up_to: None,
     });
     call.bob.pretend_company(list);
     call.bob.watch_share(a);
@@ -388,6 +419,7 @@ async fn a_list_from_before_your_seat_isnt_of_now(pool: PgPool) {
     list.shares.push(WatchedShareDto {
         user_id: a,
         watchers: vec![b],
+        up_to: None,
     });
     call.bob.pretend_company(list.clone());
     assert_eq!(call.bob.share_watchers(a), None);
@@ -442,6 +474,7 @@ async fn the_names_of_those_who_watch_or_cant_say_are_looked_up(pool: PgPool) {
             true => said.shares.push(WatchedShareDto {
                 user_id: call.a(),
                 watchers: vec![user],
+                up_to: None,
             }),
             false => said.silent.push(user),
         }
@@ -613,6 +646,7 @@ async fn a_name_you_didnt_leave_there_is_taken_back(pool: PgPool) {
         call.lounge,
         hub.request_turn(),
         (a, ShareSlot::First),
+        None,
     )
     .unwrap();
     assert!(eventually(T, || async { call.proxy.asked_for(WATCHING) == 1 }).await);
