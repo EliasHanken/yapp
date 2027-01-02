@@ -23,6 +23,7 @@ the server can't help with what it can't read:
 | A moderator or admin looking by themselves | They see what somebody reports, and nothing else |
 | Searching on the server | Your own computer searches what it has |
 | An older YAPP in the conversation | It says "Update YAPP to read this" |
+| Reading it on the page that YAPP gets for phones | The page says that it's locked, and where it opens: on your computer, and later in the app on your phone |
 
 Bots, agents, webhooks and AI tools aren't in private conversations today, so nobody loses them there.
 
@@ -82,18 +83,21 @@ a voice. Without a key nothing is sent, so it doesn't fall back to open.
 
 ## 2. Where the key comes from
 
+Where this plan says computer, a phone with YAPP's own app counts too, once there is one. A browser never does (section 6).
+
 **The main idea.** We use **MLS** ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420.html)), the open standard for just this:
 a group agrees on a key through a server that can't read it, and gets a new one whenever somebody comes or goes. Discord's
 calls do it that way too, [published](https://daveprotocol.com/) and
-[checked by Trail of Bits](https://discord.com/blog/meet-dave-e2ee-for-audio-video). Our design should differ from theirs only
-where we can say why.
+[checked by Trail of Bits](https://discord.com/blog/meet-dave-e2ee-for-audio-video). Where we'd differ from theirs, and why, is
+at the end of this section.
 
 **Who has what**
 
 | | Where it is | What for |
 |---|---|---|
 | A key for each computer | Made on it. Kept where the sign-in is kept today: Keychain, Windows' Credential Manager, Linux' Secret Service | Says "this is Ada's laptop" |
-| A key for the person | Made on their first computer, handed from one of their computers to the next, never to us | Vouches for each of their computers, so that friends check once for each person |
+| A key that vouches | On each of the person's computers, handed from one to the next, never to us | Says "this laptop is Ada's too", so that friends check once for each person |
+| The person's main key | Made on their first computer. Once they've kept their **recovery key**, only as a copy on our server that nothing else opens | Says which vouching key is the right one. It's what friends compare |
 | The call's key | Only in memory, new as soon as someone comes or goes | From it, each person in the call gets one for what they send |
 
 **A call, step by step.** Ada calls Bo. Her app makes a group with only herself in it. Bo picks up, and his app sends its
@@ -103,7 +107,8 @@ the one that counts.
 
 - **Someone comes:** one app takes them in, and everybody changes to a new key. They can't open what was said before.
 - **Someone leaves:** likewise, and they can't open what comes after. For a few seconds both keys work, or sound would be cut.
-  Discord's design has about two seconds in which someone who left could still open something, and we'd have about the same.
+  In Discord's design someone who left could open what's said for about two seconds more, but their server sends them nothing
+  by then. We'd have about the same.
 - **Your second computer:** a person has one place in a call already, so taking it over is one leaving and one coming.
 
 **Is it really them?** Each friend has a number, long enough not to be guessed, and a picture of it to scan. Both see the
@@ -111,18 +116,49 @@ same one. Read it aloud once, or compare it side by side, and press **It's them*
 number changing. [Signal does it this way](https://signal.org/blog/safety-number-updates/), with 60 digits. A few words or
 emoji would be nicer, but short ones need a protocol of their own to be safe, and we don't make those up.
 
+### When a laptop is stolen
+
+Each computer can vouch for a new one. So whoever has Bo's open laptop can too, until Bo signs it out. What then?
+
+| | Signing out the stolen one | What friends see | The weak side |
+|---|---|---|---|
+| **One key on every computer.** Signal hands each linked device the person's own key ([read in its code](https://github.com/signalapp/Signal-Android/blob/main/lib/libsignal-service/src/main/protowire/Provisioning.proto)), and removing a device there only tells the server | The key stays as it is | Nothing | A thief who took a copy of the key keeps it. Only the server stands between them and one more device (concluded) |
+| **The same, and the key is changed each time** | A new key | "Bo's key is new", at every lost laptop. Soon nobody reads it any more | That habit is just what a dishonest server needs |
+| **A key for each device and none for the person.** Discord | Ends that sign-in. There's no way to call back a key by itself | Each of Bo's devices has to be compared by itself | A new laptop looks like a stranger |
+| **Two keys**, as in [Matrix](https://spec.matrix.org/v1.18/client-server-api/#cross-signing) | The vouching key is replaced, and the main key signs the new one | Nothing. The number stays | Bo needs the recovery key for it |
+
+**My pick is two keys.** It's the only one in which a stolen laptop is really shut out and friends aren't troubled. So:
+
+1. Bo signs the laptop out on another computer. From then on it gets no new message and no call, recovery key or not.
+2. YAPP asks for the recovery key, opens the main key with it for a moment, and makes a new vouching key.
+3. Bo sees all the computers and ticks those that are really Bo's. A thief may have added one.
+4. Friends' apps take the new vouching key, as the main key signed it, and from then on refuse the old one.
+
+- **Without the recovery key**, step 1 still works. But to shut the thief out for good the main key must be new, and friends
+  see "Bo's key is new". The app says so before Bo decides.
+- **Until someone has kept a recovery key**, the main key stays on the computer it was made on. If that's the one that's
+  stolen, it's a new main key too.
+- **The thief can't shut Bo out** the same way: for that they'd need the recovery key, or the computer that still has the
+  main key.
+- **What's left:** a dishonest server that works with the thief can hold the news back from a friend. Keys are numbered and
+  apps never go back to an older one, so it works only until Bo's app and the friend's next speak (concluded).
+
+**What it changes in this plan:** the recovery key comes with slice 1 and not with slice 6, where it also opens old messages.
+People are asked to keep it at their first locked call, and may say "later".
+
 ### What a dishonest server could try
 
 | It tries | What happens |
 |---|---|
-| **To give out a false key for Bo**, and sit in between | If Ada has met Bo before: "Bo's key is new. It may be a new computer, or somebody else", and the call waits for a yes. **If it's the very first time, only the number shows it.** So until someone compared it, the app says "not checked yet", and never that it's sure |
-| **To add a computer to Bo's**, and listen along | Bo's own key hasn't vouched for it, so nobody lets it in, and Bo's other computers say that one wants to join |
+| **To give out a false key for Bo**, and sit in between | If Ada has met Bo before: "Bo's key is new. Bo may have lost everything, or it's somebody else", and the call waits for a yes. **If it's the very first time, only the number shows it.** So until someone compared it, the app says "not checked yet", and never that it's sure |
+| **To add a computer to Bo's**, and listen along | Bo's vouching key hasn't signed it, so nobody lets it in, and Bo's other computers say that one wants to join |
 | **To put a hidden listener in the call** | The list of who hears comes from the keys, not from the server. Whoever holds a key is on the screen |
 | **To leave somebody out** | In a call it's seen at once: the person isn't there, and their app says so. It can always cut a line; it can't do it unseen |
 | **To split a call in two**, with different people in each | Each half has another number for the call, and each shows who is in it. Seen only by those who compare |
 | **To keep someone in who left** | They stay on the list as hearing, until an app has made the new key. If that doesn't come within a few seconds, we stop sending (concluded: must be designed with care, or a bad network looks the same) |
 | **To say "his app is too old"**, and have the call opened | It isn't opened (question 4) |
 | **To play something again, or put something in** | The holes in section 1 |
+| **To hand out a changed page** to a phone's browser | The page never has a key, and never opens a locked conversation, so there's nothing in it to take. It could still **ask** for something. So YAPP never asks for a recovery key in a browser, and says so where it gives you yours |
 
 **What this doesn't protect from:** somebody in the call who records it or hands on the key; someone in the call who works
 with the server to imitate another in it (each has everyone's keys; [SFrame's standard](https://www.rfc-editor.org/rfc/rfc9605.html)
@@ -132,18 +168,35 @@ open code and signed updates, and nothing more.
 **Later, perhaps:** a public log of everyone's keys, in which each app checks its own, so a false key is found without anyone
 comparing numbers. [MLS's own guide](https://www.rfc-editor.org/rfc/rfc9750.html) recommends one. It's a big piece of its own.
 
+### Where we'd differ from Discord's design
+
+Read in full, [version 1.1.4](https://github.com/discord/dave-protocol/blob/main/protocol.md).
+
+| Discord | Here | Why |
+|---|---|---|
+| The server says who comes into a call, and the apps take in whoever it announced. A false key shows only to those who compare | An app takes in only a computer that its person's vouching key vouches for | Comparing once then holds for every later call, and for all of a person's computers |
+| Each device has a key of its own. One that stays is a choice in the settings; otherwise it's new for each call | Keys that stay, for everyone | A check should last. The price: a friend's app can tell which of your computers you call from |
+| While it was new, an old app in the call opened it for everyone | Never | Question 4 |
+| It runs in browsers, with a warning that they protect keys less well | Not in a browser | Section 6 |
+
+**What we'd take over:** each piece of sound is opened only once, which closes hole 2. The group begins anew when only one is
+left in it. An app that gets something it can't open asks to be taken out and in again. And its makers name their own open
+points, as we should: a person in the call who knows how can send different things to different people, and the server can
+put in silence.
+
 ## 3. Messages
 
-Begin with conversations between two, then group chats, which have ten people at most. The same keys, the same number to compare, the same library: each
-computer of each person is a member of the group. Our server keeps the locked messages and hands them out in order.
+Begin with conversations between two, then group chats, which have ten people at most. The same keys, the same number to
+compare, the same library: each computer of each person is a member of the group. Our server keeps the locked messages and
+hands them out in order.
 
 | | |
 |---|---|
 | **Several computers** | Each is a member. What you write on one, the others can open |
 | **A new computer** | One of your others says yes, by a code on both screens. From then on it gets everything new |
 | **Old messages on it** | Handed over by your other computer, or from a copy on our server that only your **recovery key** opens. Without either it starts empty |
-| **A lost computer** | Sign it out on another one. The next message has a new key. What was on it stays on it |
-| **Your only computer is lost** | The old messages are gone without a recovery key. And your key is new, so your friends are told |
+| **A lost computer** | Sign it out on another one (section 2). The next message has a new key. What was on it stays on it |
+| **Your only computer is lost** | With your recovery key you get the old messages back, and your friends see nothing. Without it they're gone, and your friends are told that your key is new |
 | **A message the server holds back** | Messages are counted for each sender, so a gap is seen and said. If the last one is missing, nobody can tell it from a bad network (read: RFC 9750, 8.1.4) |
 | **The server comes back from a backup** | Its order of things is older than the computers'. Such a group has to begin anew, by itself (concluded, and needs a test of its own) |
 
@@ -161,9 +214,9 @@ Encrypting what the server has doesn't change that. Closing it belongs to the sa
 | Size, as it's downloaded | 828 kB | 289 kB | |
 
 **My pick is OpenMLS**, for the check. Two warnings, both read. SRLabs didn't check the part that does the arithmetic, nor
-the one that saves the keys: those we choose and answer for. And its version is still below 1.0, with 0.9 in August and 0.10 in December,
-so updates will take work. What it adds to our app is **to be tried**. Discord's own library is MIT too, but C++ and made
-for their calls: one to read, not to build in.
+the one that saves the keys: those we choose and answer for. And its version is still below 1.0, with 0.9 in August and 0.10
+in December, so updates will take work. What it adds to our app is **to be tried**. Discord's own library is MIT
+too, but C++ and made for their calls: one to read, not to build in.
 
 ## 4. What stops working, and what can move to your computer
 
@@ -212,6 +265,26 @@ equally long costs bandwidth. My pick: leave it, and say so.
   not checked yet**, **Open**. Nothing else gets a lock, not even as decoration. Pressing it shows who can hear or read, each
   one's computers, and the number.
 - A group chat is as good as its least checked person. So the lock says "2 of 4 checked".
+- **A group's name stays readable for the server**, and a name can say a lot. So where a locked group gets its name or a new
+  one, it says: "The name isn't locked. Whoever runs the server can read it." The same stands behind the lock, with the rest
+  that isn't locked: who is in it, and when something is written.
+
+### On a phone
+
+Since 2 January YAPP is to come to phones ([#988](https://github.com/EliasHanken/yapp/issues/988)): first as a page that the
+server hands out, later as an app. **The page can't keep this plan's promise.** The server that mustn't be able to read along
+would send the very code that opens the messages, and could send other code tomorrow.
+
+| | On the page | In the app |
+|---|---|---|
+| A key of its own | Never. It's a sign-in without a key, and "My computers" says so | Yes. Another of your computers lets it in, by a code on both screens |
+| A locked conversation | It's in the list, with its lock. Opened, it says: "This conversation is locked. It opens in YAPP on your computer", and later "or in the app on your phone". No preview, and nothing to write in | Opens |
+| A locked call | It can't join. It says so, and where it can | Joins |
+| A notification | "Something new in YAPP". Not who, and not where | The app may open the message on the phone and say who. What it shows is the person's choice |
+
+- **The app has to bring its own code.** One that only shows our page in a frame would be the page again, and gets no key.
+- **Apple and Google** carry the notifications, and see that one came and when.
+- **To be looked at with the app:** OpenMLS's own page says it's built for iPhones and Android, but not tested there.
 
 ## 7. What we may say, and the check
 
@@ -246,19 +319,19 @@ Each is useful alone, and the smallest comes first. No days are given: nobody ha
 | | Slice | What you have after it | Size |
 |---|---|---|---|
 | 0 | **The test on the Mac**, thrown away after | We know the delay, the processor's work, and whether redundancy can stay | Small |
-| 1 | **A key for every computer**, and the number to compare | "My computers" shows each one, and every other one tells you if a new one signs in. Friends can check each other before the first locked call. With an ADR and rows in the threat model | Medium |
+| 1 | **A key for every computer**, the recovery key, and the number to compare | "My computers" shows each one, and every other one tells you if a new one signs in. A stolen one can be shut out. Friends can check each other before the first locked call. With an ADR and rows in the threat model | Medium |
 | 2 | **Locked calls between two**, as a trial with a switch: voice, camera, shares, both ways | The first calls our server can't hear. The holes of section 1 closed, each with a test that fails without it | Large |
 | 3 | **Group chats' calls**: coming, leaving, reconnecting, moving to another computer | The same for several | Medium |
 | 4 | **Somebody outside checks it**, and it's on for everyone | We may say it | The money of question 6 |
 | 5 | **Locked messages between two**, text only, with all your computers | Private writing, chosen for a conversation | Large |
-| 6 | **Old messages on a new computer**, and the recovery key | Nobody loses everything with a laptop | Medium |
+| 6 | **Old messages on a new computer**, from another one or with the recovery key | Nobody loses everything with a laptop | Medium |
 | 7 | **Files, pictures, voice messages, Activity, reports** | It feels like any other conversation | Large |
 | 8 | **Group chats** | The same for up to ten people | Medium |
 | 9 | **A check of the messages** | We may say it there too | |
 
 **The tests that matter most:** a server of our own that lies. It swaps a key, adds a computer, slips in an open track, plays
-old sound again, holds back a message, and calls an app old. Each lie must end in what section 2 says. And a listener without
-a key, in every test of a call, who must never get a sound.
+old sound again, holds back a message, goes on naming a stolen laptop as Bo's, and calls an app old. Each lie must end in
+what section 2 says. And a listener without a key, in every test of a call, who must never get a sound.
 
 ## To be tried
 
@@ -277,9 +350,10 @@ built. They'd need a yes for a branch that's thrown away, LiveKit's server on th
 
 ## Not looked into
 
-Discord's design in full: it was read through a summary of its page, and so was its blog. Whoever writes slice 1 reads the
-whole of it first.
+Discord's code, and the report of those who checked it. The text of its design was read in full, its blog only through a
+summary. Of Signal and Matrix only what the links say: how Signal explains the loss of a device to its own users couldn't be
+opened.
 
 Workspace rooms with bots and moderators in them. Keys safe from tomorrow's quantum computers, for which MLS has no finished
 standard that we read. The law on encryption and on reports in the countries people use YAPP in: that needs somebody who knows
-it. Phones, which we don't have.
+it. How a phone's system keeps keys, and what its app may do in the background.
