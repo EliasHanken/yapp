@@ -74,15 +74,18 @@ impl Shell {
         for here in self.client.games_played_in(channel) {
             let (you, others): (Vec<UserId>, Vec<UserId>) =
                 here.players.iter().partition(|p| **p == me);
+            let score = |who: &UserId| here.scores.get(who).map(|s| s.as_str().to_owned());
             let player = |id| Player {
                 id,
                 name: self.name_in_call(id),
+                score: score(&id),
             };
             lines.push(Line {
                 game: here.game.id,
                 name: here.game.name.to_string(),
                 others: others.into_iter().map(player).collect(),
                 yours: (elsewhere && !you.is_empty()).then_some(Yours::Elsewhere),
+                your_score: score(&me),
                 no_room: false,
                 knows_you: None,
                 joining: self.joining(channel, here.game.kind, cx),
@@ -100,6 +103,7 @@ impl Shell {
                 name,
                 others: Vec::new(),
                 yours: Some(yours),
+                your_score: None,
                 // By yourself it's at no table.
                 no_room: false,
                 knows_you: None,
@@ -145,6 +149,7 @@ impl Shell {
                 name,
                 others: Vec::new(),
                 yours: Some(yours),
+                your_score: None,
                 no_room,
                 knows_you: None,
                 joining: Joining::Can,
@@ -217,10 +222,24 @@ impl Shell {
         if *why == NotShown::NoPlace {
             return self.no_place_there(place, cx);
         }
-        let why = self.why_not_there(place, why);
-        let said = errors::sentence(&format!("Nobody sees that you play: {why}"));
+        let said = match why {
+            NotShown::Paused => self.was_paused(place),
+            why => {
+                let why = self.why_not_there(place, why);
+                errors::sentence(&format!("Nobody sees that you play: {why}"))
+            }
+        };
         self.show_toast_for(said, None, Some(SAID_FOR), cx);
         self.redraw_modal(cx);
+    }
+
+    /// The game you played at `place` was paused there. Its window stays open.
+    fn was_paused(&self, place: GamePlace) -> String {
+        let game = self.game_name(place.game);
+        let game = game.unwrap_or_else(|| "The game".to_owned());
+        let spot = self.spot(place.channel);
+        let there = spot.map_or_else(|| "there".to_owned(), |spot| spot.place());
+        format!("{game} is paused {there}. What you have open is only yours now.")
     }
 
     /// Why you have no place at `place`, in the middle of a sentence.
@@ -232,6 +251,7 @@ impl Shell {
             NotShown::OnlySome(_) => format!("only some roles may start games {there}"),
             NotShown::MayNotWrite => format!("you may not write {there}"),
             NotShown::TimedOut => "you're timed out by the moderators".to_owned(),
+            NotShown::Paused => "this game is paused here".to_owned(),
             NotShown::Gone => "the channel or the game isn't there any more".to_owned(),
             NotShown::Full | NotShown::NoPlace => format!("too many people play {there} already"),
             NotShown::TooFast { .. } => {

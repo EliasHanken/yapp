@@ -5,12 +5,12 @@
 use std::sync::atomic::Ordering;
 
 use reqwest::Method;
-use yapp_domain::{ChannelId, InstallationId};
+use yapp_domain::{ChannelId, GameId, InstallationId};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::keys::{Proof, ProofRequest};
 use yapp_protocol::making::{
     AppLinkDto, LinkCodeDto, MadeBotDto, MadeBotResponse, MadePanelResponse, MakeBotRequest,
-    MakePanelRequest,
+    MakePanelRequest, RunGamesRequest,
 };
 
 use crate::apps::decode;
@@ -116,6 +116,17 @@ impl ClientHandle {
     pub async fn let_app_write(&self, installation: InstallationId) -> Result<InstallationDto> {
         let nothing = serde_json::json!({});
         self.of_made(installation, "writes", &nothing).await
+    }
+
+    /// Let the app be the program of the games that name it ([`InstallationDto::games`]), which
+    /// whoever says so was shown as `games`.
+    pub async fn let_app_run_its_games(
+        &self,
+        installation: InstallationId,
+        games: Vec<GameId>,
+    ) -> Result<InstallationDto> {
+        let shown = RunGamesRequest { games };
+        self.of_made(installation, "games", &shown).await
     }
 
     async fn of_made<T: serde::de::DeserializeOwned>(

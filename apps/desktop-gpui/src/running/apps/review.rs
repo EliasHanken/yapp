@@ -1,11 +1,15 @@
-//! What an admin approves on the Apps page: an app's name, version and scopes, read
-//! from the manifest they picked or pasted, from the server's copy, or from an
-//! installation's waiting upgrade. The approval sent is exactly what was shown, so the
+//! What an admin approves on the Apps page: an app's name, version, scopes and what it asks
+//! people a yes for, read from the manifest they picked or pasted, from the server's copy, or
+//! from an installation's waiting upgrade. The approval sent is exactly what was shown, so the
 //! server refuses it if the app changed in between (ADR-0016 section 3).
 
 use yapp_app_manifest::{Manifest, WidgetSlot};
 use yapp_domain::{AppId, InstallationId};
-use yapp_protocol::apps::{AppDto, Approval, InstallationDto};
+use yapp_protocol::apps::{AppActionDto, AppDto, Approval, InstallationDto};
+
+/// An app that asks for something from after this YAPP.
+const CANT_SHOW: &str = "This YAPP can't show you all that this app asks for, so you can't approve \
+                         it here. Update YAPP, then try again.";
 
 /// What approving does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +21,35 @@ pub enum Target {
     Register { manifest: String },
     /// Move the installation to the version it's waiting on.
     Upgrade(InstallationId),
+}
+
+/// Something an app asks people a yes for, as the admin is shown it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub action: AppActionDto,
+    pub change: Change,
+}
+
+/// How that differs from what was approved before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Not at all, or the app is only being installed.
+    Nothing,
+    New,
+    /// It was called this.
+    Changed(String),
+}
+
+impl Asked {
+    /// The whole line for a screen reader, its mark included.
+    pub fn said(&self) -> String {
+        let AppActionDto { id, title } = &self.action;
+        match &self.change {
+            Change::Nothing => format!("{title}, {id}"),
+            Change::New => format!("{title}, {id}, new"),
+            Change::Changed(before) => format!("{title}, {id}, changed, before: {before}"),
+        }
+    }
 }
 
 /// An app as the admin is asked to approve it.
@@ -31,6 +64,12 @@ pub struct Review {
     pub scopes: Vec<String>,
     /// For an upgrade: the scopes it didn't have before.
     pub new_scopes: Vec<String>,
+    /// All that it would ask people a yes for.
+    pub asks: Vec<Asked>,
+    /// For an upgrade: what it asked a yes for and wouldn't any more.
+    pub no_longer: Vec<String>,
+    /// The server can't read all of it, so what's here isn't all and it can't be approved.
+    pub needs_newer_server: bool,
     /// What its panels are called, as far as it's known: a waiting upgrade doesn't say.
     pub panels: Vec<String>,
     /// Something to know before saying yes.
@@ -48,8 +87,8 @@ impl Review {
                 "An instance admin switched this app off, so it can't be installed.".into(),
             );
         }
-        let latest = Manifest::from_json(&app.manifest.to_string())
-            .map_err(|_| "The server's copy of this app couldn't be read.".to_owned())?;
+        let latest =
+            Manifest::from_json(&app.manifest.to_string()).map_err(|_| CANT_SHOW.to_owned())?;
         let note = held.filter(|h| h.version() != latest.version()).map(|h| {
             format!(
                 "You brought version {}; the server has {}, and that's what installs.",
@@ -81,6 +120,10 @@ impl Review {
     pub fn upgrade(installation: &InstallationDto) -> Option<Review> {
         let pending = installation.pending_upgrade.as_ref()?;
         let current = Manifest::from_json(&installation.manifest.to_string()).ok();
+        // As the server sent them, also from a manifest this YAPP can't read in full. What can't
+        // be read at all was never shown, so all of it is new then.
+        let before: Vec<AppActionDto> =
+            serde_json::from_value(installation.manifest["actions"].clone()).unwrap_or_default();
         Some(Review {
             name: installation.bot.display_name.clone(),
             manifest_id: current
@@ -98,6 +141,21 @@ impl Review {
                 .filter(|s| !installation.scopes.contains(s))
                 .cloned()
                 .collect(),
+            asks: (pending.actions.iter())
+                .map(|action| Asked {
+                    change: match before.iter().find(|b| b.id == action.id) {
+                        None => Change::New,
+                        Some(b) if b.title == action.title => Change::Nothing,
+                        Some(b) => Change::Changed(b.title.clone()),
+                    },
+                    action: action.clone(),
+                })
+                .collect(),
+            no_longer: (before.iter())
+                .filter(|b| pending.actions.iter().all(|a| a.id != b.id))
+                .map(|b| b.title.clone())
+                .collect(),
+            needs_newer_server: pending.needs_newer_server,
             panels: Vec::new(),
             note: Some(format!(
                 "It keeps running on {} until you approve.",
@@ -119,6 +177,17 @@ impl Review {
                 .map(|s| s.as_str().to_owned())
                 .collect(),
             new_scopes: Vec::new(),
+            asks: (manifest.actions().iter())
+                .map(|action| Asked {
+                    action: AppActionDto {
+                        id: action.id.clone(),
+                        title: action.title.clone(),
+                    },
+                    change: Change::Nothing,
+                })
+                .collect(),
+            no_longer: Vec::new(),
+            needs_newer_server: false,
             panels: (manifest.widgets_in(WidgetSlot::ChannelPanel))
                 .map(|panel| panel.title.clone())
                 .collect(),
@@ -135,6 +204,7 @@ impl Review {
         Approval {
             version: self.version.clone(),
             scopes: self.scopes.clone(),
+            actions: self.asks.iter().map(|a| a.action.clone()).collect(),
         }
     }
 
@@ -253,6 +323,7 @@ mod tests {
             Approval {
                 version: "1.1.0".into(),
                 scopes: vec!["commands".into(), "messages:write".into()],
+                actions: Vec::new(),
             }
         );
 
@@ -314,6 +385,7 @@ mod tests {
             made_by: None,
             needs_token: false,
             sends_to: None,
+            games: Vec::new(),
         }
     }
 
@@ -328,6 +400,7 @@ mod tests {
                 "messages:write".into(),
             ],
             actions: Vec::new(),
+            needs_newer_server: false,
         }));
         let review = Review::upgrade(&i).unwrap();
         assert_eq!(review.version, "1.2.0");
@@ -336,5 +409,71 @@ mod tests {
         assert_eq!(review.target, Target::Upgrade(i.id));
         assert_eq!(review.action(), "Approve upgrade");
         assert!(review.note.unwrap().contains("1.0.0"));
+    }
+
+    fn action(id: &str, title: &str) -> AppActionDto {
+        AppActionDto {
+            id: id.into(),
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn installing_names_what_the_app_asks_a_yes_for() {
+        let text = POLL.replace("\"commands\"", "\"asks\"")
+            + "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+        let brought = Review::register(&read_manifest(&text).unwrap(), text);
+        let mut app = registered("1.1.0", false);
+        app.manifest["scopes"] = json!(["asks", "messages:write"]);
+        app.manifest["actions"] = json!([{"id": "order", "title": "Send an order"}]);
+        let found = Review::install(&app, None).unwrap();
+        for review in [brought, found] {
+            assert_eq!(review.asks[0].said(), "Send an order, order");
+            assert_eq!(
+                review.approval().actions,
+                [action("order", "Send an order")]
+            );
+        }
+        // From after this YAPP: nobody approves here what they can't be shown.
+        app.manifest["actions"][0]["later"] = json!(true);
+        let why = Review::install(&app, None).unwrap_err();
+        assert!(why.contains("Update YAPP"), "{why}");
+    }
+
+    #[test]
+    fn an_upgrade_marks_what_it_asks_a_yes_for_and_didnt() {
+        let mut i = installation(Some(PendingUpgradeDto {
+            version: "1.2.0".into(),
+            scopes: vec!["asks".into(), "messages:write".into()],
+            actions: vec![
+                action("order", "Send an order"),
+                action("greet", "Delete it all"),
+                action("restart", "Restart it"),
+            ],
+            needs_newer_server: false,
+        }));
+        i.manifest["actions"] = json!([{"id": "order", "title": "Send an order"},
+            {"id": "greet", "title": "Say hello"}, {"id": "stop", "title": "Stop it"}]);
+        let review = Review::upgrade(&i).unwrap();
+        let said: Vec<String> = review.asks.iter().map(Asked::said).collect();
+        assert_eq!(
+            said,
+            [
+                "Send an order, order",
+                "Delete it all, greet, changed, before: Say hello",
+                "Restart it, restart, new",
+            ]
+        );
+        assert_eq!(review.no_longer, ["Stop it"]);
+        assert_eq!(
+            review.approval().actions,
+            i.pending_upgrade.as_ref().unwrap().actions
+        );
+        // Two that changed places are both marked.
+        i.manifest["actions"] = json!([{"id": "order", "title": "Delete it all"},
+            {"id": "greet", "title": "Send an order"}]);
+        let swapped = Review::upgrade(&i).unwrap();
+        let changed = |a: &&Asked| matches!(a.change, Change::Changed(_));
+        assert_eq!(swapped.asks.iter().filter(changed).count(), 2);
     }
 }

@@ -207,9 +207,9 @@ Before you turn it on:
   hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
   as everywhere.
 - **Someone's own data:** the export of an account has the pages they wrote in or an agent of theirs
-  made, and their comments, as far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
-  with an account leaves pages and comments. They stay under "Deleted account", as messages do that
-  somebody leaves behind.
+  made, and their comments, as far as they can read them then, and none of it while docs are switched off. Whoever deletes their
+  account can have their comments go with their messages, if the app's box says so. Pages stay either way, under
+  "Deleted account", as do messages and comments that somebody leaves behind.
 - **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in
   the bin, each with up to 250 old versions, and pictures in pages are files as those in messages
   are. The edits of a week are kept too, 4 MB a page at most. Pages that are open take up to about
@@ -624,7 +624,8 @@ An invite link opened in a browser shows a plain page that names the workspace, 
 the app's downloads and opens the link in the app. If the link is only for people who
 already have an account, it says so, and which one to ask for instead. Set
 `YAPP_DOWNLOADS_URL` to where people get the app (an https address, such as your releases
-page); without it the page has no download links.
+page; of a list of releases on GitHub it shows the app's alone); without it the page has
+no download links.
 
 Apps send crash reports to the server they're signed in to, and only if the person agreed
 (Settings › Privacy). A report holds the app version, the system, and where in the app it
@@ -903,6 +904,10 @@ JOIN workspaces s ON s.id = t.workspace_id
 JOIN users u ON u.id = t.bot_id
 ORDER BY 1, 2, 3;
 ```
+
+From server 0.0.16 the same ends when an account is deleted, 7 days after they asked for it, and so do the invites
+they made. As it first starts it does that once for the accounts deleted before. An admin makes a new token or
+address for what should go on.
 
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:

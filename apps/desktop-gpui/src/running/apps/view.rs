@@ -7,16 +7,18 @@ use gpui::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::apps::{AppGameDto, InstallationDto};
 
 use super::handover::Handover;
 use super::making::WRITES;
-use super::review::{Review, Target};
+use super::review::{Asked, Change, Review, Target};
 use super::status::{State, delivery_line};
-use super::{AppsPage, Kind, kind_of, writes};
+use super::{AppsPage, Kind, kind_of, runs_its_games, writes};
 use crate::app_scopes::scope_meaning;
+use crate::dm_requests::and_list;
 use crate::icons::Icon;
 use crate::remote::Remote;
+use crate::settings::drawn_helper_text;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
 use crate::ui::check_box::check_row;
@@ -26,7 +28,23 @@ use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 use crate::voice_rooms;
+
+/// The box that makes an app the program of `games`, which name it as that: what it may do then,
+/// and what it hears.
+pub(super) fn runs(games: &[AppGameDto]) -> String {
+    let there = if games.len() == 1 { "it" } else { "them" };
+    format!("Run {}, and hear what people do in {there}", named(games))
+}
+
+/// All of `games`, by name: none of them is only counted, since it's a yes to each.
+pub(super) fn named(games: &[AppGameDto]) -> String {
+    and_list(games.iter().map(|game| game.name.as_str()).collect())
+}
+
+/// Under that box: the yes is to the app, so it holds for these too.
+pub(super) const LATER_TOO: &str = "Also games that name it later.";
 
 /// What making your own is, wherever it's offered.
 pub(crate) const MAKE_YOUR_OWN: &str =
@@ -34,6 +52,12 @@ pub(crate) const MAKE_YOUR_OWN: &str =
 /// The same where there are bots that answer to make too.
 const PANEL_OR_BOT: &str = "A page beside a channel's chat, or a bot that answers what people write \
                             to it. You say what it does, and an AI you use writes it.";
+
+/// Above what an app asks people a yes for, as its manifest names it.
+const ASKS: &str = "It will ask for a yes to";
+/// In place of the button that approves.
+const NEEDS_NEWER_SERVER: &str = "This server can't read all of this version, so it can't be \
+                                  approved yet. Whoever runs the server has to update it first.";
 
 impl Render for AppsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -160,12 +184,8 @@ impl AppsPage {
 
     fn render_installed(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let body: AnyElement = match &self.installations {
-            Remote::Loading => div()
-                .text_color(c.muted)
-                .child("Loading…")
-                .into_any_element(),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => empty_state(
                 Icon::Apps,
@@ -219,14 +239,23 @@ impl AppsPage {
                 .collect::<Vec<_>>()
                 .join(" · ")
         };
-        let (enable_label, enable) = match i.enabled {
-            true => ("Disable", false),
-            false => ("Enable", true),
+        let is_game = self.is_a_game(i);
+        let (enable_label, of_it) = match (i.enabled, is_game) {
+            (true, false) => ("Disable", "Disable"),
+            (false, false) => ("Enable", "Enable"),
+            (true, true) => ("Pause", "Pause"),
+            (false, true) => ("Go on", "Go on with"),
+        };
+        let enable = !i.enabled;
+        let doing = match state {
+            State::Off if is_game => "Paused",
+            state => state.label(),
         };
         let remove = if i.official { "Remove" } else { "Uninstall" };
         let id = i.id;
         let (upgrade, token, uninstall) = (i.clone(), i.clone(), i.clone());
-        let (yours, written) = (self.made_by_you(i), i.clone());
+        let yours = self.made_by_you(i);
+        let (written, run) = (i.clone(), i.clone());
         // The app an app card asked about stands out.
         let pointed = self.pointed == Some(i.bot.id);
         card(&t)
@@ -238,7 +267,7 @@ impl AppsPage {
                 i.bot.display_name,
                 pill::spoken(i.official),
                 i.version,
-                state.label(),
+                doing,
                 match (i.needs_token, i.made_by) {
                     (true, Some(_)) => ", no computer linked",
                     (true, None) => ", needs a new token",
@@ -274,11 +303,14 @@ impl AppsPage {
                                 State::SwitchedOff => c.danger,
                                 State::NeedsNewerServer => c.warning,
                             })
-                            .child(state.label()),
+                            .child(doing),
                     ),
             )
             .children(i.pending_upgrade.as_ref().map(|p| {
-                let waits = format!("Version {} is waiting for your approval.", p.version);
+                let waits = match p.needs_newer_server {
+                    true => format!("Version {} needs a newer server.", p.version),
+                    false => format!("Version {} is waiting for your approval.", p.version),
+                };
                 div()
                     .flex()
                     .items_center()
@@ -330,6 +362,21 @@ impl AppsPage {
                         .on_click(cx.listener(move |this, _, _, cx| this.let_write(&written, cx)))
                 }),
             )
+            .children((!i.games.is_empty()).then(|| {
+                let row = check_row(("apps-games", ix), runs(&i.games), runs_its_games(i), &t)
+                    .aria_description(LATER_TOO)
+                    .on_click(cx.listener(move |this, _, _, cx| this.let_run_its_games(&run, cx)));
+                let later = drawn_helper_text(LATER_TOO, &t).pl(Theme::space(7));
+                div().flex().flex_col().child(row).child(later)
+            }))
+            .children((is_game && i.enabled).then(|| {
+                let does = format!(
+                    "Pause: everyone who plays {} here gets up, and nobody can play it here \
+                     until you press Go on.",
+                    i.bot.display_name
+                );
+                note(does, &t)
+            }))
             .child(
                 div()
                     .flex()
@@ -338,7 +385,7 @@ impl AppsPage {
                     .child(
                         secondary_button(("apps-enable", ix), enable_label, &t)
                             // Each card has these: they say whose they are.
-                            .aria_label(format!("{enable_label} {}", i.bot.display_name))
+                            .aria_label(format!("{of_it} {}", i.bot.display_name))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
                             ),
@@ -389,9 +436,10 @@ impl AppsPage {
 }
 
 /// What an admin approves, as a card: the app's name, version and id, everything it
-/// will be able to do (what an upgrade adds marked New), a note, and the approve and
-/// Cancel buttons, which call `approve` and `cancel` on the page `V`. `prefix` keeps its
-/// controls' ids apart from another page's.
+/// will be able to do and ask people a yes for (what an upgrade adds marked New), a note, and
+/// the approve and Cancel buttons, which call `approve` and `cancel` on the page `V`. `prefix`
+/// keeps its controls' ids apart from another page's. Nobody approves here what the server
+/// can't read.
 pub(crate) fn review_card<V: 'static>(
     review: &Review,
     busy: bool,
@@ -422,20 +470,31 @@ pub(crate) fn review_card<V: 'static>(
         })
         .child(section_label("It will be able to", t))
         .child(scope_list(&review.scopes, &review.new_scopes, t))
+        .when(!review.asks.is_empty(), |d| {
+            d.child(section_label(ASKS, t))
+                .child(ask_list(&review.asks, t))
+        })
+        .when(!review.no_longer.is_empty(), |d| {
+            let gone = review.no_longer.join(" · ");
+            d.child(note(format!("No longer asks for a yes to: {gone}"), t))
+        })
+        .when(review.needs_newer_server, |d| {
+            d.child(problem(NEEDS_NEWER_SERVER, t))
+        })
         .children(review.note.clone().map(|n| note(n, t)))
         .child(
             div()
                 .flex()
                 .gap(Theme::space(2))
-                .child(
+                .children((!review.needs_newer_server).then(|| {
                     primary_button(
                         SharedString::from(format!("{prefix}-approve")),
                         label,
                         !busy,
                         t,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| approve(this, cx))),
-                )
+                    .on_click(cx.listener(move |this, _, _, cx| approve(this, cx)))
+                }))
                 .child(
                     secondary_button(SharedString::from(format!("{prefix}-cancel")), "Cancel", t)
                         .on_click(cx.listener(move |this, _, _, cx| cancel(this, cx))),
@@ -470,8 +529,58 @@ pub(crate) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Statef
                 .items_center()
                 .gap(Theme::space(2))
                 .child(div().text_color(c.muted).child("•"))
-                .child(div().child(may.to_owned()))
+                .child(div().min_w_0().child(may.to_owned()))
                 .when(new.contains(scope), |d| d.child(pill::tag("New", t)))
+        }))
+}
+
+/// What an app asks people a yes for, a line each: its title, its id as the card in the chat
+/// has it, and a mark where an upgrade changes it.
+fn ask_list(asks: &[Asked], t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id("ask-list")
+        .role(Role::List)
+        .aria_label(ASKS)
+        .flex()
+        .flex_col()
+        .gap(Theme::space(1))
+        .children(asks.iter().map(|asked| {
+            let (mark, before) = match &asked.change {
+                Change::Nothing => (None, None),
+                Change::New => (Some("New"), None),
+                Change::Changed(before) => (Some("Changed"), Some(format!("Before: {before}"))),
+            };
+            let quiet = |words: String| {
+                div()
+                    .min_w_0()
+                    .text_size(px(t.size.small))
+                    .text_color(c.muted)
+                    .child(words)
+            };
+            div()
+                .id(SharedString::from(format!("ask-{}", asked.action.id)))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(asked.said()))
+                .flex()
+                .gap(Theme::space(2))
+                .child(div().text_color(c.muted).child("•"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_x(Theme::space(2))
+                                .child(div().min_w_0().child(asked.action.title.clone()))
+                                .child(quiet(asked.action.id.clone()))
+                                .children(mark.map(|mark| pill::tag(mark, t))),
+                        )
+                        .children(before.map(quiet)),
+                )
         }))
 }
 

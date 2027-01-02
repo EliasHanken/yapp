@@ -31,6 +31,7 @@ use yapp_protocol::http::{AuditAction, AuditLogResponse};
 use yapp_protocol::making::{MadeBotResponse, MadePanelResponse, TradeCodeResponse};
 use yapp_protocol::webhooks::{WebhookCreatedResponse, WebhooksResponse};
 use yapp_server::app::Config;
+use yapp_server::invites::{self, IssuedAs, NewInvite};
 use yapp_server::recovery::by_operator;
 use yapp_server::testing::add_member;
 use yapp_server::{db, two_factor};
@@ -88,6 +89,26 @@ impl Ctx {
             .await
             .unwrap();
         self.login("bob").await
+    }
+
+    /// The code of an invite by `by`, who runs the server, that anyone can make an account with.
+    async fn signs_up_by(&self, by: UserId) -> String {
+        let new = NewInvite {
+            workspace: None,
+            creates_accounts: true,
+            issued_as: IssuedAs::Instance,
+            landing: None,
+            max_uses: Some(5),
+            expires_in_hours: None,
+        };
+        invites::create(&self.pool, Some(by), &new).await.unwrap().0
+    }
+
+    async fn sign_up(&self, invite: &str, name: &str) -> StatusCode {
+        let body =
+            json!({ "invite": invite, "username": name, "display_name": name, "password": PW });
+        let ask = self.http.post(self.url("/v1/accounts")).json(&body);
+        ask.send().await.unwrap().status()
     }
 
     async fn rotated(&self, token: &str, id: InstallationId) -> String {
@@ -588,6 +609,114 @@ async fn a_ban_ends_the_addresses_of_their_webhooks(pool: PgPool) {
     assert!(log.contains(&ended), "{log:?}");
     c.bob_is_back(&alice).await;
     assert_eq!(c.posts(&bobs).await, StatusCode::NOT_FOUND);
+}
+
+/// What a deleted account made ends as it's emptied, and not while they can still come back.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_account_leaves_nothing_that_works(pool: PgPool) {
+    let mut config = quick();
+    config.account_every = Duration::from_millis(50);
+    // The server itself ends the connection, and not its next look at the token.
+    config.delivery.poll = Duration::from_secs(3600);
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let poll = c.poll(&alice).await;
+    let id = poll.installation.id;
+    let bobs = c.rotated(&bob, id).await;
+    let (_, others) = c
+        .hooked_app(&alice, "com.example.other", &SCOPES, "", None)
+        .await;
+    let (builds, alerts) = (
+        c.webhook(&bob, "Builds").await,
+        c.webhook(&alice, "Alerts").await,
+    );
+    let mut open = bot_ws::gateway(&c, &bobs).await;
+
+    let invite = c.signs_up_by(c.s.bob).await;
+    let alices = c.signs_up_by(c.s.alice).await;
+
+    let body = json!({ "password": PW, "username": "bob", "delete_messages": false });
+    let ask = c.http.post(c.url("/v1/account/delete")).bearer_auth(&bob);
+    let ask = ask.header("yapp-features", "account.v1").json(&body);
+    assert!(ask.send().await.unwrap().status().is_success());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(c.works(&bobs).await, "they may still come back");
+    assert_eq!(c.posts(&builds).await, StatusCode::NO_CONTENT);
+    assert!(c.sign_up(&invite, "dana").await.is_success());
+
+    let asked = "UPDATE account_deletions SET requested_at = now() - interval '8 days'";
+    sqlx::query(asked).execute(&c.pool).await.unwrap();
+    assert_eq!(bot_ws::closed_with(&mut open).await, close::REVOKED);
+    assert!(!c.works(&bobs).await);
+    assert_eq!(c.posts(&builds).await, StatusCode::NOT_FOUND);
+    assert!(c.works(&others.token).await, "alice made that one");
+    assert_eq!(c.posts(&alerts).await, StatusCode::NO_CONTENT);
+    assert!(!c.sign_up(&invite, "erin").await.is_success());
+    assert!(c.sign_up(&alices, "erin").await.is_success());
+    assert!(c.installation(&alice, id).await.needs_token);
+    let log = c.audit(&alice, c.s.ws_a).await;
+    for ended in [
+        (AuditAction::AppTokenEnded, "Poll"),
+        (AuditAction::WebhookEnded, "Builds in #general"),
+    ] {
+        assert!(log.contains(&(ended.0, ended.1.to_owned())), "{log:?}");
+    }
+    let new = c.rotated(&alice, id).await;
+    assert!(c.works(&new).await);
+}
+
+/// Those deleted before that came: as it is after the older server emptied one.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_update_ends_what_accounts_deleted_before_made(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let poll = c.poll(&bob).await;
+    let (linked, unused) = (c.panel(&bob).await, c.panel(&bob).await);
+    let computer = c.traded(&linked.link.code).await;
+    let hook = c.webhook(&bob, "Builds").await;
+    let mine = c.webhook(&alice, "Alerts").await;
+    let alices = c.traded(&c.panel(&alice).await.link.code).await;
+    let others = c.panel(&alice).await;
+    let invites = [c.s.bob, c.s.alice].map(|by| c.signs_up_by(by));
+    let [bobs_invite, alices_invite] = invites;
+    let (bobs_invite, alices_invite) = (bobs_invite.await, alices_invite.await);
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(c.works(&poll.token).await, "the update comes next");
+
+    let sql = include_str!("../migrations/0125_deleted_accounts_from_before.sql");
+    for _ in 0..2 {
+        sqlx::raw_sql(sql).execute(&c.pool).await.unwrap();
+    }
+
+    assert!(!c.works(&poll.token).await);
+    assert!(!c.works(&computer.token).await);
+    assert_eq!(c.posts(&hook).await, StatusCode::NOT_FOUND);
+    let r = c.trade(&unused.link.code).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(!c.sign_up(&bobs_invite, "dana").await.is_success());
+    assert!(c.works(&alices.token).await);
+    assert_eq!(c.posts(&mine).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.trade(&others.link.code).await.status(), StatusCode::OK);
+    assert!(c.sign_up(&alices_invite, "dana").await.is_success());
+
+    // Once each, and by nobody.
+    let path = format!("/v1/workspaces/{}/audit", c.s.ws_a);
+    let log: AuditLogResponse = c.get(&alice, &path).await.json().await.unwrap();
+    let ended = |action: AuditAction| -> Vec<_> {
+        let of = log.entries.iter().filter(|e| e.action == action);
+        of.map(|e| (e.actor.is_none(), e.detail.as_str())).collect()
+    };
+    let mut tokens = ended(AuditAction::AppTokenEnded);
+    tokens.sort_unstable();
+    assert_eq!(tokens, [(true, "Poll"), (true, "Thursday")]);
+    let hooks = ended(AuditAction::WebhookEnded);
+    assert_eq!(hooks, [(true, "Builds in #general")]);
 }
 
 #[sqlx::test(migrations = "./migrations")]

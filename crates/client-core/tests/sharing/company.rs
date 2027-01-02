@@ -168,6 +168,59 @@ async fn whoever_shares_hears_how_large_somebody_shows_it(pool: PgPool) {
     assert!(eventually(T, || async { told() == [1440, 1080, 1440, 1080] }).await);
 }
 
+/// What bob's line can't carry he no longer asks for, so that alice sends a smaller picture if
+/// nobody else needs the large one. Opened again, he tries anew.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_large_share_that_keeps_stopping_is_asked_for_smaller(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, size) = (
+        call.a(),
+        TileSize {
+            width: 2560,
+            height: 1400,
+        },
+    );
+    let told = || call.on_alice.calls.lock().unwrap()[0].up_to.clone();
+    call.bob.show_their_shares([(a.into(), size)]);
+    call.bob.watch_share(a);
+    assert!(eventually(T, || async { told() == [1440] }).await);
+    assert!(call.comes_to_receive(true).await);
+
+    let mut events = call.bob.events();
+    let frames = {
+        let calls = call.on_bob.calls.lock().unwrap();
+        calls[0].watching.values().next().unwrap().clone()
+    };
+    let comes = |width, height| {
+        let picture = Picture::Native(Arc::new(()));
+        frames.send(ShareFrame {
+            width,
+            height,
+            picture,
+        });
+    };
+    for _ in 0..3 {
+        comes(2560, 1440);
+        frames.stopped();
+    }
+    assert!(eventually(T, || async { told() == [1440, 1080] }).await);
+    comes(1920, 1080);
+    comes(1920, 1080);
+    let mut said = 0;
+    while let Ok(event) = events.try_recv() {
+        said += u32::from(
+            matches!(event, ClientEvent::ShareMadeSmaller { share } if share == a.into()),
+        );
+    }
+    assert_eq!(said, 1);
+    assert!(call.receives(), "it goes on");
+
+    call.bob.unwatch_share(a);
+    assert!(call.comes_to_receive(false).await);
+    call.bob.watch_share(a);
+    assert!(eventually(T, || async { told() == [1440, 1080, 1440] }).await);
+}
+
 /// Bob can't know that alice stopped, and his app goes on receiving what she shares: so he is
 /// named for that too, and nobody reads that nobody watches.
 #[sqlx::test(migrations = "../../apps/server/migrations")]

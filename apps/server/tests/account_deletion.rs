@@ -686,6 +686,8 @@ const KEPT: &[(&str, &str)] = &[
     ("look_pictures", "sent_by"),
     ("workspace_looks", "changed_by"),
     ("invites", "created_by"),
+    // That somebody answered stays on the card, as their messages do.
+    ("app_asks", "answered_by"),
     ("app_installations", "installed_by"),
     ("app_installations", "token_holder"),
     ("bot_tokens", "made_by"),
@@ -1086,4 +1088,52 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         .await
         .unwrap();
     assert_eq!(calls, 0, "AI tool calls go with the account's tokens");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_you_wrote_to_a_bot_with_your_answer_goes_with_you(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let asks = c.say(&alice, "Asks for a yes").await;
+    c.answered_ask(asks.id, c.s.bob).await;
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert!(r.status().is_success());
+    c.asked_days_ago(c.s.bob, 8).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
+    let left = "SELECT count(*) FROM app_asks WHERE answered_by = $1 AND answer = 'no' \
+                AND answer_says IS NULL";
+    // That it was answered stays, under "Deleted account".
+    assert_eq!(c.count(left, c.s.bob).await, 1);
+}
+
+/// Uninstalling a bot holds its installation and then wants its asks: emptying an account, which
+/// needs both, takes them in that order too.
+#[sqlx::test(migrations = "./migrations")]
+async fn emptying_waits_for_an_app_without_an_ask_in_hand(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let app = c
+        .bot_app(&alice, "com.example.game", &["messages:read"], "")
+        .await;
+    sqlx::query("INSERT INTO game_players (installation_id, user_id, told) VALUES ($1, $2, true)")
+        .bind(app.installation.id.as_uuid())
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let asks = c.say(&alice, "Asks for a yes").await;
+    c.answered_ask(asks.id, c.s.bob).await;
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert!(r.status().is_success());
+    let theirs = "SELECT 1 FROM app_installations WHERE id = ANY($1) FOR UPDATE";
+    let mut held = c.hold(theirs, &[app.installation.id.as_uuid()]).await;
+    c.asked_days_ago(c.s.bob, 8).await;
+    c.someone_waits().await;
+    sqlx::query("SELECT 1 FROM app_asks WHERE answered_by = $1 FOR UPDATE NOWAIT")
+        .bind(c.s.bob.as_uuid())
+        .execute(&mut *held)
+        .await
+        .expect("the one who waits has the ask");
+    held.commit().await.unwrap();
+    eventually(async || c.deleted(c.s.bob).await).await;
 }

@@ -4,7 +4,7 @@
 //! the app quits first, the old ones keep working.
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _,
 };
@@ -20,6 +20,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
+use crate::ui::waiting::loading;
 
 pub(super) struct RecoveryCodesState {
     /// Codes left; `None` from a server that makes none.
@@ -176,7 +177,7 @@ impl SettingsPanel {
             return section(&t, "Recovery codes").child(sheet.clone());
         }
         let left = match &state.left {
-            Remote::Loading => note("Loading…", &t),
+            Remote::Loading => div().id("recovery-loading").child(loading("Loading…", &t)),
             Remote::Failed(e) => problem(e.clone(), &t),
             Remote::Loaded(None) => note("This server doesn't make recovery codes.", &t),
             Remote::Loaded(Some(0)) => note(

@@ -250,6 +250,7 @@ fn who_sees_an_open_game_is_never_said_wrongly(cx: &mut TestAppContext) {
             },
             since: time::OffsetDateTime::UNIX_EPOCH,
             table: None,
+            score: None,
         };
         s.client.pretend_game_joined(seat);
     });
@@ -436,6 +437,7 @@ fn a_game_that_needs_a_table_is_only_played_in_a_channel(cx: &mut TestAppContext
         },
         since: time::OffsetDateTime::UNIX_EPOCH,
         table: None,
+        score: None,
     };
     app.shell(move |s, _, _| s.client.pretend_game_joined(seat));
     assert!(tree(app.cx).has("Status", seen));

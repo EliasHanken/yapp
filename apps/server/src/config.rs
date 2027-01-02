@@ -53,7 +53,7 @@ pub fn downloads_url(value: Option<&str>) -> anyhow::Result<Option<String>> {
     let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let url = reqwest::Url::parse(value)
+    let mut url = reqwest::Url::parse(value)
         .map_err(|e| anyhow::anyhow!("{value:?} isn't an address ({e})"))?;
     let loopback = url
         .host_str()
@@ -69,6 +69,12 @@ pub fn downloads_url(value: Option<&str>) -> anyhow::Result<Option<String>> {
             && url.fragment().is_none(),
         "{value:?} must be a plain address: no user, query or #"
     );
+    // Our releases are the server's too, and whoever is invited wants the app's.
+    let path: Vec<_> = url.path().trim_end_matches('/').split('/').collect();
+    if let (Some("github.com"), ["", _, _, "releases"]) = (url.host_str(), &path[..]) {
+        url.set_path(&path.join("/"));
+        url.set_query(Some("q=desktop"));
+    }
     Ok(Some(url.as_str().to_owned()))
 }
 
@@ -96,6 +102,25 @@ mod downloads_url_tests {
             "nope",
         ] {
             assert!(downloads_url(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// The server's are in the same list, and newer now and then.
+    #[test]
+    fn a_list_of_releases_on_github_shows_the_apps_alone() {
+        let ok = |v: &str| downloads_url(Some(v)).unwrap().unwrap();
+        for list in [
+            "https://github.com/o/yapp/releases",
+            "https://github.com/o/yapp/releases/",
+        ] {
+            assert_eq!(ok(list), "https://github.com/o/yapp/releases?q=desktop");
+        }
+        for other in [
+            "https://github.com/o/yapp/releases/tag/desktop-v0.0.14",
+            "https://github.com/o/yapp",
+            "https://example.org/o/yapp/releases",
+        ] {
+            assert_eq!(ok(other), other);
         }
     }
 }

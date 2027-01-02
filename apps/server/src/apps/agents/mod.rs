@@ -17,11 +17,15 @@
 //!   ([`super::panels::jobs`]).
 //! - **While it works** it shows as typing, where it may write. No other bot does. And it says what
 //!   kind of work it does for a job ([`doing`]).
+//! - **With an order** its owner may choose what it does with it, and the model ([`offers`],
+//!   [`orders`]).
 //! - **On the bot API** it reaches what's meant for agents ([`super::bot::AgentOrBot`]) and nothing
 //!   else.
 
 pub mod doing;
 pub mod http;
+pub(in crate::apps) mod offers;
+pub(crate) mod orders;
 pub(crate) mod readers;
 
 use std::collections::BTreeSet;
@@ -328,7 +332,7 @@ async fn read(
     .bind(only.map(|bot| bot.as_uuid()))
     .fetch_all(&mut *conn)
     .await?;
-    let mut places = agents::places(conn, viewer, workspace).await?;
+    let mut places = agents::places(&mut *conn, viewer, workspace).await?;
     let agent = |r: AgentRow| AgentDto {
         installation_id: InstallationId::from_uuid(r.installation_id),
         bot: user_dto(r.bot_id, r.bot_username, r.bot_name, r.bot_avatar, true),
@@ -345,8 +349,17 @@ async fn read(
         computer_label: (r.computer_label).filter(|_| r.owner_id == viewer.as_uuid()),
         places: places.remove(&r.bot_id).unwrap_or_default(),
         scopes: r.scopes,
+        channel: None,
+        ways: Vec::new(),
+        models: Vec::new(),
+        usual_model: None,
+        quick_model: None,
+        deep_model: None,
+        computer: None,
     };
-    Ok(rows.into_iter().map(agent).collect())
+    let mut all: Vec<AgentDto> = rows.into_iter().map(agent).collect();
+    offers::on(conn, viewer, workspace, &mut all).await?;
+    Ok(all)
 }
 
 /// The agent `bot`, for `actor`. `NotFound` outside its workspace, where everyone knows of it.

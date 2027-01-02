@@ -109,11 +109,8 @@ impl Ctx {
     }
 }
 
-/// A port nothing listens on: bound, then let go.
-async fn closed_port() -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap()
-}
+/// A port nothing listens on. Never one that was just let go: the next test may get that.
+const CLOSED_PORT: &str = "127.0.0.1:1";
 
 /// A webhook that answers 200 after `wait`.
 async fn slow_webhook(wait: Duration) -> SocketAddr {
@@ -569,7 +566,7 @@ async fn network_failures_are_logged_in_coarse_words(pool: PgPool) {
     for (id, url, word) in [
         (
             "com.example.unreachable",
-            format!("http://{}/hook", closed_port().await),
+            format!("http://{CLOSED_PORT}/hook"),
             "unreachable",
         ),
         (

@@ -73,6 +73,22 @@ impl Ctx {
             .seat
     }
 
+    /// The game of whoever has `token` says how it goes, at the table bob's seat is at.
+    async fn says(&self, token: &str, game: GameId, score: Option<&str>) -> Response {
+        let seat = self.srv.state().hub.game_seat_of(self.s.bob);
+        let table = seat.and_then(|seat| seat.table);
+        let body = json!({ "game_id": game, "table": table, "score": score });
+        self.ask(token, Method::PUT, "/v1/games/seat/score", &body)
+            .await
+    }
+
+    /// What stands on `who`'s seat.
+    fn stands(&self, who: UserId) -> Option<String> {
+        let hub = &self.srv.state().hub;
+        let score = hub.game_seat_of(who)?.score?;
+        Some(score.as_str().to_owned())
+    }
+
     async fn get_up(&self, token: &str) {
         let r = self.ask(token, Method::DELETE, "/v1/games/seat", &Value::Null);
         assert_eq!(r.await.status(), StatusCode::NO_CONTENT);
@@ -157,6 +173,7 @@ fn about_games(frame: ServerFrame) -> Option<Told> {
         ServerFrame::GameLeft {
             user_id,
             channel_id,
+            ..
         } => Some(Told::Left(user_id, channel_id)),
         _ => None,
     }
@@ -383,6 +400,13 @@ async fn who_plays_what_is_never_logged(pool: PgPool) {
     t.c.get_up(&t.bob).await;
     t.c.play(&t.bob, general, lantern).await;
     assert_eq!(told(&mut t.alices).await, sat(bob, general, "Lantern"));
+    for (score, status) in [
+        ("4 of 6 tries", StatusCode::NO_CONTENT),
+        ("4 of 6 tries\n", StatusCode::BAD_REQUEST),
+    ] {
+        let r = t.c.says(&t.bob, lantern, Some(score)).await;
+        assert_eq!(r.status(), status);
+    }
     // Even when looking again fails, and they get up for that.
     t.c.behind_its_back("ALTER TABLE channels RENAME COLUMN medium TO elsewhere")
         .await;
@@ -396,10 +420,125 @@ async fn who_plays_what_is_never_logged(pool: PgPool) {
     );
     let about_seats = log.lines().filter(|l| l.contains("yapp_server"));
     for line in about_seats {
-        for private in ["Lantern", &lantern.to_string(), &bob.to_string()] {
+        for private in ["Lantern", "of 6", &lantern.to_string(), &bob.to_string()] {
             assert!(!line.contains(private), "{line}");
         }
     }
+}
+
+// ---- how it goes (`games.score.v1`) ---------------------------------------------------------
+
+/// The next that's told of how it goes for somebody.
+async fn told_score(ws: &mut Ws) -> (UserId, Option<String>) {
+    next_matching(ws, "word of how it goes", |frame| match frame {
+        ServerFrame::GameJoined(s) => Some((s.user_id, s.score.map(|s| s.as_str().to_owned()))),
+        _ => None,
+    })
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_a_game_says_stands_on_the_seat_for_whoever_reads_the_channel(pool: PgPool) {
+    let mut t = Table::new(pool).await;
+    let (bob, general) = (t.c.s.bob, t.general);
+    t.bob_plays_in(general).await;
+    let app = [APP, &["games.score.v1"]].concat();
+    let tablet = t.c.login("alice").await;
+    let mut tablets = t.c.gateway_with(&tablet, &app).await;
+    let carol = t.c.login("carol").await;
+    let mut carols = t.c.gateway_with(&carol, &app).await;
+    for ws in [&mut tablets, &mut carols] {
+        assert!(matches!(told(ws).await, Told::Everyone(_)));
+    }
+
+    let r = t.c.says(&t.bob, t.game, Some(" 4 of 6 tries ")).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let four = (bob, Some("4 of 6 tries".to_owned()));
+    assert_eq!(told_score(&mut tablets).await, four);
+    // Whoever comes later sees it too.
+    let phone = t.c.login("alice").await;
+    let mut phones = t.c.gateway_with(&phone, &app).await;
+    let there = next_matching(&mut phones, "who plays", |frame| match frame {
+        ServerFrame::GameSnapshot { seats } => Some(seats),
+        _ => None,
+    });
+    let there = there.await;
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].score.as_ref().unwrap().as_str(), "4 of 6 tries");
+
+    // Said again it's no news, and taken back it's gone.
+    t.c.says(&t.bob, t.game, Some("4 of 6 tries")).await;
+    not_told(&mut tablets, "the same again").await;
+    t.c.says(&t.bob, t.game, None).await;
+    assert_eq!(told_score(&mut tablets).await, (bob, None));
+    not_told(&mut carols, "carol isn't in this workspace").await;
+    not_told(&mut t.alices, "an app that doesn't show it").await;
+
+    // It goes with the seat.
+    t.c.says(&t.bob, t.game, Some("5 of 6 tries")).await;
+    t.c.get_up(&t.bob).await;
+    let again = t.c.play(&t.bob, general, t.game).await;
+    assert_eq!(again.score, None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_device_that_plays_says_how_it_goes_and_only_in_a_few_words(pool: PgPool) {
+    let t = Table::new(pool).await;
+    let bob = t.c.s.bob;
+    let nobody = t.c.says(&t.bob, t.game, Some("1")).await;
+    assert_eq!(nobody.status(), StatusCode::NOT_FOUND, "he has no seat");
+    t.c.play(&t.bob, t.general, t.game).await;
+    let says = async |token: &str, game: GameId, score: &str| {
+        t.c.says(token, game, Some(score)).await.status()
+    };
+    assert_eq!(says(&t.bob, t.game, "4 of 6").await, StatusCode::NO_CONTENT);
+
+    let phone = t.c.login("bob").await;
+    assert_eq!(says(&phone, t.game, "9").await, StatusCode::NOT_FOUND);
+    assert_eq!(says(&t.alice, t.game, "9").await, StatusCode::NOT_FOUND);
+    let lantern = t.c.game("Lantern").await;
+    assert_eq!(says(&t.bob, lantern, "9").await, StatusCode::NOT_FOUND);
+    for odd in ["", "4\n6", "4\u{202e}6", &"4".repeat(41)] {
+        assert_eq!(says(&t.bob, t.game, odd).await, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(t.c.stands(bob).as_deref(), Some("4 of 6"));
+
+    // His phone plays from here on: what the other device's game said isn't this one's.
+    let (_phones, _) = t.c.connect(&phone).await;
+    t.c.play(&phone, t.general, t.game).await;
+    assert_eq!(t.c.stands(bob), None);
+    assert_eq!(says(&t.bob, t.game, "9").await, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_the_word_filter_stops_leaves_nothing_on_the_seat(pool: PgPool) {
+    let t = Table::new(pool).await;
+    let path = format!("/v1/workspaces/{}/word-filter", t.c.s.ws_a);
+    let word = json!({ "pattern": "rude", "action": "hold" });
+    let r = t.c.ask(&t.alice, Method::POST, &path, &word).await;
+    assert!(r.status().is_success(), "{}", r.status());
+    t.c.play(&t.bob, t.general, t.game).await;
+    t.c.says(&t.bob, t.game, Some("4 of 6")).await;
+    let r = t.c.says(&t.bob, t.game, Some("rude words")).await;
+    assert_eq!(error_code(r).await, "filtered");
+    assert_eq!(t.c.stands(t.c.s.bob), None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_game_says_how_it_goes_only_so_often(pool: PgPool) {
+    let config = Config {
+        game_scores_per_user: (2, Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let t = Table::with(pool, config).await;
+    t.c.play(&t.bob, t.general, t.game).await;
+    for score in ["1", "2"] {
+        let r = t.c.says(&t.bob, t.game, Some(score)).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+    let r = t.c.says(&t.bob, t.game, Some("3")).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(t.c.stands(t.c.s.bob).as_deref(), Some("2"));
 }
 
 // ---- one seat each -------------------------------------------------------------------------
@@ -670,6 +809,7 @@ fn shows_games(
         wants_panels: false,
         wants_later: false,
         wants_games_together: true,
+        wants_games_score: false,
         wants_live_lines: false,
     }
 }
@@ -1106,7 +1246,7 @@ async fn a_request_given_up_on_doesnt_leave_a_seat_nobody_looked_at(pool: PgPool
     let (answer, ()) = tokio::join!(asking, async {
         t.c.someone_waits().await;
         // The first look is over; the second one waits for this.
-        meanwhile = Some(t.c.hold_table("channels").await);
+        meanwhile = Some(t.c.hold_table("workspaces").await);
         list.commit().await.unwrap();
     });
     assert!(answer.is_err(), "it should have had to wait");

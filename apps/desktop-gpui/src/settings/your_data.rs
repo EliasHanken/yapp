@@ -22,6 +22,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 pub(super) struct ExportSection {
     export: Remote<Option<ExportDto>>,
@@ -257,18 +258,16 @@ impl SettingsPanel {
         let c = t.colors;
         let state = &self.your_data;
         let line = match &state.export {
-            Remote::Loading => "Loading…".to_owned(),
-            Remote::Failed(e) => e.clone(),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
+            Remote::Failed(e) => problem(e.clone(), &t)
+                .text_color(c.muted)
+                .into_any_element(),
+            // Also one that failed, as it did so earlier.
             Remote::Loaded(export) => {
                 let docs = self.client.server_has_docs();
-                export_line(export.as_ref(), state.saved.as_deref(), docs, &self.tz)
+                let line = export_line(export.as_ref(), state.saved.as_deref(), docs, &self.tz);
+                note(line, &t).into_any_element()
             }
-        };
-        let line = match &state.export {
-            Remote::Loading => div().text_color(c.muted).child(line).into_any_element(),
-            Remote::Failed(_) => problem(line, &t).text_color(c.muted).into_any_element(),
-            // Also one that failed, as it did so earlier.
-            Remote::Loaded(_) => note(line, &t).into_any_element(),
         };
         let problem = state
             .problem

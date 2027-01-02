@@ -29,6 +29,7 @@ use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{self, GoBack, back_button, out_of};
 
 /// How high the cards are before they scroll.
@@ -77,7 +78,7 @@ impl Render for AccessPage {
         let c = t.colors;
         let title: SharedString = format!("Who can see and use #{}", self.target.name).into();
         let cards = match &self.here {
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => {
                 let retry =
                     retry_button("access-retry", &t).on_click(cx.listener(|this, _, _, cx| {

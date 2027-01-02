@@ -1193,6 +1193,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_panels: false,
         wants_later: false,
         wants_games_together: false,
+        wants_games_score: false,
         wants_live_lines: false,
     });
     let made = Instant::now();

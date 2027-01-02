@@ -32,6 +32,13 @@ pub(crate) fn agent(name: &str, owner: UserId, connected: bool) -> AgentDto {
         computer_label: None,
         places: Vec::new(),
         scopes: Vec::new(),
+        channel: None,
+        ways: Vec::new(),
+        models: Vec::new(),
+        usual_model: None,
+        quick_model: None,
+        deep_model: None,
+        computer: None,
     }
 }
 
@@ -42,7 +49,8 @@ impl Shell {
         let workspace = self.workspace_of(channel).expect("its workspace");
         let bots = agents.iter().map(|agent| agent.bot.clone()).collect();
         self.channel_people.insert(channel, bots);
-        self.your_agents_are(workspace, agents, cx);
+        (self.client).pretend_agents(agents.iter().map(|agent| agent.bot.id));
+        self.agents_are(workspace, Ok(agents), cx);
         cx.notify();
     }
 }

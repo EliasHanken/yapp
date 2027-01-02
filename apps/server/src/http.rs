@@ -44,6 +44,7 @@ use yapp_protocol::share::{ShareSlot, StartShareRequest};
 use yapp_protocol::voice_messages::Waveform;
 
 use crate::account;
+use crate::apps::agents::orders::Choice;
 use crate::invites::{self, Registration};
 
 use crate::app::AppState;
@@ -257,6 +258,7 @@ pub async fn delete_account(
             &req.password,
             &req.username,
             req.delete_messages,
+            req.delete_comments,
         )
         .await?;
         for id in ended {
@@ -1985,6 +1987,9 @@ pub async fn send_gif(
         poll: None,
         silent: false,
         thread_read_seq: None,
+        way: None,
+        model: None,
+        effort: None,
     };
     post(&state, &session, channel, message).await
 }
@@ -2072,6 +2077,7 @@ async fn post(
         req.thread_read_seq
             .map_or(messaging::Seen::All, messaging::Seen::UpTo),
     )
+    .with_choice(Choice::of(req.way, req.model, req.effort))
     .holdable();
     send(
         state,

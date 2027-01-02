@@ -26,6 +26,7 @@ use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
+use crate::ui::waiting::loading;
 
 pub(crate) struct WelcomeEditor {
     theme: Theme,
@@ -289,10 +290,7 @@ impl Render for WelcomeEditor {
         let t = self.theme;
         let c = t.colors;
         let body = match &self.loaded {
-            Remote::Loading => div()
-                .text_color(c.muted)
-                .child("Loading…")
-                .into_any_element(),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(e) => problem(e.clone(), &t).into_any_element(),
             Remote::Loaded(()) => {
                 let description = self.description.read(cx).text().to_owned();

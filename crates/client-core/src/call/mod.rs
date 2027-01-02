@@ -46,6 +46,7 @@ mod even_voices;
 mod in_view;
 mod listening;
 mod microphone;
+mod narrow;
 mod noise;
 mod only_sound;
 mod own_pictures;
@@ -765,6 +766,8 @@ pub(crate) struct Calls {
     commands: OnceLock<mpsc::UnboundedSender<CallCommand>>,
     /// The newest frame of each share watched.
     pub(crate) frames: Arc<share::FrameSlots<ShareId>>,
+    /// Which of them your line can't carry in a large size.
+    pub(crate) narrow: Arc<narrow::NarrowLines>,
     /// The newest frame of each camera received, yours included while shown.
     pub(crate) camera_frames: Arc<share::FrameSlots<UserId>>,
     /// Each person's delay in the call, and what it's worked out from.
@@ -864,6 +867,8 @@ struct CallsInner {
     /// How many lines of others' shares you can use as you show them, where that's more than
     /// 1080.
     shown_up_to: HashMap<ShareId, u32>,
+    /// The same of those in windows of their own.
+    apart_up_to: HashMap<ShareId, u32>,
     /// How loud each person's shares play, once read or set.
     share_volumes: HashMap<UserId, ShareVolume>,
     /// What of yours you hid from the stage, by its preference, once read or set.
@@ -1222,9 +1227,15 @@ impl Calls {
         self.lock().yours(slot).preview
     }
 
-    /// How many lines of the share `of` you can use, if more than 1080.
+    /// How many lines of the share `of` you can use, if more than 1080: what you show, as far as
+    /// your line carries it.
     pub(crate) fn shown_up_to(&self, of: ShareId) -> Option<u32> {
-        self.lock().shown_up_to.get(&of).copied()
+        if self.narrow.gave_up(of) {
+            return None;
+        }
+        let state = self.lock();
+        let (here, apart) = (state.shown_up_to.get(&of), state.apart_up_to.get(&of));
+        here.max(apart).copied()
     }
 
     /// Returns whether it changed.
@@ -1519,6 +1530,7 @@ impl ClientHandle {
             .map(|share| share.since);
         let opened = |watching: &mut share::Watching| watching.insert(of, since) != Some(since);
         if sh.calls.update_watching(stay, opened) {
+            sh.calls.narrow.forget(of);
             sh.calls.command(CallCommand::Follow);
         }
     }
@@ -1548,13 +1560,26 @@ impl ClientHandle {
     /// in sight. Whoever shares sends a picture as large as somebody can use, so this is told
     /// to the server with the shares you watch.
     pub fn show_their_shares(&self, shown: impl IntoIterator<Item = (ShareId, TileSize)>) {
+        self.show_shares_in(|state| &mut state.shown_up_to, shown);
+    }
+
+    /// The same of shares in windows of their own, whatever [`Self::show_their_shares`] says.
+    pub fn show_their_shares_apart(&self, shown: impl IntoIterator<Item = (ShareId, TileSize)>) {
+        self.show_shares_in(|state| &mut state.apart_up_to, shown);
+    }
+
+    fn show_shares_in(
+        &self,
+        place: fn(&mut CallsInner) -> &mut HashMap<ShareId, u32>,
+        shown: impl IntoIterator<Item = (ShareId, TileSize)>,
+    ) {
         let up_to = |(of, size)| Some((of, share::lines_of_use(size)?));
         let shown: HashMap<_, _> = shown.into_iter().filter_map(up_to).collect();
         let calls = &self.shared.calls;
         let changed = {
             let mut state = calls.lock();
-            let before = std::mem::replace(&mut state.shown_up_to, shown);
-            before != state.shown_up_to
+            let before = std::mem::replace(place(&mut state), shown.clone());
+            before != shown
         };
         if changed {
             calls.command(CallCommand::Follow);

@@ -34,6 +34,7 @@ use crate::ui::button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::qr_code::{QrGrid, qr_code};
+use crate::ui::waiting::loading;
 
 actions!(
     yapp,
@@ -433,7 +434,7 @@ impl SettingsPanel {
             .map(|e| problem(e, &t).font_weight(FontWeight::MEDIUM));
         let busy = state.busy;
         let body = match &state.stage {
-            Stage::Loading => div().text_color(c.muted).child("Loading…"),
+            Stage::Loading => div().child(loading("Loading…", &t)),
             Stage::Failed(why) => div().child(unread(why)),
             Stage::Unsupported => return None,
             Stage::Off => div()

@@ -380,6 +380,7 @@ pub(crate) fn message(channel: ChannelId, n: i64, author: &UserDto, body: &str) 
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         link_cards: None,
     }

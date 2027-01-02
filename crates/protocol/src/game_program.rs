@@ -34,6 +34,10 @@
 //! from when they next sit down: who sits there as a guest stays one. `Forget` can come long after
 //! somebody was last seen, up to a week later, and says nothing about when they decided it.
 //!
+//! **Naming a player** is ours: on a panel of its app ([`crate::panels`]) the program writes the number
+//! where a person's id goes, and people read who it is, if that person was told so as they said
+//! yes ([`crate::version::GAMES_NAMES`]) and can read that channel.
+//!
 //! **How fast:** what it says beyond its limits waits, and everything after it. One message more
 //! than there's room for, for somebody whose line is slow, waits at that table; the other tables
 //! go on until 256 KB wait. After ten seconds that person is cut off, and comes in afresh.

@@ -19,9 +19,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::RememberedPeople;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{
-    ChannelId, Level, Power, ProfileColour, Role, Standing, Status, UserId, WorkspaceId,
-};
+use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 use yapp_protocol::reports::ReportGroupDto;
 use yapp_protocol::roles::RoleDto;
@@ -48,6 +46,7 @@ use crate::ui::list::FACE;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 use crate::workspace_apps::WorkspaceApps;
 
 #[cfg(test)]
@@ -818,7 +817,7 @@ impl RunPanel {
         let c = t.colors;
         let now_s = now_ms() / 1000;
         let list = match invites {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No open links.")
@@ -854,10 +853,13 @@ impl RunPanel {
                             .items_center()
                             .gap(Theme::space(3))
                             .child(
+                                // In a small window the details go under what it is.
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .gap(Theme::space(2))
+                                    .flex_wrap()
+                                    .gap_x(Theme::space(2))
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
                                     .child(div().text_color(c.muted).child(detail)),
                             )
@@ -869,6 +871,7 @@ impl RunPanel {
                                         "Revoke",
                                         &t,
                                     )
+                                    .debug_selector(|| "revoke-link".to_owned())
                                     .aria_label(SharedString::from(revoke))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| this.revoke_link(&invite, cx),
@@ -987,7 +990,7 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 /// known, with their roles if shown and their status, which bots have none of; actions are added as further children.
 pub(crate) fn person_row(
     user: &UserDto,
-    colour: Option<ProfileColour>,
+    agent: bool,
     roles: Option<gpui::AnyElement>,
     shown: Option<Status>,
     images: &ProfileImages,
@@ -999,10 +1002,15 @@ pub(crate) fn person_row(
     let picture = user
         .avatar
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));
-    let picture = avatar::avatar_in(user, picture, ROW_AVATAR, colour);
+    let picture = match user.avatar {
+        None if agent => avatar::agents_ball(user.id, ROW_AVATAR, &c),
+        _ => avatar::avatar(user, picture, ROW_AVATAR),
+    };
     div().flex().items_center().gap(Theme::space(3)).child(
+        // As wide as what's left beside the buttons after it: long names are cut, not those.
         div()
             .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -1012,12 +1020,16 @@ pub(crate) fn person_row(
             })
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(user.display_name.clone()),
             )
             .when(user.bot, |d| d.child(crate::ui::pill::bot_tag(official, t)))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_color(c.muted)
                     .child(format!("@{}", user.username)),
             )

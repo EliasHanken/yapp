@@ -21,7 +21,7 @@ use crate::ui::icon_button::{IconButton, danger_icon_button};
 use crate::ui::in_view::in_view;
 use crate::ui::list::{Asked, FACE, People, PeopleKey, Person, Room};
 use crate::ui::problem::problem;
-use crate::ui::waiting::waiting;
+use crate::ui::waiting::{loading, waiting};
 
 /// Which list of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,8 +178,7 @@ impl RunPanel {
 
     fn face_of(&self, user: &UserDto) -> AnyElement {
         let picture = (user.avatar).and_then(|id| self.images.ready_picture(id, FACE.px()));
-        let colour = avatar::chosen_colour(&self.client, user.id);
-        avatar::avatar_in(user, picture, FACE.px(), colour)
+        avatar::avatar_of(&self.client, user, picture, FACE.px(), &self.theme.colors)
     }
 
     pub(super) fn render_workspace(
@@ -357,7 +356,7 @@ impl RunPanel {
             || room.is_some_and(|r| r.made_by == Some(self.me));
         let title = format!("People in #{name}");
         let body = match in_channel {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) => {
                 let rows = (list.iter().enumerate()).map(|(at, user)| {

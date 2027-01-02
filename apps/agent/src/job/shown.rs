@@ -7,6 +7,7 @@ use yapp_domain::DocId;
 
 use super::{By, Ended, How, Job, Outcome, Theirs, Why};
 use crate::command::{Does, Program, Use};
+use crate::plans::ends_with_steps;
 
 /// The most steps that are shown. The others are counted.
 const STEPS: usize = 6;
@@ -76,6 +77,7 @@ fn steps(job: &Job) -> Vec<String> {
     let line = |step: &super::Step| {
         let title = step.title.as_str();
         match step.how {
+            _ if step.failed => format!("✗ {title} (didn't work)"),
             How::Past => format!("✓ {title}"),
             How::Now => format!("**… {title}**"),
             How::Open => format!("○ {title}"),
@@ -89,7 +91,7 @@ fn steps(job: &Job) -> Vec<String> {
 }
 
 fn foot(job: &Job, took: Duration, beside: Beside) -> String {
-    let past = job.steps.iter().filter(|step| step.how == How::Past);
+    let past = job.steps.iter().filter(|step| step.is_done());
     let mut parts = Vec::new();
     if !job.steps.is_empty() {
         parts.push(format!("{} of {}", past.count(), job.steps.len()));
@@ -237,6 +239,71 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> Str
 
 /// Under a [`result`] that's cut.
 pub const ON_THE_PAGE: &str = "The whole of it is on the page.";
+
+/// A Build that it may not do.
+pub const CANT_BUILD: &str = "I can only read for now, so I build nothing. My computer says why.";
+
+/// Under each plan, and under nothing else that it says. An answer could end with a mere "Shall I?", and
+/// would be taken for a plan that was forgotten ([`Plans::sees`](crate::plans::Plans::sees)).
+pub const SHALL_I: &str = "Shall I build this?";
+/// Under what was to be a plan. All of it was read, so whoever answers it with Build gives an order like
+/// any other.
+const NO_PLAN: &str =
+    "I can't build from this, as it doesn't end with its steps. Ask me for a plan again.";
+/// Under a plan that's cut. Nobody read its end, and the AI still knows it, so a Build that answers this
+/// starts nothing ([`Plans::sees`](crate::plans::Plans::sees)).
+pub const CUT: &str =
+    "I can't build from this, as it's too long to show whole. Ask me for a shorter plan.";
+/// To a Build that answers something else, or a plan that isn't as it was.
+pub const ASK_ANEW: &str = "That isn't a plan that I can build from: it was changed or deleted, or it \
+    isn't mine, or not for you. I started nothing. Ask me for a plan again.";
+
+/// What's said of a plan, and whether one can build from it.
+pub fn plan(said: &Theirs, is_whole: bool) -> (String, bool) {
+    let (under, is_one) = match ends_with_steps(said.as_str()) {
+        _ if !is_whole => (CUT, false),
+        true => (SHALL_I, true),
+        false => (NO_PLAN, false),
+    };
+    (format!("{}\n\n{under}", said.as_str()), is_one)
+}
+
+/// What an agent has in place of what it should.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instead {
+    /// Somebody chose that with their order. Else it should have had its usual one.
+    pub was_chosen: bool,
+    pub is_usual: bool,
+}
+
+impl Instead {
+    fn takes(self) -> &'static str {
+        if self.is_usual {
+            "my usual one"
+        } else {
+            "another one"
+        }
+    }
+}
+
+/// The model that it works with isn't the one that somebody chose, or its usual one. Everybody in the
+/// channel reads this, and what there is to choose from is for its owner alone, so it names none.
+pub fn another_model(instead: Instead) -> String {
+    let wanted = match instead.was_chosen {
+        true => "the model you chose",
+        false => "my usual model",
+    };
+    format!("I can't take {wanted}, so I take {}.", instead.takes())
+}
+
+/// The same of how hard it thinks.
+pub fn another_effort(instead: Instead) -> String {
+    let wanted = match instead.was_chosen {
+        true => "at the level you chose",
+        false => "at my usual level",
+    };
+    format!("I can't think {wanted}, so I take {}.", instead.takes())
+}
 
 /// What the AI is told of what it says.
 pub const SEEN: &str = "Your person sees it.";
@@ -602,12 +669,38 @@ pub struct Marked {
 
 /// What's on a screen at once, with our own words. More would push its beginning away.
 const ROWS: usize = 16;
-/// So that no terminal breaks a row by itself, where no mark would stand.
+/// How much of it stands in a row, in a window as wide as most.
 const COLUMNS: usize = 72;
+/// The longest that one character is shown as: `\u{10ffff}`.
+const LONGEST: usize = 10;
+
+/// How much of it fits in a row of a window that's `wide`, or 0 where nobody knows. So that no terminal
+/// breaks a row by itself, where no mark would stand. Nothing where not even one character fits.
+fn fits(wide: u16) -> Option<usize> {
+    if wide == 0 {
+        return Some(COLUMNS);
+    }
+    // Beside our mark and its space. The last column stays free: some break a row once it's full.
+    let left = usize::from(wide).saturating_sub(3);
+    (left >= LONGEST).then(|| left.min(COLUMNS))
+}
+
+/// How wide the window is where questions are asked.
+fn window() -> u16 {
+    #[cfg(unix)]
+    let wide = rustix::termios::tcgetwinsize(std::io::stderr()).map_or(0, |size| size.ws_col);
+    #[cfg(not(unix))]
+    let wide = 0;
+    wide
+}
 
 impl Marked {
-    /// Nothing if it's too long to be read.
+    /// For the window as it is now. Nothing if it's too long to be read there.
     pub fn new(command: &str) -> Option<Marked> {
+        Marked::in_rows_of(fits(window())?, command)
+    }
+
+    fn in_rows_of(columns: usize, command: &str) -> Option<Marked> {
         let mut rows = Vec::new();
         let mut lines = 0;
         for line in command.split('\n') {
@@ -618,7 +711,7 @@ impl Marked {
                 // One that isn't ASCII can take the room of two.
                 let takes = shown.chars().map(|c| if c.is_ascii() { 1 } else { 2 });
                 let takes: usize = takes.sum();
-                if wide + takes > COLUMNS {
+                if wide + takes > columns {
                     rows.push(std::mem::replace(&mut row, String::from("+ ")));
                     wide = 0;
                 }
@@ -673,13 +766,22 @@ pub fn how_it_is(job: Option<&Job>, took: Duration, beside: Beside, silent: Dura
         return "Nothing runs. Write to me what you'd like.".to_owned();
     };
     let of = |how: How| job.steps.iter().filter(move |step| step.how == how);
-    let past: Vec<_> = of(How::Past).map(|step| step.title.as_str()).collect();
+    let (failed, past): (Vec<_>, Vec<_>) = of(How::Past).partition(|step| step.failed);
+    let titles = |steps: &[&super::Step]| {
+        let titles = steps.iter().map(|step| step.title.as_str());
+        titles.collect::<Vec<_>>().join(", ")
+    };
     let mut lines = vec![promise(job)];
     if !past.is_empty() {
-        lines.push(format!("Behind me: {}", past.join(", ")));
+        lines.push(format!("Behind me: {}", titles(&past)));
     }
-    if let Some(now) = of(How::Now).next() {
-        lines.push(format!("Now: {}", now.title.as_str()));
+    if !failed.is_empty() {
+        lines.push(format!("Didn't work: {}", titles(&failed)));
+    }
+    // With helpers there can be several.
+    let now: Vec<_> = of(How::Now).collect();
+    if !now.is_empty() {
+        lines.push(format!("Now: {}", titles(&now)));
     }
     if let Some(ready) = &job.ready {
         lines.push(format!("Ready to look at: {}", ready.as_str()));
@@ -741,7 +843,7 @@ mod tests {
     #[test]
     fn the_work_is_a_promise_and_a_plan() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 3 })).unwrap();
+        job.is_at(&json!({ "step": 3 }), false, &[]).unwrap();
         let beside = Beside {
             helpers: 2,
             ..Beside::default()
@@ -770,7 +872,7 @@ mod tests {
         let titles: Vec<_> = (1..=11).map(|n| format!("Part {n}")).collect();
         job.plans(titles.iter().map(|title| (title.as_str(), How::Open)), &[]);
         for (at, first, last) in [(1, 1, 6), (5, 4, 9), (11, 6, 11)] {
-            job.is_at(&json!({ "step": at })).unwrap();
+            job.is_at(&json!({ "step": at }), false, &[]).unwrap();
             let lines = steps(&job);
             assert_eq!(lines.len(), STEPS + 1);
             assert!(lines[0].contains(&format!("Part {first}")), "{lines:?}");
@@ -778,7 +880,7 @@ mod tests {
             assert_eq!(lines[6], "and 5 more");
         }
         for not in [json!({}), json!({ "step": 0 }), json!({ "step": 12 })] {
-            job.is_at(&not).unwrap_err();
+            job.is_at(&not, false, &[]).unwrap_err();
         }
     }
 
@@ -825,7 +927,7 @@ mod tests {
     #[test]
     fn a_step_that_wasnt_allowed_gets_no_tick() {
         let mut job = trip();
-        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step })).unwrap();
+        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step }), false, &[]).unwrap();
         at(&mut job, 2);
         job.is_refused();
         at(&mut job, 3);
@@ -847,6 +949,50 @@ mod tests {
         at(&mut job, 2);
         at(&mut job, 3);
         assert_eq!(steps(&job)[1], "✓ Which days fit everybody");
+    }
+
+    #[test]
+    fn a_step_that_didnt_work_isnt_shown_as_done() {
+        let mut job = trip();
+        let with = json!({ "step": 2, "instead": "✓ Ask everybody" });
+        job.is_at(&with, false, &[]).unwrap();
+        let is = [
+            "✓ The trains",
+            "✗ Which days fit everybody (didn't work)",
+            "**… Ask everybody**",
+            "○ Places to stay",
+            "○ What it costs",
+        ];
+        assert_eq!(steps(&job), is);
+        let says = work(&job, MINUTES, Beside::default());
+        assert!(says.ends_with("\n1 of 5 · 6 minutes"), "{says}");
+        let says = how_it_is(Some(&job), MINUTES, Beside::default(), Duration::ZERO);
+        let is = "Behind me: The trains\nDidn't work: Which days fit everybody\nNow: Ask everybody";
+        assert!(says.contains(is), "{says}");
+    }
+
+    #[test]
+    fn a_narrow_window_breaks_no_row_by_itself() {
+        let long = format!("ls{}; rm -r .", " ".repeat(60));
+        for wide in [40, 24] {
+            let columns = fits(wide).unwrap();
+            let rows = Marked::in_rows_of(columns, &long).unwrap().rows;
+            assert!(rows.len() > 1, "{rows:#?}");
+            assert!(rows.iter().all(|row| row.len() < usize::from(wide)));
+            assert!(rows[1..].iter().all(|row| row.starts_with("+ ")));
+        }
+        let hidden = Marked::in_rows_of(fits(13).unwrap(), "a\u{10ffff}b").unwrap();
+        assert_eq!(hidden.rows(), "| a\n+ \\u{10ffff}\n+ b");
+        // More rows are too many sooner.
+        let longer = "x".repeat(800);
+        assert!(Marked::in_rows_of(fits(80).unwrap(), &longer).is_some());
+        assert!(Marked::in_rows_of(fits(40).unwrap(), &longer).is_none());
+
+        assert_eq!(fits(0), Some(COLUMNS), "nobody knows");
+        assert_eq!(fits(200), Some(COLUMNS));
+        assert_eq!(fits(75), Some(COLUMNS));
+        assert_eq!(fits(74), Some(COLUMNS - 1));
+        assert_eq!(fits(12), None);
     }
 
     #[test]
@@ -1098,7 +1244,7 @@ mod tests {
     #[test]
     fn how_we_are_doing_is_known_here() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 2 })).unwrap();
+        job.is_at(&json!({ "step": 2 }), false, &[]).unwrap();
         let beside = Beside {
             asks: true,
             ..Beside::default()

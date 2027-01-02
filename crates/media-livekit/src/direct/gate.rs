@@ -116,6 +116,8 @@ pub(super) struct Gate {
     voice: Box<dyn PlayoutProcessor>,
     /// The last frame was heard.
     was: bool,
+    /// This one is, be it only as it fades.
+    sounds: bool,
 }
 
 impl Gate {
@@ -128,6 +130,7 @@ impl Gate {
             way,
             voice,
             was,
+            sounds: was,
         }
     }
 }
@@ -138,7 +141,8 @@ impl PlayoutProcessor for Gate {
         self.route.frame(self.way, came > LOUD);
         let is = self.route.plays(self.way);
         let was = std::mem::replace(&mut self.was, is);
-        if was || is {
+        self.sounds = was || is;
+        if self.sounds {
             self.voice.process(sample_rate_hz, num_channels, samples);
         }
         match (was, is) {
@@ -156,6 +160,10 @@ impl PlayoutProcessor for Gate {
         {
             tap(self.way, came, is, peak(samples));
         }
+    }
+
+    fn spread(&mut self, sample_rate_hz: i32, samples: &mut [i16]) -> bool {
+        self.sounds && self.voice.spread(sample_rate_hz, samples)
     }
 }
 
@@ -181,6 +189,8 @@ fn fade(samples: &mut [i16], channels: usize, gain: impl Fn(f32) -> f32) {
 
 #[cfg(test)]
 mod tests {
+    use livekit::webrtc::native::playout_source::{PlayoutMix, PlayoutSource};
+
     use super::*;
 
     /// Leaves the voice as it is, and counts the frames it was given.
@@ -256,6 +266,56 @@ mod tests {
         assert!(falling.is_sorted_by(|a, b| a >= b) && falling[0] == 9_000);
         assert_eq!(rising[100], rising[101], "both ears alike");
         assert_eq!(plays(&mut direct, 9_000), vec![0; 960]);
+    }
+
+    /// Someone who never pauses nor gets loud.
+    struct Hums;
+
+    impl PlayoutSource for Hums {
+        fn fill(&mut self, samples: &mut [i16]) -> bool {
+            samples.fill(100);
+            true
+        }
+    }
+
+    /// Puts the voice all the way to the left.
+    struct Left;
+
+    impl PlayoutProcessor for Left {
+        fn process(&mut self, _: i32, _: usize, _: &mut [i16]) {}
+
+        fn spread(&mut self, _: i32, samples: &mut [i16]) -> bool {
+            for i in (0..samples.len() / 2).rev() {
+                samples[2 * i] = samples[i];
+                samples[2 * i + 1] = 0;
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn a_voice_keeps_its_side_through_the_gate_and_from_one_way_to_the_other() {
+        let route = Arc::new(Route::default());
+        let mix = PlayoutMix::default();
+        for way in [Way::Relay, Way::Direct] {
+            let gate = Gate::new(route.clone(), way, Box::new(Left));
+            mix.add_voice(Box::new(Hums), Box::new(gate));
+        }
+        for want in [Want::Relay, Want::Direct, Want::RelayAtOnce] {
+            route.want(want);
+            for frame in 0..30 {
+                let played = mix.mix(2);
+                let ear = |ear: usize| peak(&Vec::from_iter(played.chunks(2).map(|s| s[ear])));
+                assert!(ear(0) > 0, "{want:?}, frame {frame}");
+                assert_eq!(ear(1), 0, "{want:?}, frame {frame}");
+            }
+            let way = if want == Want::Direct {
+                Way::Direct
+            } else {
+                Way::Relay
+            };
+            assert_eq!(route.hears(), way);
+        }
     }
 
     #[test]

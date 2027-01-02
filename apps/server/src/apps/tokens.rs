@@ -7,6 +7,8 @@ use uuid::Uuid;
 use yapp_domain::{InstallationId, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 
+use super::asks::ends;
+use super::bot::BotPrincipal;
 use super::installs;
 use super::panels::Whose;
 use crate::account::Ends;
@@ -40,9 +42,9 @@ pub(super) async fn hold_all_of(
 
 /// End every bot's token that `person` made, or those that `which` says, and unlink the computers
 /// that have one. The bots stay, and where they are; they're silent until somebody makes a new
-/// token. Each community's audit log says that `person` did it, or who banned them, not why. The
-/// caller holds `person`'s row, locked if making a token is to wait for it, and calls [`ended`]
-/// once it's committed.
+/// token, and what they asked and nobody answered is over. Each community's audit log says that
+/// `person` did it, or who banned them, not why. The caller holds `person`'s row, locked if making
+/// a token is to wait for it, and calls [`ended`] once it's committed.
 pub(crate) async fn end_made_by(
     tx: &mut PgConnection,
     person: UserId,
@@ -66,6 +68,10 @@ pub(crate) async fn end_made_by(
         .bind(&gone)
         .execute(&mut *tx)
         .await?;
+    for installation in &gone {
+        let whose = ends::Whose::Installation(InstallationId::from_uuid(*installation));
+        ends::stop(&mut *tx, whose).await?;
+    }
     let mut ended = Vec::new();
     for (installation, workspace, bot, name) in installs::names_of(&mut *tx, &gone).await? {
         moderation::record(
@@ -80,6 +86,40 @@ pub(crate) async fn end_made_by(
         ended.push(InstallationId::from_uuid(installation));
     }
     Ok(ended)
+}
+
+/// End the token that `bot` asked with, and unlink the computer that has it. For a computer whose
+/// person said no after all ([`super::making`]): nobody else has that token, and nobody is to.
+/// The bot itself is who did it in the audit log, as that's all that's known.
+pub(super) async fn give_up(state: &AppState, bot: &BotPrincipal) -> Result<(), AppError> {
+    let id = bot.installation.as_uuid();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT 1 FROM app_installations WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    // A new one that came meanwhile isn't this one's to end.
+    let gone = sqlx::query("DELETE FROM bot_tokens WHERE installation_id = $1 AND token_hash = $2")
+        .bind(id)
+        .bind(bot.token.as_bytes())
+        .execute(&mut *tx)
+        .await?;
+    if gone.rows_affected() == 0 {
+        return Err(AppError::Unauthorized);
+    }
+    sqlx::query("DELETE FROM app_linked_computers WHERE installation_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    ends::stop(&mut tx, ends::Whose::Installation(bot.installation)).await?;
+    for (_, workspace, user, name) in installs::names_of(&mut tx, &[id]).await? {
+        let (workspace, user) = (WorkspaceId::from_uuid(workspace), UserId::from_uuid(user));
+        let action = AuditAction::AppTokenEnded;
+        moderation::record(&mut tx, workspace, user, action, Some(user), &name).await?;
+    }
+    tx.commit().await?;
+    ended(state, &[bot.installation]).await;
+    Ok(())
 }
 
 /// End the codes nobody used yet for the apps the server made for `person`, their agents' too, as

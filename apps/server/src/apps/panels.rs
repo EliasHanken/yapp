@@ -34,9 +34,11 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_content::page::{self, Live, Page};
-use yapp_app_content::tree::{has_button, has_row_button};
+use yapp_app_content::tree::{Named, has_button, has_row_button, name};
 use yapp_app_manifest::{Manifest, Scope, WidgetSlot};
-use yapp_domain::{AppId, ChannelId, InstallationId, Power, SessionId, UserId, WorkspaceId};
+use yapp_domain::{
+    AppId, ChannelId, GamePlayerId, InstallationId, Power, SessionId, UserId, WorkspaceId,
+};
 use yapp_protocol::agent_tabs::PanelJobDto;
 use yapp_protocol::events::Event;
 use yapp_protocol::http::{AuditAction, UserDto};
@@ -58,6 +60,7 @@ use crate::authz::{self, readable_predicate};
 use crate::channel_settings;
 use crate::db;
 use crate::error::AppError;
+use crate::games::players;
 use crate::moderation::{self, BanLock, lock_bans};
 use crate::profiles::user_dto;
 use crate::standing;
@@ -72,6 +75,7 @@ pub use rounds::Rounds;
 pub use telling::{Whose, spawn_listener, tell_gone, tell_of};
 pub use watched::Watched;
 
+use jobs::More;
 use telling::{page_changed, tell};
 use watched::{LiveSheet, SheetAt};
 
@@ -475,6 +479,7 @@ pub async fn page(
         changed_at: Option<OffsetDateTime>,
         sent_at: Option<OffsetDateTime>,
         fresh_for_s: Option<i32>,
+        job: Option<Json<More>>,
     }
     let mut conn = state.pool.acquire().await?;
     let placed = open(&mut conn, person, channel, installation, panel).await?;
@@ -488,7 +493,7 @@ pub async fn page(
     let page: Option<Page> = sqlx::query_as(
         "SELECT rev, content IS NOT NULL AS filled, \
          CASE WHEN rev IS DISTINCT FROM $4 THEN content END AS content, changed_at, sent_at, \
-         fresh_for_s \
+         fresh_for_s, job \
          FROM app_panels WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
     )
     .bind(channel.as_uuid())
@@ -507,21 +512,86 @@ pub async fn page(
         Some(job) if job.over => None,
         _ => placed.heard.quiet_since(sent_at, page.fresh_for_s),
     };
-    Ok(match page.content {
+    let job = match page.job {
+        Some(job) => {
+            let workspace = placed.to.workspace;
+            let job = job.0.shown(state, &mut conn, (person, workspace)).await?;
+            Some(job)
+        }
+        None => None,
+    };
+    let content = match page.content {
+        Some(Json(mut content)) => {
+            let said = Named::on(&content).people;
+            let named = players::named(&mut conn, installation, channel, &said).await?;
+            if !named.is_empty() {
+                name(&mut content, &named);
+            }
+            Some(content)
+        }
+        None => None,
+    };
+    Ok(match content {
         None => PanelAnswer::Unchanged {
             rev,
             sent_at,
             quiet_since,
+            made: job.map(|job| job.made).unwrap_or_default(),
         },
         Some(content) => PanelAnswer::Page {
             rev,
-            content: content.0,
+            content,
             changed_at,
             sent_at,
             quiet_since,
             now: Some(OffsetDateTime::now_utc()),
+            job,
         },
     })
+}
+
+/// A player takes back `number`: a page of `installation`'s with it has another `rev` from then
+/// on, as it's nobody's name there any more ([`players::named`]). Which those are, for
+/// [`tell_unnamed`] once it's saved.
+///
+/// Before the number goes: uninstalling an app takes its panels and then its numbers, too.
+pub(crate) async fn unnamed(
+    tx: &mut PgConnection,
+    installation: InstallationId,
+    number: GamePlayerId,
+) -> Result<Vec<Place>, AppError> {
+    // No page comes in between and names them until the number is gone.
+    sqlx::query(
+        "SELECT FROM app_panels WHERE installation_id = $1 ORDER BY channel_id, panel_id FOR UPDATE",
+    )
+    .bind(installation.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    let changed: Vec<(Uuid, String)> = sqlx::query_as(concat!(
+        "UPDATE app_panels SET rev = ",
+        next_rev!(),
+        " WHERE installation_id = $1 AND position($2 IN content::text) > 0 \
+         RETURNING channel_id, panel_id"
+    ))
+    .bind(installation.as_uuid())
+    .bind(number.to_string())
+    .fetch_all(tx)
+    .await?;
+    let changed = changed.into_iter();
+    Ok(changed
+        .map(|(channel, panel)| Place {
+            channel: ChannelId::from_uuid(channel),
+            installation,
+            panel,
+        })
+        .collect())
+}
+
+/// Whoever looks at these pages is to read them anew. Returns at once.
+pub(crate) fn tell_unnamed(state: &AppState, places: Vec<Place>) {
+    for place in places {
+        page_changed(state, place);
+    }
 }
 
 /// `GET /v1/channels/{id}/panels/available`: what `person` could add there.
@@ -926,6 +996,8 @@ struct Kept {
     /// Seconds until it may change again.
     wait: Option<f64>,
     noted: bool,
+    /// Of an agent's tab: what's told of its job beside the page.
+    job: Option<Json<More>>,
 }
 
 impl Kept {
@@ -945,7 +1017,7 @@ impl Kept {
         let kept: Option<Kept> = sqlx::query_as(
             "SELECT rev, content_hash, fresh_for_s, \
              extract(epoch FROM changed_at + make_interval(secs => $4) - now())::float8 AS wait, \
-             coalesce(sent_at > now() - make_interval(secs => $5), false) AS noted \
+             coalesce(sent_at > now() - make_interval(secs => $5), false) AS noted, job \
              FROM app_panels WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3 \
              FOR UPDATE",
         )
@@ -959,13 +1031,16 @@ impl Kept {
         Ok((placed, kept.ok_or(AppError::NotFound)?))
     }
 
-    /// Whether `page` is the one that stands there.
-    fn has(&self, page: &Page) -> Result<bool, AppError> {
+    /// Whether `page` is the one that stands there, with this `job`. A tab from before jobs were kept
+    /// goes by its page.
+    fn has(&self, page: &Page, job: &More) -> Result<bool, AppError> {
         let content = serde_json::to_vec(&page.content).map_err(anyhow::Error::from)?;
-        Ok(self.content_hash.as_deref() == Some(Sha256::digest(&content).as_slice()))
+        let same_job = self.job.as_ref().is_none_or(|kept| kept.0 == *job);
+        Ok(same_job && self.content_hash.as_deref() == Some(Sha256::digest(&content).as_slice()))
     }
 
-    /// Store `page`, or that it's still the same: its `rev`, and whether it changed.
+    /// Store `page`, and of an agent's tab its `job`, or that it's still the same: its `rev`, and
+    /// whether it changed.
     async fn takes(
         &self,
         state: &AppState,
@@ -973,16 +1048,21 @@ impl Kept {
         bot: &BotPrincipal,
         (channel, panel): (ChannelId, &str),
         page: &Page,
+        job: Option<&More>,
     ) -> Result<(i64, bool), AppError> {
         let content = serde_json::to_string(&page.content).map_err(anyhow::Error::from)?;
         let hash = Sha256::digest(content.as_bytes()).to_vec();
         let fresh_for = page.fresh_for.and_then(|s| i32::try_from(s).ok());
-        let changed = self.content_hash.as_ref() != Some(&hash);
+        let changed = self.content_hash.as_ref() != Some(&hash)
+            || self.job.as_ref().map(|kept| &kept.0) != job;
         let rev = if changed {
-            self.may_change(state, bot, content.len())?;
+            let job = job.map(serde_json::to_string).transpose();
+            let job = job.map_err(anyhow::Error::from)?;
+            let bytes = content.len() + job.as_ref().map_or(0, String::len);
+            self.may_change(state, bot, bytes)?;
             sqlx::query_scalar(concat!(
                 "UPDATE app_panels SET content = $4::jsonb, content_hash = $5, fresh_for_s = $6, \
-                 rev = ",
+                 job = $7::jsonb, rev = ",
                 next_rev!(),
                 ", changed_at = now(), sent_at = now() \
                  WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3 RETURNING rev",
@@ -993,6 +1073,7 @@ impl Kept {
             .bind(&content)
             .bind(&hash)
             .bind(fresh_for)
+            .bind(job)
             .fetch_one(&mut *tx)
             .await?
         } else {
@@ -1054,7 +1135,7 @@ pub async fn set(
     };
     let page = page::read_with(body, live).map_err(AppError::InvalidPage)?;
     let (rev, changed) = kept
-        .takes(state, &mut tx, bot, (channel, panel), &page)
+        .takes(state, &mut tx, bot, (channel, panel), &page, None)
         .await?;
     tx.commit().await?;
     if changed {

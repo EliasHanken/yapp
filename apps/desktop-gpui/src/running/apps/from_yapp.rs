@@ -26,6 +26,7 @@ use crate::ui::pill;
 use crate::ui::problem::problem;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 /// How whoever runs the server starts the bots.
 const GUIDE: &str =
@@ -43,6 +44,8 @@ pub(super) struct Offer {
     /// What it reads, and what it can't do.
     pub(super) reads: String,
     pub(super) cannot: String,
+    /// What it asks people a yes for, if anything.
+    pub(super) asks: Option<String>,
     /// How to start using it: its first command.
     command: Option<String>,
     /// Its panels, by name.
@@ -58,7 +61,10 @@ impl Offer {
         let manifest = Manifest::from_json(&app.manifest.to_string());
         // What it may read is said on its own line.
         let does = review.scopes.iter().filter(|s| !s.ends_with(":read"));
+        let asks = (review.asks.iter()).map(|a| format!("{} ({})", a.action.title, a.action.id));
+        let asks = asks.collect::<Vec<_>>().join(" · ");
         Ok(Offer {
+            asks: (!asks.is_empty()).then(|| format!("For a yes to: {asks}")),
             may: does
                 .map(|s| scope_meaning(s))
                 .collect::<Vec<_>>()
@@ -106,10 +112,8 @@ impl AppsPage {
     /// The section, or nothing where the server has none of YAPP's bots to offer.
     pub(super) fn render_from_yapp(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let c = t.colors;
-        let muted = |text: &'static str| div().text_color(c.muted).child(text).into_any_element();
         let body = match self.from_yapp.as_ref()? {
-            Remote::Loading => muted("Loading…"),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => div()
                 .flex()
                 .items_center()
@@ -190,31 +194,32 @@ impl AppsPage {
                 offer.description
             )))
             .child(
+                // In a small window the button goes under the name.
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(Theme::space(2))
                     .child(
                         div()
-                            .flex_none()
                             .text_size(px(t.size.body))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(offer.name.clone()),
                     )
-                    .child(pill::bot_tag(true, &t))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(c.muted)
-                            .child(offer.description.clone()),
-                    )
-                    .children(button),
+                    .child(pill::bot_tag(true, &t).flex_none())
+                    .children(button.map(|button| div().ml_auto().child(button))),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "from-yapp-says".to_owned())
+                    .text_color(c.muted)
+                    .child(offer.description.clone()),
             )
             .child(
                 property_list(&t)
                     .text_size(px(t.size.small))
                     .child(property_row("May", offer.may.clone(), &t))
+                    .children((offer.asks.clone()).map(|asks| property_row("Asks", asks, &t)))
                     .child(property_row("Reads", offer.reads.clone(), &t))
                     .child(property_row("Can't", offer.cannot.clone(), &t)),
             )
@@ -261,6 +266,7 @@ impl AppsPage {
             )
             .child(
                 danger_button(("from-yapp-remove", ix), "Remove", &t)
+                    .debug_selector(|| "from-yapp-remove".to_owned())
                     .aria_label(SharedString::from(remove))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.ask_to_uninstall(&installed, cx)),

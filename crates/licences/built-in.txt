@@ -344,7 +344,7 @@ libyuv | webrtc-a6e4448 | The LibYuv Project authors | BSD-3-Clause | app-linux 
 linebender_resource_handle | 0.1.1 | linebender | Apache-2.0 OR MIT | app-linux | https://github.com/linebender/raw_resource_handle | | | 91029dd59a52bfbb a6cba85bc92e0cff 508a77d2e7b51d98
 link-cplusplus | 1.0.12 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/dtolnay/link-cplusplus | | | 62c7a1e35f564068 23f18e03dc49df91
 link-section | 0.19.4 | Matt Mastracci | Apache-2.0 OR MIT | app-macos | https://github.com/mmastrac/linktime | | | a8ad31b1c3f40dca fd80a26fbb3f644a
-linux-raw-sys | 0.12.1 | Dan Gohman | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | app-linux | https://github.com/sunfishcode/linux-raw-sys | | | 3290ae0fbc9ddb77 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
+linux-raw-sys | 0.12.1 | Dan Gohman | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | agent-linux app-linux | https://github.com/sunfishcode/linux-raw-sys | | | 3290ae0fbc9ddb77 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
 liquid | 0.26.11 | cobalt-org | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/cobalt-org/liquid-rust | | | a008ffdce5e417cb b40930bbcf80744c 6efb0476a1cc0850
 liquid-core | 0.26.11 | cobalt-org | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/cobalt-org/liquid-rust | | | a60eea8175145316 6a5dfb0adf378502
 liquid-lib | 0.26.11 | cobalt-org | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/cobalt-org/liquid-rust | | | a008ffdce5e417cb
@@ -547,7 +547,7 @@ rustc-hash | 1.1.0 | The Rust Project Developers | Apache-2.0 OR MIT | app-linux
 rustc-hash | 2.1.4 | The Rust Project Developers | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/rust-lang/rustc-hash | | | 62c7a1e35f564068 23f18e03dc49df91
 rustfft | 6.4.1 | Allen Welkie, Elliott Mahler | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/ejmahler/RustFFT | | | b40930bbcf80744c cb22dce3ea93e49e
 rusticata-macros | 4.1.0 | Pierre Chifflier | MIT OR Apache-2.0 | server-linux | https://github.com/rusticata/rusticata-macros.git | | | a60eea8175145316 a5c61b93b6ee1d10
-rustix | 1.1.6 | Dan Gohman, Jakub Konka | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | app-linux app-macos | https://github.com/bytecodealliance/rustix | | | 377c2e7c53250cc5 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
+rustix | 1.1.6 | Dan Gohman, Jakub Konka | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | agent-linux agent-macos app-linux app-macos | https://github.com/bytecodealliance/rustix | | | 377c2e7c53250cc5 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
 rustix-openpty | 0.2.0 | Dan Gohman | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | app-linux app-macos | https://github.com/sunfishcode/rustix-openpty | | | 27292f8969032a60 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
 rustls | 0.23.49 | rustls | Apache-2.0 OR ISC OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/rustls | | | a60eea8175145316 7cfafc877eccc46c 709e3175b4212f7b
 rustls-native-certs | 0.8.5 | rustls | Apache-2.0 OR ISC OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/rustls-native-certs | | | 2775d45acac79b1b a60eea8175145316 7cfafc877eccc46c 709e3175b4212f7b
