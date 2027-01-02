@@ -111,7 +111,8 @@ impl ClientHandle {
             .await
     }
 
-    /// Whether you asked for a plan with `order`, and didn't say yes to `answer`, which answers it, yet.
+    /// Whether you asked for a plan with `order`, and `answer`, which answers it, is still there and
+    /// waits for your yes.
     /// As far as this device knows, which is only of orders sent from here.
     pub fn is_open_plan(&self, order: MessageId, answer: MessageId) -> bool {
         let cache = &self.shared.cache;
@@ -120,7 +121,8 @@ impl ClientHandle {
             let asked = cache.choice_of(order)?;
             Ok(asked.is_some_and(|choice| is(&choice, AgentWay::Plan))
                 && !(cache.choices_behind(answer)?.iter())
-                    .any(|choice| is(choice, AgentWay::Build)))
+                    .any(|choice| is(choice, AgentWay::Build))
+                && cache.deleted_among(&[answer])?.is_empty())
         };
         open().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "looking for a plan failed");

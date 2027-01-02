@@ -9,7 +9,7 @@ use yapp_protocol::http::{AttachmentDto, MessageDto, ReplyRef, UserDto};
 
 use super::*;
 use crate::ai_field::made_up::offering;
-use crate::shell_fixture::open_served;
+use crate::shell_fixture::{composing, open_served};
 
 /// Atlas offers all in #general, as `change` has it.
 fn with_offer<'a>(
@@ -300,7 +300,7 @@ fn a_draft_begun_as_an_ask_stays_one(cx: &mut TestAppContext) {
     settles(&mut o);
     o.run_jobs();
     let kept = o.shell(|s, _, _| s.client.begun_in(general));
-    assert_eq!(kept, None, "it went out");
+    assert_eq!(kept, [], "it went out");
 }
 
 /// Words that come back bring theirs back, also where more is offered by now, and where something
@@ -340,6 +340,146 @@ fn what_couldnt_be_queued_stays_an_ask(cx: &mut TestAppContext) {
     assert!(o.until(|s| s.composer_notice.is_some()));
     assert_eq!(text(&mut o), "is it blue?");
     assert_eq!(lit(&mut o).as_deref(), Some(ASKS));
+}
+
+/// Something was begun as an Ask, which was lit by itself, and by now Atlas offers Build too.
+fn begun_as_an_ask(cx: &mut TestAppContext) -> (Opened<'_>, [ChannelId; 2]) {
+    let (mut o, channels) = lit_by_itself(cx, false);
+    o.cx.simulate_input("is it blue?");
+    offers(&mut o, channels[0], |_| {});
+    (o, channels)
+}
+
+/// What's written is there as it was, and goes as an Ask.
+fn is_still_an_ask(o: &mut Opened<'_>, after: &str) {
+    assert_eq!(lit(o).as_deref(), Some(ASKS), "{after}");
+    assert_eq!(text(o), "is it blue?", "{after}");
+    o.shell(|s, window, cx| s.focus_composer_of(ComposeTarget::Channel, window, cx));
+    assert!(goes_out(o, ""), "{after}");
+    assert_eq!(way_sent(o), Some(AgentWay::Ask), "{after}");
+}
+
+/// The words wait under a form, whose own field is empty.
+#[gpui::test]
+fn a_form_between_changes_nothing(cx: &mut TestAppContext) {
+    let (mut o, _) = begun_as_an_ask(cx);
+    o.shell(|s, _, cx| {
+        let purpose = crate::command_form::FormFor::Remind {
+            message: MessageId::new(),
+            unless_replied: false,
+        };
+        let form = yapp_client_core::reminders::form::remind_form();
+        s.open_form(ComposeTarget::Channel, form, purpose, cx);
+    });
+    settles(&mut o);
+    assert_eq!(text(&mut o), "");
+    o.shell(|s, _, cx| s.close_form(ComposeTarget::Channel, cx));
+    is_still_an_ask(&mut o, "a form");
+}
+
+#[gpui::test]
+fn the_chat_between_changes_nothing(cx: &mut TestAppContext) {
+    let (mut o, _) = begun_as_an_ask(cx);
+    o.press(AI);
+    settles(&mut o);
+    assert_eq!(asks(&mut o), None);
+    o.press(AI);
+    is_still_an_ask(&mut o, "the chat");
+}
+
+/// Each agent has its own, also if the other one offers something too.
+#[gpui::test]
+fn another_agent_between_changes_nothing(cx: &mut TestAppContext) {
+    for other_offers in [false, true] {
+        let (mut o, [general, _]) = begun_as_an_ask(cx);
+        if other_offers {
+            o.shell(|s, _, cx| {
+                let all = s.agents_to_ask().into_iter().cloned();
+                let all = all.map(|agent| offering(agent, general)).collect();
+                s.pretend_agents(all, cx);
+            });
+        }
+        for name in ["Forge", "Atlas"] {
+            o.shell(|s, window, cx| {
+                let all = s.agents_to_ask();
+                let one = all.iter().find(|one| one.bot.display_name == name);
+                let one = one.expect("here").bot.clone();
+                s.chose_agent(one, window, cx);
+            });
+            settles(&mut o);
+            if other_offers && name == "Forge" {
+                // Chosen for that one alone.
+                click(&mut o, "way-plan");
+            }
+        }
+        is_still_an_ask(
+            &mut o,
+            if other_offers {
+                "one with ways"
+            } else {
+                "one without"
+            },
+        );
+    }
+}
+
+/// Not knowing any more how it was begun, it's the least.
+#[gpui::test]
+fn a_draft_whose_way_cant_be_read_is_an_ask(cx: &mut TestAppContext) {
+    let (mut o, [general, plans]) = begun_as_an_ask(cx);
+    o.shell(|s, _, cx| s.select_channel(plans, cx));
+    settles(&mut o);
+    o.shell(|s, _, cx| {
+        s.client.pretend_begun_unreadable(general);
+        s.ai_field.begun = Default::default();
+        s.select_channel(general, cx);
+    });
+    is_still_an_ask(&mut o, "unreadable");
+}
+
+/// Taken out and back by ⌘Z they're the same words.
+#[gpui::test]
+fn taken_out_and_undone_it_stays_an_ask(cx: &mut TestAppContext) {
+    let (mut o, _) = begun_as_an_ask(cx);
+    o.press("cmd-a");
+    o.press("backspace");
+    settles(&mut o);
+    assert_eq!(text(&mut o), "");
+    o.press("cmd-z");
+    is_still_an_ask(&mut o, "undone");
+}
+
+/// Words that find no room, as an input method is in the middle of a word, wait to be copied. They're
+/// in the draft as YAPP closes, and still no more than an Ask.
+#[gpui::test]
+fn what_waits_to_be_copied_stays_an_ask(cx: &mut TestAppContext) {
+    let (mut o, [general, plans]) = with_offer(cx, |_| {});
+    composing(&o.shell.clone(), o.cx);
+    o.shell(|s, _, cx| {
+        let (words, asked) = (
+            "@atlas-bot is it blue?",
+            choice(Some(AgentWay::Ask), None, None),
+        );
+        s.comes_back(Timeline::Channel(general), words, Some(asked), None, cx);
+        assert!(s.lost_edits.is_some(), "to copy");
+    });
+    // You give the word up.
+    o.shell(|s, window, cx| {
+        (s.composer.input).update(cx, |input, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(input, None, "", window, cx);
+            input.set_text("", cx);
+        });
+    });
+    settles(&mut o);
+    assert_eq!(text(&mut o), "");
+    o.shell(|s, _, cx| s.keep_drafts_now(cx));
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        s.select_channel(plans, cx);
+        s.ai_field.begun = Default::default();
+        s.select_channel(general, cx);
+    });
+    is_still_an_ask(&mut o, "to copy");
 }
 
 fn attaches(o: &mut Opened<'_>, path: std::path::PathBuf) {
@@ -618,6 +758,32 @@ fn build_it_is_told_once(cx: &mut TestAppContext) {
         s.build_it(atlas, asked, plan, cx);
     });
     assert_eq!(rows(&mut o), Some(3), "later");
+}
+
+/// A plan that was deleted is none, also under a press that was on its way.
+#[gpui::test]
+fn a_deleted_plan_isnt_built(cx: &mut TestAppContext) {
+    let (mut o, plan) = with_plan(cx, "1. Read\n2. Write\n\nShall I build this?");
+    let (atlas, asked, general) = o.shell(|s, _, _| {
+        let list = s.list_of(ComposeTarget::Channel).expect("open");
+        let asked = list.row(0).and_then(|order| order.id).expect("there");
+        let atlas = s.agents_to_ask()[0].bot.clone();
+        (atlas, asked, s.channel.expect("open"))
+    });
+    let deleted = MessageDto {
+        id: plan,
+        deleted: true,
+        rev: 9,
+        ..message(general, 2, &atlas, "")
+    };
+    let cache = o.shell(|s, _, _| s.client.cache_for_tests());
+    (o.rt.block_on(cache.apply_messages(vec![deleted]))).expect("kept");
+    o.shell(|s, _, cx| {
+        assert!(!s.client.is_open_plan(asked, plan));
+        s.build_it(atlas.id, asked, plan, cx);
+    });
+    o.run_jobs();
+    assert_eq!(way_sent(&mut o), None);
 }
 
 #[gpui::test]

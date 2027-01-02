@@ -122,6 +122,10 @@ impl Shell {
         let back = self.put_back_unsent(timeline, words, NOT_SENT, cx);
         self.put_back_answer(timeline, answered);
         if !back {
+            // They're to copy, and in the field again once YAPP closes.
+            if let Some((AgentChoice { way: Some(way), .. }, Some((agent, _)))) = &order {
+                self.begun_again(timeline.channel(), &[(agent.id, *way)]);
+            }
             return;
         }
         let says = match order {

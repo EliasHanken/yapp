@@ -271,7 +271,6 @@ impl Shell {
             }
             self.ai_field.told = None;
             self.ai_field.whom.back_to_chat(channel, &self.client);
-            self.let_go(channel);
             self.close_ai_menus();
         }
         self.composer.stays_open = true;

@@ -843,6 +843,11 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Whether something was done to the text that can be undone or redone.
+    pub(crate) fn has_history(&self) -> bool {
+        self.history.can_undo() || self.history.can_redo()
+    }
+
     /// What shows while it's empty.
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = text.into();

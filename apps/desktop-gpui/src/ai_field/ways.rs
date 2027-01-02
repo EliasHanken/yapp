@@ -158,8 +158,9 @@ impl Shell {
     }
 
     pub(crate) fn choose_way(&mut self, way: AgentWay, cx: &mut Context<Self>) {
-        if let Some(channel) = self.channel {
-            self.let_go(channel);
+        let asked = self.asks_agent().map(|agent| agent.id);
+        if let Some((channel, agent)) = self.channel.zip(asked) {
+            self.let_go(channel, agent);
         }
         self.choose(|chosen| chosen.way = Some(way), cx);
         if let Some(says) = self.what_it_does() {
@@ -250,7 +251,9 @@ impl Shell {
         };
         self.client.set_chosen_for(agent.id, &chosen);
         self.ai_field.chosen.insert(agent.id, chosen);
-        self.begun_again(channel, way.map(|way| (agent.id, way)));
+        if let Some(way) = way {
+            self.begun_again(channel, &[(agent.id, way)]);
+        }
         self.ai_field.whom.set(channel, agent, &self.client);
         cx.notify();
     }

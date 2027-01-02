@@ -48,28 +48,42 @@ impl ClientHandle {
         kept.map_or_else(ChosenFor::default, |kept| read(&kept))
     }
 
-    /// The agent that the draft in `channel` is for, and the way that it was begun under: see
-    /// [`Self::set_begun_in`].
-    pub fn begun_in(&self, channel: ChannelId) -> Option<(UserId, AgentWay)> {
-        let kept = self.shared.cache.pref(&begun_key(channel));
-        let kept = kept.unwrap_or_else(|e| {
+    /// The agents that the draft in `channel` is held to an order without changes for, each with the
+    /// way: see [`Self::set_begun_in`]. What can't be read is an Ask, for whom the field asks.
+    pub fn begun_in(&self, channel: ChannelId) -> Vec<(UserId, AgentWay)> {
+        let kept = match self.shared.cache.pref(&begun_key(channel)) {
+            Ok(None) => return Vec::new(),
+            Ok(Some(kept)) => serde_json::from_str(&kept).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        kept.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "reading how a draft was begun failed");
-            None
-        });
-        serde_json::from_str(&kept?).ok()
+            let asked = self.asks_in(channel);
+            asked
+                .map(|agent| (agent.id, AgentWay::Ask))
+                .into_iter()
+                .collect()
+        })
     }
 
-    /// `channel`'s draft was begun as an order that changes nothing. Kept beside the draft, so that
-    /// it's no more than that after a restart either. Without one there's nothing to hold to.
-    pub fn set_begun_in(&self, channel: ChannelId, begun: Option<(UserId, AgentWay)>) {
+    /// `channel`'s draft was begun as an order that changes nothing, for each of these agents. Kept
+    /// beside the draft, so that it's no more than that after a restart either.
+    pub fn set_begun_in(&self, channel: ChannelId, begun: &[(UserId, AgentWay)]) {
         let (cache, key) = (&self.shared.cache, begun_key(channel));
-        let kept = match begun.and_then(|begun| serde_json::to_string(&begun).ok()) {
-            Some(begun) => cache.queue_pref(&key, &begun),
-            None => cache.queue_no_pref(&key),
+        let kept = match begun {
+            [] => cache.queue_no_pref(&key),
+            _ => cache.queue_pref(&key, &serde_json::to_string(begun).unwrap_or_default()),
         };
         if let Err(e) = kept {
             tracing::warn!(error = %e, "keeping how a draft was begun failed");
         }
+    }
+
+    /// What's kept of how `channel`'s draft was begun can't be read.
+    #[cfg(feature = "testing")]
+    pub fn pretend_begun_unreadable(&self, channel: ChannelId) {
+        let kept = self.shared.cache.queue_pref(&begun_key(channel), "{");
+        kept.expect("kept");
     }
 
     /// Kept for `agent` from now on.
