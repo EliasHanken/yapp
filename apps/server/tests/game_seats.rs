@@ -73,9 +73,11 @@ impl Ctx {
             .seat
     }
 
-    /// The game of whoever has `token` says how it goes.
+    /// The game of whoever has `token` says how it goes, at the table bob's seat is at.
     async fn says(&self, token: &str, game: GameId, score: Option<&str>) -> Response {
-        let body = json!({ "game_id": game, "score": score });
+        let seat = self.srv.state().hub.game_seat_of(self.s.bob);
+        let table = seat.and_then(|seat| seat.table);
+        let body = json!({ "game_id": game, "table": table, "score": score });
         self.ask(token, Method::PUT, "/v1/games/seat/score", &body)
             .await
     }

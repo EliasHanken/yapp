@@ -45,9 +45,13 @@ impl GameSeat {
             channel_id: self.channel,
             game: self.game.clone(),
             since: self.since,
-            table: self.place.as_ref().map(|place| place.table),
+            table: self.table(),
             score: self.score.clone(),
         }
+    }
+
+    fn table(&self) -> Option<GameTableId> {
+        self.place.as_ref().map(|place| place.table)
     }
 
     fn held(&self, user: UserId) -> HeldGameSeat {
@@ -338,7 +342,7 @@ impl Hub {
                     }
                 }
                 // What the game on the other device said, or at the other table, is over.
-                let moved = held.place.as_ref().map(|place| place.table) != table;
+                let moved = held.table() != table;
                 let said = (another_device || moved) && held.score.take().is_some();
                 let shown = held.shown(user);
                 seats.sat.insert(user, turn);
@@ -407,17 +411,18 @@ impl Hub {
         Some(inner.game_seats.by_user.get(&user)?.shown(user))
     }
 
-    /// The seat `user`'s device `session` holds at `game`.
+    /// The seat `user`'s device `session` holds at `game`, and at `table` of it.
     pub fn held_game(
         &self,
         user: UserId,
         session: SessionId,
         game: GameId,
+        table: Option<GameTableId>,
     ) -> Option<HeldGameSeat> {
         let inner = self.read();
         let seat = inner.game_seats.by_user.get(&user);
         let seat = seat.filter(|seat| seat.session == session && seat.game.id == game)?;
-        Some(seat.held(user))
+        (seat.table() == table).then(|| seat.held(user))
     }
 
     /// From now on `score` stands on `seat`, and whoever reads its channel with an app that shows

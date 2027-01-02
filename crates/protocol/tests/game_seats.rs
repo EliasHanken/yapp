@@ -68,6 +68,26 @@ fn table() -> GameTableId {
     GameTableId::from_uuid(uid(20))
 }
 
+/// A seat with what this app can't show is still a seat: the whole snapshot would be lost
+/// otherwise, and with it the connection.
+#[test]
+fn a_score_that_cant_be_read_is_none_and_the_seat_stays() {
+    let mut odd = serde_json::to_value(seat()).unwrap();
+    for score in [
+        json!("9".repeat(41)),
+        json!("5\u{202e}6"),
+        json!(5),
+        json!({}),
+    ] {
+        odd["score"] = score;
+        let read: GameSeatDto = serde_json::from_value(odd.clone()).unwrap();
+        assert_eq!(read, seat());
+    }
+    odd["score"] = json!("4 of 6");
+    let read: GameSeatDto = serde_json::from_value(odd).unwrap();
+    assert_eq!(read.score, Some(GameScore::parse("4 of 6").unwrap()));
+}
+
 fn frames() -> [(&'static str, ServerFrame); 3] {
     [
         (
@@ -147,6 +167,7 @@ fn golden_how_it_goes() {
     check("frame_game_joined_score", &ServerFrame::GameJoined(seat));
     let requests = [Some(score), None].map(|score| SetGameScoreRequest {
         game_id: GameId::from_uuid(uid(9)),
+        table: score.as_ref().map(|_| table()),
         score,
     });
     check("set_game_score_requests", &requests);

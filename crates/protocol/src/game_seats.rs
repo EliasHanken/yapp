@@ -15,7 +15,7 @@
 //!   yours holds stays. It counts for every `PUT` this device sent before it, also one that
 //!   is still on its way.
 //! - `PUT /v1/games/seat/score` ([`SetGameScoreRequest`]): how it goes for whoever sits there.
-//!   `204`. `not_found`: this device has no seat at that game. `filtered`: the community's word
+//!   `204`. `not_found`: this device has no seat at that game and table. `filtered`: the community's word
 //!   filter stops it, and then nothing stands there.
 //! - `PUT /v1/workspaces/{id}/games` ([`SetGamesRequest`]): whoever manages the workspace.
 //!   What holds now is in [`WorkspaceDto::games_off`](crate::http::WorkspaceDto::games_off).
@@ -35,7 +35,7 @@
 //! device holds your seat. It knows what it shows itself, so after each snapshot it says so
 //! again: `PUT` or `DELETE`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, GameId, GameLabel, GameScore, GameTableId, UserId};
 
@@ -54,9 +54,19 @@ pub struct GameSeatDto {
     /// lets nobody in: that takes a seat there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<GameTableId>,
-    /// How it goes for them, as the game says it (`games.score.v1`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// How it goes for them, as the game says it (`games.score.v1`). One this app can't read,
+    /// as from a server whose scores may be longer, is none: the seat counts all the same.
+    #[serde(
+        default,
+        deserialize_with = "score_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub score: Option<GameScore>,
+}
+
+fn score_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GameScore>, D::Error> {
+    let said = serde_json::Value::deserialize(d)?;
+    Ok(said.as_str().and_then(|text| GameScore::parse(text).ok()))
 }
 
 /// The game somebody sits at, with all that's needed to name it: not every app can play
@@ -108,6 +118,10 @@ pub struct GameSeatResponse {
 pub struct SetGameScoreRequest {
     /// The game they sit at: one said of a game they just left changes nothing.
     pub game_id: GameId,
+    /// The table in their seat, if it has one: what was said at another, as in the channel they
+    /// just left, changes nothing either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<GameTableId>,
     /// `null`: nothing stands there any more.
     pub score: Option<GameScore>,
 }

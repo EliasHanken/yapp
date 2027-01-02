@@ -132,6 +132,9 @@ enum Seat {
 pub(super) struct Seated {
     pub(super) game: GameId,
     pub(super) table: GameTableId,
+    channel: ChannelId,
+    /// Which [`State::stay`] it belongs to.
+    stay: u64,
     /// Which answer of the server's says so: a later one can let in who was turned away before.
     answer: u64,
 }
@@ -142,8 +145,48 @@ impl Seated {
         Seated {
             game,
             table,
+            channel: ChannelId::from_uuid(game.as_uuid()),
+            stay: 1,
             answer,
         }
+    }
+
+    pub(super) fn moved_to(self, table: GameTableId, stay: u64) -> Seated {
+        Seated {
+            table,
+            stay,
+            ..self
+        }
+    }
+
+    pub(super) fn in_channel(self, channel: ChannelId) -> Seated {
+        Seated { channel, ..self }
+    }
+}
+
+/// Where you're seen playing, or are about to be, as a page says something about its game: what
+/// it says in one channel, or at one table, isn't said again at the next ([`super::scores`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stay {
+    channel: ChannelId,
+    stay: u64,
+    /// None: the seat isn't there yet.
+    table: Option<GameTableId>,
+}
+
+impl Stay {
+    pub(super) fn at(seat: Seated) -> Stay {
+        Stay {
+            channel: seat.channel,
+            stay: seat.stay,
+            table: Some(seat.table),
+        }
+    }
+
+    /// Whether `seat` is still that place. After a restart of the server it has another table,
+    /// though you went nowhere.
+    pub(super) fn is_at(self, seat: Seated) -> bool {
+        self.channel == seat.channel && (self.stay == seat.stay || self.table == Some(seat.table))
     }
 }
 
@@ -240,6 +283,9 @@ struct State {
     early: bool,
     /// How often that was said, by you or by a game that closed.
     wishes: u64,
+    /// Goes up each time you go to another channel, or maybe to another table in this one. It
+    /// stays as it is over a lost connection and while nobody is at this computer.
+    stay: u64,
     /// The game that closes to begin anew, while that's what you wished for last.
     anew: Option<GameId>,
     seat: Seat,
@@ -296,6 +342,29 @@ impl State {
         (self.shown == Some(place) && self.seat != Seat::None).then_some(seated)
     }
 
+    /// Where the page of `game` is seen as it says something now.
+    fn stay_of(&self, game: GameId) -> Option<Stay> {
+        if let Some(seat) = self.seated().filter(|seat| seat.game == game) {
+            return Some(Stay::at(seat));
+        }
+        let place = self.shown.filter(|place| place.game == game)?;
+        // It comes from another place, and doesn't know yet that it leaves that.
+        let comes = self
+            .table
+            .is_some_and(|(_, seat)| seat.game == game && seat.stay != self.stay);
+        (!comes).then_some(Stay {
+            channel: place.channel,
+            stay: self.stay,
+            table: None,
+        })
+    }
+
+    /// The page of `game` is gone, and where it was with it.
+    fn forget_table(&mut self, game: GameId) {
+        let stay = self.stay;
+        self.table = (self.table).filter(|(_, seat)| seat.game != game || seat.stay == stay);
+    }
+
     /// The game whose seat is given up, or was, as nobody is at this computer: it's taken again
     /// by itself. Without the gateway nobody can say that this is why there's no table.
     fn left_alone(&self) -> Option<GameId> {
@@ -305,6 +374,7 @@ impl State {
 
     /// Where you want to be seen playing from now on.
     fn wish(&mut self, place: Option<GamePlace>) {
+        self.stay += u64::from(self.shown != place);
         self.shown = place;
         self.card = None;
         self.first = None;
@@ -332,6 +402,8 @@ impl State {
             && self.seat != Seat::None
             && self.card.is_none_or(|card| card.sat || card.had);
         self.wish(Some(place));
+        // That may be at another table.
+        self.stay += u64::from(card.is_some());
         self.card = card.map(|message| ByCard {
             message,
             sat: false,
@@ -521,6 +593,8 @@ impl State {
                     let seated = Seated {
                         game,
                         table,
+                        channel: place.channel,
+                        stay: self.stay,
                         answer,
                     };
                     (place, seated)
@@ -683,6 +757,7 @@ impl State {
                 });
                 if moves {
                     self.wish(Some(place));
+                    self.stay += 1;
                     self.card = Some(ByCard {
                         message,
                         sat: true,
@@ -845,6 +920,11 @@ impl Seats {
         self.left_alone.subscribe()
     }
 
+    /// Where the page of `game` is seen as it says something now. `None`: nowhere.
+    pub(super) fn stay_of(&self, game: GameId) -> Option<Stay> {
+        self.lock().stay_of(game)
+    }
+
     /// Whether this device has a seat at `game`, as the server's last answer says.
     pub(super) fn sits_at(&self, game: GameId) -> bool {
         matches!(self.lock().seat, Seat::Here(place) if place.game == game)
@@ -919,6 +999,9 @@ impl Seats {
                 GameNow::Open => state.early = false,
                 GameNow::Fetching | GameNow::Opening => {}
             }
+        }
+        if !now.is_on() {
+            state.forget_table(game);
         }
         drop(state);
         self.look_again();

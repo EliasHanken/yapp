@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::has_hidden_characters;
+use crate::{has_hidden_characters, only_whats_drawn};
 
 /// Most games one server offers.
 pub const MAX_GAMES: usize = 50;
@@ -85,6 +85,11 @@ impl GameScore {
         let s = s.trim();
         if !(1..=MAX_GAME_SCORE_CHARS).contains(&s.chars().count()) {
             return Err(GameScoreError::Length);
+        }
+        // Fillers and the empty braille pattern: a line that looks as if nothing stood there.
+        let blank = |c: char| c.is_whitespace() || c == '\u{2800}';
+        if only_whats_drawn(s).chars().all(blank) {
+            return Err(GameScoreError::Hidden);
         }
         Ok(GameScore(s.to_owned()))
     }
@@ -172,6 +177,10 @@ mod tests {
         for bad in ["4\n6", "46\n", "4\u{200b}6", "\u{202e}64", "4\u{85}6"] {
             assert_eq!(GameScore::parse(bad), Err(GameScoreError::Hidden));
         }
+        for empty in ["\u{3164}", "\u{2800} \u{2800}", "\u{ffa0}\u{fe0f}"] {
+            assert_eq!(GameScore::parse(empty), Err(GameScoreError::Hidden));
+        }
+        assert!(GameScore::parse("❤️ 3").is_ok());
         assert!(serde_json::from_str::<GameScore>("\"4\\n6\"").is_err());
     }
 

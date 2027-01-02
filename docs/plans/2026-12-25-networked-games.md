@@ -107,7 +107,9 @@ the end of that line, so the lead never jumps back.
 anything else changes nothing. It belongs to the seat and not to the table, so a game for one has it too, and nobody at
 the table hears it. The app sends the first at once and then only the newest, every 2 seconds at most; the server takes 40
 a minute from one person and holds it to the community's word filter. It's gone with the seat, when another device takes
-over, and when the player changes tables. The feature is `games.score.v1`, the route `PUT /v1/games/seat/score`.
+over, and when the player changes tables. What a page says is for where it's seen then: the app doesn't say it again in the
+next channel or at the next table, nor what it said while nobody saw it, and the server takes it only for the table it names.
+In the row, quotes and the dots between people are taken out of it. The feature is `games.score.v1`, the route `PUT /v1/games/seat/score`.
 
 **With a program** (#698): `yapp.program` says whether it's connected, and `{here: …}` comes again when that changes. What's
 said to `"program"` while it isn't goes nowhere. The program hears who sits where and what's said to it, and **not what pages

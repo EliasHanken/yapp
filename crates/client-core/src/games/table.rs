@@ -117,7 +117,9 @@ impl Table for Talks {
     fn said(&mut self, said: Said) {
         // For your line in the channel, not for the table: it takes no connection to one.
         if let Said::Score { text } = &said {
-            return self.line.sh.game_scores.says(self.game, text);
+            let sh = &self.line.sh;
+            let stay = sh.game_seats.stay_of(self.game);
+            return sh.game_scores.says(self.game, stay, text);
         }
         self.line.wanted.notify_one();
         // One that has a program now, and hadn't as it opened, closes in a moment ([`Line::heard`]).

@@ -1,7 +1,8 @@
 //! How it goes for you at a game, as its page says it with `yapp.score`
 //! (docs/plans/2026-12-25-networked-games.md, `games.score.v1`): the newest of it goes to the
 //! server while this device has a seat there ([`super::seats`]), and stands on your line in that
-//! channel. A game you play by yourself says it to nobody.
+//! channel. A game you play by yourself says it to nobody, and what it said in one channel, or
+//! at one table, is never said again at the next ([`Stay`]).
 //!
 //! [`next`] says what the server hasn't heard yet. What a game said in between is never sent.
 
@@ -17,7 +18,7 @@ use yapp_protocol::game_seats::SetGameScoreRequest;
 use yapp_protocol::http::ErrorCode;
 use yapp_web_game::link::talk::Score;
 
-use super::seats::Seated;
+use super::seats::{Seated, Stay};
 use crate::api::ApiError;
 use crate::engine::Shared;
 
@@ -39,7 +40,14 @@ struct State {
     /// Whether the server has it.
     server: bool,
     /// What each open game said last.
-    said: HashMap<GameId, GameScore>,
+    said: HashMap<GameId, SaidThere>,
+}
+
+/// What a game said last, and where you were seen playing it then.
+struct SaidThere {
+    score: GameScore,
+    /// None: nowhere.
+    stay: Option<Stay>,
 }
 
 /// What the server was told last, and of which seat.
@@ -76,7 +84,7 @@ impl Scores {
 
     /// The page of `game` says how it goes. One that's too long, or has signs nobody sees, is
     /// passed over, and the one before stays.
-    pub(super) fn says(&self, game: GameId, score: &Score) {
+    pub(super) fn says(&self, game: GameId, stay: Option<Stay>, score: &Score) {
         let text = score.text();
         let score = match text.is_empty() {
             true => None,
@@ -88,7 +96,7 @@ impl Scores {
         {
             let mut state = self.lock();
             match score {
-                Some(score) => state.said.insert(game, score),
+                Some(score) => state.said.insert(game, SaidThere { score, stay }),
                 None => state.said.remove(&game),
             };
         }
@@ -102,9 +110,16 @@ impl Scores {
     }
 
     fn next(&self, seat: Option<Seated>, told: Option<&Told>) -> Option<Told> {
-        let state = self.lock();
-        let said = seat.and_then(|seat| state.said.get(&seat.game));
-        next(seat.filter(|_| state.server), said, told)
+        let mut state = self.lock();
+        let seat = seat.filter(|_| state.server)?;
+        let said = state.said.get_mut(&seat.game);
+        let said = said.filter(|said| said.stay.is_some_and(|stay| stay.is_at(seat)));
+        let said = said.map(|said| {
+            // From here on it goes along with this seat.
+            said.stay = Some(Stay::at(seat));
+            &said.score
+        });
+        next(Some(seat), said, told)
     }
 }
 
@@ -133,6 +148,8 @@ async fn tells(sh: &Shared) {
         };
         let req = SetGameScoreRequest {
             game_id: tell.seat.game,
+            // You may have gone somewhere else by the time this comes there.
+            table: Some(tell.seat.table),
             score: tell.score.clone(),
         };
         match sh.api.send_json(Method::PUT, SCORE, &req).await {
@@ -153,7 +170,7 @@ fn too_often(e: &ApiError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use yapp_domain::GameTableId;
+    use yapp_domain::{ChannelId, GameTableId};
 
     use super::*;
 
@@ -197,8 +214,9 @@ mod tests {
     #[test]
     fn what_a_page_says_wrongly_changes_nothing() {
         let (scores, game) = (Scores::default(), GameId::new());
-        let seat = Some(Seated::of(game, GameTableId::new(), 1));
-        scores.says(game, &page_says("4 of 6 tries"));
+        let seat = Seated::of(game, GameTableId::new(), 1);
+        let (stay, seat) = (Some(Stay::at(seat)), Some(seat));
+        scores.says(game, stay, &page_says("4 of 6 tries"));
         assert_eq!(scores.next(seat, None), None, "an older server");
         scores.server_has(true);
         let stands = |text| {
@@ -207,16 +225,43 @@ mod tests {
         };
         stands(Some("4 of 6 tries"));
         for odd in ["5\n6", "5\u{202e}6", " ", &"5".repeat(41)] {
-            scores.says(game, &page_says(odd));
+            scores.says(game, stay, &page_says(odd));
             stands(Some("4 of 6 tries"));
         }
         // Another game's isn't this one's.
-        scores.says(GameId::new(), &page_says("9"));
+        scores.says(GameId::new(), stay, &page_says("9"));
         stands(Some("4 of 6 tries"));
-        scores.says(game, &page_says(""));
+        scores.says(game, stay, &page_says(""));
         stands(None);
-        scores.says(game, &page_says("1 of 6 tries"));
+        scores.says(game, stay, &page_says("1 of 6 tries"));
         scores.over(game);
         stands(None);
+    }
+
+    #[test]
+    fn what_was_said_in_one_place_isnt_said_again_at_the_next() {
+        let (scores, game) = (Scores::default(), GameId::new());
+        scores.server_has(true);
+        let tables = [(); 4].map(|()| GameTableId::new());
+        let first = Seated::of(game, tables[0], 1);
+        let goes_to = |seat: Seated| {
+            let score = scores.next(Some(seat), None).and_then(|tell| tell.score);
+            score.map(|score| score.as_str().to_owned())
+        };
+        scores.says(game, Some(Stay::at(first)), &page_says("3:1"));
+        assert_eq!(goes_to(first).as_deref(), Some("3:1"));
+        assert_eq!(goes_to(first.in_channel(ChannelId::new())), None);
+        assert_eq!(goes_to(first.moved_to(tables[1], 2)), None, "another table");
+        // The server was away, and the table is another one: you went nowhere.
+        let back = first.moved_to(tables[2], 1);
+        assert_eq!(goes_to(back).as_deref(), Some("3:1"));
+        // Play again on the card of the table you're at, and the server is away once more.
+        let pressed = back.moved_to(tables[2], 5);
+        assert_eq!(goes_to(pressed).as_deref(), Some("3:1"));
+        let back = pressed.moved_to(tables[3], 5);
+        assert_eq!(goes_to(back).as_deref(), Some("3:1"));
+        // Said while nobody saw it.
+        scores.says(game, None, &page_says("alone"));
+        assert_eq!(goes_to(back), None);
     }
 }

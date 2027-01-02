@@ -89,7 +89,7 @@ pub async fn say_how_it_goes(
     req: SetGameScoreRequest,
 ) -> Result<(), AppError> {
     let hub = &state.hub;
-    let seat = hub.held_game(user, session, req.game_id);
+    let seat = hub.held_game(user, session, req.game_id, req.table);
     let seat = seat.ok_or(AppError::NotFound)?;
     if let Some(score) = &req.score {
         let mut conn = state.pool.acquire().await?;

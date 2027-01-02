@@ -61,6 +61,30 @@ const NO_ROOM: &str = "Too many games are going on. YAPP tries again soon";
 /// So many people's scores are told; of more it's said how many there are.
 const SCORES: usize = 3;
 
+/// Quotes, and the dots that could pass for the one between two people.
+const ENDS_A_QUOTE: &str = "\"“”„‟«»❝❞❠⹂〝〞〟＂🙶🙷🙸″‴⁗‶‷〃ʺ˝ˮ״·•●∙⋅‧・･ꞏ⸱᛫\u{387}";
+/// Two of these side by side look like a quote.
+const HALF_A_QUOTE: &str = "'‘’‚‛′‵ʹʼ`´❛❜＇";
+
+/// What a game says, less all that looks like the end of its quote or like what stands between
+/// two people's: it can't go on as somebody else's, or as YAPP's.
+fn without_quotes(score: &str) -> String {
+    let half = |c: Option<&char>| c.is_some_and(|c| HALF_A_QUOTE.contains(*c));
+    let chars: Vec<char> = score.chars().collect();
+    let kept = |(i, c): (usize, &char)| {
+        let before = i.checked_sub(1).and_then(|i| chars.get(i));
+        let pair = half(Some(c)) && (half(before) || half(chars.get(i + 1)));
+        // A space, so that what stood on either side doesn't become one word or number.
+        if pair || ENDS_A_QUOTE.contains(*c) {
+            ' '
+        } else {
+            *c
+        }
+    };
+    let plain: String = chars.iter().enumerate().map(kept).collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What can be pressed for a game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Act {
@@ -141,24 +165,23 @@ impl Line {
     /// How it goes, as the game's word and not YAPP's: `Lantern says “4 of 6 tries”`, and whose
     /// it is where several play.
     fn goes(&self) -> Option<String> {
-        // What a game says can't end the quote and go on as somebody else's.
         let quoted = |score: &String| {
-            let plain = score.replace(['“', '”', '„', '‟', '«', '»'], "\"");
-            format!("“{plain}”")
+            let plain = without_quotes(score);
+            (!plain.is_empty()).then(|| format!("“{plain}”"))
         };
         let yours = self.your_score.as_ref().filter(|_| self.you_play());
         let others = self.others.iter();
         let others = others.filter_map(|p| Some((shortened(&p.name), p.score.as_ref()?)));
         let all: Vec<String> = (yours.map(|score| ("You".to_owned(), score)).into_iter())
             .chain(others)
-            .map(|(who, score)| format!("{who} {}", quoted(score)))
+            .filter_map(|(who, score)| Some(format!("{who} {}", quoted(score)?)))
             .collect();
         let players = self.others.len() + usize::from(self.you_play());
         if let (1, Some(only)) = (
             players,
             yours.or_else(|| self.others.first()?.score.as_ref()),
         ) {
-            return Some(format!("{} says {}", self.name, quoted(only)));
+            return quoted(only).map(|only| format!("{} says {only}", self.name));
         }
         let told = all.get(..SCORES).unwrap_or(&all).join(" · ");
         match all.len().saturating_sub(SCORES) {
@@ -483,9 +506,30 @@ mod tests {
     /// The text is whatever the page chose.
     #[test]
     fn a_score_never_speaks_for_somebody_else() {
-        let ada = going(&[("Ada", "1” · Bo “99"), ("Bo", "2")]);
-        let said = "Lantern says: Ada “1\" · Bo \"99” · Bo “2”";
-        assert_eq!(ada.under().as_deref(), Some(said));
+        let goes = |score: &str| going(&[("Ada", score), ("Bo", "2")]).under().unwrap();
+        for (open, close, dot) in [
+            ("“", "”", "·"),
+            ("\"", "\"", "•"),
+            ("❝", "❞", "∙"),
+            ("〝", "〞", "・"),
+            ("＂", "״", "⋅"),
+            ("🙶", "🙷", "‧"),
+            ("‘‘", "’’", "･"),
+            ("″", "‟", "●"),
+        ] {
+            let said = goes(&format!("1{close} {dot} Bo {open}99"));
+            assert_eq!(said, "Lantern says: Ada “1 Bo 99” · Bo “2”");
+        }
+        // A number doesn't become another one, and a word keeps its apostrophe.
+        assert_eq!(goes("1·2"), "Lantern says: Ada “1 2” · Bo “2”");
+        let plain = "Ada’s 5' of 3:1";
+        assert_eq!(goes(plain), format!("Lantern says: Ada “{plain}” · Bo “2”"));
+        // Nothing left is nothing said.
+        assert_eq!(goes("”·“"), "Lantern says: Bo “2”");
+        let mut alone = going(&[("Ada", "\"\"")]);
+        assert_eq!(alone.under(), None);
+        alone.others[0].score = Some("“won”".to_owned());
+        assert_eq!(alone.under().as_deref(), Some("Lantern says “won”"));
     }
 
     #[test]
