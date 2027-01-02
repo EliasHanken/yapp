@@ -3,21 +3,22 @@
 //! ([`moves`]): only what you may do there, and gone with the first message.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::{ChannelKind, ChannelMedium, Power, Seq};
 
+use crate::first_day::{Follows, ways};
 use crate::icons::Icon;
 use crate::running::RunPage;
 use crate::settings::SettingsTab;
 use crate::settings::find::Found;
 use crate::shell::Shell;
+use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, low_empty_state, moves_row};
-use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::shapes::{self, coming};
 use crate::voice;
 use crate::workspace_icon::picture_of;
@@ -136,28 +137,60 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| this.make_move(m, window, cx)))
         });
         let buttons = moves_row(buttons);
+        let new_here = self.render_new_here(cx);
         let words = match self.call_stage_in_view() {
             false => empty_state(glyph, title.clone(), Some(hint.clone().into()), &theme),
             true => low_empty_state(title.clone(), Some(hint.clone().into()), &theme),
         };
         // What there's no room for is scrolled to: the composer under it keeps its place.
-        div()
+        let area = div()
             .id("no-messages")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                words
-                    .flex_basis(gpui::auto())
-                    .flex_shrink_0()
-                    .children(buttons),
-            )
             .debug_selector(|| "no-messages".into())
             .role(Role::Status)
-            .aria_label(title)
-            .scrolls(&theme)
-            .into_any_element()
+            .aria_label(title);
+        let page = words
+            .flex_basis(gpui::auto())
+            .flex_shrink_0()
+            .children(buttons)
+            .children(new_here);
+        Follows { area, page, theme }.into_any_element()
+    }
+
+    /// In the first channel of a community that's yours: how to talk there, and how to find your
+    /// way. Not under a call's stage, where there's little height.
+    fn render_new_here(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let community = self.workspaces.get(self.ws_ix)?;
+        let first = community.channels.first().map(|first| first.id);
+        let yours = community.standing.role() == yapp_domain::Role::Owner && first == self.channel;
+        if !yours || self.fixture || self.call_stage_in_view() {
+            return None;
+        }
+        let t = self.theme;
+        let talk = ways::talk(&self.client, community.id, &ways::rooms_of(community));
+        let talk = talk.map(|talk| {
+            let room = talk.room();
+            let go = cx.listener(move |this, _, window, cx| match room {
+                Some(room) => this.select_channel(room, cx),
+                None => this.start_room(false, window, cx),
+            });
+            talk.line(talk.button(&t).on_click(go), &t)
+        });
+        let search = ways::search_button(&t)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
+        let lines = div()
+            .id("new-here")
+            .role(Role::List)
+            .aria_label("New to YAPP?")
+            .w_full()
+            .max_w(px(560.0))
+            .mt(Theme::space(4))
+            .children(talk)
+            .child(ways::find_your_way(search, &t));
+        Some(lines.into_any_element())
     }
 
     /// Whether what's still to come is on its way, rather than waiting for the connection.

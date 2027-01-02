@@ -287,6 +287,9 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   closed was still sent. We look all the time (`crates/media-livekit/src/share/resting.rs`).
   `asking_whether_a_share_is_sent_…` in `crates/media-livekit/src/call/two_shares_tests.rs`.
   Not offered yet.
+- **And** there: `LocalVideoTrack::limit_to` changes the most bits and pictures a second a track
+  has while it's sent; upstream sets them only as it's published. Our shares change their size on
+  the way (`crates/media-livekit/src/share/sizing.rs`). Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

@@ -246,6 +246,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             let shares = vec![WatchedShareDto {
                 user_id,
                 watchers: watchers.take(2).collect(),
+                up_to: None,
             }];
             let channel = shell.channel?;
             // Who watches is only known once the server spoke of the seats, yours too.

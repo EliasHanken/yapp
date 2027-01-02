@@ -1,6 +1,6 @@
 //! What each empty place in the shell says and offers, by who you are there.
 
-use gpui::{Modifiers, TestAppContext, px};
+use gpui::{Modifiers, TestAppContext, px, size};
 use yapp_client_core::{ClientEvent, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, Role};
 use yapp_protocol::http::{ThreadDto, WorkspaceDto};
@@ -10,6 +10,7 @@ use crate::a11y_tree;
 use crate::message_panel::{MENTIONS, PanelKind, SAVED};
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+use crate::ui::shortcut::testing::with_both_names;
 use crate::ui::waiting::SLOW;
 
 /// The buttons of the empty place whose title is `title`, in order.
@@ -380,4 +381,74 @@ fn with_no_message_to_pick_an_empty_list_only_says_whats_kept_there(cx: &mut Tes
 fn nobody_can_be_mentioned_from_the_list_of_mentions(cx: &mut TestAppContext) {
     let mut o = empty_panel(cx, MENTIONS, 3);
     assert!(offered(&mut o, "No mentions yet").is_empty());
+}
+
+/// What a screen reader finds under the offers of an empty channel, or none of it.
+fn helps(o: &mut Opened<'_>) -> Vec<String> {
+    let tree = a11y_tree::tree(o.cx);
+    if !tree.has("List", "New to YAPP?") {
+        return Vec::new();
+    }
+    let lines = tree.children_of(tree.labelled("New to YAPP?"));
+    lines.iter().filter_map(|line| line.label.clone()).collect()
+}
+
+#[gpui::test]
+fn your_own_new_community_says_how_to_talk_and_find_your_way(cx: &mut TestAppContext) {
+    with_both_names(cx, |cx| {
+        let mut own = workspace("Home", Role::Owner, &["general", "plans", "hangout"]);
+        own.channels[2].medium = ChannelMedium::Voice;
+        let ids: Vec<_> = own.channels.iter().map(|c| c.id).collect();
+        let mut o = open(cx, vec![own], Vec::new());
+        let key = crate::ui::shortcut::spoken("mod-k");
+        let find = format!(
+            "Find your way. Press {key} and type a person, a channel or what you want to do."
+        );
+        let talk = "Talk. Voice rooms are in the list, like hangout.";
+        assert_eq!(helps(&mut o), [talk, &find]);
+        o.shell(|s, _, cx| s.select_channel(ids[1], cx));
+        assert!(helps(&mut o).is_empty(), "only in the first channel");
+        o.shell(|s, _, cx| s.select_channel(ids[0], cx));
+        choose(&mut o, "Search");
+        assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Search)));
+        o.press("escape");
+        choose(&mut o, "Go to hangout");
+        assert!(o.shell(|s, _, _| s.channel == Some(ids[2])));
+    });
+}
+
+#[gpui::test]
+fn the_help_goes_with_the_first_message_and_isnt_for_members(cx: &mut TestAppContext) {
+    let mut o = open(cx, vec![home(Role::Member, |_| {})], Vec::new());
+    assert!(helps(&mut o).is_empty(), "somebody else's community");
+    let own = home(Role::Owner, |_| {});
+    let said = message(own.channels[0].id, 1, &person("Mira"), "hello");
+    let mut o = open(cx, vec![own], vec![said]);
+    assert!(helps(&mut o).is_empty(), "something is written");
+}
+
+/// In the smallest window all of it can be reached, and nothing is cut at the side.
+#[gpui::test]
+fn the_help_fits_the_smallest_window(cx: &mut TestAppContext) {
+    with_both_names(cx, |cx| {
+        let own = home(Role::Owner, |_| {});
+        let id = own.id;
+        let mut o = open(cx, vec![own], Vec::new());
+        o.shell(|s, _, cx| {
+            s.client.pretend_may_start_rooms(id);
+            cx.notify();
+        });
+        let wide = px(crate::NARROWEST_WINDOW);
+        o.cx.simulate_resize(size(wide, px(400.0)));
+        for (button, drawn) in [
+            ("Start a voice room", "first-day-talk"),
+            ("Search", "first-day-search"),
+        ] {
+            o.tab_to(button);
+            o.cx.run_until_parked();
+            let at = o.cx.debug_bounds(drawn).expect("drawn");
+            let seen = at.top() >= px(0.0) && at.bottom() <= px(400.0) && at.right() <= wide;
+            assert!(seen, "{button}: {at:?}");
+        }
+    });
 }

@@ -510,6 +510,10 @@ pub const AGENTS_TAB: &str = "agents.tab.v1";
 /// of `GET /v1/bot/me`.
 pub const AGENTS_DOING: &str = "agents.doing.v1";
 
+/// What works without signing in asks for your password to be made, and is listed
+/// ([`crate::keys`]). A server that has this answers an app that doesn't ask with words for people.
+pub const KEYS: &str = "keys.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -614,6 +618,7 @@ pub const FEATURES: &[&str] = &[
     APPS_ANSWER,
     AGENTS_TAB,
     AGENTS_DOING,
+    KEYS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
