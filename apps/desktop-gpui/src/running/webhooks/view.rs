@@ -239,11 +239,14 @@ impl WebhooksPage {
                     .gap(Theme::space(2))
                     .child(
                         div()
+                            .debug_selector(|| "webhook-name".to_owned())
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(t.size.body))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(w.name.clone()),
                     )
-                    .child(pill::bot_tag(false, &t))
+                    .child(pill::bot_tag(false, &t).flex_none())
                     .child(
                         div()
                             .flex_1()
@@ -271,15 +274,19 @@ impl WebhooksPage {
                     .flex()
                     .gap(Theme::space(2))
                     .child(
-                        secondary_button(("webhook-renew", ix), "New URL", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
-                        ),
+                        secondary_button(("webhook-renew", ix), "New URL", &t)
+                            .aria_label(SharedString::from(format!("New URL for {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_for_new_url(&renew, cx)),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(
-                        danger_button(("webhook-delete", ix), "Delete", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
-                        ),
+                        danger_button(("webhook-delete", ix), "Delete", &t)
+                            .aria_label(SharedString::from(format!("Delete {}", w.name)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask_to_delete(&delete, cx)),
+                            ),
                     ),
             )
     }

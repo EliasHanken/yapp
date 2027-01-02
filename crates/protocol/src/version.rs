@@ -472,6 +472,10 @@ pub const DOCS_COMMENTS: &str = "docs.comments.v1";
 /// Finding words in the text of docs ([`crate::docs_search`]). An app without it finds pages by
 /// name only, in the list it has; so does any app on a server without it.
 pub const DOCS_SEARCH: &str = "docs.search.v1";
+/// Deleting an account can take the comments its person wrote in docs along
+/// ([`crate::account::DeleteAccountRequest::delete_comments`]). To a server without it an app
+/// doesn't send that, and says that they stay.
+pub const ACCOUNT_COMMENTS: &str = "account.comments.v1";
 /// What your friends are doing ([`crate::doing`], docs/plans/2026-12-30-playing.md): `PUT
 /// /v1/account/doing` and the frame `friend.doing`, which reaches only connections that name
 /// this. An app says nothing to a server without it; an app without it is answered as on an
@@ -486,6 +490,7 @@ pub const DOCS_FEATURES: &[&str] = &[
     DOCS_LIVE,
     DOCS_COMMENTS,
     DOCS_SEARCH,
+    ACCOUNT_COMMENTS,
 ];
 
 /// Agents ([`crate::agents`], docs/plans/2026-12-29-agents-server.md). Listed only by a server its
@@ -625,6 +630,7 @@ pub const FEATURES: &[&str] = &[
     AGENTS_TAB,
     AGENTS_DOING,
     KEYS,
+    ACCOUNT_COMMENTS,
     GAMES_SCORE,
 ];
 

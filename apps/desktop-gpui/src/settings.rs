@@ -1711,6 +1711,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn when_a_limit_was_hit_is_in_sight_in_the_smallest_window(cx: &mut TestAppContext) {
+        use yapp_protocol::http::{RateLimitHitDto, RateLimitKind};
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::RateLimits);
+        cx.simulate_resize(gpui::size(px(crate::NARROWEST_WINDOW), px(400.0)));
+        let at = time::macros::datetime!(2026-12-18 12:00 UTC);
+        let hit = RateLimitHitDto {
+            user: crate::shell_fixture::person("Maximiliana Featherstonehaugh"),
+            limit: RateLimitKind::NewConversations,
+            count: 30,
+            first_at: at,
+            last_at: at,
+        };
+        view.update(cx, |p, cx| {
+            p.rate_limits = Some(Remote::Loaded(vec![hit]));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let when = cx.debug_bounds("rate-limit-when").expect("drawn");
+        let page = view.read_with(cx, |p, _| p.frame.scroll.bounds());
+        assert!(when.right() <= page.right(), "{when:?} in {page:?}");
+    }
+
+    /// Once there were five letters in a line of it, beside who it's about.
+    #[gpui::test]
+    fn what_happens_to_whom_can_be_read_in_the_smallest_window(cx: &mut TestAppContext) {
+        use yapp_domain::DmFrom;
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        cx.simulate_resize(gpui::size(px(crate::NARROWEST_WINDOW), px(400.0)));
+        privacy_choosing(&view, cx, DmFrom::Requests);
+        let what = cx.debug_bounds("preview-what").expect("drawn");
+        assert!(what.size.width >= px(120.0), "{what:?}");
+    }
+
+    #[gpui::test]
     fn why_it_isnt_known_how_many_codes_are_left_is_said_at_once(cx: &mut TestAppContext) {
         const WHY: &str = "Can't reach the server.";
         let (view, cx, _rt, _client) = panel(cx, SettingsTab::Account);
@@ -2005,6 +2039,19 @@ mod tests {
             cx,
             "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. \
              Pages and comments in Docs stay either way."
+        ));
+    }
+
+    #[gpui::test]
+    fn deleting_your_messages_says_that_comments_go_too_where_they_do(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        client.pretend_docs(true);
+        client.pretend_comments_can_go(true);
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Also delete my messages and comments: Otherwise they stay, shown as from \
+             \u{201c}Deleted account\u{201d}. Pages in Docs stay either way."
         ));
     }
 

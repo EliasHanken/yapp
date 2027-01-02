@@ -207,9 +207,9 @@ Before you turn it on:
   hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
   as everywhere.
 - **Someone's own data:** the export of an account has the pages they wrote in or an agent of theirs
-  made, and their comments, as far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
-  with an account leaves pages and comments. They stay under "Deleted account", as messages do that
-  somebody leaves behind.
+  made, and their comments, as far as they can read them then, and none of it while docs are switched off. Whoever deletes their
+  account can have their comments go with their messages, if the app's box says so. Pages stay either way, under
+  "Deleted account", as do messages and comments that somebody leaves behind.
 - **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in
   the bin, each with up to 250 old versions, and pictures in pages are files as those in messages
   are. The edits of a week are kept too, 4 MB a page at most. Pages that are open take up to about

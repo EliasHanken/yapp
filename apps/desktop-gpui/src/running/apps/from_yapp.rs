@@ -190,26 +190,26 @@ impl AppsPage {
                 offer.description
             )))
             .child(
+                // In a small window the button goes under the name.
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(Theme::space(2))
                     .child(
                         div()
-                            .flex_none()
                             .text_size(px(t.size.body))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(offer.name.clone()),
                     )
-                    .child(pill::bot_tag(true, &t))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(c.muted)
-                            .child(offer.description.clone()),
-                    )
-                    .children(button),
+                    .child(pill::bot_tag(true, &t).flex_none())
+                    .children(button.map(|button| div().ml_auto().child(button))),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "from-yapp-says".to_owned())
+                    .text_color(c.muted)
+                    .child(offer.description.clone()),
             )
             .child(
                 property_list(&t)
@@ -261,6 +261,7 @@ impl AppsPage {
             )
             .child(
                 danger_button(("from-yapp-remove", ix), "Remove", &t)
+                    .debug_selector(|| "from-yapp-remove".to_owned())
                     .aria_label(SharedString::from(remove))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.ask_to_uninstall(&installed, cx)),

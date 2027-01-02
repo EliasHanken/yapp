@@ -173,8 +173,14 @@ impl SettingsPanel {
                                 .flex()
                                 .justify_between()
                                 .gap(Theme::space(3))
-                                .child(div().flex_1().child(what))
-                                .child(div().flex_none().text_color(c.muted).child(when))
+                                .child(div().flex_1().min_w_0().child(what))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "rate-limit-when".to_owned())
+                                        .flex_none()
+                                        .text_color(c.muted)
+                                        .child(when),
+                                )
                         }),
                     )
                 }

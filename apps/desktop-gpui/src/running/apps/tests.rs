@@ -190,7 +190,10 @@ fn yapps_own_bot_says_what_it_may_do_beside_its_one_button(cx: &mut TestAppConte
     let tree = a11y_tree::tree(cx);
     assert_eq!(tree.buttons_in(row), ["Remove Who's in?"]);
     let there = "Who's in? (Official bot), version 1.0.0, On";
-    assert_eq!(tree.buttons_in(there), ["Disable", "Remove"]);
+    assert_eq!(
+        tree.buttons_in(there),
+        ["Disable Who's in?", "Remove Who's in?"]
+    );
 }
 
 /// The app the page offers.
@@ -306,7 +309,12 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
 
     let tree = a11y_tree::tree(cx);
     tree.labelled("Poll (bot), version 1.0.0, On");
-    for action in ["Disable", "New token", "Uninstall", "Review"] {
+    for action in [
+        "Disable Poll",
+        "New token for Poll",
+        "Uninstall Poll",
+        "Review version 1.2.0 of Poll",
+    ] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }
     tree.labelled("Choose a manifest…");
@@ -409,8 +417,8 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
     };
     let me = view.read_with(cx, |p, _| p.client.user_id());
     let ticked = |on: &str| Some((super::making::WRITES.to_owned(), on.to_owned()));
-    let theirs = "Disable, New token, Uninstall".to_owned();
-    let yours = "Disable, How to start it: Poll, Uninstall".to_owned();
+    let theirs = "Disable Poll, New token for Poll, Uninstall Poll".to_owned();
+    let yours = "Disable Poll, How to start it: Poll, Uninstall Poll".to_owned();
     assert_eq!(made_by(cx, None, &["widgets"]), (theirs.clone(), None));
     let other = Some(UserId::new());
     assert_eq!(made_by(cx, other, &["widgets"]), (theirs, ticked("False")));
@@ -515,6 +523,24 @@ fn going_back_while_its_being_made_looks_again(cx: &mut TestAppContext) {
     };
     assert_eq!(reloads_after(false), 0);
     assert_eq!(reloads_after(true), 1);
+}
+
+/// Once a letter was left for each line of what it does, beside its name and Remove.
+#[gpui::test]
+fn what_yapps_own_bot_does_has_the_rows_whole_width(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| p.from_yapp = offered(true, vec![whos_in()]));
+    view.update(cx, |p, cx| {
+        p.installations = Remote::Loaded(vec![installed(&whos_in_as(p))]);
+        cx.notify();
+    });
+    for wide in [280.0, 900.0] {
+        cx.simulate_resize(gpui::size(gpui::px(wide), gpui::px(600.0)));
+        cx.run_until_parked();
+        let says = cx.debug_bounds("from-yapp-says").expect("drawn");
+        assert!(says.size.width > gpui::px(wide * 0.8), "{wide}: {says:?}");
+        let remove = cx.debug_bounds("from-yapp-remove").expect("drawn");
+        assert!(remove.right() < gpui::px(wide), "{wide}: {remove:?}");
+    }
 }
 
 /// The page on a server that takes "right" for the password, and what that was sent.

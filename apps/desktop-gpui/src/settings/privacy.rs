@@ -145,8 +145,9 @@ pub(super) fn preview_rows(
             .role(Role::Label)
             .aria_value(SharedString::from(format!("{who}: {what}")))
             .flex()
-            .items_baseline()
-            .gap(Theme::space(3))
+            .flex_wrap()
+            .items_start()
+            .gap_x(Theme::space(3))
             .text_size(px(t.size.small))
             .child(
                 div()
@@ -155,7 +156,15 @@ pub(super) fn preview_rows(
                     .text_color(c.muted)
                     .child(who),
             )
-            .child(div().flex_1().min_w_0().text_color(c.text).child(what))
+            .child(
+                div()
+                    .debug_selector(|| "preview-what".to_owned())
+                    .flex_1()
+                    // With less room than this beside who it's about, it goes under that.
+                    .min_w(px(140.0))
+                    .text_color(c.text)
+                    .child(what),
+            )
     });
     preview_frame(id, label, t)
         .p(Theme::space(3))
