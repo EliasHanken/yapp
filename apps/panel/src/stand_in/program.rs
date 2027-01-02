@@ -204,6 +204,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn what_was_wrong_with_it_is_over_once_it_runs_well() {
+        let ports = super::super::Two { desk: 1, game: 2 };
+        let stand = Stand::new("here".into(), ports, Arc::new(|_| {}));
+        stand.keep_of_program("before");
+        let (_says, hears) = mpsc::channel(1);
+        let runs = stand.hears_program(hears);
+        let looks = async {
+            sleep(RUNS_WELL - Duration::from_secs(1)).await;
+            assert_eq!(stand.held().program_wrong, ["before"]);
+            stand.keep_of_program("since");
+            sleep(Duration::from_secs(2)).await;
+            assert_eq!(stand.held().program_wrong, ["since"]);
+        };
+        tokio::select! {
+            () = runs => panic!("it goes on"),
+            () = looks => {}
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_program_that_says_too_much_waits_its_turn() {
         let says = |to, bytes: usize| Says::Say {
             table: ProgramTableId::random(),

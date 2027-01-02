@@ -8,8 +8,9 @@ use super::line::{self, System};
 use super::{Helper, Making, Step, brief};
 
 /// What was copied so far.
-#[derive(Default)]
 pub(super) struct Game {
+    /// The computer that was chosen for a panel or a bot.
+    pub before: System,
     /// What your AI needs, for a game of this name.
     pub briefed: Option<String>,
     /// The line that tries it.
@@ -24,7 +25,11 @@ impl Making {
         if say.game.is_some() {
             return;
         }
-        say.game = Some(Game::default());
+        say.game = Some(Game {
+            before: self.system,
+            briefed: None,
+            copied: false,
+        });
         self.problem = None;
         // It's tried on the computer it's made on.
         self.system = System::this_one();

@@ -78,8 +78,14 @@
         show(game);
       }
 
+      // The page that leads can say anything too: this is what a game looks like.
+      const isGame = (it) =>
+        Number.isInteger(it?.move) && typeof it.says === "string" &&
+        Number.isInteger(it.left) && it.left >= 0 && it.left <= MATCHES;
+
       function show(now) {
-        if (now.left === 0 && game.left > 0 && now.lost !== yapp.me?.seat) {
+        // `turn` is null until I know a game: whoever comes after the end has won nothing.
+        if (now.left === 0 && game.left > 0 && game.turn !== null && now.lost !== yapp.me?.seat) {
           won += 1;
           yapp.score(`won ${won}`);
         }
@@ -124,9 +130,9 @@
           if (message.missed) return yapp.say("how", "lead");
           return here();
         }
-        if (message.game && from === yapp.lead) show(message.game);
+        if (isGame(message?.game) && from === yapp.lead) show(message.game);
         if (!leads()) return;
-        if (message.take) takes(from, message.take);
+        if (message?.take) takes(from, message.take);
         if (message === "again" && game.left === 0) change({ left: MATCHES, says: "A new game." });
         if (message === "how") yapp.say({ game }, from);
       });

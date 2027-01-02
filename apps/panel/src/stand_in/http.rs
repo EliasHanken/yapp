@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -33,11 +33,11 @@ pub struct Request {
 
 impl Request {
     /// What comes on `stream`. `None`: that's no request for us.
-    pub async fn read(stream: &mut TcpStream) -> Option<Request> {
+    pub async fn read(stream: &mut (impl AsyncRead + Unpin)) -> Option<Request> {
         timeout(IN_TIME, Request::read_all(stream)).await.ok()?
     }
 
-    async fn read_all(stream: &mut TcpStream) -> Option<Request> {
+    async fn read_all(stream: &mut (impl AsyncRead + Unpin)) -> Option<Request> {
         let (mut came, mut part) = (Vec::new(), [0; 2048]);
         let head = loop {
             if let Some(at) = came.windows(4).position(|four| four == b"\r\n\r\n") {
@@ -233,7 +233,17 @@ mod tests {
         }
     }
 
-    /// Without a real connection: some systems take a whole answer at once, read or not.
+    /// Both without a real connection: some systems take a whole answer at once, read or not, and
+    /// a clock that runs ahead doesn't wait for one to close.
+    #[tokio::test(start_paused = true)]
+    async fn nobody_holds_a_connection_by_asking_slowly() {
+        let (mut ours, mut theirs) = tokio::io::duplex(1024);
+        theirs.write_all(b"GET /").await.unwrap();
+        let an_hour = Duration::from_secs(3600);
+        let asked = timeout(an_hour, Request::read(&mut ours)).await;
+        assert_eq!(asked.unwrap(), None);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn nobody_holds_a_connection_by_reading_slowly() {
         let (mut ours, _theirs) = tokio::io::duplex(1024);

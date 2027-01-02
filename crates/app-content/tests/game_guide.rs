@@ -27,6 +27,7 @@ fn the_text_is_whole() {
         &players,
         "`say` takes 16 KB at most, `now` 1 KB",
         "30 things and 32 KB a second",
+        "has 60 characters at most",
         "name = \"Last Match\"",
         "<title>Last Match</title>",
     ] {

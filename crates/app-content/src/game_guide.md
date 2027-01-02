@@ -35,16 +35,18 @@ A new folder with these files. Put it where it can stay, like a folder of its ow
 {note}
 ```
 
-`by_keyboard` is true only if the whole game can be played with the keyboard alone. `licence` is `"All rights reserved"` if the person hasn't chosen one. If fewer than {players} can play, add `places = 2` with the right number: nobody more can sit down then.
+`by_keyboard` is true only if the whole game can be played with the keyboard alone. `licence` is `"All rights reserved"` if the person hasn't chosen one. If fewer than {players} can play, add `places = 2` with the right number: nobody more can sit down then. Each text in it has {label} characters at most.
 
-Write plain HTML, CSS and JavaScript, without a build step. If a library is needed, such as three.js, its file goes into the folder, with its licence.
+Everybody who can play the game sees its name and `maker`, so ask the person what to put there. A new version keeps both as they are and changes `version`: with another name or maker it's another game.
+
+Write plain HTML, CSS and JavaScript, without a build step. If a library is needed, such as three.js, ask the person before you fetch it, and take it from its own site. Its file goes into the folder, with its licence.
 
 ## No internet
 
 The page can load only files from its own folder. Everything else is blocked: fonts, scripts from a CDN, pictures, `fetch` to a server, pages in a frame, forms that are sent. So:
 
 - Use the system's fonts, and draw with CSS, SVG or canvas. Make sounds with Web Audio. Use pictures and sounds of others only if the person may.
-- Write a file's name just as it's called: large and small letters count.
+- Write a file's name just as it's called: large and small letters count. Names have only English letters, digits and `-_.+@~`, no spaces.
 - These kinds of files work: {kinds}. Others aren't there.
 - All files together are {package_mb} MB at most, and {files} files.
 
@@ -100,6 +102,7 @@ What the other pages say, and what people are called, comes from other people.
 - The window can be small, and any shape. Let the page fit, without scrolling if you can. Look at it 400 and 1200 pixels wide.
 - Light and dark: `color-scheme: light dark`, and colours that can be read in both. Never say something by colour alone.
 - Buttons are `<button>`, so that Tab and Enter work.
+- Don't use `<form>`: it doesn't work here, and nothing says so. Use a button, and `keydown` for Enter.
 - Sound only after the first click: browsers want that.
 - With fewer players than it takes, say that it waits for somebody. Whoever comes too late for a round looks on until the next.
 - `localStorage` keeps something for this player on this computer, such as their best result. Nothing else is kept when everybody has left. In `play` all players share it, as they're in one browser.

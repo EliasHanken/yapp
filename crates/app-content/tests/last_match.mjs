@@ -86,6 +86,17 @@ for (const take of [{ count: 3, move: 0 }, { count: -4, move: 1e9 }, { count: "3
 }
 assert.equal(b.left(), 15);
 
+// Nor is the one that leads believed in everything.
+const fine = { move: 99, left: 5, turn: 3, lost: null, says: "" };
+for (const wrong of [{ left: -1 }, { left: 3e7 }, { left: 1.5 }, { move: "1" }, { says: null }]) {
+  c.ear({ game: { ...fine, ...wrong } }, 2);
+}
+for (const message of [null, 7, { game: 7 }, { game: {} }]) {
+  c.ear(message, 2);
+  b.ear(message, 3);
+}
+assert.equal(c.left(), 15);
+
 // Somebody who says nothing is passed over.
 b.later();
 assert.equal(c.says(), "P2 took too long. Your turn.");
@@ -102,5 +113,11 @@ const lost = d.says().match(/^P(\d) took the last one and lost\.$/)[1];
 for (const one of [b, c, d]) {
   assert.equal(one.score, String(one.seat) === lost ? null : "won 1");
 }
+
+// Whoever comes after the end has won nothing.
+const e = sit(5);
+assert.equal(e.left(), 0);
+assert.equal(e.score, null);
+
 c.press(0);
 assert.equal(d.left(), 21);

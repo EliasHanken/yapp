@@ -188,7 +188,9 @@ impl Making {
         if say.kind == kind && say.game.is_none() {
             return;
         }
-        say.game = None;
+        if let Some(game) = say.game.take() {
+            self.system = game.before;
+        }
         say.kind = kind;
         self.problem = None;
         let example = say.example();

@@ -57,6 +57,21 @@ fn going_back_to_a_panel_is_as_if_nothing_was(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_computer_that_was_chosen_is_there_after_a_look_at_a_game(cx: &mut TestAppContext) {
+    let mut o = to_make_a_game(cx);
+    o.press("A panel");
+    let other = System::ALL
+        .into_iter()
+        .find(|one| *one != System::this_one());
+    let system = |o: &mut Opened<'_>| o.page.update(o.cx, |page, _| page.system);
+    o.page.update(o.cx, |page, _| page.system = other.unwrap());
+    o.press("A game");
+    assert!(system(&mut o) == System::this_one());
+    o.press("A panel");
+    assert!(system(&mut o) == other.unwrap());
+}
+
+#[gpui::test]
 fn a_server_without_games_has_none_to_make(cx: &mut TestAppContext) {
     let mut o = to_make(cx, Server::default());
     assert!(!o.offers("A game"));

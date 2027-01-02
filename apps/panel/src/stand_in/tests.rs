@@ -270,6 +270,13 @@ async fn a_slow_line_takes_half_of_its_time_each_way() {
     pause();
     let due = env.stand.in_a_while();
     assert_eq!(due - Instant::now(), Duration::from_millis(75));
+    env.stand.does(br#"{"slow": 3600000}"#);
+    let due = env.stand.in_a_while();
+    assert_eq!(
+        due - Instant::now(),
+        Duration::from_millis(500),
+        "no slower"
+    );
 }
 
 #[tokio::test]
@@ -550,18 +557,6 @@ async fn there_is_an_end_to_how_many_connections_are_answered_at_once() {
     assert!(env.now().await.is_object());
     drop(idle);
     assert!(waits.await.starts_with("HTTP/1.1 200"));
-}
-
-#[tokio::test]
-async fn nobody_holds_a_connection_by_asking_slowly() {
-    let env = Env::new(&[GAME]).await;
-    let mut asks = env.stream(At::Game).await;
-    asks.write_all(b"GET /").await.unwrap();
-    pause();
-    let mut came = Vec::new();
-    let an_hour = Duration::from_secs(3600);
-    let _ = timeout(an_hour, asks.read_to_end(&mut came)).await.unwrap();
-    assert_eq!(came, b"");
 }
 
 #[cfg(unix)]

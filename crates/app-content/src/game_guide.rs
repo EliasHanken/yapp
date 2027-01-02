@@ -2,6 +2,7 @@
 //! bots](crate::bot_guide): how to write a web game for friends. The words are in `game_guide.md`,
 //! and the limits are the ones that hold.
 
+use yapp_domain::MAX_GAME_LABEL_CHARS;
 use yapp_protocol::game_tables::MOST_AT_A_TABLE;
 use yapp_web_game::link::talk::{BYTES_A_SECOND, LONGEST_NOW, LONGEST_SAY, MESSAGES_A_SECOND};
 use yapp_web_game::page::RULES;
@@ -21,6 +22,7 @@ pub fn text() -> String {
     let kinds: Vec<String> = KINDS.iter().map(|end| format!("`.{end}`")).collect();
     let parts = [
         ("players", MOST_AT_A_TABLE.to_string()),
+        ("label", MAX_GAME_LABEL_CHARS.to_string()),
         ("note", NOTE.trim_end().to_owned()),
         ("kinds", kinds.join(", ")),
         ("package_mb", (RULES.max_bytes / 1024 / 1024).to_string()),

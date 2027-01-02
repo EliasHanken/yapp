@@ -38,6 +38,10 @@ impl Making {
                 &t,
             ))
             .child(helper_text(
+                "Games open on a Mac with macOS 15 or later for now.",
+                &t,
+            ))
+            .child(helper_text(
                 "They add it with yapp-server admin games add, and the folder's name.",
                 &t,
             ));
