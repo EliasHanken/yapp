@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use yapp_bot::{BotToken, Client};
+use yapp_bot::BotToken;
 
 use crate::config::{Config, Partner};
 use crate::own::Own;
@@ -30,7 +30,7 @@ impl One {
         if config.ai.is_some() {
             bail!("{name} is an agent that you connected. One like that can't ask another yet.");
         }
-        let client = Client::new(config.server.as_str(), BotToken::from_file(&own.token())?)?;
+        let client = yapp::client(&config.server, BotToken::from_file(&own.token())?)?;
         let me = yapp::look(&client, &config).await?;
         // It's what the other one writes in the channel.
         Own::named(agents, &me.username)?;

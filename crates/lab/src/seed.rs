@@ -26,6 +26,7 @@ use yapp_protocol::http::{
     SetPresenceRequest, SetRoleRequest, SetTopicRequest, UpdateProfileRequest, WorkspaceDto,
 };
 use yapp_protocol::inbox::{InboxResponse, SetInboxDoneRequest};
+use yapp_protocol::keys::Proof;
 use yapp_protocol::look::{
     BannerDto, IconDto, LookDto, LookPageDto, LookPictureDto, SetLookRequest,
 };
@@ -45,6 +46,14 @@ use crate::story::{
 const UNREAD: Duration = Duration::HOUR;
 /// The clocks the event is written for.
 const EVENT_ZONE: &str = "Europe/London";
+
+/// What a server asks `name` for before it makes a token ([`yapp_protocol::keys`]).
+pub fn proof(name: &str) -> Proof {
+    Proof {
+        password: password(name),
+        code: None,
+    }
+}
 
 /// `password-<name>-dev`, as the demo accounts have.
 pub fn password(name: &str) -> String {
@@ -714,6 +723,9 @@ pub fn words(text: &str) -> PostMessageRequest {
         poll: None,
         silent: false,
         thread_read_seq: None,
+        way: None,
+        model: None,
+        effort: None,
     }
 }
 

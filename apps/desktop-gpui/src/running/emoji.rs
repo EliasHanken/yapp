@@ -21,6 +21,7 @@ use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// A custom emoji in the list, with its image if here.
 pub(super) type Listed = (CustomEmojiDto, Option<PathBuf>);
@@ -90,7 +91,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match emoji {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().child(note("No custom emoji yet.", &t))
@@ -108,6 +109,7 @@ impl RunPanel {
                         let name = e.name.to_string();
                         let remove = self.may_remove(e).then(|| {
                             danger_icon_button(("emoji-remove", i), Icon::Delete, "Delete", &t)
+                                .aria_label(format!("Delete :{name}:"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_emoji(id, &name, cx)
                                 }))
@@ -229,7 +231,13 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             RunPanel::new(handle, client, Theme::load(false), target, window, cx)
         });
-        for (standing, deletes) in [(None, 1), (Some(Standing::built_in(Role::Owner)), 2)] {
+        for (standing, deletes) in [
+            (None, vec!["Delete :mine:"]),
+            (
+                Some(Standing::built_in(Role::Owner)),
+                vec!["Delete :mine:", "Delete :hers:"],
+            ),
+        ] {
             view.update(cx, |p, cx| {
                 p._tasks.clear();
                 p.target.standing = standing.unwrap_or(p.target.standing);
@@ -240,8 +248,10 @@ mod tests {
             cx.run_until_parked();
             let tree = crate::a11y_tree::tree(cx);
             let buttons = tree.with_role("Button").into_iter();
-            let shown = buttons.filter(|b| b.label.as_deref() == Some("Delete"));
-            assert_eq!(shown.count(), deletes);
+            let names = buttons.filter_map(|b| b.label.as_deref());
+            let mut shown: Vec<_> = names.filter(|name| name.starts_with("Delete")).collect();
+            shown.sort_by_key(|name| deletes.iter().position(|known| known == name));
+            assert_eq!(shown, deletes);
         }
     }
 }

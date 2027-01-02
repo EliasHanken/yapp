@@ -129,4 +129,12 @@ std::string CaptureProcessorForwarder::ToString() const {
 void CaptureProcessorForwarder::SetRuntimeSetting(
     webrtc::AudioProcessing::RuntimeSetting setting) {}
 
+void cancel_echo_of_two_sides(webrtc::BuiltinAudioProcessingBuilder& builder) {
+  webrtc::EchoCanceller3Config one;
+  auto two = webrtc::EchoCanceller3Config::CreateDefaultMultichannelConfig();
+  one.multi_channel.detect_stereo_content = false;
+  two.multi_channel.detect_stereo_content = false;
+  builder.SetEchoCancellerConfig(one, two);
+}
+
 }  // namespace livekit_ffi

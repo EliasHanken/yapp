@@ -13,7 +13,7 @@ use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{AccessTokenId, Power, Standing, WorkspaceId};
 use yapp_protocol::ai_tokens::{AiToolsResponse, MemberAiTokenDto};
 
-use super::{card, day, last_used, loading, notice_line, what_it_reads, when};
+use super::{card, day, last_used, notice_line, what_it_reads, when};
 use crate::confirm::{Ask, Confirmation};
 use crate::errors;
 use crate::icons::Icon;
@@ -26,6 +26,7 @@ use crate::ui::empty_state::empty_state;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 /// What the switch allows, said once on the page.
 pub const WHAT_IT_ALLOWS: &str = "Members can let their own AI tools read channels they can \
@@ -268,7 +269,7 @@ impl Render for WorkspaceAiToolsPage {
         let t = self.theme;
         let c = t.colors;
         let body: AnyElement = match &self.tools {
-            Remote::Loading => loading("workspace-ai-loading", "Loading AI tools…", &t),
+            Remote::Loading => loading("Loading AI tools…", &t).into_any_element(),
             Remote::Failed(why) => load_failed(
                 why.clone(),
                 retry_button("workspace-ai-retry", &t).on_click(cx.listener(|this, _, _, cx| {

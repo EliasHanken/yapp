@@ -282,17 +282,17 @@ Not there: React, whose picker belongs to the message (Go to the message gets yo
 
 ## GIFs, links and code in a message
 
-A link has rows of its own ✅, over the message's. With M or the Menu key on the message they come after the message's own, as M, ↓ and Enter is a habit for the first row and mustn't open a site. The others have none yet: a right-click opens the message's.
+A link has rows of its own ✅, over the message's. With M or the Menu key on the message they come after the message's own, as M, ↓ and Enter is a habit for the first row and mustn't open a site. With the keys there's Copy code too. The others have none yet: a right-click opens the message's.
 
 | Thing | Row | Where you do it today |
 |---|---|---|
 | GIF | Add to my GIFs | The star on it |
 | | Copy link | |
 | | Forward… | The message's menu |
-| Link | Open link ✅ | A press, which does the same: it asks first too where the text hides where it goes. With the keys, the message's menu (M) has both rows, last, if there's one link in it; with several it doesn't |
+| Link | Open link ✅ | A press, which does the same: it asks first too where the text hides where it goes. With the keys, the message's menu (M) has both rows, last; with several links in it, each row opens a list of them |
 | | Copy address ✅ | As it was written |
 | | Hide its preview (author) | Show only the link, in the message's menu |
-| Code block | Copy code | A button on the block |
+| Code block | Copy code | A button on the block. With the keys, the message's menu (M) has it ✅, last; with several blocks it opens a list of them, each by its first line |
 | | Wrap or don't wrap lines (only for you) | |
 
 ## App or bot (the Details panel › Apps, or a bot's message)

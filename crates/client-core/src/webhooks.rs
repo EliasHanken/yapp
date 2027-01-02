@@ -12,6 +12,9 @@ use yapp_protocol::webhooks::{
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
+use crate::keys;
+use crate::two_factor::password_error;
+use yapp_protocol::keys::{Proof, ProofRequest};
 
 /// A webhook just made or given a new URL, with what to paste elsewhere. Shown once:
 /// the app holds it only while it's on screen. `Debug` shows neither secret.
@@ -60,36 +63,48 @@ impl ClientHandle {
         Ok(r.webhooks)
     }
 
-    /// Make a webhook called `name` that posts into `channel`.
+    /// Make a webhook called `name` that posts into `channel`. `proof` as in
+    /// [`install_app`](Self::install_app).
     pub async fn create_webhook(
         &self,
         workspace: WorkspaceId,
         channel: ChannelId,
         name: &str,
+        proof: Option<Proof>,
     ) -> Result<NewWebhook> {
         self.need_webhooks()?;
         let body = CreateWebhookRequest {
             name: name.trim().to_owned(),
             channel_id: channel,
+            proof: keys::checked(proof)?,
         };
         let path = format!("/v1/workspaces/{workspace}/webhooks");
         let resp = self
             .shared
             .api
             .send_json(reqwest::Method::POST, &path, &body)
-            .await?;
+            .await
+            .map_err(password_error)?;
         Ok(self.shown(decode(resp).await?))
     }
 
     /// Give `webhook` a new URL and GitHub secret; the old ones stop at once.
-    pub async fn regenerate_webhook(&self, webhook: WebhookId) -> Result<NewWebhook> {
+    pub async fn regenerate_webhook(
+        &self,
+        webhook: WebhookId,
+        proof: Option<Proof>,
+    ) -> Result<NewWebhook> {
         self.need_webhooks()?;
+        let body = ProofRequest {
+            proof: keys::checked(proof)?,
+        };
         let path = format!("/v1/webhooks/{webhook}/regenerate");
         let resp = self
             .shared
             .api
-            .send_json(reqwest::Method::POST, &path, &serde_json::json!({}))
-            .await?;
+            .send_json(reqwest::Method::POST, &path, &body)
+            .await
+            .map_err(password_error)?;
         Ok(self.shown(decode(resp).await?))
     }
 

@@ -4,7 +4,8 @@
 //! shell for the AI's commands does, so who came from whom is looked up too. A background program often
 //! has no parent any more by the end, so [`Held::looks`] is called all along, and whoever was seen once
 //! is known from then on. **What leaves its group *and* loses its parent between two looks can't be
-//! found.** The AI tool ends its own commands when it's cancelled, which comes first.
+//! found.** So at the end all of them are held still first: whoever can't go on starts nobody, and
+//! nobody's parent is gone. The AI tool ends its own commands when it's cancelled, which comes before.
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -81,17 +82,24 @@ impl Held {
 
     /// End all of them, and what they started since they were listed.
     fn end_now(&mut self) {
+        // Before their end: after it nobody can tell whose the others were.
+        self.until_no_more(Signal::Still);
+        // One that began right before its parent stood still may be in no list yet.
+        self.until_no_more(Signal::Now);
+        self.id = None;
+    }
+
+    /// Send it to all of them, and to who turns up by that, until nobody new does.
+    fn until_no_more(&mut self, how: Signal) {
         let mut before = Vec::new();
         for _ in 0..LOOKS {
-            // Before their end: after it nobody can tell whose the others were.
             let now = self.looks();
-            signal(self.id, &now, Signal::Now);
+            signal(self.id, &now, how);
             if now.iter().all(|id| before.contains(id)) {
                 break;
             }
             before = now;
         }
-        self.id = None;
     }
 }
 
@@ -153,6 +161,8 @@ impl Family {
 #[derive(Debug, Clone, Copy)]
 enum Signal {
     Ask,
+    /// Go no further, whether it likes to or not.
+    Still,
     Now,
 }
 
@@ -190,6 +200,7 @@ fn signal(group: Option<u32>, all: &[u32], how: Signal) {
     use nix::unistd::Pid;
     let how = match how {
         Signal::Ask => signal::Signal::SIGTERM,
+        Signal::Still => signal::Signal::SIGSTOP,
         Signal::Now => signal::Signal::SIGKILL,
     };
     let pid = |id: u32| i32::try_from(id).ok().map(Pid::from_raw);
@@ -252,6 +263,40 @@ mod tests {
         let listed = "7 1 7 a\n8 7 7 a\n10 8 7 a\n11 10 7 a\n";
         for _ in 0..2 {
             assert_eq!(looks(&mut family, listed), [10, 11]);
+        }
+    }
+
+    /// Each of them in a session of its own, so nothing but its parent tells whose it is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn whoever_is_started_while_it_ends_is_ended_too() {
+        for round in 0..5 {
+            // Nobody else on this computer sleeps for just so long.
+            let long = format!("30.{}{round}", std::process::id());
+            let script = format!("trap '' TERM; while :; do setsid sleep {long} & done");
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command
+                .args(["-c", &script])
+                .process_group(0)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = command.spawn().unwrap();
+            let id = child.id();
+            let family = Family::default();
+            let held = Held { child, id, family };
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drop(held);
+            let sleeps = || {
+                let listed = std::process::Command::new("/bin/ps")
+                    .args(["-axo", "stat=,args="])
+                    .output();
+                let listed = listed.unwrap().stdout;
+                let listed = String::from_utf8_lossy(&listed).into_owned();
+                let is_one = |line: &&str| line.contains(&long) && !line.starts_with('Z');
+                listed.lines().filter(is_one).count()
+            };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(sleeps(), 0, "round {round}");
         }
     }
 }

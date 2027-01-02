@@ -20,6 +20,17 @@ macro_rules! installation_live {
 }
 pub(crate) use installation_live;
 
+/// Installation `i` of app `a` may be sent events. An app with an address of its own gets them
+/// there without showing its token, and so only while there is one: with that ended it gets none
+/// until its bot has a new one. The others show it to the gateway.
+macro_rules! may_hear {
+    () => {
+        "(a.webhook_url IS NULL \
+          OR EXISTS (SELECT 1 FROM bot_tokens t WHERE t.installation_id = i.id))"
+    };
+}
+pub(crate) use may_hear;
+
 /// SQL predicate: `$person` may know of the bot `$bot`. One that's being tried is its maker's
 /// alone; anyone who is no such bot passes. `NULL` for `$person` is somebody who made none.
 macro_rules! known_to {

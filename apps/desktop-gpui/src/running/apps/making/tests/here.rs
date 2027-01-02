@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::going_here;
+use crate::password_sheet::testing;
 
 /// A helper that says what the file `looked` does, writes down what it's `told` to start, says
 /// `says`, and stays until it's told to stop.
@@ -233,6 +234,47 @@ fn it_asks_again_once_it_starts_something_else_or_is_somewhere_else(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_game_beside_the_panel_is_in_the_question_and_starts_with_it(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Panel);
+    let finds = |m: &Made, game: &[&str]| {
+        let found = serde_json::json!({ "Ok": {
+            "is_bot": false, "run": ["python3", "panel.py"], "game": game, "link": null
+        } });
+        std::fs::write(m.o.dir.path().join("looked"), found.to_string()).unwrap();
+    };
+    finds(&m, &["python3", "game.py"]);
+    m.picks("/panels/lantern");
+    m.starts();
+    let (times, question) = m.asked();
+    assert_eq!(times, 1);
+    for words in [
+        "two programs, “python3 panel.py” for the panel and “python3 game.py” for the game",
+        "They can do all that you can do",
+    ] {
+        assert!(question.contains(words), "{question}");
+    }
+    m.says_yes();
+    m.o.comes_to_say("Running");
+    let game = serde_json::json!(["python3", "game.py"]);
+    assert_eq!(m.told()[0]["game"], game);
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.o.comes_to_offer("Start");
+
+    // That was no yes to another game.
+    finds(&m, &["python3", "other.py"]);
+    m.starts();
+    let (times, question) = m.asked();
+    assert_eq!(times, 2);
+    assert!(question.contains("“python3 other.py”"), "{question}");
+    // Nor can one that's too long to show be said yes to.
+    finds(&m, &["python3", &"x".repeat(400)]);
+    m.starts();
+    assert_eq!(m.asked().0, 2);
+    assert!(m.o.says("too long to show"));
+}
+
+#[gpui::test]
 fn the_question_says_which_computer_is_cut_off(cx: &mut TestAppContext) {
     let server = Server::default();
     server.link.lock().unwrap().computer = Some(laptop(90, false));
@@ -377,6 +419,67 @@ fn a_code_made_before_the_server_answered_hides_nobody(cx: &mut TestAppContext) 
     m.says_yes();
     m.until("started", |m| m.told().len() == 2);
     assert_eq!(m.told()[1]["code"], "K7QM-4M2B");
+}
+
+/// The code that links this computer takes your password, after the yes to what's started. With
+/// no password nothing starts, and starting it again takes none.
+#[gpui::test]
+fn starting_it_with_a_new_code_takes_your_password(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    let client = m.o.page.read_with(m.o.cx, |page, _| page.client.clone());
+    client.pretend_server_has_keys(true);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    let asked = |m: &Made<'_>| m.asked.lock().unwrap().last().unwrap().clone();
+    assert_eq!(m.asked().0, 2);
+    let title = "Link this computer to Plants in Friends?";
+    assert_eq!(asked(&m).ask.title, title);
+    assert!(m.o.server.asked("POST", "/link").is_empty());
+    assert_eq!(m.wrote("told"), "");
+
+    let sheet = testing::give(&asked(&m), "wrong", &m.o.rt, &client, m.o.cx);
+    m.settles();
+    let says = testing::says(&sheet, m.o.cx);
+    assert_eq!(says.as_deref(), Some("That password is wrong."));
+    assert_eq!(m.wrote("told"), "");
+    testing::again(&sheet, "right", m.o.cx);
+    m.o.comes_to_say("Running");
+    let sent = m.o.server.asked("POST", "/link");
+    assert_eq!(sent.last().unwrap(), r#"{"proof":{"password":"right"}}"#);
+    assert_eq!((sent.len(), m.asked().0, m.told().len()), (2, 2, 1));
+    assert_eq!(m.told()[0]["code"], "QQQQ-2222");
+
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.finds_linked(&["python3", "bot.py"]);
+    m.o.comes_to_say("Start");
+    m.starts();
+    m.until("started again", |m| m.told().len() == 2);
+    assert_eq!(
+        (m.asked().0, m.o.server.asked("POST", "/link").len()),
+        (2, 2)
+    );
+}
+
+/// Somebody links another computer while the password is typed: no code cuts that one off unsaid.
+#[gpui::test]
+fn a_computer_linked_while_you_type_your_password_is_asked_about(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    let client = m.o.page.read_with(m.o.cx, |page, _| page.client.clone());
+    client.pretend_server_has_keys(true);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    let sheet = m.asked.lock().unwrap().last().unwrap().clone();
+    m.o.server.link.lock().unwrap().computer = Some(laptop(90, false));
+    let _sheet = testing::give(&sheet, "right", &m.o.rt, &client, m.o.cx);
+    m.settles();
+    let (times, question) = m.asked();
+    assert_eq!(times, 3);
+    assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+    assert!(m.o.server.asked("POST", "/link").is_empty());
+    assert_eq!(m.wrote("told"), "");
 }
 
 #[gpui::test]

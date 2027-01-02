@@ -2,6 +2,7 @@
 //! you open it, by pointer and by keys.
 
 use gpui::{Modifiers, MouseButton, Pixels, Size, TestAppContext, point, px};
+use yapp_client_core::ClientEvent;
 use yapp_client_core::call::{PretendCall, ScreenShare, ShareTarget, YourCamera};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
@@ -89,6 +90,7 @@ impl Call<'_> {
             shares: vec![WatchedShareDto {
                 user_id: self.sharer(),
                 watchers: watchers.to_vec(),
+                up_to: None,
             }],
             silent: silent.to_vec(),
             ..VoiceCompanyDto::none(self.lounge)
@@ -683,6 +685,7 @@ fn along_something_large_a_press_asks_too(cx: &mut TestAppContext) {
         shares: vec![WatchedShareDto {
             user_id: b,
             watchers: vec![me, a],
+            up_to: None,
         }],
         ..VoiceCompanyDto::none(lounge)
     };
@@ -817,4 +820,60 @@ fn the_words_by_keys_are_whole_on_the_smallest_tile_too(cx: &mut TestAppContext)
         .simulate_mouse_move(point(px(1.0), px(1.0)), None, Modifiers::none());
     call.o.cx.run_until_parked();
     assert!(call.o.cx.debug_bounds("words-by-keys").is_none());
+}
+
+/// Once, and not after the share is closed.
+#[gpui::test]
+fn a_share_made_smaller_for_the_connection_says_so_until_closed(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let ada = call.others[0];
+    call.o.shell(|s, _, _| s.client.watch_share(ada));
+    let smaller = ClientEvent::ShareMadeSmaller { share: ada.into() };
+    (call.o).shell(|s, _, cx| s.on_event(Some(smaller.clone()), cx));
+    call.o.run_jobs();
+    let says = |call: &mut Call<'_>| {
+        let tree = tree(call.o.cx);
+        let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        labels.any(|label| label.contains("screen is less sharp now"))
+    };
+    assert!(says(&mut call));
+    call.o.shell(|s, _, cx| {
+        s.client.unwatch_share(ada);
+        cx.notify();
+    });
+    call.o.run_jobs();
+    assert!(!says(&mut call));
+    // Opened again, it starts afresh, and isn't small until it's said anew.
+    call.o.shell(|s, _, cx| {
+        s.client.watch_share(ada);
+        cx.notify();
+    });
+    call.o.run_jobs();
+    assert!(!says(&mut call), "of the time before");
+    (call.o).shell(|s, _, cx| s.on_event(Some(smaller), cx));
+    call.o.run_jobs();
+    assert!(says(&mut call));
+}
+
+/// Whoever shares sends no more than somebody can use, so a small tile says nothing, and the
+/// share in the whole window says how much of it is.
+#[gpui::test]
+fn a_share_shown_large_says_that_more_of_it_can_be_used(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let ada = call.others[0];
+    call.o.shell(|s, _, _| s.client.watch_share(ada));
+    call.o.cx.simulate_resize(gpui::size(px(1100.), px(640.)));
+    call.o.run_jobs();
+    let used = |call: &mut Call<'_>| call.o.shell(|s, _, _| s.client.their_share_up_to(ada));
+    assert_eq!(used(&mut call), None, "on its tile");
+
+    call.o
+        .shell(|s, _, cx| s.enlarge_share(Some(ada.into()), cx));
+    call.o.run_jobs();
+    assert_eq!(used(&mut call), Some(1440), "1280 lines of a Retina screen");
+    call.o
+        .cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    call.o.run_jobs();
+    assert_eq!(used(&mut call), None, "nobody sees it");
 }

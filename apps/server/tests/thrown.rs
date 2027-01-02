@@ -334,6 +334,7 @@ async fn whoever_is_behind_misses_one_and_stays_connected() {
             wants_panels: false,
             wants_later: false,
             wants_games_together: false,
+            wants_games_score: false,
             wants_live_lines: false,
         });
         let arrival = Arrival::new(hub.seat_turn(), false, false);

@@ -21,6 +21,9 @@ use yapp_protocol::official::OfficialAppsResponse;
 use crate::api::ApiError;
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
+use crate::keys;
+use crate::two_factor::password_error;
+use yapp_protocol::keys::{Proof, ProofRequest};
 
 impl ClientHandle {
     /// Register an app from its `yapp-app.toml` (instance admins). The answer holds its
@@ -103,28 +106,32 @@ impl ClientHandle {
         Ok(self.shared.api.get_json(&path).await?)
     }
 
-    /// Install `app` into `workspace`, approving exactly `approval` (the version and
-    /// scopes you were shown). The answer holds the bot's token, shown this once.
+    /// Install `app` into `workspace`, approving exactly `approval` (the version, scopes and
+    /// actions you were shown). The answer holds the bot's token, shown this once. `proof` is asked
+    /// for with [`server_has_keys`](Self::server_has_keys), unless it's one of YAPP's own.
     pub async fn install_app(
         &self,
         workspace: WorkspaceId,
         app: AppId,
         approval: Approval,
+        proof: Option<Proof>,
     ) -> Result<InstallAppResponse> {
         let body = InstallAppRequest {
             app_id: app,
             approval,
+            proof: keys::checked(proof)?,
         };
         let path = format!("/v1/workspaces/{workspace}/apps");
         let resp = self
             .shared
             .api
             .send_json(reqwest::Method::POST, &path, &body)
-            .await?;
+            .await
+            .map_err(password_error)?;
         decode(resp).await
     }
 
-    /// Approve an installation's waiting upgrade: exactly the version and scopes shown.
+    /// Approve an installation's waiting upgrade: exactly the version, scopes and actions shown.
     pub async fn approve_app_upgrade(
         &self,
         installation: InstallationId,
@@ -172,13 +179,22 @@ impl ClientHandle {
     }
 
     /// A new token for an installation's bot; the old one stops working at once.
-    pub async fn rotate_bot_token(&self, installation: InstallationId) -> Result<BotTokenResponse> {
+    /// `proof` as in [`install_app`](Self::install_app).
+    pub async fn rotate_bot_token(
+        &self,
+        installation: InstallationId,
+        proof: Option<Proof>,
+    ) -> Result<BotTokenResponse> {
+        let body = ProofRequest {
+            proof: keys::checked(proof)?,
+        };
         let path = format!("/v1/installations/{installation}/token");
         let resp = self
             .shared
             .api
-            .send_json(reqwest::Method::POST, &path, &serde_json::json!({}))
-            .await?;
+            .send_json(reqwest::Method::POST, &path, &body)
+            .await
+            .map_err(password_error)?;
         decode(resp).await
     }
 }

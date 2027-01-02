@@ -18,11 +18,12 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId, ShareTarget, SoundOf};
+use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId, ShareTarget, SoundOf, TileSize};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareKind, ShareSlot};
 
+use crate::pop_out::Target;
 use crate::share::{Another, is_being_picked};
 use crate::share_video::Fit;
 use crate::shell::Shell;
@@ -283,12 +284,68 @@ impl Shell {
     }
 
     /// Have your own shares drawn, each at the size and rate it is shown now, or not at all
-    /// while it is off screen: so nothing while the window can't be seen either.
+    /// while it is off screen: so nothing while the window can't be seen either. And say how
+    /// large others' are shown, as whoever shares sends no more than somebody can use.
     pub(crate) fn follow_your_preview(&self, window: &Window) {
+        self.client
+            .show_their_shares(self.their_shares_shown(window));
         for slot in ShareSlot::BOTH {
             let preview = self.preview_of(slot, window);
             self.client.show_share(slot, preview);
         }
+    }
+
+    /// At the top of the main area: why a share you watch is less sharp than it was, until you
+    /// close that, or the share.
+    pub(crate) fn render_smaller_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let share = self.share_made_smaller?;
+        if !self.client.watched_shares().contains(&share) {
+            // Opened again, it starts afresh.
+            self.share_made_smaller = None;
+            return None;
+        }
+        let name = self.name_in_call(share.user);
+        let note = format!(
+            "{name}'s screen is less sharp now: the connection couldn't keep up with the larger \
+             picture. To try it again, close their screen and open it again."
+        );
+        let close = |this: &mut Self| this.share_made_smaller = None;
+        Some(self.render_note_bar("share-made-smaller", note, cx, close))
+    }
+
+    /// Others' shares in sight in this window, and how large in pixels. One in a window of its
+    /// own isn't drawn here, and is told of by `pop_outs_ask`.
+    fn their_shares_shown(&self, window: &Window) -> Vec<(ShareId, TileSize)> {
+        if !window.visibility().is_visible() {
+            return Vec::new();
+        }
+        let pixels = |points: f32| (points * window.scale_factor()).round() as u32;
+        let watched = self.client.watched_shares().into_iter();
+        let here = watched.filter(|id| !self.pop_outs.has(Target::Share(*id)));
+        let drawn = here.filter_map(|id| {
+            let (Drawn::Tile(width, height) | Drawn::Enlarged(width, height)) =
+                self.share_drawn(id, window)?;
+            let size = TileSize {
+                width: pixels(width),
+                height: pixels(height),
+            };
+            Some((id, size))
+        });
+        drawn.collect()
+    }
+
+    /// Where the picture of the share `id` is, if it's in sight.
+    fn share_drawn(&self, id: ShareId, window: &Window) -> Option<Drawn> {
+        if self.enlarged_share_here().is_some_and(|tile| tile.id == id) {
+            let size = window.viewport_size();
+            return Some(Drawn::Enlarged(
+                f32::from(size.width),
+                f32::from(size.height),
+            ));
+        }
+        let tile = self.stage_look.shown.of(TileId::Share(id));
+        let (width, height) = tile.filter(|_| self.call_tiles_in_view())?;
+        Some(Drawn::Tile(width, height))
     }
 
     fn preview_of(&self, slot: ShareSlot, window: &Window) -> Option<PreviewSize> {
@@ -296,20 +353,10 @@ impl Shell {
             return None;
         }
         let id = ShareId::new(self.client.user_id(), slot);
-        let drawn = match self.enlarged_share_here() {
-            Some(tile) if tile.id == id => {
-                let size = window.viewport_size();
-                Some(Drawn::Enlarged(
-                    f32::from(size.width),
-                    f32::from(size.height),
-                ))
-            }
-            Some(_) | None => {
-                let shown = self.your_tile(slot).is_some_and(|tile| tile.watching);
-                let drawn = shown && self.call_tiles_in_view();
-                let tile = (self.stage_look.shown.of(TileId::Share(id))).filter(|_| drawn);
-                tile.map(|(width, height)| Drawn::Tile(width, height))
-            }
+        let hidden = self.your_tile(slot).is_none_or(|tile| !tile.watching);
+        let drawn = match self.share_drawn(id, window) {
+            Some(Drawn::Tile(..)) if hidden => None,
+            drawn => drawn,
         };
         let shows_this_app = self.client.your_share_shows_this_app(slot);
         your_preview(drawn, shows_this_app, window.scale_factor())

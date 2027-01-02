@@ -390,6 +390,11 @@ pub enum ClientEvent {
     ShareFrame {
         share: crate::call::ShareId,
     },
+    /// The picture of a share you watch is smaller from now on, as your connection didn't carry
+    /// the large one: it kept stopping. Said once, until you open that share again.
+    ShareMadeSmaller {
+        share: crate::call::ShareId,
+    },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
     /// Your camera effect changed, or why it isn't running as chosen (see
@@ -838,6 +843,7 @@ impl ClientHandle {
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
         let passkeys_removed = resp.passkeys_removed;
+        let bots_and_webhooks_ended = resp.bots_and_webhooks_ended;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -861,6 +867,10 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle.shared.bots_and_webhooks_ended.store(
+            bots_and_webhooks_ended,
+            std::sync::atomic::Ordering::Release,
+        );
         handle
             .shared
             .passkeys
@@ -992,6 +1002,7 @@ impl ClientHandle {
             crate::spawning::spawn(crate::inbox::run(shared.clone())),
             crate::spawning::spawn(crate::channel_events::run(shared.clone())),
             crate::spawning::spawn(crate::games::seats::run(shared.clone())),
+            crate::spawning::spawn(crate::games::scores::run(shared.clone())),
             crate::spawning::spawn(crate::profile_extras::local_time_loop(shared.clone())),
             crate::spawning::spawn(crate::alone::run(
                 shared.clone(),
@@ -1102,6 +1113,7 @@ impl ClientHandle {
             room_bells: Default::default(),
             games: Default::default(),
             game_seats: Default::default(),
+            game_scores: Default::default(),
             play_cards: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
@@ -1125,9 +1137,13 @@ impl ClientHandle {
             server_doc_access: Default::default(),
             server_doc_search: Default::default(),
             server_agents: Default::default(),
+            agents: Default::default(),
             server_agents_write: Default::default(),
+            server_agents_ways: Default::default(),
+            server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
+            server_deletes_comments: Default::default(),
             server_two_factor: Default::default(),
             server_doc_pictures: Default::default(),
             passkeys,
@@ -1164,6 +1180,7 @@ impl ClientHandle {
             landing: Default::default(),
             deletion_cancelled: Default::default(),
             two_factor_turned_off: Default::default(),
+            bots_and_webhooks_ended: Default::default(),
             recovery_code_made: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
@@ -1430,6 +1447,18 @@ impl ClientHandle {
         attachments: Vec<AttachmentDto>,
         options: SendOptions,
     ) -> Result<Queued> {
+        self.queue(channel, text, attachments, options, None).await
+    }
+
+    /// [`Self::send_with`], with what you chose for the agent that it's an order to.
+    pub(crate) async fn queue(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        attachments: Vec<AttachmentDto>,
+        options: SendOptions,
+        choice: Option<crate::agents::AgentChoice>,
+    ) -> Result<Queued> {
         let body = checked_body(text, &attachments)?;
         let hold = options.hold.filter(|_| attachments.is_empty());
         // Read together: the hold ends at the same moment by both clocks.
@@ -1445,6 +1474,7 @@ impl ClientHandle {
             also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
             held_until_ms,
+            choice,
             post_title: None,
         };
         let message = self.enqueue(channel, draft).await?;
@@ -1894,6 +1924,7 @@ impl ClientHandle {
             also_in_channel: false,
             silent: false,
             held_until_ms: None,
+            choice: None,
             post_title: None,
         };
         self.enqueue(channel, draft).await
@@ -2652,7 +2683,9 @@ impl ClientHandle {
     }
 
     /// Ask for this account to be deleted, with its `password` and its `username` typed
-    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards.
+    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards, and
+    /// `delete_comments` with them its comments in docs: only if whoever asks was told so,
+    /// where [`ClientHandle::server_deletes_comments`].
     /// Every session ends at once, this one too: call [`ClientHandle::logout`] next to
     /// delete what this device holds. The account goes at the time returned, unless
     /// someone signs in to it before then. Refused while it owns a workspace or apps,
@@ -2662,11 +2695,13 @@ impl ClientHandle {
         password: &str,
         username: &str,
         delete_messages: bool,
+        delete_comments: bool,
     ) -> Result<OffsetDateTime> {
         let req = yapp_protocol::account::DeleteAccountRequest {
             password: password.to_owned(),
             username: username.trim().to_owned(),
             delete_messages,
+            delete_comments,
         };
         let resp = self
             .shared

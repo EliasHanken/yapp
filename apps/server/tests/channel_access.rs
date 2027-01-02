@@ -867,7 +867,8 @@ async fn bots_go_by_the_same_and_a_webhook_stays(pool: PgPool) {
     let app = c.bot_app(alice, "com.example.gw", &scopes, more).await;
     let bot = app.installation.bot.id;
     let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
-    let body = json!({ "channel_id": here, "name": "Deploys" });
+    let body =
+        json!({ "channel_id": here, "name": "Deploys", "proof": { "password": support::PW } });
     let hook: WebhookCreatedResponse =
         (c.ask(alice, Method::POST, &path, &body).await.json().await).unwrap();
     let deploys = async || {

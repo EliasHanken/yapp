@@ -662,7 +662,7 @@ impl Shell {
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2))
+                        .pb(Theme::space(4))
                         .scrollbar("replies-bar", &state, &t)
                         .on_moved(cx, Self::replies_moved),
                     )

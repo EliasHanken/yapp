@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::{AT_REST, ComposeTarget};
-use crate::ai_field::PILLS;
+use crate::ai_field::{PILLS, ROUND};
 use crate::command_chip::key_hint;
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::Icon;
@@ -25,17 +25,20 @@ use crate::text_input::MESSAGE_ROW;
 use crate::ui::icon_button::IconButton;
 
 /// How high the row at its foot is, and how far what's in it stays from the field's edge.
-const FOOT: f32 = 44.0;
+const FOOT: f32 = EDGE + ROUND + 1.0;
 const EDGE: f32 = 7.0;
 /// How wide the microphone is.
 const MICROPHONE: f32 = 28.0;
 /// Over and under the one line of a chat.
 const ROUND_LINE: f32 = (AT_REST - 2.0 - MESSAGE_ROW) / 2.0;
 /// Where the text begins beside the +, and above it.
-const BESIDE: f32 = 53.0;
-const ABOVE: f32 = 17.0;
+const BESIDE: f32 = 45.0;
+const ABOVE: f32 = 15.0;
+/// Over the text and under it, where it's above what's at the foot.
+const OVER: f32 = 12.0;
+const UNDER: f32 = 10.0;
 /// How high the text is at least while it asks.
-const AI_TEXT: f32 = 76.0;
+const AI_TEXT: f32 = OVER + 48.0 + UNDER;
 /// In less room than this the text of a chat is above what's at the foot too.
 const NARROW: f32 = 440.0;
 /// The same where there's no Chat and AI beside it, as in a thread.
@@ -127,8 +130,8 @@ impl Shell {
                 let high = between(MESSAGE_ROW + 2.0 * ROUND_LINE, AI_TEXT, ai);
                 let text = div()
                     .min_h(px(high.max(0.0)))
-                    .pt(px(between(ROUND_LINE, 10.0, up)))
-                    .pb(px(between(ROUND_LINE, 6.0, up)))
+                    .pt(px(between(ROUND_LINE, OVER, up)))
+                    .pb(px(between(ROUND_LINE, UNDER, up)))
                     .pl(px(between(BESIDE, ABOVE, up)))
                     .pr(px(between(beside, ABOVE, up)))
                     .on_mouse_down(MouseButton::Left, writes)
@@ -225,7 +228,7 @@ impl Shell {
             .children(offers_ai.then(|| self.render_chat_or_ai(cx)))
             .child(
                 div()
-                    .ml(px(6.0))
+                    .ml(px(2.0))
                     .when(waiting, |d| d.opacity(0.5))
                     .child(self.render_round(target, cx)),
             );
@@ -238,7 +241,7 @@ impl Shell {
             },
             |_, _, _, _| {},
         );
-        let add = div().flex_none().size(px(36.0)).flex();
+        let add = div().flex_none().size(px(ROUND)).flex();
         let add = add.items_center().justify_center();
         div()
             .absolute()
@@ -250,7 +253,7 @@ impl Shell {
             .pb(px(EDGE))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(2.0))
             .child(whole.absolute().top_0().left_0().size_full())
             .child(add.child(self.render_add(target, cx)))
             .children(asks.then(|| self.render_sent_to()))

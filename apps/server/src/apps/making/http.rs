@@ -6,12 +6,14 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::keys::ProofRequest;
 use yapp_protocol::making::{
     AppLinkDto, LinkCodeDto, MadeBotDto, MadeBotResponse, MadePanelResponse, MakeBotRequest,
-    MakePanelRequest, TradeCodeRequest, TradeCodeResponse,
+    MakePanelRequest, RunGamesRequest, TradeCodeRequest, TradeCodeResponse,
 };
 
-use super::bots;
+use super::{Lets, bots};
+use crate::account::{Proven, proof_in};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::client_addr::Client;
@@ -26,12 +28,14 @@ pub async fn make(
     body: Result<Json<MakePanelRequest>, JsonRejection>,
 ) -> Result<Json<MadePanelResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
-    let Json(req) = body.map_err(json_error)?;
-    let actor = session.user.id;
-    state.limit_change(actor)?;
-    to_the_end(async move { super::make(&state, actor, channel, &req).await })
-        .await
-        .map(Json)
+    let Json(mut req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    to_the_end(async move {
+        let proven = Proven::check(&state, &session, req.proof.take()).await?;
+        super::make(&state, &proven, channel, &req).await
+    })
+    .await
+    .map(Json)
 }
 
 pub async fn make_bot(
@@ -41,12 +45,14 @@ pub async fn make_bot(
     body: Result<Json<MakeBotRequest>, JsonRejection>,
 ) -> Result<Json<MadeBotResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
-    let Json(req) = body.map_err(json_error)?;
-    let actor = session.user.id;
-    state.limit_change(actor)?;
-    to_the_end(async move { bots::make(&state, actor, channel, &req).await })
-        .await
-        .map(Json)
+    let Json(mut req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    to_the_end(async move {
+        let proven = Proven::check(&state, &session, req.proof.take()).await?;
+        bots::make(&state, &proven, channel, &req).await
+    })
+    .await
+    .map(Json)
 }
 
 pub async fn bot(
@@ -87,9 +93,12 @@ pub async fn new_code(
     State(state): State<AppState>,
     session: AuthedSession,
     Path(installation): Path<String>,
+    body: Result<Option<Json<ProofRequest>>, JsonRejection>,
 ) -> Result<Json<LinkCodeDto>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
-    super::new_code(&state, session.user.id, installation)
+    let proof = proof_in(body)?;
+    let proven = Proven::check(&state, &session, proof).await?;
+    super::new_code(&state, &proven, installation)
         .await
         .map(Json)
 }
@@ -101,7 +110,24 @@ pub async fn let_write(
 ) -> Result<Json<InstallationDto>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
     state.limit_change(session.user.id)?;
-    super::let_write(&state, session.user.id, installation)
+    super::let_it(&state, session.user.id, installation, Lets::Write)
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/installations/{id}/games`: the app may be the program of the games that name it,
+/// if they're the ones that were shown.
+pub async fn let_run_its_games(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+    body: Result<Json<RunGamesRequest>, JsonRejection>,
+) -> Result<Json<InstallationDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    state.limit_change(session.user.id)?;
+    let Json(shown) = body.map_err(json_error)?;
+    let lets = Lets::RunItsGames(shown.games);
+    super::let_it(&state, session.user.id, installation, lets)
         .await
         .map(Json)
 }

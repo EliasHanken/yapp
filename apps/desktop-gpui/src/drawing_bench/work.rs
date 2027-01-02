@@ -342,8 +342,8 @@ pub(super) fn goes_on(chat: &mut super::Chat, ms: u64) -> Result<(), String> {
 
 /// Puts the pictures in `folder`, dark and light, and those of a narrow window. In `moves` are
 /// those of each change on its way.
-pub fn run(folder: &Path) -> Result<(), String> {
-    super::work_in_chat::run(folder)?;
+pub fn run(folder: &Path, made: Option<&Path>) -> Result<(), String> {
+    super::work_in_chat::run(folder, made)?;
     std::fs::create_dir_all(folder.join("moves")).map_err(|e| e.to_string())?;
     for (wide, size) in [(super::WIDE, ""), (640.0, "-narrow")] {
         for (theme, how) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {

@@ -94,7 +94,7 @@ impl Place {
         let made: RegisterAppResponse = owner.post(&["v1", "apps"], &upload).await.unwrap();
         let place = community(&owner, &self.story).await.unwrap().unwrap();
         let path = ["v1", "workspaces", &place.id.to_string(), "apps"];
-        let ask = as_asked(&made.app).unwrap();
+        let ask = as_asked(&made.app, &self.story.owner().name).unwrap();
         let added: InstallAppResponse = owner.post(&path, &ask).await.unwrap();
         let token = BotToken::new(added.token).unwrap();
         let client = Client::new(&self.address, token).unwrap();
@@ -1322,6 +1322,9 @@ async fn a_panel_is_made_as_people_make_their_own(pool: PgPool) {
     tokio::spawn(bot.run());
     let done = show_panel(server, story, "football", "Saturday").await;
     assert_eq!(done.unwrap(), 2);
+    // Tried again, as when something after it didn't work: what's pressed stays as it is.
+    let again = show_panel(server, story, "football", "Saturday").await;
+    assert_eq!(again.unwrap(), 0);
     let there: PanelsResponse = ada.get(&path).await.unwrap();
     assert_eq!(there.panels[0].title, "Saturday");
     assert_eq!(there.panels[0].bot.display_name, "Team sheet");

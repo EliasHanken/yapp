@@ -34,7 +34,7 @@ pub(crate) mod reacted;
 #[cfg(test)]
 mod tests;
 pub(crate) mod turning;
-use self::arriving::Arrivals;
+use self::arriving::{Arrivals, Lies};
 
 /// How long something counts as having just happened: until the longest of them is at rest.
 const JUST_NOW: Duration = Duration::from_millis(420);
@@ -271,7 +271,7 @@ impl Shell {
         }
         if let Some(landing) = landing {
             arrivals.into_iter().for_each(|a| a.stands(id));
-            return landing.room().around(drawn, false, now);
+            return landing.around(drawn, now);
         }
         let Some(arrivals) = arrivals else {
             return drawn;
@@ -281,7 +281,7 @@ impl Shell {
             arrivals.stands(id);
         }
         match arrivals.room(id, now) {
-            Some(room) => room.around(drawn, true, now),
+            Some(room) => room.around(drawn, Lies::Cut, now),
             None => drawn,
         }
     }

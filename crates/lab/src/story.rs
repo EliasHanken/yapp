@@ -14,10 +14,11 @@ use yapp_domain::{
 /// The story as it's shipped.
 pub const STORY: &str = include_str!("../story.toml");
 /// All of them, by the name `yapp-lab --story` takes. One person owns every place.
-pub const STORIES: [(&str, &str); 4] = [
+pub const STORIES: [(&str, &str); 5] = [
     ("club", STORY),
     ("workplace", include_str!("../stories/workplace.toml")),
     ("dev", include_str!("../stories/dev.toml")),
+    ("arcade", include_str!("../stories/arcade.toml")),
     ("northside", include_str!("../stories/northside.toml")),
 ];
 

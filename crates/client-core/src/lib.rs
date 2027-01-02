@@ -63,6 +63,7 @@ mod input_sensitivity;
 pub mod interactions;
 mod kept_files;
 mod kept_here;
+pub mod keys;
 pub mod known_servers;
 mod landing;
 mod left_at;
@@ -139,6 +140,7 @@ mod word_filter;
 
 pub use account_key::AccountKey;
 pub use agent_doing::AgentDoing;
+pub use agents::AgentChoice;
 pub use alone::{AloneBecause, AloneTimes, LeftAlone};
 pub use app_settings::AppSettings;
 pub use appearance::Appearance;

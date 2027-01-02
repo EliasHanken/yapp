@@ -222,6 +222,7 @@ pub(crate) fn ball(
         pattern,
         state,
         side,
+        still: false,
         color: colors.text,
         trouble: colors.warning,
     }
@@ -233,8 +234,17 @@ pub(crate) struct Ball {
     pattern: Pattern,
     state: Option<State>,
     side: f32,
+    still: bool,
     color: Hsla,
     trouble: Hsla,
+}
+
+impl Ball {
+    /// It never moves: it's a picture of the agent, beside what it said.
+    pub(crate) fn still(mut self) -> Ball {
+        self.still = true;
+        self
+    }
 }
 
 /// What's kept of a ball from one frame to the next.
@@ -294,7 +304,7 @@ impl Element for Ball {
         let Some(id) = id else { return };
         let now = cx.background_executor().now();
         let in_sight = window.content_mask().bounds.intersects(&bounds);
-        let pace = match (cx.reduce_motion(), is_seen(bounds, window)) {
+        let pace = match (self.still || cx.reduce_motion(), is_seen(bounds, window)) {
             (true, _) => Pace::Still,
             (false, true) => Pace::Moves,
             (false, false) => Pace::Stops,

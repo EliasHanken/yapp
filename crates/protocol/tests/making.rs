@@ -51,6 +51,7 @@ fn golden_making() {
             name: "Thursday".into(),
             bot: None,
             writes: true,
+            proof: None,
         },
     );
     check(
@@ -59,6 +60,7 @@ fn golden_making() {
             name: "Printers".into(),
             bot: Some("Print room".into()),
             writes: false,
+            proof: None,
         },
     );
     check(
@@ -73,6 +75,7 @@ fn golden_making() {
         name: "Plants".into(),
         command: command.map(Into::into),
         writes,
+        proof: None,
     };
     check("make_bot_request", &asked(None, false));
     check("make_bot_request_all", &asked(Some("water"), true));

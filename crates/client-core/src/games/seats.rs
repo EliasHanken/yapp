@@ -34,7 +34,9 @@ use reqwest::Method;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::Instant;
-use yapp_domain::{ChannelId, ChannelUse, GameId, GameTableId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelUse, GameId, GameScore, GameTableId, MessageId, UserId, WorkspaceId,
+};
 use yapp_protocol::game_seats::{
     GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TakeGameSeatRequest,
 };
@@ -78,6 +80,8 @@ pub struct GameHere {
     pub game: SeatGameDto,
     /// In the order they sat down; you among them if you did, on any of your devices.
     pub players: Vec<UserId>,
+    /// How it goes for those of them whose game says so, as it says it: nobody has checked that.
+    pub scores: HashMap<UserId, GameScore>,
 }
 
 /// Why the server doesn't show that you play in a channel. The game goes on.
@@ -88,6 +92,8 @@ pub enum NotShown {
     /// You may not write there.
     MayNotWrite,
     TimedOut,
+    /// Whoever runs the community paused the game while you played it there.
+    Paused,
     /// The channel, or the game on the server, is gone.
     Gone,
     /// As many people play there as can.
@@ -128,8 +134,62 @@ enum Seat {
 pub(super) struct Seated {
     pub(super) game: GameId,
     pub(super) table: GameTableId,
+    channel: ChannelId,
+    /// Which [`State::stay`] it belongs to.
+    stay: u64,
     /// Which answer of the server's says so: a later one can let in who was turned away before.
     answer: u64,
+}
+
+#[cfg(test)]
+impl Seated {
+    pub(super) fn of(game: GameId, table: GameTableId, answer: u64) -> Seated {
+        Seated {
+            game,
+            table,
+            channel: ChannelId::from_uuid(game.as_uuid()),
+            stay: 1,
+            answer,
+        }
+    }
+
+    pub(super) fn moved_to(self, table: GameTableId, stay: u64) -> Seated {
+        Seated {
+            table,
+            stay,
+            ..self
+        }
+    }
+
+    pub(super) fn in_channel(self, channel: ChannelId) -> Seated {
+        Seated { channel, ..self }
+    }
+}
+
+/// Where you're seen playing, or are about to be, as a page says something about its game: what
+/// it says in one channel, or at one table, isn't said again at the next ([`super::scores`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stay {
+    channel: ChannelId,
+    stay: u64,
+    /// None: the seat isn't there yet.
+    table: Option<GameTableId>,
+}
+
+impl Stay {
+    pub(super) fn at(seat: Seated) -> Stay {
+        Stay {
+            channel: seat.channel,
+            stay: seat.stay,
+            table: Some(seat.table),
+        }
+    }
+
+    /// Whether `seat` is still that place. After a restart of the server it has another table,
+    /// though you went nowhere.
+    pub(super) fn is_at(self, seat: Seated) -> bool {
+        self.channel == seat.channel && (self.stay == seat.stay || self.table == Some(seat.table))
+    }
 }
 
 /// The message whose Play led you to where you want to be seen playing
@@ -225,6 +285,9 @@ struct State {
     early: bool,
     /// How often that was said, by you or by a game that closed.
     wishes: u64,
+    /// Goes up each time you go to another channel, or maybe to another table in this one. It
+    /// stays as it is over a lost connection and while nobody is at this computer.
+    stay: u64,
     /// The game that closes to begin anew, while that's what you wished for last.
     anew: Option<GameId>,
     seat: Seat,
@@ -236,6 +299,10 @@ struct State {
     taken: Option<OffsetDateTime>,
     /// The last seat of yours the server ended: its answer to taking it may come later.
     ended: Option<(OffsetDateTime, GamePlace)>,
+    /// That one ended as its game was paused there.
+    ended_paused: bool,
+    /// Where this device sat at a game that was paused, until that's told.
+    was_paused: Option<GamePlace>,
     /// The places asked for by requests nobody knows the end of, and when that was: a seat of
     /// yours that turns up there is this device's.
     unsure: Vec<(GamePlace, Instant)>,
@@ -281,6 +348,30 @@ impl State {
         (self.shown == Some(place) && self.seat != Seat::None).then_some(seated)
     }
 
+    /// Where the page of `game` is seen as it says something now.
+    fn stay_of(&self, game: GameId) -> Option<Stay> {
+        if let Some(seat) = self.seated().filter(|seat| seat.game == game) {
+            return Some(Stay::at(seat));
+        }
+        let place = self.shown.filter(|place| place.game == game)?;
+        // It comes from another place, and doesn't know yet that it leaves that. An answer about
+        // that place may have come only after you left it.
+        let comes = self
+            .table
+            .is_some_and(|(at, seat)| seat.game == game && (seat.stay != self.stay || at != place));
+        (!comes).then_some(Stay {
+            channel: place.channel,
+            stay: self.stay,
+            table: None,
+        })
+    }
+
+    /// The page of `game` is gone, and where it was with it.
+    fn forget_table(&mut self, game: GameId) {
+        let stay = self.stay;
+        self.table = (self.table).filter(|(_, seat)| seat.game != game || seat.stay == stay);
+    }
+
     /// The game whose seat is given up, or was, as nobody is at this computer: it's taken again
     /// by itself. Without the gateway nobody can say that this is why there's no table.
     fn left_alone(&self) -> Option<GameId> {
@@ -290,6 +381,7 @@ impl State {
 
     /// Where you want to be seen playing from now on.
     fn wish(&mut self, place: Option<GamePlace>) {
+        self.stay += u64::from(self.shown != place);
         self.shown = place;
         self.card = None;
         self.first = None;
@@ -317,6 +409,8 @@ impl State {
             && self.seat != Seat::None
             && self.card.is_none_or(|card| card.sat || card.had);
         self.wish(Some(place));
+        // That may be at another table.
+        self.stay += u64::from(card.is_some());
         self.card = card.map(|message| ByCard {
             message,
             sat: false,
@@ -440,6 +534,10 @@ impl State {
     }
 
     fn left(&mut self, me: UserId, user: UserId, channel: ChannelId) {
+        self.left_for(me, user, channel, false);
+    }
+
+    fn left_for(&mut self, me: UserId, user: UserId, channel: ChannelId, paused: bool) {
         let there = (self.all.get(&user)).is_some_and(|s| s.channel_id == channel);
         // From a channel they moved away from, the seat they have now stays.
         let Some(seat) = there.then(|| self.all.remove(&user)).flatten() else {
@@ -449,9 +547,15 @@ impl State {
             return;
         }
         self.ended = Some((seat.since, place_of(&seat)));
+        self.ended_paused = paused;
         if self.asking.is_none() && self.taken == Some(seat.since) && self.seat != Seat::None {
             self.taken_out(place_of(&seat));
         }
+    }
+
+    /// The same, as their game was paused there.
+    fn paused(&mut self, me: UserId, user: UserId, channel: ChannelId) {
+        self.left_for(me, user, channel, true);
     }
 
     /// This device's seat at `place` ended, and it didn't ask for that.
@@ -463,6 +567,7 @@ impl State {
         } else if self.shown == Some(place) {
             // The server took you out: the game is only yours from here on.
             self.shown = None;
+            self.was_paused = self.ended_paused.then_some(place);
         }
     }
 
@@ -506,6 +611,8 @@ impl State {
                     let seated = Seated {
                         game,
                         table,
+                        channel: place.channel,
+                        stay: self.stay,
                         answer,
                     };
                     (place, seated)
@@ -668,6 +775,7 @@ impl State {
                 });
                 if moves {
                     self.wish(Some(place));
+                    self.stay += 1;
                     self.card = Some(ByCard {
                         message,
                         sat: true,
@@ -830,6 +938,11 @@ impl Seats {
         self.left_alone.subscribe()
     }
 
+    /// Where the page of `game` is seen as it says something now. `None`: nowhere.
+    pub(super) fn stay_of(&self, game: GameId) -> Option<Stay> {
+        self.lock().stay_of(game)
+    }
+
     /// Whether this device has a seat at `game`, as the server's last answer says.
     pub(super) fn sits_at(&self, game: GameId) -> bool {
         matches!(self.lock().seat, Seat::Here(place) if place.game == game)
@@ -883,6 +996,7 @@ impl Seats {
                 Heard::Snapshot(seats) => state.snapshot(me, seats, open),
                 Heard::Joined(seat) => state.joined(me, seat, open),
                 Heard::Left(user, channel) => state.left(me, user, channel),
+                Heard::Paused(user, channel) => state.paused(me, user, channel),
             }
         }
         changed(sh);
@@ -904,6 +1018,9 @@ impl Seats {
                 GameNow::Open => state.early = false,
                 GameNow::Fetching | GameNow::Opening => {}
             }
+        }
+        if !now.is_on() {
+            state.forget_table(game);
         }
         drop(state);
         self.look_again();
@@ -992,11 +1109,18 @@ pub(crate) enum Heard {
     Snapshot(Vec<GameSeatDto>),
     Joined(GameSeatDto),
     Left(UserId, ChannelId),
+    /// The same, as their game was paused there.
+    Paused(UserId, ChannelId),
 }
 
 fn changed(sh: &Shared) {
     sh.game_seats.look_again();
     let _ = sh.events.send(ClientEvent::GameSeatsChanged);
+    let paused = sh.game_seats.lock().was_paused.take();
+    if let Some(place) = paused {
+        let why = NotShown::Paused;
+        let _ = sh.events.send(ClientEvent::GameNotShown { place, why });
+    }
 }
 
 /// How it goes with the game you want to be seen at.
@@ -1155,13 +1279,20 @@ impl ClientHandle {
         seats.sort_by_key(|s| (s.since, s.user_id));
         let mut games: Vec<GameHere> = Vec::new();
         for seat in seats {
-            match games.iter_mut().find(|g| g.game.id == seat.game.id) {
-                Some(game) => game.players.push(seat.user_id),
-                None => games.push(GameHere {
-                    game: seat.game,
-                    players: vec![seat.user_id],
-                }),
-            }
+            let (game, who) = (seat.game, seat.user_id);
+            let at = games.iter().position(|g| g.game.id == game.id);
+            let at = at.unwrap_or_else(|| {
+                games.push(GameHere {
+                    game,
+                    players: Vec::new(),
+                    scores: HashMap::new(),
+                });
+                games.len() - 1
+            });
+            games[at].players.push(who);
+            games[at]
+                .scores
+                .extend(seat.score.map(|score| (who, score)));
         }
         games
     }
