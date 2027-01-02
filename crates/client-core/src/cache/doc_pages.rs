@@ -99,11 +99,13 @@ impl Cache {
         }))
     }
 
-    /// The workspaces that kept pages are of.
-    pub(crate) fn workspaces_of_doc_pages(&self) -> Result<Vec<WorkspaceId>> {
+    /// The workspaces of the kept pages that the server hasn't given or listed since `before_ms`.
+    pub(crate) fn workspaces_of_doc_pages(&self, before_ms: i64) -> Result<Vec<WorkspaceId>> {
         self.inner.reads.with(|conn| {
-            let mut stmt = conn.prepare_cached("SELECT DISTINCT workspace_id FROM doc_pages")?;
-            let ids = stmt.query_map([], |r| Ok(WorkspaceId::from_uuid(uuid_at(r, 0)?)))?;
+            let mut stmt = conn
+                .prepare_cached("SELECT DISTINCT workspace_id FROM doc_pages WHERE sure_ms < ?1")?;
+            let ids =
+                stmt.query_map([before_ms], |r| Ok(WorkspaceId::from_uuid(uuid_at(r, 0)?)))?;
             Ok(ids.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -290,7 +292,7 @@ mod tests {
         for page in [&stays, &lost, &other] {
             cache.keep_doc_page(page.clone(), true).await.unwrap();
         }
-        let mut of = cache.workspaces_of_doc_pages().unwrap();
+        let mut of = cache.workspaces_of_doc_pages(i64::MAX).unwrap();
         of.sort();
         let mut both = vec![here, there];
         both.sort();

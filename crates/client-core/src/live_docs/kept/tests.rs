@@ -359,6 +359,32 @@ async fn a_page_that_cant_be_deleted_from_the_disk_is_tried_again() {
     assert!(eventually(is_done).await, "and then it's let go");
 }
 
+/// The server doesn't tell a device that shows neither the page nor the list.
+#[tokio::test]
+async fn with_a_connection_the_lists_are_asked_for_once_a_day() {
+    let f = fixture().await;
+    let (sh, asked) = (&f.client.shared, || {
+        f.server.bodies("GET /v1/workspaces/").len()
+    });
+    sh.live_docs.lock().connected = true;
+    look(sh, now_ms() + 2 * DAY_MS).await;
+    assert_eq!(asked(), 0, "nothing is kept");
+    let (stays, lost) = (f.opened_lately("a").await, f.opened_lately("b").await);
+    f.loses(lost);
+    look(sh, now_ms() + 2 * DAY_MS).await;
+    assert_eq!(asked(), 0, "nor can it be without a connection");
+    sh.live_docs.lock().connected = true;
+    look(sh, now_ms() + DAY_MS / 2).await;
+    assert_eq!((asked(), f.kept(lost).is_some()), (0, true));
+    look(sh, now_ms() + 2 * DAY_MS).await;
+    assert_eq!((asked(), f.kept(lost)), (1, None));
+    assert!(f.kept(stays).is_some());
+    look(sh, now_ms() + DAY_MS / 2).await;
+    assert_eq!(asked(), 1, "it was just listed");
+    look(sh, now_ms() + 31 * DAY_MS).await;
+    assert_eq!(f.kept(stays), None, "too long without a word");
+}
+
 #[tokio::test]
 async fn another_page_than_the_one_asked_for_is_no_answer() {
     let f = fixture().await;

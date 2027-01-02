@@ -5,7 +5,8 @@
 //!   so nobody sees one they lost. Its whole text is asked for anew then, never what's missing in
 //!   this one: a page that lay here for weeks may be from before a backup was restored.
 //! - **The server decides** who sees a page. What it says is gone, or doesn't list any more, goes
-//!   from the disk as well: on each connection it's asked ([`connected`]).
+//!   from the disk as well: it's asked on each connection ([`connected`]) and once a day
+//!   ([`look_after`]). What it hasn't said for 30 days goes too.
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,11 @@ const KEEP_PAGE_AFTER: Duration = Duration::from_secs(30);
 
 /// After a page couldn't be deleted from the disk, until that's tried again.
 pub(super) const FORGET_AGAIN: Duration = Duration::from_secs(5);
+
+/// How often it's looked whether a list is a day old, or a page too old: a computer that sleeps
+/// stops the clock that waits.
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// How it goes with a page that's open, on this device's disk.
 #[derive(Default)]
@@ -223,20 +229,53 @@ pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
         if !has_docs {
             return sh.cache.forget_doc_pages().await;
         }
-        let workspaces = sh.cache.workspaces_of_doc_pages()?;
-        if !workspaces.is_empty() {
+        if !sh.cache.workspaces_of_doc_pages(i64::MAX)?.is_empty() {
             // Everyone connects again at once after the server restarted.
             tokio::time::sleep(a_moment()).await;
         }
-        for workspace in workspaces {
-            let path = format!("/v1/workspaces/{workspace}/docs");
-            let docs = match sh.api.get_json::<DocsResponse>(&path).await {
-                Ok(answer) => answer.docs,
-                Err(e) if sees_none(&e) => Vec::new(),
-                Err(e) => return Err(e.into()),
-            };
-            listed(&sh, workspace, &docs).await?;
-        }
-        Ok(())
+        ask(&sh, i64::MAX).await
     });
+}
+
+/// Ask which docs there are in the workspaces of the kept pages that the server hasn't given or
+/// listed since `before_ms`.
+async fn ask(sh: &Arc<Shared>, before_ms: i64) -> crate::error::Result<()> {
+    for workspace in sh.cache.workspaces_of_doc_pages(before_ms)? {
+        let path = format!("/v1/workspaces/{workspace}/docs");
+        let docs = match sh.api.get_json::<DocsResponse>(&path).await {
+            Ok(answer) => answer.docs,
+            Err(e) if sees_none(&e) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        listed(sh, workspace, &docs).await?;
+    }
+    Ok(())
+}
+
+/// See to what's kept now and then, until the client shuts down.
+pub(crate) async fn look_after(sh: Arc<Shared>) {
+    let mut tick = tokio::time::interval(LOOK_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = sh.cancel.cancelled() => return,
+        }
+        look(&sh, now_ms()).await;
+    }
+}
+
+/// What the server hasn't said for too long goes. With a connection it's asked once a day: it
+/// doesn't tell a device that shows neither the page nor the list.
+async fn look(sh: &Arc<Shared>, now_ms: i64) {
+    if let Err(e) = sh.cache.forget_old_doc_pages(now_ms).await {
+        tracing::warn!("letting go of old pages failed: {e}");
+    }
+    if !sh.live_docs.lock().connected {
+        return;
+    }
+    if let Err(e) = ask(sh, now_ms.saturating_sub(DAY_MS)).await {
+        // The next time it's asked again.
+        tracing::debug!("asking which kept pages you see failed: {e}");
+    }
 }
