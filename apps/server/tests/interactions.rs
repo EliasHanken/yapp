@@ -878,7 +878,9 @@ async fn an_interaction_goes_by_webhook_once_and_is_never_retried(pool: PgPool) 
         .http
         .put(c.url(&format!("/v1/apps/{}/webhook", app.app.id)))
         .bearer_auth(&alice)
-        .json(&json!({ "url": format!("http://{addr}/hook") }))
+        .json(
+            &json!({ "url": format!("http://{addr}/hook"), "proof": { "password": support::PW } }),
+        )
         .send()
         .await
         .unwrap();

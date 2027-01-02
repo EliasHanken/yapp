@@ -96,6 +96,8 @@ struct Received {
 /// A call that is up, and what it was last told.
 struct Live {
     room: ChannelId,
+    /// How many lines of your share it was told to send at most.
+    share_up_to: u32,
     /// Which stay there it's for ([`crate::voice::Voices::stay`]): the next gets a call of its own.
     stay: u64,
     call: Box<dyn Call>,
@@ -1089,6 +1091,10 @@ impl Driver {
             live.call.unwatch(&of.user.to_string(), of.slot);
             sh.calls.frames.close(of);
         }
+        let up_to = company::your_share_up_to(sh);
+        if known && std::mem::replace(&mut live.share_up_to, up_to) != up_to {
+            live.call.share_up_to(up_to);
+        }
         if !known {
             for (of, Received { volume, .. }) in &mut live.watching {
                 if std::mem::replace(volume, ShareVolume::SILENT) != ShareVolume::SILENT {
@@ -1404,6 +1410,7 @@ async fn connect(
             switch_failed(sh, DeviceKind::Output, output.err().map(|e| e.to_string()));
             Ok(Live {
                 room,
+                share_up_to: super::share::USUAL_LINES,
                 stay,
                 call,
                 events: receiver,

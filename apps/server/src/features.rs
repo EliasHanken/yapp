@@ -10,8 +10,8 @@ use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, DOING,
     EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TABLE,
-    GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES,
-    ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
+    GAMES_TOGETHER, INBOX, KEYS, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS,
+    ROLES, ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
     VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM,
     WELCOME, WELCOME_TO_DO, header_names,
 };
@@ -93,6 +93,8 @@ pub struct ClientFeatures {
     pub second_share: bool,
     /// `passkeys.v1`: it can add passkeys and sign in with one.
     pub passkeys: bool,
+    /// `keys.v1`: it lists what somebody made that works without signing in.
+    pub keys: bool,
     /// `roles.v1`: it knows custom roles, and goes by where someone stands.
     pub roles: bool,
     /// `events.v1`: it shows events in channels, and what became of them in Activity.
@@ -153,6 +155,7 @@ impl ClientFeatures {
             listening: named(VOICE_LISTEN),
             second_share: named(SHARE_SECOND),
             passkeys: named(PASSKEYS),
+            keys: named(KEYS),
             roles: named(ROLES),
             events: named(EVENTS),
             sections: named(SECTIONS),

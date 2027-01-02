@@ -462,6 +462,7 @@ impl Shell {
             Some(open) => (div().id("stage-strip").flex(), Some((stage, open))),
             None => (stage, None),
         };
+        let nobody_yet = self.render_nobody_yet(channel, voice_room);
         let element = match folded {
             true => stage
                 .relative()
@@ -471,10 +472,18 @@ impl Shell {
                 .items_center()
                 .gap(Theme::space(3))
                 .child(self.stage_look.place_in_strip(InStrip::Strip))
-                .child(self.render_stage_strip(channel, &people, cx))
-                .children(declined)
                 .flex_wrap()
-                .when(mode == StageMode::Preview, |d| d.child(div().flex_1()))
+                .map(|d| match nobody_yet {
+                    Some(words) => {
+                        self.stage_look.opening.says(None);
+                        let place = self.stage_look.place_in_strip(InStrip::Words);
+                        d.child(words.relative().child(place))
+                    }
+                    None => d
+                        .child(self.render_stage_strip(channel, &people, cx))
+                        .children(declined)
+                        .when(mode == StageMode::Preview, |d| d.child(div().flex_1())),
+                })
                 .child(self.render_call_controls(
                     mode,
                     bar_place,
@@ -487,7 +496,9 @@ impl Shell {
                     StageMode::Live => self.chat_place_by_right_click(stage, cx),
                     StageMode::Preview => stage,
                 };
-                let words = open.and_then(|_| self.stage_look.opening.words_go(&t));
+                // A screen reader has heard what's there now.
+                let words = open.filter(|_| !window.is_a11y_active());
+                let words = words.and_then(|_| self.stage_look.opening.words_go(&t));
                 self.over_the_chat(stage, !fills, window, cx)
                     .children(words)
                     .p(Theme::space(4))
@@ -1238,7 +1249,7 @@ impl Shell {
             1 => "1 in the call".to_owned(),
             n => format!("{n} in the call"),
         };
-        self.stage_look.opening.says(count.clone().into());
+        self.stage_look.opening.says(Some(count.clone().into()));
         div()
             .flex()
             .items_center()

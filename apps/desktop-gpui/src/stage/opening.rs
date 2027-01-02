@@ -10,13 +10,14 @@ use std::time::Instant;
 
 use gpui::{
     App, Bounds, Div, IntoElement, ParentElement as _, Pixels, SharedString, Size, Stateful,
-    Styled as _, Window, canvas, div, point, px, size,
+    Styled as _, Window, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
 use super::TileId;
 use super::tile_size::{STAGE_MIN, TileSize, chat_floor};
+use crate::first_day::nobody_yet;
 use crate::motion::{MAKES_ROOM, Moving, ROOM, between};
 use crate::theme::Theme;
 
@@ -60,8 +61,8 @@ pub(super) struct Opening {
     /// As of this draw.
     now: Instant,
     places: Places,
-    /// What the strip said last.
-    words: SharedString,
+    /// What the strip said last; none where it said what comes of joining.
+    words: Option<SharedString>,
     /// Who was on the open stage last: they go back into the strip, also when nobody's left.
     people: Vec<VoiceStateDto>,
     /// How high it is when it's open, and how much of that isn't tiles.
@@ -77,7 +78,7 @@ impl Opening {
             fills: false,
             now,
             places: Places::default(),
-            words: SharedString::default(),
+            words: None,
             people: Vec::new(),
             high: STAGE_MIN,
             around: AROUND,
@@ -139,8 +140,8 @@ impl Opening {
         self.people.clone()
     }
 
-    /// What the strip says.
-    pub(super) fn says(&mut self, words: SharedString) {
+    /// What the strip says; none for what comes of joining.
+    pub(super) fn says(&mut self, words: Option<SharedString>) {
         self.words = words;
     }
 
@@ -184,11 +185,15 @@ impl Opening {
                 .absolute()
                 .left(at.left())
                 .top(at.top())
-                .whitespace_nowrap()
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
                 .opacity(left)
-                .child(self.words.clone())
+                .map(|d| match &self.words {
+                    Some(words) => d
+                        .whitespace_nowrap()
+                        .text_size(px(t.size.small))
+                        .text_color(t.colors.muted)
+                        .child(words.clone()),
+                    None => d.w(at.size.width).child(nobody_yet(t)),
+                })
         })
     }
 

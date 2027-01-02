@@ -255,9 +255,17 @@ impl Shell {
         let pictures = self.thrown.pictures.clone();
         // At one that only goes back into the strip nothing is thrown any more.
         let stays = !self.stage_look.goes_back();
+        let closer = match id {
+            TileId::Share(share) => self.closer.enlarged(share),
+            _ => None,
+        };
         canvas(
             move |place, window, cx| {
-                let picture = Picture::drawn(place, of, fit, mirrored);
+                let all = closer.map_or(place, |closer| closer.of(place));
+                let picture = Picture {
+                    place,
+                    ..Picture::drawn(all, of, fit, mirrored)
+                };
                 if stays {
                     pictures.borrow_mut().insert(id, picture);
                 }

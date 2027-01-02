@@ -385,41 +385,55 @@ fn always_a_sign_and_a_stop(o: &mut Opened<'_>) {
 /// it back: wherever it goes it stays away, however much of that room the stage gets.
 #[test]
 fn the_line_never_goes_back_and_forth() {
+    // It only calculates, for over a minute on a slow machine: each thread has every fourth width.
+    const THREADS: usize = 4;
+    let went: usize = std::thread::scope(|threads| {
+        let parts: Vec<_> = (0..THREADS)
+            .map(|first| {
+                let wides = (240..2000).step_by(37).skip(first).step_by(THREADS);
+                threads.spawn(move || wides.map(stays_away_at).sum::<usize>())
+            })
+            .collect();
+        parts.into_iter().map(|part| part.join().unwrap()).sum()
+    });
+    assert!(went > 1000, "{went}");
+}
+
+/// In how many of the stages this `wide` the line goes, having checked that it stays away.
+fn stays_away_at(wide: i32) -> usize {
     let mut went = 0;
     for count in 1..=12 {
         for bigger in [false, true] {
             let mut tiles = vec![false; count];
             tiles[0] = bigger;
-            for wide in (240..2000).step_by(37) {
-                for high in (120..1300).step_by(13) {
-                    let room = |more: f32| size(px(wide as f32), px(high as f32 + more));
-                    let columns = Grid::fitting(room(0.0), &tiles, None).columns();
-                    let says = |room, away, columns| {
-                        let lay = |room| {
-                            let grid = Grid::fitting(room, &tiles, Some(columns));
-                            vec![grid.fits().then(|| grid.size(0))]
-                        };
-                        say_it_all(room, away, lay)[0]
+            for high in (120..1300).step_by(13) {
+                let room = |more: f32| size(px(wide as f32), px(high as f32 + more));
+                let columns = Grid::fitting(room(0.0), &tiles, None).columns();
+                let says = |room, away, columns| {
+                    let lay = |room| {
+                        let grid = Grid::fitting(room, &tiles, Some(columns));
+                        vec![grid.fits().then(|| grid.size(0))]
                     };
-                    if !says(room(0.0), false, columns) {
-                        continue;
-                    }
-                    went += 1;
-                    for more in [0.0, 13.0, 25.0, super::LINE_HIGH] {
-                        // Drawn twice: the columns stay from draw to draw.
-                        let mut columns = columns;
-                        for _ in 0..2 {
-                            let room = room(more);
-                            let at = format!("{count} in {wide} × {high} + {more}, {bigger}");
-                            assert!(says(room, true, columns), "{at}");
-                            columns = Grid::fitting(room, &tiles, Some(columns)).columns();
-                        }
+                    say_it_all(room, away, lay)[0]
+                };
+                if !says(room(0.0), false, columns) {
+                    continue;
+                }
+                went += 1;
+                for more in [0.0, 13.0, 25.0, super::LINE_HIGH] {
+                    // Drawn twice: the columns stay from draw to draw.
+                    let mut columns = columns;
+                    for _ in 0..2 {
+                        let room = room(more);
+                        let at = format!("{count} in {wide} × {high} + {more}, {bigger}");
+                        assert!(says(room, true, columns), "{at}");
+                        columns = Grid::fitting(room, &tiles, Some(columns)).columns();
                     }
                 }
             }
         }
     }
-    assert!(went > 1000, "{went}");
+    went
 }
 
 #[gpui::test]

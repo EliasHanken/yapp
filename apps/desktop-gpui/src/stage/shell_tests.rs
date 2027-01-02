@@ -26,7 +26,7 @@ fn windows() -> impl Iterator<Item = [f32; 2]> {
 }
 
 /// One seat in `lounge`.
-pub(super) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
+pub(crate) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
     VoiceStateDto {
         user_id: user,
         channel_id: lounge,

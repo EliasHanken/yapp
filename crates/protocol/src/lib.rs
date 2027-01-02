@@ -52,6 +52,7 @@ pub mod http;
 pub mod inbox;
 pub mod interactions;
 pub mod invite;
+pub mod keys;
 mod kinds;
 pub mod lines;
 pub mod link_cards;

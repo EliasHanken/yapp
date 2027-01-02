@@ -66,9 +66,10 @@ async fn serve(pool: &PgPool, story: &Story) -> (RunningServer, String) {
     );
     let config = Config {
         sends_per_user: (10_000, std::time::Duration::from_secs(10)),
-        // The owner of all places signs in for each, and waiting out a limit takes as long as
-        // a test may.
+        // The owner of all places signs in for each and makes all their channels, and waiting
+        // out a limit takes as long as a test may.
         login_attempts: (10_000, std::time::Duration::from_secs(60)),
+        changes: (10_000, std::time::Duration::from_secs(60)),
         ..Config::default()
     };
     let state = AppState::with_config(server_pool(pool), config);

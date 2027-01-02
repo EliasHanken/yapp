@@ -126,7 +126,7 @@ A face and a camera have their person's menu, with Bigger, Move the tile and Thr
 
 **The empty part of your call's stage** ✅ has where the chat goes: Chat below, Chat beside, Only the call. The button "Where the chat is" at the end of the call's bar opens the same rows, and in the narrowest bar they wait in More under Chat. Once you arranged the tiles, Tidy ✅ (0) is there first. It's a button of the bar then too, and in a narrower bar it waits in More.
 
-A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile.
+A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile. Zoomed in on a share you watch, it does nothing: a drag moves the picture then, and two quick ones mustn't send you back.
 
 **The share button** ✅ of the call's bar has Share only sound… in its menu, and while you share one, Share another program's sound… and Stop sharing the sound. **The line in the side bar that someone shares a sound** ✅ opens the sharer's menu.
 

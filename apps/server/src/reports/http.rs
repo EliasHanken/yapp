@@ -119,6 +119,7 @@ pub async fn resolve_report(
                 state.access_changed(&[user]).await;
                 state.members_changed(workspace);
             }
+            Done::Banned(workspace, who) => moderation::banned(&state, workspace, &who).await,
             Done::LookTakenAway(workspace, pictures) => {
                 looks::delete_files(&state.objects, &pictures).await;
                 looks::http::tell_members(&state, workspace).await;
@@ -135,6 +136,7 @@ enum Done {
     Nothing,
     Deleted(ChannelId, Box<Deleted>),
     TakenOut(WorkspaceId, UserId),
+    Banned(WorkspaceId, moderation::Banned),
     /// These pictures of its look are nobody's now.
     LookTakenAway(WorkspaceId, Vec<LookPictureId>),
 }
@@ -185,7 +187,7 @@ async fn act(
         ResolveAction::Ban => {
             let target = report.target.ok_or_else(gone)?;
             let out = moderation::ban_in(tx, actor, workspace, target, &req.reason).await?;
-            Done::TakenOut(workspace, out)
+            Done::Banned(workspace, out)
         }
         // Done above, or refused when decoding.
         ResolveAction::Dismiss | ResolveAction::TakeLookAway | ResolveAction::Unknown => {

@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, ImageSource, Img, ImgResourceLoader,
-    InspectorElementId, InteractiveElement as _, LayoutId, ObjectFit, Pixels, RenderImage, Window,
-    img,
+    App, Bounds, Element, ElementId, Global, GlobalElementId, Hitbox, ImageSource, Img,
+    ImgResourceLoader, InspectorElementId, InteractiveElement as _, LayoutId, ObjectFit, Pixels,
+    RenderImage, Window, img,
 };
 
 use crate::in_sight::is_seen;
@@ -77,6 +77,37 @@ pub(crate) fn stays(picture: &RenderImage, ix: usize) -> Duration {
 /// So far behind that it goes on from here: the computer slept, or the app stood still.
 const FAR_BEHIND: Duration = Duration::from_secs(1);
 
+/// The longest a picture waits before it begins, to be in step with the others.
+const WAITS: u128 = 100;
+
+/// When the first picture began to play. The others begin in step with it.
+struct Began(Instant);
+
+impl Global for Began {}
+
+/// The first moment from `now` on that's in step with what plays since `began`: a whole number
+/// of beats after it, and all frames of `picture` last whole beats. So those that came one after
+/// the other, as files do, are drawn in the same pictures of the window, and not each in its own.
+fn in_step(picture: &RenderImage, began: Instant, now: Instant) -> Instant {
+    let lasts = |frame| stays(picture, frame).as_millis();
+    let all = (0..picture.frame_count()).map(lasts).fold(0, divides_both);
+    let all = all.max(1);
+    let beat = all * 1_000_000 / all.div_ceil(WAITS);
+    let into = now.saturating_duration_since(began).as_nanos() % beat;
+    match into {
+        0 => now,
+        _ => now + Duration::from_nanos((beat - into) as u64),
+    }
+}
+
+/// The greatest number that divides both.
+fn divides_both(a: u128, b: u128) -> u128 {
+    match b {
+        0 => a,
+        _ => divides_both(b, a % b),
+    }
+}
+
 /// The frame a picture is at. Kept from one draw to the next, and dropped with its timer
 /// when the picture isn't drawn any more.
 #[derive(Default)]
@@ -88,12 +119,14 @@ struct Turn {
 }
 
 impl Turn {
-    /// Go to the next frame if this one's time is over. When the one it's at then ends.
-    fn go_on(&mut self, picture: &RenderImage, now: Instant) -> Instant {
+    /// Go to the next frame if this one's time is over. When the one it's at then ends. The
+    /// first picture of all `began` to play then.
+    fn go_on(&mut self, picture: &RenderImage, began: Instant, now: Instant) -> Instant {
         let lasts = |frame| stays(picture, frame);
         let Some(since) = self.since else {
-            self.since = Some(now);
-            return now + lasts(self.frame);
+            let begins = in_step(picture, began, now);
+            self.since = Some(begins);
+            return begins + lasts(self.frame);
         };
         let ends = since + lasts(self.frame);
         if now < ends {
@@ -103,7 +136,10 @@ impl Turn {
         // slower. Its time began when the last one's ended, so being late doesn't add up.
         // Not after a sleep: all it missed would race by.
         self.frame = (self.frame + 1) % picture.frame_count();
-        let begins = if now - ends > FAR_BEHIND { now } else { ends };
+        let begins = match now - ends > FAR_BEHIND {
+            true => in_step(picture, began, now),
+            false => ends,
+        };
         self.since = Some(begins);
         begins + lasts(self.frame)
     }
@@ -111,7 +147,10 @@ impl Turn {
     /// Play on, and see to it that the view is drawn when the next frame is due.
     fn play(&mut self, picture: &RenderImage, window: &mut Window, cx: &mut App) {
         let now = cx.background_executor().now();
-        let due = self.go_on(picture, now);
+        if !cx.has_global::<Began>() {
+            cx.set_global(Began(now));
+        }
+        let due = self.go_on(picture, cx.global::<Began>().0, now);
         self.wake.at(due, window, cx);
     }
 
