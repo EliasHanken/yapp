@@ -41,6 +41,28 @@ pub(super) fn without_filling(coded: &[u8], out: &mut Vec<u8>) {
     }
 }
 
+/// Whether `coded` is a key frame, if it's a picture that can go out: one `asked` for as a key
+/// frame is one, and a key frame has what's needed to begin with it. Else what's wrong: those who
+/// watch would see nothing new, and nobody would notice here.
+pub(super) fn checked(coded: &[u8], asked: bool) -> Result<bool, &'static str> {
+    const SLICE: u8 = 1;
+    const KEY_SLICE: u8 = 5;
+    const PARAMETERS: [u8; 2] = [7, 8];
+    let units = (coded.windows(4)).filter(|bytes| bytes.starts_with(&[0, 0, 1]));
+    let mut before = Vec::new();
+    // What a key frame needs comes before its first slice: no need to read on.
+    for kind in units.map(|bytes| bytes[3] & 0x1f) {
+        match kind {
+            SLICE if asked => return Err("no key frame came where one was asked for"),
+            SLICE => return Ok(false),
+            KEY_SLICE if PARAMETERS.iter().all(|kind| before.contains(kind)) => return Ok(true),
+            KEY_SLICE => return Err("a key frame came without its parameter sets"),
+            kind => before.push(kind),
+        }
+    }
+    Err("an empty picture came")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +75,27 @@ mod tests {
         let mut out = vec![7; 3];
         to_nv12((&y, 6), (&u, 3), (&v, 2), 4, &mut out);
         assert_eq!(out, [1, 2, 3, 4, 5, 6, 7, 8, 10, 20, 11, 21]);
+    }
+
+    #[test]
+    fn what_cant_be_shown_is_noticed() {
+        let unit = |kind: u8| [0, 0, 0, 1, 0x60 | kind, 9, 9];
+        let of = |kinds: &[u8]| kinds.iter().copied().flat_map(unit).collect::<Vec<_>>();
+        assert_eq!(checked(&of(&[1]), false), Ok(false));
+        assert_eq!(checked(&of(&[9, 7, 8, 6, 5, 5]), true), Ok(true));
+        assert_eq!(checked(&of(&[7, 8, 5]), false), Ok(true), "one by itself");
+        assert!(
+            checked(&of(&[1]), true).is_err(),
+            "asked for, and didn't come"
+        );
+        assert!(
+            checked(&of(&[5]), true).is_err(),
+            "nobody could begin with it"
+        );
+        assert!(checked(&of(&[7, 5]), false).is_err());
+        for none in [&[][..], &[0, 0, 1], &of(&[7, 8]), &of(&[9])] {
+            assert!(checked(none, false).is_err(), "{none:?}");
+        }
     }
 
     #[test]

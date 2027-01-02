@@ -10,7 +10,8 @@
 //! - **The way back**: where no chip can, and from the very picture on at which one fails or
 //!   hangs, libwebrtc's own encoder does it, and who watches gets that picture. A share tries the
 //!   chip again once its size changes, and after [`MOST_FAILURES`] nothing does until the app
-//!   starts again.
+//!   starts again. Nor does anything while an encoder that was told to end still hangs. A picture
+//!   nobody could show is a failure too ([`bytes::checked`]).
 //! - **A slow line gets fewer pictures**: [`pace`].
 //!
 //! [`worker`] gives each encoder a thread, and `windows` is the encoder itself.
@@ -188,11 +189,15 @@ impl H264Encoder for OnChip {
             self.width,
             &mut next.nv12,
         );
-        match self.worker.encode(next) {
-            Ok(mut came) => {
+        let came = self.worker.encode(next).and_then(|came| {
+            let key_frame = bytes::checked(&came.coded, key_frame)?;
+            Ok((came, key_frame))
+        });
+        match came {
+            Ok((mut came, is_key_frame)) => {
                 std::mem::swap(coded, &mut came.coded);
                 self.pace.went(coded.len());
-                let outcome = match came.key_frame {
+                let outcome = match is_key_frame {
                     true => H264Outcome::CodedKeyFrame,
                     false => H264Outcome::Coded,
                 };
