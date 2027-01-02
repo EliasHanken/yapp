@@ -756,7 +756,7 @@ files = ["apps/desktop-gpui/assets/sounds/*.wav"]
 
 # The chess board and its pieces, and the pages our programs show.
 [[ours]]
-files = ["games/chess/*", "apps/game-window/src/yapp.js", "apps/game-window/pages/*", "apps/server/src/passkeys/page.js"]
+files = ["games/chess/*", "apps/game-window/src/yapp.js", "apps/game-window/pages/*", "apps/panel/src/stand_in/*", "apps/server/src/passkeys/page.js"]
 
 # Made-up sounds and pictures for tests and the test lab; not in what we release.
 [[ours]]

@@ -22,6 +22,7 @@ pub mod process;
 pub mod program;
 pub mod run;
 pub mod secrets;
+pub mod stand_in;
 mod tokens;
 mod turns;
 mod words;
