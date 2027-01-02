@@ -454,7 +454,7 @@ impl Shell {
         }
         // On its way back into the strip, which lies in it until it's as small.
         let (stage, around) = match open.filter(|_| folded) {
-            Some(open) => (div().id("stage-strip"), Some((stage, open))),
+            Some(open) => (div().id("stage-strip").flex(), Some((stage, open))),
             None => (stage, None),
         };
         let element = match folded {
