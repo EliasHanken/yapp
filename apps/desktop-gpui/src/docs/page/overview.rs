@@ -56,6 +56,7 @@ use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
+use crate::ui::waiting::loading;
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 pub(crate) const FIND_CONTEXT: &str = "FindDoc";
@@ -692,6 +693,7 @@ impl DocsPage {
             .flex()
             .items_center();
         match entry {
+            Entry::Coming => line.child(loading("Loading…", &t)).into_any_element(),
             Entry::Quiet(words) => {
                 (line.text_color(t.colors.muted).child(*words)).into_any_element()
             }
@@ -854,7 +856,7 @@ fn heights(sections: &[Section]) -> Heights {
     let of = |entry: &Entry| match entry {
         Entry::Failed(..) | Entry::NotSearched(..) => FAILED,
         Entry::Doc(listed) if listed.piece.is_some() => list::TWO_LINES,
-        Entry::Quiet(_) | Entry::Said(_) | Entry::Doc(_) => list::ROW,
+        Entry::Quiet(_) | Entry::Coming | Entry::Said(_) | Entry::Doc(_) => list::ROW,
     };
     Heights::new(
         sections

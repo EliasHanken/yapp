@@ -52,6 +52,7 @@ use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::tabs::Tabs;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{self, back_button, out_of};
 
 /// A picture beside a message or a request, in points.
@@ -750,15 +751,13 @@ impl RequestsPage {
 
     fn render_reading(&self, reading: &Reading, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let messages = match &reading.messages {
             Remote::Loading => div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(c.muted)
-                .child("Loading…")
+                .child(loading("Loading…", &t))
                 .into_any_element(),
             Remote::Failed(why) => load_failed(
                 why.clone(),

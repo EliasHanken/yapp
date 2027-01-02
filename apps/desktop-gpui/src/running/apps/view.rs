@@ -26,6 +26,7 @@ use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 use crate::voice_rooms;
 
 /// What making your own is, wherever it's offered.
@@ -166,12 +167,8 @@ impl AppsPage {
 
     fn render_installed(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let body: AnyElement = match &self.installations {
-            Remote::Loading => div()
-                .text_color(c.muted)
-                .child("Loading…")
-                .into_any_element(),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => empty_state(
                 Icon::Apps,

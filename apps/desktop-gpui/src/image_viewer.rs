@@ -44,6 +44,7 @@ use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::menu::ShowMenu;
 use crate::ui::problem::{outcome, problem};
+use crate::ui::waiting::loading;
 
 actions!(
     yapp_image_viewer,
@@ -642,7 +643,7 @@ impl Shell {
                     .aria_label(DAMAGED)
                     .child(DAMAGED),
             ),
-            (None, false) => picture_box.child("Loading…"),
+            (None, false) => picture_box.child(loading("Loading…", &t)),
         };
         let arrow = |id: &'static str, glyph, label: &'static str, keys, toward| {
             div().w(px(SIDE_ROOM)).flex().justify_center().child(

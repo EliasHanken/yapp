@@ -35,6 +35,8 @@ pub(super) enum Entry<'a> {
     Doc(Listed<'a>),
     /// Something to say in a row's place.
     Quiet(&'static str),
+    /// The list is on its way.
+    Coming,
     /// The same, about what's going on.
     Said(&'static str),
     /// The list couldn't be loaded.
@@ -116,7 +118,7 @@ impl DocsPage {
 
     fn place_section<'a>(&'a self, place: &'a Place) -> Section<'a> {
         let entries = match &place.docs {
-            Remote::Loading => vec![Entry::Quiet("Loading…")],
+            Remote::Loading => vec![Entry::Coming],
             Remote::Failed(why) => vec![Entry::Failed(why)],
             Remote::Loaded(all) if all.docs.is_empty() => vec![Entry::Quiet("No pages yet.")],
             Remote::Loaded(all) => {
@@ -185,7 +187,7 @@ impl DocsPage {
     fn not_there(&self) -> Option<Section<'_>> {
         self.place.as_ref().and_then(|place| {
             let entry = match &place.docs {
-                Remote::Loading => Entry::Quiet("Loading…"),
+                Remote::Loading => Entry::Coming,
                 Remote::Failed(why) => Entry::Failed(why),
                 Remote::Loaded(_) => return None,
             };
