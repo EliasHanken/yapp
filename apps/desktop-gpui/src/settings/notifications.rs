@@ -198,10 +198,10 @@ impl SettingsPanel {
                     this.save_notifications(prefs, cx);
                 }))
         });
-        let what = "For a screen reader: it says what comes to the channel you have open. Muted \
-                    channels and Do Not Disturb stay quiet. That something went wrong, or wasn't \
-                    sent, is always said. While you share your computer's sound, others may hear \
-                    it too.";
+        let what = "For a screen reader: it says what comes to the channel or the thread you have \
+                    open. Muted channels and Do Not Disturb stay quiet. That something went \
+                    wrong, or wasn't sent, is always said. While you share your computer's \
+                    sound, others may hear it too.";
         let strip = segmented("say-messages", SAY_MESSAGES, &t).children(choices);
         section(&t, SAY_MESSAGES)
             .child(div().max_w(px(360.0)).child(strip))

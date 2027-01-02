@@ -1271,13 +1271,6 @@ impl Shell {
                 }
                 self.message_sound(channel_id, unread_before);
                 self.notify_messages(channel_id, cx);
-                if self.channel == Some(channel_id) {
-                    self.refresh_list();
-                    self.refresh_forum();
-                    self.say_whats_new(cx);
-                    self.going_on_changed(cx);
-                    self.mark_seen_if_watching(cx);
-                }
                 // Its root, or reactions on its replies, may have changed.
                 if self
                     .thread
@@ -1285,6 +1278,13 @@ impl Shell {
                     .is_some_and(|t| t.channel == channel_id)
                 {
                     self.refresh_thread_list();
+                }
+                if self.channel == Some(channel_id) {
+                    self.refresh_list();
+                    self.refresh_forum();
+                    self.say_whats_new(cx);
+                    self.going_on_changed(cx);
+                    self.mark_seen_if_watching(cx);
                 }
                 self.mind_what_is_heard(cx);
             }
@@ -1304,6 +1304,7 @@ impl Shell {
                     .is_some_and(|t| t.shows(channel_id, root))
                 {
                     self.refresh_thread_list();
+                    self.say_whats_new(cx);
                 }
                 // Its unread, your read mark, and a sound if it's news for you.
                 self.follows_changed(Some(channel_id), cx);

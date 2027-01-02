@@ -52,6 +52,18 @@ pub(crate) struct ForumView {
     loading: bool,
 }
 
+impl ForumView {
+    /// The server was asked for posts and hasn't answered yet.
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// The list is at its top, where a new post comes.
+    pub(crate) fn is_at_top(&self) -> bool {
+        self.scroll.offset().y > px(-1.0)
+    }
+}
+
 /// What a screen reader says for a post's row: "<title>, by <author>, <n> replies,
 /// active <when>", with "deleted", "sending" or "not sent" when they apply.
 pub fn post_name(post: &PostView, now_ms: i64, tz: &TimeZone) -> String {

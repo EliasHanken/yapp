@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use yapp_domain::{ChannelId, Seq, UserId};
+use yapp_domain::{ChannelId, MessageId, Seq, UserId};
 
 use super::codec::{blob, uuid_at};
 use super::view::{self, MessageView};
@@ -244,6 +244,37 @@ impl Cache {
             let rows = stmt.query_map(
                 params![
                     blob(channel.as_uuid()),
+                    after.get(),
+                    blob(me.as_uuid()),
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
+                |r| view::map_row(r, &over),
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+}
+
+impl Cache {
+    /// Others' replies in the thread under `root` after `after`, as
+    /// [`Self::others_messages_after`] gives a channel's messages.
+    pub fn others_replies_after(
+        &self,
+        root: MessageId,
+        me: UserId,
+        after: Seq,
+        limit: usize,
+    ) -> Result<Vec<MessageView>> {
+        let over = self.inner.over.now();
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "{} WHERE m.thread_root = ?1 AND m.thread_seq > ?2 AND m.author_id <> ?3 \
+                 AND NOT m.deleted ORDER BY m.thread_seq DESC LIMIT ?4",
+                view::SELECT_ROWS
+            ))?;
+            let rows = stmt.query_map(
+                params![
+                    blob(root.as_uuid()),
                     after.get(),
                     blob(me.as_uuid()),
                     i64::try_from(limit).unwrap_or(i64::MAX)

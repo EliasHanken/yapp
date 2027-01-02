@@ -26,6 +26,7 @@ use crate::files_said::files_said;
 use crate::icons::Icon;
 use crate::message_list::{MessageList, Refreshed, time_label};
 use crate::message_row::RowMenu;
+use crate::news_said::Told;
 use crate::person_menu::MenuPlace;
 use crate::profile_card::Opener;
 use crate::search::Reply;
@@ -126,6 +127,8 @@ pub(crate) struct ThreadPanel {
     reveal: Option<Reply>,
     /// Held while replies that were said before are still to come: they don't arrive.
     behind: Option<Rc<()>>,
+    /// How far a screen reader was told of its replies.
+    pub(crate) told: Told,
     /// "Also send to #channel", unchecked each time the thread opens.
     pub(crate) also: AlsoSend,
     /// The replies list's, for moving through them by keyboard (#238).
@@ -257,10 +260,12 @@ impl Shell {
             error: None,
             reveal: None,
             behind: None,
+            told: Told::default(),
             also: AlsoSend::default(),
             list_focus,
             _subs: subs,
         });
+        self.news_starts_in(ComposeTarget::Thread);
         // Scrolling down to the newest replies of a followed thread with some unread
         // reads them, as a channel's do.
         if let Some(panel) = &self.thread {
@@ -521,6 +526,9 @@ impl Shell {
                 0
             }
         };
+        if panel.list.moves.catches_up() {
+            panel.told.all_of(&panel.list);
+        }
         let lacks_some = (client.thread_hole(panel.root)).is_ok_and(|hole| hole.is_some());
         panel.behind = lacks_some.then(|| panel.list.moves.catch_up());
         match client.message(panel.root) {

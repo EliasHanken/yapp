@@ -1467,6 +1467,39 @@ async fn unread_in_a_thread_counts_others_replies_after_the_mark() {
 }
 
 #[tokio::test]
+async fn others_replies_after_one_come_newest_first_without_yours_or_deleted_ones() {
+    let f = fixture().await;
+    let a = user("a");
+    let (root, elsewhere) = (msg(f.x, 1, &a, "root"), msg(f.x, 2, &a, "another"));
+    let gone = MessageDto {
+        deleted: true,
+        ..reply(&root, 5, &a, "")
+    };
+    let too = MessageDto {
+        seq: Some(seq(3)),
+        ..reply(&root, 4, &a, "newer")
+    };
+    let batch = vec![
+        reply(&root, 1, &a, "old"),
+        reply(&root, 2, &f.me, "mine"),
+        reply(&root, 3, &a, "new"),
+        too,
+        gone,
+        reply(&elsewhere, 6, &a, "elsewhere"),
+    ];
+    let asked = root.id;
+    (f.cache.apply_messages(vec![root, elsewhere]).await).unwrap();
+    f.cache.apply_messages(batch).await.unwrap();
+    let bodies = |after, limit| -> Vec<String> {
+        let came = (f.cache).others_replies_after(asked, f.me.id, seq(after), limit);
+        came.unwrap().into_iter().map(|m| m.body).collect()
+    };
+    assert_eq!(bodies(1, 10), ["newer", "new"]);
+    assert_eq!(bodies(1, 1), ["newer"]);
+    assert_eq!(bodies(4, 10), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn thread_replies_never_change_channel_unread() {
     let f = fixture().await;
     let root = msg(f.x, 1, &f.bob, "root");

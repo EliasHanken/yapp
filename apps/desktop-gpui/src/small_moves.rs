@@ -123,6 +123,11 @@ impl RowMoves {
         self.arrivals.catch_up()
     }
 
+    /// Whether what was missed is still being fetched.
+    pub(crate) fn catches_up(&self) -> bool {
+        self.arrivals.catches_up()
+    }
+
     /// `rows` were read again: note what changed since they were last.
     pub(crate) fn read(&mut self, rows: &[MessageView]) {
         let rows = rows.iter().map(|row| (row.local_id, &row.reactions[..]));
