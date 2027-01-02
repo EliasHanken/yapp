@@ -1,5 +1,5 @@
 //! Everything there is to do in the app, in one list: ⌘K searches all of it beside
-//! channels, people, messages and settings, and ⌘J shows the composer's part first and
+//! channels, people, messages and settings, and ⇧⌘J shows the composer's part first and
 //! goes on with the rest (`in_composer.rs`). Each action is found by its name and by the
 //! other words people use for it, and offered only where it does something ([`Here`]).
 
@@ -61,6 +61,7 @@ pub enum Command {
     ShareOnlySound,
     ShareAnotherSound,
     Games,
+    AskAgent,
     /// Show something else in a share that is on.
     SwitchShare,
     SwitchSecondShare,
@@ -108,7 +109,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 71] = [
+    pub(crate) const ALL: [Command; 72] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -146,6 +147,7 @@ impl Command {
         Command::ShareOnlySound,
         Command::ShareAnotherSound,
         Command::Games,
+        Command::AskAgent,
         Command::SwitchShare,
         Command::SwitchSecondShare,
         Command::StopSharing,
@@ -192,7 +194,7 @@ impl Command {
             Command::JoinWorkspace => "Join a workspace with an invite link",
             Command::InvitePeople => "Invite people",
             Command::Members => "Show members",
-            Command::WelcomePage => "Show this workspace's welcome page and rules",
+            Command::WelcomePage => "Show the welcome page: help to begin, and the rules",
             Command::Friends => "Friends",
             Command::AddFriend => "Add a friend",
             Command::Requests => "Show message requests",
@@ -222,6 +224,7 @@ impl Command {
             Command::ShareOnlySound => crate::only_sound::LABEL,
             Command::ShareAnotherSound => crate::only_sound::ANOTHER,
             Command::Games => crate::games::LABEL,
+            Command::AskAgent => "Ask an agent",
             Command::SwitchShare => crate::share::SWITCH,
             Command::SwitchSecondShare => "Switch the second share…",
             Command::StopSharing => "Stop sharing your screen",
@@ -271,7 +274,7 @@ impl Command {
             Command::JoinWorkspace => "server community code",
             Command::InvitePeople => "add link friends members",
             Command::Members => "people who here message block remove kick ban",
-            Command::WelcomePage => "guidelines info",
+            Command::WelcomePage => "help guidelines info start",
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
@@ -302,6 +305,7 @@ impl Command {
                 "music song audio program app spotify listen together stream"
             }
             Command::Games => "games fun arcade puzzle",
+            Command::AskAgent => "ai bot claude order write",
             Command::SwitchShare | Command::SwitchSecondShare => {
                 "present stream show change replace other instead"
             }
@@ -352,6 +356,7 @@ impl Command {
             Command::YourPlace => Some(keys::YOUR_PLACE.shown()),
             Command::Sidebar => Some(keys::SIDEBAR.shown()),
             Command::Details => Some(keys::DETAILS.shown()),
+            Command::AskAgent => Some(keys::ASK_AI.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
             Command::Sounds => Some(keys::SOUNDS.shown()),
@@ -450,6 +455,7 @@ impl Command {
             Command::ShareTerminal => Icon::Terminal,
             Command::ShareOnlySound | Command::ShareAnotherSound => Icon::Sounds,
             Command::Games => Icon::Play,
+            Command::AskAgent => Icon::Actions,
             Command::SwitchShare | Command::SwitchSecondShare => crate::share::SWITCH_ICON,
             Command::StopSharing | Command::StopSecondShare => Icon::StopSharing,
             Command::OnlyPicture => Icon::FullScreen,
@@ -510,6 +516,7 @@ impl Command {
             Command::Listen => here.more_to_hear,
             Command::StopListening => here.listening,
             Command::Games => here.games,
+            Command::AskAgent => here.agents,
             Command::AddPanel => here.panels,
             Command::SwitchShare => here.may_switch[0],
             Command::SwitchSecondShare => here.may_switch[1],
@@ -804,7 +811,7 @@ mod tests {
         );
     }
 
-    /// Two actions of one name couldn't be told apart, by you or by ⌘J, which knows them
+    /// Two actions of one name couldn't be told apart, by you or by ⇧⌘J, which knows them
     /// by it.
     #[test]
     fn every_action_has_its_own_name() {

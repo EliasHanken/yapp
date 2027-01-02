@@ -75,11 +75,12 @@ chosen so that text stays sharp. The loss that hurts is usually on one watcher's
   `deployment/hetzner/livekit.yaml`, and docs/self-hosting.md). The SDK's libwebrtc
   advertises `flexfec-03` (its field trials), so the subscription negotiates it.
 - **Backstop**: every 250 ms a watched share's totals are read (frames decoded, bytes
-  received). If no frame has decoded for 1 s while bytes still arrive, the subscription
-  is paused for 100 ms and resumed, and the SFU then asks the sharer for a keyframe. This
+  received, packets lost). If no frame has decoded for 1 s while bytes still arrive and a
+  packet is missing since the last one, the subscription is paused for 100 ms and resumed, and the SFU then asks the sharer for a keyframe. This
   happens at most once every 2 s (`crates/media-livekit/src/share/stall.rs`, a pure
   function with unit tests). A still screen sends next to nothing, so it never counts
-  as stalled. The SDK tells the media server of `set_enabled` only when the track it
+  as stalled, and nor does a picture that's only slow to arrive
+  ([below](#slow-is-not-lost)). The SDK tells the media server of `set_enabled` only when the track it
   holds changes state, so a track that replaced a paused one (resubscribed, or
   reconnected) would leave the server's pause standing. Every new reader, and the end
   of every pause, restates the subscription (its size, which carries "enabled" and
@@ -124,6 +125,39 @@ and for 30 s after the loss ends. The sharer's upload doesn't change.
 Adaptive protection (`FecProtection::adaptive()`, no floor) was tried too. It sent no
 repairs at 5% loss, almost none at 35% (3%), yet 28% with only delay. It is not usable
 as LiveKit 1.14 does it.
+
+## Slow is not lost
+
+Until 2027-01-01 the backstop didn't look at whether a packet was missing: a second of
+packets with nothing decoded was enough. But a 1080p screen's keyframe is 200 KB and more,
+which takes 3 s at 600 kbit/s. So somebody on a slow line who pressed Watch had the keyframe
+thrown away on its way, and a new one asked for, every 2 to 3 s: packets came in all the
+time, none was lost, and no picture was shown. Now it asks only while a packet is missing,
+and once it has asked, only if another one goes missing after that.
+
+The ask itself, or what comes of it, can get lost too, on a line that's clean from then on.
+So after 15 s of packets with nothing decoded it asks all the same, then after 30 s more, 60
+and so on. It doubles so that a picture that takes longer than 15 s is cut off once and not
+every time. Repairs don't start with such an ask, as nothing is lost.
+
+Time from pressing Watch to the first picture of a 1080p screen of text, on a line that
+makes packets wait but loses none (`tc htb` with a long queue, on Linux):
+
+| Line | Before | After |
+|---|---|---|
+| 4 Mbit/s | 3 of 3, in 0.6 s | 3 of 3, in 0.6 s |
+| 2 Mbit/s | 3 of 3, in 1.2 s at most | 3 of 3, in 1.1 s |
+| 1 Mbit/s | 2 of 3; one not within 30 s | 3 of 3, in 2.2 s at most |
+| 600 kbit/s | 8 of 9, in 22 s at most; one not within 30 s | 9 of 9, in 3.6 s, once 9.6 s |
+| 400 kbit/s | 0 of 9 within 30 s | 9 of 9, in 5.4 s at most |
+
+A busy computer does the same as a slow line. With about a third of a processor for both
+people, `each_of_two_shares_is_sent_and_received_only_while_opened` failed 3 of 6 times
+before, with a share opened and no more than a few pictures of it in 20 s, and 0 of 6 after.
+
+With real loss nothing changed: `share_impaired` on Linux passed three times of three with
+either, at 30 fps up to 20% loss. At 35%, over 18 samples of 15 s, it was 14.0 fps before
+and 15.5 after, which is within what one run differs from the next.
 
 ## Risks and what to watch
 

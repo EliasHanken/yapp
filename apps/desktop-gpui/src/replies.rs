@@ -13,10 +13,11 @@ use yapp_protocol::http::AttachmentDto;
 use crate::composer::ComposeTarget;
 use crate::files_said::files_said;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::IconButton;
 
 /// How much of the original a quote shows.
 const EXCERPT_CHARS: usize = 90;
@@ -67,7 +68,8 @@ impl Shell {
     ) -> Option<AnyElement> {
         let answer = self.composer(composer)?.replying_to()?;
         let target = &answer.message;
-        let whereabouts = match answer.thread_root() {
+        let in_thread = (answer.thread_root()).filter(|_| !self.is_order(composer));
+        let whereabouts = match in_thread {
             Some(_) => " in a thread",
             None => "",
         };
@@ -81,6 +83,7 @@ impl Shell {
                     "Replying to {}{whereabouts}: {}",
                     target.author, target.snippet
                 )))
+                .aria_description("Escape cancels")
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
@@ -158,7 +161,7 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.text_color(c.text).bg(c.hover))
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .child(icon(Icon::Reply, 12.0, c.accent))
+            .child(icon(Icon::Reply, 12.0, c.soft))
             .when_some(author, |d, name| {
                 d.child(div().font_weight(FontWeight::SEMIBOLD).child(name))
             })
@@ -206,7 +209,9 @@ pub fn excerpt(body: &str) -> String {
 /// Stop replying, by pointer: a small ×. The tool row already says Esc does it, so
 /// the key isn't drawn twice.
 fn reply_cancel(t: &Theme) -> gpui::Stateful<gpui::Div> {
-    icon_button("reply-cancel", Icon::Close, "Don't reply", t).size(px(20.0))
+    let cancel = IconButton::new("reply-cancel", Icon::Close, "Don't reply");
+    let cancel = cancel.shortcut(keys::LEAVE_TEXT.shown()).build(t);
+    cancel.size(px(20.0))
 }
 
 #[cfg(test)]

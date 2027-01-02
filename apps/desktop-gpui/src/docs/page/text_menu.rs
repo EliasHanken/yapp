@@ -31,7 +31,7 @@ use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
 pub(super) enum TextAction {
     Picture(FileAction),
     OpenLink,
-    CopyLink,
+    CopyAddress,
     Profile,
     Tick,
     Cut,
@@ -106,7 +106,7 @@ impl TextSpot {
         }
         if self.under.link.is_some() {
             let open = MenuItem::new(TextAction::OpenLink, "Open link").icon(Icon::OpenExternally);
-            let copy = MenuItem::new(TextAction::CopyLink, "Copy link").icon(Icon::Link);
+            let copy = MenuItem::new(TextAction::CopyAddress, "Copy address").icon(Icon::Link);
             items.extend([open, copy]);
         }
         if self.is_someone {
@@ -513,10 +513,10 @@ impl DocsPage {
                     cx.emit(DocsAsk::OpenLink(words.clone(), address.clone()));
                 }
             }
-            TextAction::CopyLink => {
+            TextAction::CopyAddress => {
                 if let Some((_, address)) = &under.link {
                     cx.write_to_clipboard(ClipboardItem::new_string(address.to_string()));
-                    cx.emit(DocsAsk::Say("Copied the link.".into()));
+                    cx.emit(DocsAsk::Say("Copied the address.".into()));
                 }
             }
             TextAction::Profile => {

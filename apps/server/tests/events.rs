@@ -18,7 +18,7 @@ use hooks::{Hook, MESSAGE_EVENTS, PATIENCE, Received, quick};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::Ctx;
+use support::{Ctx, database_now};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::apps::WebhookDto;
@@ -1081,7 +1081,7 @@ async fn an_installation_shows_its_admins_how_its_last_delivery_went(pool: PgPoo
     );
     let delivered = fine.last_delivery.unwrap();
     assert_eq!(delivered.error, None);
-    assert!(delivered.at <= time::OffsetDateTime::now_utc());
+    assert!(delivered.at <= database_now(&c.pool).await);
 }
 
 /// A temporary room's messages are deleted when it ends: not kept for an app that isn't
@@ -1170,7 +1170,7 @@ async fn a_post_apps_hear_of_and_a_change_to_the_workspace_both_go_through(pool:
         (
             Method::POST,
             format!("/v1/workspaces/{ws}/webhooks"),
-            json!({ "name": "CI", "channel_id": ch }),
+            json!({ "name": "CI", "channel_id": ch, "proof": { "password": support::PW } }),
         ),
         (
             Method::PUT,

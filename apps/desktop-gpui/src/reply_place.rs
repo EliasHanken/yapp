@@ -4,6 +4,9 @@
 //! that already has a thread starts with the thread picked. Once a reply went into a
 //! thread, the thread opens beside the channel, so you see where it is; the caret stays
 //! where you were writing.
+//!
+//! No agent reads a thread, so while the field asks one the answer goes here, and there's
+//! nothing to choose.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -18,7 +21,7 @@ use crate::replies::preview;
 use crate::segmented::{segment, segmented};
 use crate::shell::Shell;
 use crate::thread_summary::can_start_thread;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// Where the next send goes: what it quotes and the thread it's in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,11 +76,22 @@ impl Shell {
     /// Where `target`'s next send goes.
     pub(crate) fn goes(&self, target: ComposeTarget) -> Goes {
         let answer = self.composer(target).and_then(|c| c.replying_to());
+        if self.is_order(target) {
+            return Goes {
+                reply_to: answer.map(|a| a.message.id),
+                thread_root: None,
+            };
+        }
         let own_thread = self.timeline_of(target).and_then(|t| t.thread_root());
         Goes {
             reply_to: answer.and_then(|a| a.quotes()),
             thread_root: own_thread.or(answer.and_then(|a| a.thread_root())),
         }
+    }
+
+    /// Whether what `target`'s composer sends is for an agent.
+    pub(crate) fn is_order(&self, target: ComposeTarget) -> bool {
+        target == ComposeTarget::Channel && self.asks_agent().is_some()
     }
 
     /// Say the reply being written in the thread, or here; you go on writing it.
@@ -99,6 +113,7 @@ impl Shell {
             return;
         }
         match self.composer.replying_to() {
+            Some(_) if self.is_order(ComposeTarget::Channel) => {}
             Some(answer) if answer.may_go_in_thread() => {
                 let in_thread = answer.thread_root().is_none();
                 self.bring_chat_back(cx);
@@ -136,7 +151,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let answer = self.composer(target)?.replying_to()?;
-        if !answer.may_go_in_thread() {
+        if !answer.may_go_in_thread() || self.is_order(target) {
             return None;
         }
         let t = self.theme;
@@ -152,7 +167,7 @@ impl Shell {
                 }))
         };
         let strip = segmented("reply-place", "Where your reply goes", &t)
-            .tooltip(Tooltip::with_keys(
+            .tip(Tooltip::with_keys(
                 "Switch",
                 Some(crate::keys::THREAD_ON_LAST.shown()),
                 t,

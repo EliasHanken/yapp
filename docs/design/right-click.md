@@ -126,7 +126,7 @@ A face and a camera have their person's menu, with Bigger, Move the tile and Thr
 
 **The empty part of your call's stage** ✅ has where the chat goes: Chat below, Chat beside, Only the call. The button "Where the chat is" at the end of the call's bar opens the same rows, and in the narrowest bar they wait in More under Chat. Once you arranged the tiles, Tidy ✅ (0) is there first. It's a button of the bar then too, and in a narrower bar it waits in More.
 
-A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile.
+A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile. Zoomed in on a share you watch, it does nothing: a drag moves the picture then, and two quick ones mustn't send you back.
 
 **The share button** ✅ of the call's bar has Share only sound… in its menu, and while you share one, Share another program's sound… and Stop sharing the sound. **The line in the side bar that someone shares a sound** ✅ opens the sharer's menu.
 
@@ -216,13 +216,13 @@ The same menu from both. From an icon it acts in that workspace, and you stay wh
 | | Invite people ✅ | who may invite | Opens Invites, where the links are too |
 | | New channel ✅ | admins | Text, voice or forum: the dialog asks |
 | | New section ✅ | admins, with `sections.v1` | In the open workspace |
-| | Put quiet channels away ✅ | everyone | Yours, on this device: what you haven't opened for two weeks gathers under Quiet |
-| | Members ✅ · Welcome page and rules ✅ | everyone | |
+| | Members ✅ | who doesn't help run it | For the others it's People in the settings |
+| | Welcome page and rules ✅ | who can't change them | For the others it's Welcome in the settings |
 | Only for you ✅ | Its colour, for you ✅ · Show its picture ✅ · Show its banner ✅ | everyone | A submenu. Kept on the computer; nobody is told |
-| Settings | Run (its name)… ✅ | who helps run it | The workspace's settings; says how many reports wait |
-| | Change the look… ✅ | who may change the look, with `look.v1` | Opens Look in the window that runs the workspace |
+| | Put quiet channels away ✅ | everyone | What you haven't opened for two weeks gathers under Quiet |
+| Settings | (Its name) settings… ✅ | who helps run it | The first row; says how many reports wait. What has a page there has no row here: Members, the welcome page, the look. ⌘K finds each of them |
 | | Your notification settings here | everyone | |
-| Danger | Report how it looks… ✅ | all but the owner, with `look.v1` | To the server's admins; nobody in the workspace is told |
+| Danger | Report how it looks… ✅ | who can't change the look, with `look.v1` | To the server's admins; nobody in the workspace is told |
 | | Leave workspace ✅ | members | Not the owner, who would have to hand it over first |
 | | Delete the workspace | the owner | Asks twice. Waits for the server to delete workspaces |
 
@@ -282,15 +282,15 @@ Not there: React, whose picker belongs to the message (Go to the message gets yo
 
 ## GIFs, links and code in a message
 
-None has a menu of its own yet: a right-click opens the message's.
+A link has rows of its own ✅, over the message's. With M or the Menu key on the message they come after the message's own, as M, ↓ and Enter is a habit for the first row and mustn't open a site. The others have none yet: a right-click opens the message's.
 
 | Thing | Row | Where you do it today |
 |---|---|---|
 | GIF | Add to my GIFs | The star on it |
 | | Copy link | |
 | | Forward… | The message's menu |
-| Link | Open | A press |
-| | Copy link | |
+| Link | Open link ✅ | A press, which does the same: it asks first too where the text hides where it goes. With the keys, the message's menu (M) has both rows, last, if there's one link in it; with several it doesn't |
+| | Copy address ✅ | As it was written |
 | | Hide its preview (author) | Show only the link, in the message's menu |
 | Code block | Copy code | A button on the block |
 | | Wrap or don't wrap lines (only for you) | |

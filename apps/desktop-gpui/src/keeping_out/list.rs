@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled, Task, Window, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, UserId};
@@ -20,6 +20,7 @@ use crate::running::person_row;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 
@@ -40,6 +41,7 @@ pub(super) struct KeptOutList {
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     _task: Option<Task<()>>,
 }
 
@@ -79,6 +81,7 @@ impl KeptOutList {
             error: None,
             busy: false,
             focus,
+            scroll: ScrollHandle::default(),
             _task: None,
         };
         list.load(cx);
@@ -129,7 +132,7 @@ impl KeptOutList {
             let user = ban.user.id;
             let name = shown_name(&ban.user);
             let status = Some(self.client.status_of(user));
-            div()
+            let row = div()
                 .flex()
                 .flex_col()
                 .gap(Theme::space(1))
@@ -137,6 +140,7 @@ impl KeptOutList {
                     person_row(&ban.user, None, None, status, &self.images, false, &t).child(
                         button::secondary_button(("let-back-in", i), "Let back in", &t)
                             .aria_label(format!("Let {name} back in"))
+                            .debug_selector(|| format!("let-back-in-{i}"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.let_back_in(user, cx);
                             })),
@@ -148,8 +152,8 @@ impl KeptOutList {
                         .pl(Theme::space(8))
                         .text_color(t.colors.muted)
                         .child(about(ban)),
-                )
-                .into_any_element()
+                );
+            in_view(("kept-out", i), row).into_any_element()
         });
         rows.collect()
     }
@@ -162,7 +166,8 @@ impl Focusable for KeptOutList {
 }
 
 impl Render for KeptOutList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = format!("Kept out of {}", self.place).into();
@@ -207,7 +212,9 @@ impl Render for KeptOutList {
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
             .child(
                 div()
+                    .on_children_prepainted(follow_within(&self.scroll))
                     .id("kept-out-list")
+                    .debug_selector(|| "kept-out-list".into())
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
@@ -216,7 +223,7 @@ impl Render for KeptOutList {
                     .mr(-Theme::space(4))
                     .pr(Theme::space(4))
                     .children(body)
-                    .scrolls(&t),
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }

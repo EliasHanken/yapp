@@ -47,7 +47,8 @@ pub async fn connections(pool: &PgPool, user: UserId) -> Result<DirectConnection
 }
 
 /// `user` chooses who their calls may connect to directly. A call going on that may not
-/// be direct any more stops being; one that may be now is offered it at the next join.
+/// be direct any more stops being; one that may be now is offered it at the next join, or as
+/// a device in it connects again.
 pub async fn set_connections(
     state: &AppState,
     user: UserId,
@@ -256,11 +257,13 @@ async fn may_connect(
 /// they rejoin. Only a join that would be offered counts.
 ///
 /// The call is on the relay either way, so a failure here is logged and offers nothing.
+/// Asked for without a join (`by_gateway`), a new offer is told to `session` too.
 pub(crate) async fn offer(
     state: &AppState,
     user: UserId,
     session: SessionId,
     channel: ChannelId,
+    by_gateway: bool,
 ) -> Option<DirectOffer> {
     let peer = state.hub.direct_peer(user, session, channel)?;
     match may_connect(state, channel, user, peer).await {
@@ -274,7 +277,7 @@ pub(crate) async fn offer(
     // Over the limit: the join stands, on the relay.
     state.limit(RateLimitKind::CallSignals, user).ok()?;
     // The seats may have changed while the rule was read: the hub looks again.
-    let offered = state.hub.offer_direct(user, session, channel, peer)?;
+    let offered = (state.hub).offer_direct(user, session, channel, peer, by_gateway)?;
     // And so may the rule, with nothing standing yet to withdraw.
     recheck(state, user).await;
     let stands = state.hub.offered_direct(user) == Some((channel, peer));
@@ -282,16 +285,20 @@ pub(crate) async fn offer(
 }
 
 /// `user`'s device `session` just connected. It's told how the offer stands that it had
-/// ([`Hub::tell_direct_again`]). In a call without one it may have had no connection when
-/// the other took their seat, which offers nothing: a restart of the server brings both back
-/// at once, each at their own pace. So the rule is asked now.
+/// ([`Hub::tell_direct_again`]). In a call without one, or with one that's over, it may have
+/// had no connection when the other took their seat, which offers nothing: they joined again
+/// meanwhile, or a restart of the server brings both back at once, each at their own pace. So
+/// the rule is asked now, within the limit of any other offer ([`offer`]). An offer that comes
+/// of it is new to both, and this device is told so too: it may still have the connection of a
+/// seat before, which the other has given up.
 pub(crate) fn connected(state: &AppState, user: UserId, session: SessionId) {
     let Some(channel) = state.hub.tell_direct_again(user, session) else {
         return;
     };
     let state = state.clone();
     tokio::spawn(async move {
-        if offer(&state, user, session, channel).await.is_some() {
+        let offered = offer(&state, user, session, channel, true).await;
+        if offered == Some(DirectOffer::StillOffered) {
             state.hub.tell_direct_again(user, session);
         }
     });

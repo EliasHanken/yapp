@@ -155,6 +155,11 @@ pub(crate) fn goes_by_itself(page: RunPage, name: &str) -> bool {
     !(has_an_action && name == page.label())
 }
 
+/// What the menu and the window call the pages of the workspace `name`.
+pub(crate) fn settings_of(name: &str) -> String {
+    format!("{name} settings")
+}
+
 /// Whether they help run the place: more is theirs than what every member may have, the
 /// people here and inviting others.
 pub(crate) fn helps_run(me: Standing, client: &ClientHandle) -> bool {
@@ -286,7 +291,7 @@ impl Tab for RunPage {
             RunPage::GitHub => {
                 "link cards preview pull request issue pr run commit release repository number"
             }
-            RunPage::Look => "appearance customise customize design brand",
+            RunPage::Look => "change the appearance customise customize design brand",
             RunPage::Welcome => "newcomers onboarding first",
             RunPage::Emoji => "custom picture upload add image",
             RunPage::Sounds => "soundboard add upload effect joke airhorn wav ogg opus",

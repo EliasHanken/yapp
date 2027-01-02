@@ -26,6 +26,7 @@ use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
@@ -270,7 +271,11 @@ impl DeveloperPage {
                                     .child(format!("{} · version {}", s.manifest_id, s.version)),
                             ),
                     )
-                    .children(s.description.clone().map(|d| div().child(d))),
+                    .children(
+                        s.description
+                            .clone()
+                            .map(|d| note(d, &t).text_color(c.text)),
+                    ),
             )
             .children(self.render_notice(Said::Top))
             .child(self.render_status(app, state, cx))
@@ -331,10 +336,12 @@ impl DeveloperPage {
         );
         section(&t, "Status")
             .children((state == AppState::SwitchedOff).then(|| {
-                div().text_color(t.colors.danger).child(
+                note(
                     "This server's admin switched it off everywhere. Only they can switch it \
                      back on.",
+                    &t,
                 )
+                .text_color(t.colors.danger)
             }))
             .child(
                 div()

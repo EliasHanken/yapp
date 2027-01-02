@@ -30,13 +30,12 @@ use yapp_protocol::http::MediaGrantDto;
 use yapp_server::app::Config;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 
-/// A server takes out whoever has no seat with it, the other test's people too.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 const APP: &[&str] = &["voice.v1", "moderation.v1", "terminal.v1"];
 const TERMINAL: &str = "/v1/voice/terminal";
 /// Longer than any packet takes here.
 const A_WHILE: Duration = Duration::from_millis(400);
+/// How often the server checks the rooms here.
+const CHECKED: Duration = Duration::from_secs(3);
 
 /// A packet someone got: when, from whom, and what.
 type Got = (Instant, String, Vec<u8>);
@@ -142,12 +141,17 @@ async fn server(pool: PgPool, lk: &LiveKitEnv) -> Ctx {
     });
     let config = Config {
         media: Some(Arc::new(livekit.unwrap())),
-        media_reconcile: Duration::from_secs(3),
+        media_reconcile: CHECKED,
         // Nobody is in a call from before: the checks begin at once.
         voice_reclaim: Duration::ZERO,
         ..Config::default()
     };
     Ctx::with_config(pool, config).await
+}
+
+/// Before the next test, whose people it would take out.
+async fn stops(c: Ctx) {
+    c.srv.shutdown().await.unwrap();
 }
 
 async fn share(c: &Ctx, who: &Person) {
@@ -166,7 +170,7 @@ async fn watch(c: &Ctx, who: &Person, whose: &Person) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_terminal_reaches_those_listed_while_its_shared(pool: PgPool) {
     let Some(lk) = livekit() else { return };
-    let _one = ONE_AT_A_TIME.lock().await;
+    let _one = crate::one_call().await;
     let c = server(pool, &lk).await;
     let (alice, ws) = (c.login("alice").await, c.s.ws_a);
     let lounge = c.room(&alice, ws, "lounge", "public").await;
@@ -232,6 +236,7 @@ async fn a_terminal_reaches_those_listed_while_its_shared(pool: PgPool) {
     for person in [bob, kim, max] {
         person.room.close().await.ok();
     }
+    stops(c).await;
 }
 
 /// LiveKit renews the pass of whoever is connected with what they may do just then. One
@@ -239,8 +244,9 @@ async fn a_terminal_reaches_those_listed_while_its_shared(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_token_from_during_a_share_is_good_until_the_next_check(pool: PgPool) {
     let Some(lk) = livekit() else { return };
-    let _one = ONE_AT_A_TIME.lock().await;
+    let _one = crate::one_call().await;
     let c = server(pool, &lk).await;
+    let up = Instant::now();
     let alice = c.login("alice").await;
     let lounge = c.room(&alice, c.s.ws_a, "lounge", "public").await;
     let bob = Person::joins(&c, c.s.bob, c.login("bob").await, lounge).await;
@@ -252,6 +258,10 @@ async fn a_token_from_during_a_share_is_good_until_the_next_check(pool: PgPool) 
     });
     assert!(kept.await, "LiveKit renews his pass");
     let kept = bob.renewed.lock().unwrap().last().cloned().unwrap();
+    // Half a second after a check, so that he's back and heard before the next one.
+    let since = up.elapsed().as_secs_f64() % CHECKED.as_secs_f64();
+    let next = CHECKED - Duration::from_secs_f64(since);
+    tokio::time::sleep(next + Duration::from_millis(500)).await;
     c.ask(&bob.token, Method::DELETE, TERMINAL, &json!({}))
         .await;
 
@@ -269,9 +279,10 @@ async fn a_token_from_during_a_share_is_good_until_the_next_check(pool: PgPool) 
             last = Some(came.elapsed());
         }
     }
-    eprintln!("with a kept token, heard for {last:?}; the rooms are checked every 3 s");
+    eprintln!("with a kept token, heard for {last:?}; the rooms are checked every {CHECKED:?}");
     let until = last.expect("the token works, which is why the rooms are checked");
     assert!(until < Duration::from_secs(5), "{until:?}");
     bob.room.close().await.ok();
     kim.room.close().await.ok();
+    stops(c).await;
 }

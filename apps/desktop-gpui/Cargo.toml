@@ -41,11 +41,13 @@ yapp-domain = { path = "../../crates/domain" }
 # The quick capture shortcut, which works in any app.
 yapp-global-keys = { path = "../../crates/global-keys" }
 yapp-helper-program = { path = "../../crates/helper-program" }
+yapp-licences = { path = "../../crates/licences" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-picture-size = { path = "../../crates/picture-size" }
 yapp-rendition = { path = "../../crates/rendition" }
 yapp-protocol = { path = "../../crates/protocol" }
+yapp-quiet-start = { path = "../../crates/quiet-start" }
 yapp-single-instance = { path = "../../crates/single-instance" }
 # The screens of shared terminals, and where `yapp-term` reaches the app.
 yapp-terminal = { path = "../../crates/terminal" }
@@ -128,7 +130,7 @@ raw-window-handle = "0.6"
 # icon by the clock (src/staying/windows.rs), and how long since the last input anywhere
 # (src/idle.rs), and starting with Windows (src/startup/windows.rs); already in the tree
 # through GPUI, at the same version.
-windows = { version = "0.62", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The window behind GPUI's handle, to hide it while YAPP stays by the clock. Already in the
 # tree through GPUI.
 raw-window-handle = "0.6"

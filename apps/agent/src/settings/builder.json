@@ -1,0 +1,610 @@
+{
+  "autoMemoryEnabled": false,
+  "crossSessionInbound": "refuse",
+  "disableAgentView": true,
+  "disableAllHooks": false,
+  "disableAutoMode": "disable",
+  "disableClaudeAiConnectors": true,
+  "disableRemoteControl": true,
+  "disableSkillShellExecution": true,
+  "disableWorkflows": true,
+  "enableArtifact": false,
+  "env": {
+    "CARGO_HOME": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/cargo",
+    "GOCACHE": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/go-build",
+    "GOMODCACHE": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/go-mod",
+    "PIP_CACHE_DIR": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/pip",
+    "UV_CACHE_DIR": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/uv",
+    "XDG_CACHE_HOME": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/xdg",
+    "YARN_CACHE_FOLDER": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/yarn",
+    "npm_config_cache": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/npm",
+    "npm_config_store_dir": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/pnpm",
+    "npm_config_userconfig": "/Users/mira/Library/Caches/yapp-agent/atlas-bot/npmrc"
+  },
+  "hooks": {
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "Interrupt",
+              "secret": "s3cret"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "PermissionRequest",
+              "secret": "s3cret",
+              "tool": "${tool_name}"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "PostToolBatch",
+              "secret": "s3cret"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "PostToolUse",
+              "id": "${tool_use_id}",
+              "secret": "s3cret"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "PostToolUseFailure",
+              "id": "${tool_use_id}",
+              "secret": "s3cret"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "cwd": "${cwd}",
+              "event": "PreToolUse",
+              "id": "${tool_use_id}",
+              "mode": "${permission_mode}",
+              "secret": "s3cret",
+              "tool": "${tool_name}"
+            },
+            "onFailure": "block",
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ],
+        "matcher": "*"
+      },
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "File",
+              "file": "${tool_input.file_path}",
+              "id": "${tool_use_id}",
+              "secret": "s3cret",
+              "tool": "${tool_name}"
+            },
+            "onFailure": "block",
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ],
+        "matcher": "Read|Edit|Write"
+      },
+      {
+        "hooks": [
+          {
+            "input": {
+              "background": "${tool_input.run_in_background}",
+              "event": "Command",
+              "id": "${tool_use_id}",
+              "outside": "${tool_input.dangerouslyDisableSandbox}",
+              "secret": "s3cret"
+            },
+            "onFailure": "block",
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ],
+        "matcher": "Bash"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "Stop",
+              "secret": "s3cret"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "error": "${error}",
+              "event": "StopFailure",
+              "secret": "s3cret"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "input": {
+              "event": "UserPromptSubmit",
+              "secret": "s3cret"
+            },
+            "server": "yapp",
+            "timeout": 10,
+            "tool": "hook",
+            "type": "mcp_tool"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Edit(//Users/mira/agents/shop/**)",
+      "mcp__yapp__hello",
+      "mcp__yapp__reply",
+      "mcp__yapp__say",
+      "mcp__yapp__read_page",
+      "mcp__yapp__edit_page",
+      "mcp__yapp__take_task",
+      "mcp__yapp__add_picture",
+      "mcp__yapp__show",
+      "mcp__yapp__ask",
+      "mcp__yapp__read_request",
+      "mcp__yapp__read_channel",
+      "mcp__yapp__add_to_answer",
+      "WebSearch"
+    ],
+    "ask": [
+      "Bash(dangerouslyDisableSandbox:true)",
+      "Edit(//Users/mira/agents/shop/CLAUDE.md)",
+      "Edit(//Users/mira/agents/shop/**/CLAUDE.md)",
+      "Edit(//Users/mira/agents/shop/CLAUDE.local.md)",
+      "Edit(//Users/mira/agents/shop/**/CLAUDE.local.md)",
+      "Edit(//Users/mira/agents/shop/AGENTS.md)",
+      "Edit(//Users/mira/agents/shop/**/AGENTS.md)",
+      "Edit(//Users/mira/agents/shop/GEMINI.md)",
+      "Edit(//Users/mira/agents/shop/**/GEMINI.md)",
+      "Edit(//Users/mira/agents/shop/docs/style.md)"
+    ],
+    "blockReadsOutsideWorkingDirectories": true,
+    "blockWritesOutsideWorkingDirectories": true,
+    "defaultMode": "default",
+    "deny": [
+      "TaskOutput",
+      "SendFeedback",
+      "Monitor",
+      "PowerShell",
+      "REPL",
+      "LSP",
+      "NotebookEdit",
+      "AskUserQuestion",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "EnterWorktree",
+      "ExitWorktree",
+      "EndConversation",
+      "Skill",
+      "Workflow",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "ScheduleWakeup",
+      "RemoteTrigger",
+      "SendMessage",
+      "ListAgents",
+      "PushNotification",
+      "SendUserFile",
+      "Artifact",
+      "CodeHost",
+      "ShareOnboardingGuide",
+      "ReportFindings",
+      "ListMcpResourcesTool",
+      "ReadMcpResourceTool",
+      "WaitForMcpServers",
+      "McpEvents",
+      "ReadNotifications",
+      "SubagentHandback",
+      "ListConnectors",
+      "SuggestConnectors",
+      "SearchMcpRegistry",
+      "ListPlugins",
+      "SearchPlugins",
+      "SuggestPluginInstall",
+      "ListSkills",
+      "SearchSkills",
+      "SuggestSkills",
+      "propose_skills",
+      "Cd",
+      "Read(//Users/mira/Library/Application Support/yapp-agent/**)",
+      "Read(//Users/mira/.claude/.credentials.json)",
+      "Read(//Users/mira/.claude.json)",
+      "Edit(//Users/mira/agents/shop/.github)",
+      "Edit(//Users/mira/agents/shop/**/.github)",
+      "Edit(//Users/mira/agents/shop/.claude)",
+      "Edit(//Users/mira/agents/shop/**/.claude)",
+      "Edit(//Users/mira/agents/shop/.codex)",
+      "Edit(//Users/mira/agents/shop/**/.codex)",
+      "Edit(//Users/mira/agents/shop/.agents)",
+      "Edit(//Users/mira/agents/shop/**/.agents)",
+      "Edit(//Users/mira/agents/shop/.vscode)",
+      "Edit(//Users/mira/agents/shop/**/.vscode)",
+      "Edit(//Users/mira/agents/shop/.idea)",
+      "Edit(//Users/mira/agents/shop/**/.idea)",
+      "Edit(//Users/mira/agents/shop/.cursor)",
+      "Edit(//Users/mira/agents/shop/**/.cursor)",
+      "Edit(//Users/mira/agents/shop/.zed)",
+      "Edit(//Users/mira/agents/shop/**/.zed)",
+      "Edit(//Users/mira/agents/shop/.gemini)",
+      "Edit(//Users/mira/agents/shop/**/.gemini)",
+      "Edit(//Users/mira/agents/shop/.windsurf)",
+      "Edit(//Users/mira/agents/shop/**/.windsurf)",
+      "Edit(//Users/mira/agents/shop/.husky)",
+      "Edit(//Users/mira/agents/shop/**/.husky)",
+      "Edit(//Users/mira/agents/shop/.gitmodules)",
+      "Edit(//Users/mira/agents/shop/**/.gitmodules)",
+      "Edit(//Users/mira/agents/shop/.mcp.json)",
+      "Edit(//Users/mira/agents/shop/**/.mcp.json)",
+      "Edit(//Users/mira/agents/shop/.cursorrules)",
+      "Edit(//Users/mira/agents/shop/**/.cursorrules)",
+      "Edit(//Users/mira/agents/shop/.windsurfrules)",
+      "Edit(//Users/mira/agents/shop/**/.windsurfrules)",
+      "Edit(//Users/mira/agents/shop/.github/**)",
+      "Edit(//Users/mira/agents/shop/**/.github/**)",
+      "Edit(//Users/mira/agents/shop/.claude/**)",
+      "Edit(//Users/mira/agents/shop/**/.claude/**)",
+      "Edit(//Users/mira/agents/shop/.codex/**)",
+      "Edit(//Users/mira/agents/shop/**/.codex/**)",
+      "Edit(//Users/mira/agents/shop/.agents/**)",
+      "Edit(//Users/mira/agents/shop/**/.agents/**)",
+      "Edit(//Users/mira/agents/shop/.vscode/**)",
+      "Edit(//Users/mira/agents/shop/**/.vscode/**)",
+      "Edit(//Users/mira/agents/shop/.idea/**)",
+      "Edit(//Users/mira/agents/shop/**/.idea/**)",
+      "Edit(//Users/mira/agents/shop/.cursor/**)",
+      "Edit(//Users/mira/agents/shop/**/.cursor/**)",
+      "Edit(//Users/mira/agents/shop/.zed/**)",
+      "Edit(//Users/mira/agents/shop/**/.zed/**)",
+      "Edit(//Users/mira/agents/shop/.gemini/**)",
+      "Edit(//Users/mira/agents/shop/**/.gemini/**)",
+      "Edit(//Users/mira/agents/shop/.windsurf/**)",
+      "Edit(//Users/mira/agents/shop/**/.windsurf/**)",
+      "Edit(//Users/mira/agents/shop/.husky/**)",
+      "Edit(//Users/mira/agents/shop/**/.husky/**)",
+      "Edit(//Users/mira/agents/shop/.git/hooks/**)",
+      "Edit(//Users/mira/agents/shop/.git/hooks)",
+      "Edit(//Users/mira/agents/shop/.git/config/**)",
+      "Edit(//Users/mira/agents/shop/.git/config)",
+      "Edit(//Users/mira/agents/shop/.git/config.worktree/**)",
+      "Edit(//Users/mira/agents/shop/.git/config.worktree)",
+      "Edit(//Users/mira/agents/shop/.git/commondir/**)",
+      "Edit(//Users/mira/agents/shop/.git/commondir)",
+      "Edit(//Users/mira/agents/shop/.git/modules/**)",
+      "Edit(//Users/mira/agents/shop/.git/modules)",
+      "Edit(//Users/mira/agents/shop/.git/worktrees/**)",
+      "Edit(//Users/mira/agents/shop/.git/worktrees)",
+      "Edit(//Users/mira/agents/shop/.git/rebase-merge/**)",
+      "Edit(//Users/mira/agents/shop/.git/rebase-merge)",
+      "Edit(//Users/mira/agents/shop/.git/rebase-apply/**)",
+      "Edit(//Users/mira/agents/shop/.git/rebase-apply)",
+      "Edit(//Users/mira/agents/shop/*/**/.git/**)",
+      "Edit(//Users/mira/agents/shop/*/**/.git)",
+      "Edit(//Users/mira/agents/shop/HEAD/**)",
+      "Edit(//Users/mira/agents/shop/HEAD)",
+      "Edit(//Users/mira/agents/shop/.githooks/**)",
+      "Edit(//Users/mira/agents/shop/.githooks)",
+      "Read(//Users/mira/agents/shop/*.pem)",
+      "Read(//Users/mira/agents/shop/**/*.pem)",
+      "Read(//Users/mira/agents/shop/*.key)",
+      "Read(//Users/mira/agents/shop/**/*.key)",
+      "Read(//Users/mira/agents/shop/*.p12)",
+      "Read(//Users/mira/agents/shop/**/*.p12)",
+      "Read(//Users/mira/agents/shop/*.p8)",
+      "Read(//Users/mira/agents/shop/**/*.p8)",
+      "Read(//Users/mira/agents/shop/*.ppk)",
+      "Read(//Users/mira/agents/shop/**/*.ppk)",
+      "Read(//Users/mira/agents/shop/*.pfx)",
+      "Read(//Users/mira/agents/shop/**/*.pfx)",
+      "Read(//Users/mira/agents/shop/*.jks)",
+      "Read(//Users/mira/agents/shop/**/*.jks)",
+      "Read(//Users/mira/agents/shop/*.keystore)",
+      "Read(//Users/mira/agents/shop/**/*.keystore)",
+      "Read(//Users/mira/agents/shop/id_rsa)",
+      "Read(//Users/mira/agents/shop/**/id_rsa)",
+      "Read(//Users/mira/agents/shop/id_dsa)",
+      "Read(//Users/mira/agents/shop/**/id_dsa)",
+      "Read(//Users/mira/agents/shop/id_ecdsa)",
+      "Read(//Users/mira/agents/shop/**/id_ecdsa)",
+      "Read(//Users/mira/agents/shop/id_ecdsa_sk)",
+      "Read(//Users/mira/agents/shop/**/id_ecdsa_sk)",
+      "Read(//Users/mira/agents/shop/id_ed25519)",
+      "Read(//Users/mira/agents/shop/**/id_ed25519)",
+      "Read(//Users/mira/agents/shop/id_ed25519_sk)",
+      "Read(//Users/mira/agents/shop/**/id_ed25519_sk)",
+      "Read(//Users/mira/agents/shop/.npmrc)",
+      "Read(//Users/mira/agents/shop/**/.npmrc)",
+      "Read(//Users/mira/agents/shop/.pypirc)",
+      "Read(//Users/mira/agents/shop/**/.pypirc)",
+      "Read(//Users/mira/agents/shop/.netrc)",
+      "Read(//Users/mira/agents/shop/**/.netrc)",
+      "Read(//Users/mira/agents/shop/.pgpass)",
+      "Read(//Users/mira/agents/shop/**/.pgpass)",
+      "Read(//Users/mira/agents/shop/.git-credentials)",
+      "Read(//Users/mira/agents/shop/**/.git-credentials)",
+      "Read(//Users/mira/agents/shop/.htpasswd)",
+      "Read(//Users/mira/agents/shop/**/.htpasswd)",
+      "Read(//Users/mira/agents/shop/credentials.json)",
+      "Read(//Users/mira/agents/shop/**/credentials.json)",
+      "Read(//Users/mira/agents/shop/*.tfvars)",
+      "Read(//Users/mira/agents/shop/**/*.tfvars)",
+      "Read(//Users/mira/agents/shop/*.tfvars.json)",
+      "Read(//Users/mira/agents/shop/**/*.tfvars.json)",
+      "Read(//Users/mira/agents/shop/*.tfstate)",
+      "Read(//Users/mira/agents/shop/**/*.tfstate)",
+      "Read(//Users/mira/agents/shop/*.tfstate.*)",
+      "Read(//Users/mira/agents/shop/**/*.tfstate.*)"
+    ],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "sandbox": {
+    "allowUnsandboxedCommands": true,
+    "autoAllowBashIfSandboxed": true,
+    "credentials": {
+      "envVars": [
+        {
+          "mode": "deny",
+          "name": "CLAUDE_CODE_MESSAGING_SOCKET"
+        },
+        {
+          "mode": "deny",
+          "name": "CLAUDE_CODE_MESSAGING_TOKEN"
+        }
+      ]
+    },
+    "enabled": true,
+    "failIfUnavailable": true,
+    "filesystem": {
+      "allowRead": [
+        "/Users/mira/.cargo/bin",
+        "/Users/mira/Library/Caches/yapp-agent/atlas-bot"
+      ],
+      "allowWrite": [
+        "/Users/mira/Library/Caches/yapp-agent/atlas-bot"
+      ],
+      "denyRead": [
+        "/Users/mira/Library/Application Support/yapp-agent",
+        "/Users/mira/.claude/.credentials.json",
+        "/Users/mira/.claude.json",
+        "/Users/mira/agents/shop/*.pem",
+        "/Users/mira/agents/shop/**/*.pem",
+        "/Users/mira/agents/shop/*.key",
+        "/Users/mira/agents/shop/**/*.key",
+        "/Users/mira/agents/shop/*.p12",
+        "/Users/mira/agents/shop/**/*.p12",
+        "/Users/mira/agents/shop/*.p8",
+        "/Users/mira/agents/shop/**/*.p8",
+        "/Users/mira/agents/shop/*.ppk",
+        "/Users/mira/agents/shop/**/*.ppk",
+        "/Users/mira/agents/shop/*.pfx",
+        "/Users/mira/agents/shop/**/*.pfx",
+        "/Users/mira/agents/shop/*.jks",
+        "/Users/mira/agents/shop/**/*.jks",
+        "/Users/mira/agents/shop/*.keystore",
+        "/Users/mira/agents/shop/**/*.keystore",
+        "/Users/mira/agents/shop/id_rsa",
+        "/Users/mira/agents/shop/**/id_rsa",
+        "/Users/mira/agents/shop/id_dsa",
+        "/Users/mira/agents/shop/**/id_dsa",
+        "/Users/mira/agents/shop/id_ecdsa",
+        "/Users/mira/agents/shop/**/id_ecdsa",
+        "/Users/mira/agents/shop/id_ecdsa_sk",
+        "/Users/mira/agents/shop/**/id_ecdsa_sk",
+        "/Users/mira/agents/shop/id_ed25519",
+        "/Users/mira/agents/shop/**/id_ed25519",
+        "/Users/mira/agents/shop/id_ed25519_sk",
+        "/Users/mira/agents/shop/**/id_ed25519_sk",
+        "/Users/mira/agents/shop/.npmrc",
+        "/Users/mira/agents/shop/**/.npmrc",
+        "/Users/mira/agents/shop/.pypirc",
+        "/Users/mira/agents/shop/**/.pypirc",
+        "/Users/mira/agents/shop/.netrc",
+        "/Users/mira/agents/shop/**/.netrc",
+        "/Users/mira/agents/shop/.pgpass",
+        "/Users/mira/agents/shop/**/.pgpass",
+        "/Users/mira/agents/shop/.git-credentials",
+        "/Users/mira/agents/shop/**/.git-credentials",
+        "/Users/mira/agents/shop/.htpasswd",
+        "/Users/mira/agents/shop/**/.htpasswd",
+        "/Users/mira/agents/shop/credentials.json",
+        "/Users/mira/agents/shop/**/credentials.json",
+        "/Users/mira/agents/shop/*.tfvars",
+        "/Users/mira/agents/shop/**/*.tfvars",
+        "/Users/mira/agents/shop/*.tfvars.json",
+        "/Users/mira/agents/shop/**/*.tfvars.json",
+        "/Users/mira/agents/shop/*.tfstate",
+        "/Users/mira/agents/shop/**/*.tfstate",
+        "/Users/mira/agents/shop/*.tfstate.*",
+        "/Users/mira/agents/shop/**/*.tfstate.*",
+        "/dev/tty",
+        "/dev/ttys*",
+        "/dev/ttyp*",
+        "/dev/ttyq*",
+        "/dev/ttyr*",
+        "/dev/ttyt*",
+        "/dev/ttyu*",
+        "/dev/ttyv*",
+        "/dev/ttyw*"
+      ],
+      "denyWrite": [
+        "/Users/mira/agents/shop/.github",
+        "/Users/mira/agents/shop/**/.github",
+        "/Users/mira/agents/shop/.claude",
+        "/Users/mira/agents/shop/**/.claude",
+        "/Users/mira/agents/shop/.codex",
+        "/Users/mira/agents/shop/**/.codex",
+        "/Users/mira/agents/shop/.agents",
+        "/Users/mira/agents/shop/**/.agents",
+        "/Users/mira/agents/shop/.vscode",
+        "/Users/mira/agents/shop/**/.vscode",
+        "/Users/mira/agents/shop/.idea",
+        "/Users/mira/agents/shop/**/.idea",
+        "/Users/mira/agents/shop/.cursor",
+        "/Users/mira/agents/shop/**/.cursor",
+        "/Users/mira/agents/shop/.zed",
+        "/Users/mira/agents/shop/**/.zed",
+        "/Users/mira/agents/shop/.gemini",
+        "/Users/mira/agents/shop/**/.gemini",
+        "/Users/mira/agents/shop/.windsurf",
+        "/Users/mira/agents/shop/**/.windsurf",
+        "/Users/mira/agents/shop/.husky",
+        "/Users/mira/agents/shop/**/.husky",
+        "/Users/mira/agents/shop/.gitmodules",
+        "/Users/mira/agents/shop/**/.gitmodules",
+        "/Users/mira/agents/shop/.mcp.json",
+        "/Users/mira/agents/shop/**/.mcp.json",
+        "/Users/mira/agents/shop/CLAUDE.md",
+        "/Users/mira/agents/shop/**/CLAUDE.md",
+        "/Users/mira/agents/shop/CLAUDE.local.md",
+        "/Users/mira/agents/shop/**/CLAUDE.local.md",
+        "/Users/mira/agents/shop/AGENTS.md",
+        "/Users/mira/agents/shop/**/AGENTS.md",
+        "/Users/mira/agents/shop/GEMINI.md",
+        "/Users/mira/agents/shop/**/GEMINI.md",
+        "/Users/mira/agents/shop/.cursorrules",
+        "/Users/mira/agents/shop/**/.cursorrules",
+        "/Users/mira/agents/shop/.windsurfrules",
+        "/Users/mira/agents/shop/**/.windsurfrules",
+        "/Users/mira/agents/shop/.git/hooks/**",
+        "/Users/mira/agents/shop/.git/hooks",
+        "/Users/mira/agents/shop/.git/config/**",
+        "/Users/mira/agents/shop/.git/config",
+        "/Users/mira/agents/shop/.git/config.worktree/**",
+        "/Users/mira/agents/shop/.git/config.worktree",
+        "/Users/mira/agents/shop/.git/commondir/**",
+        "/Users/mira/agents/shop/.git/commondir",
+        "/Users/mira/agents/shop/.git/modules/**",
+        "/Users/mira/agents/shop/.git/modules",
+        "/Users/mira/agents/shop/.git/worktrees/**",
+        "/Users/mira/agents/shop/.git/worktrees",
+        "/Users/mira/agents/shop/.git/rebase-merge/**",
+        "/Users/mira/agents/shop/.git/rebase-merge",
+        "/Users/mira/agents/shop/.git/rebase-apply/**",
+        "/Users/mira/agents/shop/.git/rebase-apply",
+        "/Users/mira/agents/shop/*/**/.git/**",
+        "/Users/mira/agents/shop/*/**/.git",
+        "/Users/mira/agents/shop/HEAD/**",
+        "/Users/mira/agents/shop/HEAD",
+        "/Users/mira/agents/shop/.githooks/**",
+        "/Users/mira/agents/shop/.githooks",
+        "/Users/mira/agents/shop/docs/style.md",
+        "/dev/tty",
+        "/dev/ttys*",
+        "/dev/ttyp*",
+        "/dev/ttyq*",
+        "/dev/ttyr*",
+        "/dev/ttyt*",
+        "/dev/ttyu*",
+        "/dev/ttyv*",
+        "/dev/ttyw*"
+      ]
+    },
+    "network": {
+      "allowAllUnixSockets": false,
+      "allowLocalBinding": true,
+      "allowedDomains": [
+        "registry.npmjs.org",
+        "registry.yarnpkg.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "crates.io",
+        "index.crates.io",
+        "static.crates.io",
+        "static.rust-lang.org",
+        "proxy.golang.org",
+        "sum.golang.org",
+        "rubygems.org",
+        "github.com",
+        "codeload.github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ]
+    }
+  }
+}

@@ -11,7 +11,7 @@ use serde::Deserialize;
 pub struct Settings {
     /// Where the songs are, from the settings' own folder on.
     pub folder: Option<PathBuf>,
-    /// The voice room whose music the page shows, to everybody who can read the chat beside it.
+    /// The voice room whose music the page shows, while everybody in the community sees that room.
     pub room: Option<String>,
     #[serde(default)]
     pub stations: Vec<Station>,

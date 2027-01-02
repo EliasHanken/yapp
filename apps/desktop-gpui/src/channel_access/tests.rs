@@ -12,6 +12,7 @@ use yapp_protocol::roles::ListRolesResponse;
 
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
+use crate::equal_ids_tests::others_with_the_same_ids;
 use crate::form::testing::{Asked, run_jobs_until, serve};
 use crate::role_look::tests::{a_member, a_role, built_ins};
 
@@ -381,7 +382,20 @@ fn what_isnt_saved_is_there_again_when_the_page_is(cx: &mut TestAppContext) {
     });
     let chosen = kept(&page, shown.cx);
     assert!(chosen.is_some());
-    let page = shown.opened_again(Some(page));
+    let made = page.read_with(shown.cx, |p, _| (p.client.clone(), p.target.clone()));
+    drop(page);
+    // What's dropped goes at the end of an update.
+    shown.cx.update(|_, _| {});
+    for (other, _dir) in others_with_the_same_ids(&made.0) {
+        let (rt, theme) = (crate::job::Jobs::on(shown.rt.handle()), Theme::load(false));
+        let target = made.1.clone();
+        let theirs = (shown.cx).new(|cx| AccessPage::new(rt, other, theme, target, cx));
+        assert!(
+            kept(&theirs, shown.cx).is_none(),
+            "the same ids, not theirs"
+        );
+    }
+    let page = shown.opened_again(None);
     assert_eq!(kept(&page, shown.cx), chosen);
     page.read_with(shown.cx, |p, _| {
         assert!(
@@ -544,4 +558,49 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
     o.cx.run_until_parked();
     let back = o.cx.debug_bounds("access-back").expect("the way back");
     assert!(back.top() >= px(0.0) && back.bottom() <= high, "{back:?}");
+}
+
+/// What happened in a private channel isn't shown to everyone afterwards.
+#[gpui::test]
+fn everyone_cant_be_chosen_for_a_channel_that_stays_private(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    let everyone = "Everyone in the workspace";
+    assert!(!page.tree().labelled(everyone).disabled);
+    {
+        let mut place = page.place.lock().unwrap();
+        (place.access.everyone, place.access.version) = (false, 2);
+    }
+    page.update(|p, cx| p.reload(cx));
+    page.until(|p| p.here.loaded().is_some_and(|h| !h.access.everyone));
+    let tree = page.tree();
+    assert!(tree.labelled(everyone).disabled);
+    assert!(!tree.labelled("Only some").disabled);
+}
+
+#[gpui::test]
+fn once_the_most_roles_are_chosen_the_others_cant_be(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    let most: Vec<_> = (0..yapp_domain::MAX_ROLES_PER_USE)
+        .map(|n| a_role(&format!("Team {n}"), &[]))
+        .collect();
+    page.place.lock().unwrap().roles.extend(most.clone());
+    page.update(|p, cx| p.reload(cx));
+    page.until(|p| p.here.loaded().is_some_and(|h| h.roles.len() > most.len()));
+    let choose = |page: &mut Shown<'_>, roles: &[RoleDto]| {
+        page.update(|p, cx| {
+            p.change(|d| d.set_everyone(false), cx);
+            for role in roles {
+                p.change(|d| d.flip(None, role.id), cx);
+            }
+        });
+    };
+    choose(&mut page, &most[1..]);
+    assert!(!page.tree().labelled("Host").disabled, "room for one more");
+    choose(&mut page, &most[..1]);
+    let tree = page.tree();
+    assert!(tree.labelled("Host").disabled);
+    assert!(
+        !tree.labelled("Team 0").disabled,
+        "a chosen one can be taken off"
+    );
 }

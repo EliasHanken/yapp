@@ -15,19 +15,22 @@ use yapp_domain::ChannelId;
 use yapp_protocol::panels::{PanelDto, PanelState};
 use yapp_protocol::widgets::WidgetNode;
 
-use super::closed;
-use super::jobs::without_its_name;
+use super::doing::doing;
 use super::looks::{Look, narrowest_page};
 use super::rows::ListOn;
+use super::work::Work;
+use super::{ChartAt, ChartOn, closed};
 use crate::app_commands::working_line;
 use crate::app_nodes::Place;
+use crate::ball::{Pattern, ball};
 use crate::icons::{Icon, icon};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::{secondary_button, secondary_button_if};
 use crate::ui::empty_state::{drawn_empty_state, moves_row};
 use crate::ui::focus::keeps_focus;
+use crate::ui::gliding::{self, here_under, words};
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
@@ -56,6 +59,8 @@ const BOT_WIDTH: f32 = 66.0;
 const OFFICIAL_WIDTH: f32 = 100.0;
 /// The bot's picture in our line.
 const PICTURE: f32 = 18.0;
+/// An agent's ball in its place.
+const BALL: f32 = 20.0;
 
 /// What ⋯ on an open panel offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +121,7 @@ impl Shell {
         // A new tab, or a window that got narrower: the open one is brought into sight.
         let shown = Some((at, self.panels.room.get()));
         if self.panels.tab_in_sight.replace(shown) != shown {
-            self.panels.tabs_scroll.scroll_to_item(at);
+            self.panels.tabs_scroll.scroll_to_item(gliding::child(at));
         }
         let tabs: Vec<AnyElement> = names
             .enumerate()
@@ -153,19 +158,21 @@ impl Shell {
                     .hover(|s| s.text_color(c.text))
                     // Not everyone sees it.
                     .when(trying, |d| d.child(icon(Icon::Hide, 14.0, c.muted)))
-                    .child(div().w(width).truncate().child(name))
+                    .child(div().w(width).child(words(name, chosen, [c.muted, c.text])))
                     .children(badge)
-                    .when(chosen, |d| {
-                        let under = div().absolute().bottom_0().left(px(9.0)).right(px(9.0));
-                        d.child(under.h(px(2.0)).bg(c.accent))
-                    })
+                    .when(chosen, |d| d.child(here_under(px(9.0))))
                     .on_click(cx.listener(move |this, _, window, cx| this.go_to_tab(i, window, cx)))
                     .into_any_element()
             })
             .collect();
         let count = tabs.len();
         let shell = cx.entity().downgrade();
-        let row = div().id("panel-tabs").role(Role::TabList);
+        // Another channel's is another row: its line doesn't glide there from this one's.
+        let row = match self.channel {
+            Some(here) => div().id(SharedString::from(format!("panel-tabs-{here}"))),
+            None => div().id("panel-tabs"),
+        };
+        let row = row.role(Role::TabList);
         let row = self
             .panels
             .tabs
@@ -180,6 +187,7 @@ impl Shell {
             .gap(px(4.0))
             .overflow_x_scroll()
             .track_scroll(&self.panels.tabs_scroll)
+            .child(gliding::pill(gliding::Look::new(c.text, 0.0)))
             .children(tabs);
         let add = (self.channel.is_some_and(|here| self.manages_panels(here)))
             .then(|| self.render_add_panel(cx).mr(Theme::space(2)));
@@ -250,6 +258,13 @@ impl Shell {
 
     /// How wide a page's column is, by what was drawn last.
     pub(super) fn page_room(&self) -> f32 {
+        let beside = self
+            .panel_beside_the_chat()
+            .and(self.width_beside_the_chat());
+        if let Some(beside) = beside {
+            return (beside - crate::ui::sheet::AROUND).min(self.page_width())
+                - 2.0 * f32::from(Theme::space(4));
+        }
         let room = match f32::from(self.panels.room.get()) {
             0.0 => self.room_of_the_channel(),
             room => room,
@@ -283,9 +298,18 @@ impl Shell {
             Shown::Page(page) => Some(page),
             _ => None,
         };
-        self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
-        self.settle_lines(page.map_or(&[], |page| page.content.as_slice()), window, cx);
-        self.settle_charts(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        let over = panel.job.as_ref().map(|job| job.over);
+        let work = over.zip(page);
+        let work = work.and_then(|(over, page)| Work::read(&page.content, over));
+        let files_open = open.work.files_open;
+        let of_work = work.as_ref().map(|work| work.blocks(files_open));
+        let blocks = match (&of_work, page) {
+            (Some(blocks), _) => blocks.as_slice(),
+            (None, page) => page.map_or(&[][..], |page| page.content.as_slice()),
+        };
+        self.settle_rows(blocks, window, cx);
+        self.settle_lines(blocks, window, cx);
+        self.settle_charts(blocks, window, cx);
         if let Some(open) = &self.panels.open {
             open.buttons.begin();
         }
@@ -315,7 +339,7 @@ impl Shell {
             .then(|| self.render_trial(channel, &panel, cx));
         let width = self.page_width();
         let page_area = div().on_children_prepainted(kept_in_view.follow(&scroll, px(0.0)));
-        let line = self.render_panel_line(channel, &panel, page, cx);
+        let line = self.render_panel_line(channel, &panel, page, work.is_some(), cx);
         let key = PanelKey::from(&panel);
         // Where the answer to you comes then.
         let working = (self.client.working_on(&key))
@@ -328,7 +352,10 @@ impl Shell {
             beside.px(Theme::space(4)).pt(Theme::space(2)).child(cards)
         });
         let body = match shown {
-            Shown::Page(page) => self.render_page(channel, &panel, &page, !online, window, cx),
+            Shown::Page(page) => match &work {
+                Some(work) => self.render_job(channel, &panel, &page, work, window, cx),
+                None => self.render_page(channel, &panel, &page, !online, window, cx),
+            },
             Shown::Words(glyph, line, hint) => {
                 let nothing = self.panels.held.get(&PanelKey::from(&panel));
                 let starts = matches!(nothing, Some(PanelShows::Nothing))
@@ -448,7 +475,6 @@ impl Shell {
             Some(PanelShows::Page(page)) => {
                 let reader = self.node_reader(self.channel?);
                 let page = self.look().of(page.clone(), &reader);
-                let page = without_its_name(page, panel);
                 match page.content.is_empty() {
                     true => Shown::Words(Icon::Apps, "Nothing here right now.".to_owned(), None),
                     false => Shown::Page(page),
@@ -498,10 +524,9 @@ impl Shell {
                 } else {
                     "Show to everyone"
                 };
-                let show = secondary_button("panel-show", label, &t)
+                let show = secondary_button_if(!showing, "panel-show", label, &t)
                     .debug_selector(|| "panel-show".into())
                     .track_focus(&self.panels.show.clone().tab_stop(true))
-                    .when(showing, |d| d.opacity(0.6).cursor_default())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_panel_to_everyone(key.clone(), window, cx)
                     }));
@@ -521,12 +546,28 @@ impl Shell {
         channel: ChannelId,
         panel: &PanelDto,
         page: Option<&PanelPage>,
+        ball_below: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let official = self.is_official(&panel.bot, cx);
-        let picture = self.render_avatar(&panel.bot, PICTURE, cx);
+        let picture = match panel.job {
+            // The agent is on its page.
+            Some(_) if ball_below => None,
+            Some(_) => {
+                // Of what came before the connection was lost, nobody knows whether it's so.
+                let online = self.connection == ConnectionState::Online;
+                let is_true = online && self.panels.open.as_ref().is_some_and(|open| !open.old);
+                let yours = self.is_your_job(panel);
+                let now = time::OffsetDateTime::now_utc();
+                let doing = doing(panel, page.filter(|_| is_true), yours, now);
+                let id = format!("job-ball-{}-{}", panel.installation_id, panel.panel_id);
+                let pattern = Pattern::of(panel.bot.id);
+                Some(ball(SharedString::from(id), pattern, doing, BALL, &c).into_any_element())
+            }
+            None => Some(self.render_avatar(&panel.bot, PICTURE, cx)),
+        };
         let name = cards::name(&panel.bot).to_owned();
         let changed = page.map(|page| {
             self.keep_times_fresh(cx);
@@ -576,7 +617,7 @@ impl Shell {
                     None => this.toggle_profile_card(bot.clone(), opener, click, window, cx),
                 }
             }))
-            .child(picture)
+            .children(picture)
             .child(div().min_w_0().truncate().child(name))
             .child(bot_tag(official, &t));
         let line = |d: gpui::Div| d.h(px(LINE_HEIGHT)).flex().items_center();
@@ -599,6 +640,11 @@ impl Shell {
             .pt(px(8.0))
             .text_size(px(t.size.small))
             .text_color(c.muted)
+            .children(self.panel_beside_the_chat().is_some().then(|| {
+                icon_button("panel-back", Icon::Previous, "Back to the chat", &t)
+                    .debug_selector(|| "panel-back".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.close_page_beside(window, cx)))
+            }))
             .child(
                 // Without room for the time on this line, it's on the next, which isn't seen.
                 div()
@@ -726,6 +772,35 @@ impl Shell {
         self.show_toast("Copied", None, cx);
     }
 
+    /// The page of an agent's job, and under it what isn't known as part of one.
+    fn render_job(
+        &mut self,
+        channel: ChannelId,
+        panel: &PanelDto,
+        page: &PanelPage,
+        work: &Work,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let off = self.connection != ConnectionState::Online;
+        let on = ListOn {
+            channel,
+            panel,
+            off,
+            n: work.files_list(),
+        };
+        let job = self.render_work(on, work, window, cx);
+        let rest = (!work.rest.is_empty()).then(|| {
+            let rest = PanelPage {
+                content: work.rest.clone(),
+                ..page.clone()
+            };
+            self.render_page(channel, panel, &rest, off, window, cx)
+        });
+        let parts = div().flex().flex_col().gap(Theme::space(4));
+        parts.children(job).children(rest).into_any_element()
+    }
+
     /// The blocks of `page`, `off`line or not.
     fn render_page(
         &mut self,
@@ -778,7 +853,13 @@ impl Shell {
                 continue;
             }
             if let [WidgetNode::Chart(chart)] = run {
-                let chart = self.render_chart(channel, charts, chart, window, cx);
+                let on = ChartOn {
+                    at: ChartAt::Page(charts),
+                    room: self.page_room(),
+                    ground: t.colors.bg,
+                    reachable: true,
+                };
+                let chart = self.render_chart(channel, on, chart, window, cx);
                 parts.push(in_view(("panel-chart-part", charts), chart).into_any_element());
                 charts += 1;
                 continue;
@@ -839,9 +920,12 @@ impl Shell {
 /// come live there's none: YAPP's own words are there, and a bot's could pass for them.
 pub(super) fn foot<'a>(lines: &WidgetNode, next: Option<&'a WidgetNode>) -> Option<&'a String> {
     match (lines, next) {
-        (WidgetNode::Lines { sheets }, Some(WidgetNode::Text { text, small: true })) => {
-            (!sheets.iter().any(|sheet| sheet.live)).then_some(text)
-        }
+        (
+            WidgetNode::Lines { sheets },
+            Some(WidgetNode::Text {
+                text, small: true, ..
+            }),
+        ) => (!sheets.iter().any(|sheet| sheet.live)).then_some(text),
         _ => None,
     }
 }

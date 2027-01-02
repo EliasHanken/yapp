@@ -25,6 +25,7 @@ use yapp_protocol::interactions::InteractionData;
 use yapp_protocol::panels::PanelEventData;
 
 use crate::apps::api::bot_message;
+use crate::apps::live::may_hear;
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 
@@ -76,6 +77,8 @@ const IN_CHANNEL: &str = concat!(
     "JOIN channels c ON c.workspace_id = i.workspace_id WHERE c.id = $1 AND ",
     may_receive!(),
     " AND ",
+    may_hear!(),
+    " AND ",
     readable_predicate!("i.bot_id")
 );
 
@@ -83,10 +86,13 @@ const IN_CHANNEL: &str = concat!(
 const IN_WORKSPACE: &str = concat!(
     recipient_columns!(),
     "WHERE i.workspace_id = $1 AND ",
-    may_receive!()
+    may_receive!(),
+    " AND ",
+    may_hear!()
 );
 
-/// Whether installation `$1` may receive `kind` about itself.
+/// Whether installation `$1` may receive `kind` about itself. As it's installed it has no token
+/// yet: whether it [`may_hear`] is asked when it's sent.
 const ITSELF: &str = concat!(recipient_columns!(), "WHERE i.id = $1 AND ", may_receive!());
 
 /// Whether installation `$1`, being removed, may be told: only by webhook, since its
@@ -94,7 +100,9 @@ const ITSELF: &str = concat!(recipient_columns!(), "WHERE i.id = $1 AND ", may_r
 const LEAVING: &str = concat!(
     recipient_columns!(),
     "WHERE i.id = $1 AND a.webhook_url IS NOT NULL AND ",
-    may_receive!()
+    may_receive!(),
+    " AND ",
+    may_hear!()
 );
 
 /// Installation `$1`, if its bot may hear about something of its own in channel `$2`, which it has
@@ -103,6 +111,8 @@ const OWN: &str = concat!(
     recipient_columns!(),
     "JOIN channels c ON c.id = $2 WHERE i.id = $1 AND ",
     crate::apps::live::installation_live!(),
+    " AND ",
+    may_hear!(),
     " AND $3 = ANY(v.scopes) AND ",
     readable_predicate!("i.bot_id")
 );
@@ -505,7 +515,9 @@ pub async fn ping(pool: &sqlx::PgPool, installation: InstallationId) -> Result<b
         "INSERT INTO app_events (id, installation_id, app_id, workspace_id, type, data) \
          SELECT $2, i.id, i.app_id, i.workspace_id, $3, '{}'::jsonb \
          FROM app_installations i JOIN apps a ON a.id = i.app_id WHERE i.id = $1 AND ",
-        crate::apps::live::installation_live!()
+        crate::apps::live::installation_live!(),
+        " AND ",
+        may_hear!()
     ))
     .bind(installation.as_uuid())
     .bind(DeliveryId::new().as_uuid())

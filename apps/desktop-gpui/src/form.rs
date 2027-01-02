@@ -13,7 +13,7 @@ use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, says_disabled};
 use crate::ui::note::note;
 
 actions!(yapp_form, [FocusNextField, FocusPrevField]);
@@ -300,8 +300,36 @@ pub fn choice_card(
     chosen: bool,
     t: &Theme,
 ) -> Stateful<Div> {
+    let hover = t.colors.hover;
+    drawn_choice(id, glyph, title, hint, chosen, t)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+}
+
+/// The same for an option that can't be chosen, whose hint says why. The keys still get to it,
+/// so that's read out too.
+pub fn choice_card_off(
+    id: &'static str,
+    glyph: Icon,
+    title: &'static str,
+    hint: SharedString,
+    t: &Theme,
+) -> Stateful<Div> {
+    says_disabled(drawn_choice(id, glyph, title, hint, false, t))
+        .border_dashed()
+        .cursor_default()
+}
+
+fn drawn_choice(
+    id: &'static str,
+    glyph: Icon,
+    title: &'static str,
+    hint: SharedString,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
     let c = t.colors;
-    let tint = if chosen { c.accent } else { c.muted };
+    let tint = if chosen { c.text } else { c.muted };
     div()
         .id(id)
         .role(Role::RadioButton)
@@ -317,10 +345,8 @@ pub fn choice_card(
         .p(Theme::space(3))
         .rounded(px(t.radius.md))
         .border_1()
-        .border_color(if chosen { c.accent } else { c.line })
+        .border_color(if chosen { c.text } else { c.line })
         .when(chosen, |d| d.bg(c.selected))
-        .cursor_pointer()
-        .hover(|s| s.bg(c.hover))
         .focus_visible(|s| s.border_color(c.focus_ring))
         .child(div().pt(px(1.0)).child(icon(glyph, 16.0, tint)))
         .child(

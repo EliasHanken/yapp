@@ -109,6 +109,7 @@ pub(in crate::settings) struct Has {
     pub dm_requests: bool,
     pub two_factor: bool,
     pub passkeys: bool,
+    pub keys: bool,
     pub profile_extras: bool,
     pub devices: bool,
     pub camera: bool,
@@ -127,6 +128,7 @@ impl Has {
         dm_requests: true,
         two_factor: true,
         passkeys: true,
+        keys: true,
         profile_extras: true,
         devices: true,
         camera: true,
@@ -143,6 +145,7 @@ impl Has {
         dm_requests: false,
         two_factor: false,
         passkeys: false,
+        keys: false,
         profile_extras: false,
         devices: false,
         camera: false,
@@ -336,6 +339,8 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("narrator", Notifications, SAY_MESSAGES),
         ("read aloud", Notifications, SAY_MESSAGES),
         ("version", About, "Version"),
+        ("license", About, "Licences"),
+        ("open source", About, "Licences"),
         ("about", About, "About and updates"),
     ] {
         let first = found(query).first().copied();

@@ -60,11 +60,11 @@ macro_rules! tokens {
 }
 
 tokens! {
-    /// The main page: messages, settings pages, dialogs' fields.
+    /// The page, a sheet on the window's ground: messages, settings pages, dialogs' fields.
     bg => Bg,
-    /// The channel list and the details panel beside the page.
+    /// The window's ground, with the channel list and the details on it.
     sidebar => Sidebar,
-    /// The workspace rail at the far left, a step quieter than the sidebar.
+    /// The same under the workspace rail at the far left.
     rail => Rail,
     /// Raised surfaces: menus, dialogs, cards.
     panel => Panel,
@@ -84,23 +84,31 @@ tokens! {
     code => Code,
     /// The chosen row: the open channel, the current tab.
     selected => Selected,
+    /// A quiet button, tag or track at rest.
+    fill => Fill,
     /// Body text and headings.
     text => Text,
     /// Secondary text: rows that aren't chosen, quiet icon buttons.
     soft => Soft,
     /// Labels, hints, timestamps, placeholders.
     muted => Muted,
-    /// The quietest words: a hint that repeats what's said elsewhere ("/ commands", a
-    /// command's usage after the caret). Never the only place something is said.
+    /// The quietest words: a hint that repeats what's said elsewhere (a command's
+    /// usage after the caret). Never the only place something is said.
     faint => Faint,
-    /// YAPP's one accent, for marks without words on them: unread dots, ticks, rings.
+    /// The one main action, and what's switched on: white on dark, black on light.
+    act => Act,
+    /// Words on that.
+    on_act => OnAct,
+    /// YAPP's one accent, which means new or for you, for marks without words on them: unread dots, ticks, rings.
     accent => Accent,
-    /// The accent under words: primary buttons, count badges, a mention of you.
+    /// The accent under words: count badges, a mention of you.
     accent_strong => AccentStrong,
     /// The accent as words on the page: links, mentions of others.
     accent_text => AccentText,
-    /// Words on a strong fill (`accent_strong`, `danger_strong`).
+    /// Words on the strong accent.
     on_strong => OnStrong,
+    /// Words and signs on the strong red.
+    on_danger => OnDanger,
     /// Behind a mention of someone else.
     accent_pill => AccentPill,
     /// Behind a message that mentions you.
@@ -126,15 +134,15 @@ tokens! {
     success => Success,
     /// Needs attention soon: idle, reconnecting.
     warning => Warning,
-    /// The undo toast and tooltips: an inverted chip over the page.
+    /// Tooltips and the notes about your call: an inverted chip over the page.
     toast => Toast,
-    /// Words on a toast or tooltip.
+    /// Words on such a note or tooltip.
     toast_text => ToastText,
-    /// A shortcut hint on a toast or tooltip.
+    /// A shortcut hint on a tooltip.
     toast_muted => ToastMuted,
-    /// The frame of a shortcut hint on a toast or tooltip.
+    /// The frame of a shortcut hint on a tooltip.
     toast_line => ToastLine,
-    /// A toast's action (Undo).
+    /// What such a note offers to press.
     toast_action => ToastAction,
     /// The first series of a chart, its line or its bars; the others are told apart by how they go
     /// too.
@@ -197,26 +205,24 @@ mod tests {
             assert_eq!(hex(colors.get(Token::Toast)), hexes.toast, "dark: {dark}");
         }
         assert_eq!(hex(Theme::load(false).colors.bg), 0xffffffff);
-        assert_eq!(hex(Theme::load(true).colors.bg), 0x111214ff);
+        assert_eq!(hex(Theme::load(true).colors.bg), 0x0b0b0cff);
     }
 
     #[test]
-    fn both_themes_share_the_accent() {
-        let (light, dark) = (Theme::load(false).colors, Theme::load(true).colors);
-        assert_eq!(hex(light.accent), 0x6d83f2ff);
-        assert_eq!(light.accent, dark.accent);
+    fn the_main_action_is_white_on_dark_and_black_on_light() {
+        for (dark, fill, words) in [
+            (false, 0x000000ff, 0xffffffff),
+            (true, 0xffffffff, 0x000000ff),
+        ] {
+            let colors = Theme::load(dark).colors;
+            assert_eq!((hex(colors.act), hex(colors.on_act)), (fill, words));
+        }
     }
 
     #[test]
     fn light_is_light_and_dark_is_dark() {
         let (light, dark) = (Theme::load(false).colors, Theme::load(true).colors);
-        for token in [
-            Token::Bg,
-            Token::Sidebar,
-            Token::Panel,
-            Token::Raised,
-            Token::Hover,
-        ] {
+        for token in [Token::Bg, Token::Sidebar, Token::Panel, Token::Raised] {
             assert!(light.get(token).l > 0.85, "{token:?}");
             assert!(dark.get(token).l < 0.15, "{token:?}");
         }
@@ -239,6 +245,10 @@ mod tests {
     #[test]
     fn only_tints_and_overlays_are_see_through() {
         let see_through = [
+            Token::Line,
+            Token::Hover,
+            Token::Selected,
+            Token::Fill,
             Token::Code,
             Token::Edge,
             Token::EdgeFocus,

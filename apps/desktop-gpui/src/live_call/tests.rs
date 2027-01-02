@@ -9,6 +9,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 use super::*;
 use crate::a11y_tree;
 use crate::shell_fixture::{Opened, open, workspace};
+use crate::ui::cut::testing::fits;
 
 fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
     VoiceStateDto {
@@ -19,6 +20,7 @@ fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
         sharing: shares.then_some(ShareDto {
             kind: Some(ShareKind::Screen),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         }),
         camera: false,
         muted_by_staff: false,
@@ -114,6 +116,10 @@ fn the_card_counts_nobody_while_they_arent_known(cx: &mut TestAppContext) {
     let tree = a11y_tree::tree(call.o.cx);
     assert!(tree.has("Button", "Back to the call in lounge"));
     assert!(call.shows("live-call-nobody-shown"));
+    let why = call
+        .o
+        .shell(|s, _, _| s.nobody_shown(s.client.voice_here().expect("in it")));
+    tree.explains(&[why]);
     // Back, with Ada still on their way.
     let lounge = call.lounge;
     call.o.shell(|s, _, cx| {
@@ -351,4 +357,14 @@ fn less_motion_makes_the_picture_a_still() {
     assert!(picture_due(None, last, true));
     assert!(picture_due(Some(last), soon, false));
     assert!(!picture_due(Some(last), soon, true));
+}
+
+#[gpui::test]
+fn the_picture_is_cut_round_out_of_the_bar(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    assert!(call.picture());
+    call.o.cx.run_until_parked();
+    fits(&mut call.o, "live-call-picture", 1);
+    // And the sign on the face of who shares.
+    fits(&mut call.o, "your-call", 2);
 }

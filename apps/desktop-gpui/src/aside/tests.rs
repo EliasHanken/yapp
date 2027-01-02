@@ -161,6 +161,7 @@ impl Call<'_> {
             sharing: Some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since: time::OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             ..seat(who, room)
         };
@@ -823,6 +824,7 @@ fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
             sharing: Some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since: time::OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             ..seat(ada, lounge)
         };

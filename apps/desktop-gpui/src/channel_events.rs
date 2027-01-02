@@ -538,7 +538,7 @@ impl Shell {
             busy: self.events.asking.contains(&event.message_id),
             named: true,
         };
-        let spoken = format!("Event: {}", words::spoken(&event, now, &self.tz));
+        let spoken = words::spoken_in_chat(&event, now, &self.tz);
         Some(
             div()
                 .id(SharedString::from(format!("event-{}", event.message_id)))

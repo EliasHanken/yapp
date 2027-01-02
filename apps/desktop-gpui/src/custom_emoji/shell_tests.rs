@@ -98,6 +98,25 @@ fn a_link_beside_an_emoji_opens(cx: &mut TestAppContext) {
     assert_eq!(o.cx.opened_url().as_deref(), Some("https://a.example/docs"));
 }
 
+/// By key the question quotes what the link is seen to say, as with a right-click on it.
+#[gpui::test]
+fn by_key_a_links_words_are_as_theyre_read(cx: &mut TestAppContext) {
+    for (body, says) in [
+        ("[hi :ok2:](https://a.example/x)", Some("hi :ok2:")),
+        (":blob_[wave:](https://a.example/x)", Some(":blob_wave:")),
+        // Nothing of it is drawn.
+        ("[:blob_](https://a.example/x)wave:", None),
+    ] {
+        let mut o = general(cx, body);
+        let link = o.shell(|s, _, _| {
+            let row = s.list.as_mut().and_then(|list| list.row(0));
+            s.only_link(&row.expect("the message"))
+        });
+        let words = link.map(|(words, _)| words);
+        assert_eq!(words.as_deref(), says, "{body}");
+    }
+}
+
 #[gpui::test]
 fn a_selection_over_an_emoji_copies_its_name(cx: &mut TestAppContext) {
     let mut o = general(cx, "so **good** :blob_wave: yes :lost:");

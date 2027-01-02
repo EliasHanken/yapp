@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <optional>
 #include <string>
 #include <utility>
@@ -325,6 +326,52 @@ class AdmProxy : public webrtc::AudioDeviceModule {
 
   // Reference count for Platform ADM users (PlatformAudio instances)
   int platform_adm_ref_count_ RTC_GUARDED_BY(worker_thread_) = 0;
+
+  // YAPP patch: hands on what's recorded, and counts it while that lasts.
+  class CountingTransport : public webrtc::AudioTransport {
+   public:
+    void set(webrtc::AudioTransport* to) { to_ = to; }
+    int32_t RecordedDataIsAvailable(const void* samples,
+                                    size_t count,
+                                    size_t bytes_per_sample,
+                                    size_t channels,
+                                    uint32_t rate,
+                                    uint32_t delay_ms,
+                                    int32_t drift,
+                                    uint32_t level,
+                                    bool key_pressed,
+                                    uint32_t& new_level) override;
+    int32_t RecordedDataIsAvailable(const void* samples,
+                                    size_t count,
+                                    size_t bytes_per_sample,
+                                    size_t channels,
+                                    uint32_t rate,
+                                    uint32_t delay_ms,
+                                    int32_t drift,
+                                    uint32_t level,
+                                    bool key_pressed,
+                                    uint32_t& new_level,
+                                    std::optional<int64_t> captured_ns) override;
+    int32_t NeedMorePlayData(size_t count,
+                             size_t bytes_per_sample,
+                             size_t channels,
+                             uint32_t rate,
+                             void* samples,
+                             size_t& out,
+                             int64_t* elapsed_ms,
+                             int64_t* ntp_ms) override;
+    void PullRenderData(int bits_per_sample,
+                        int rate,
+                        size_t channels,
+                        size_t frames,
+                        void* data,
+                        int64_t* elapsed_ms,
+                        int64_t* ntp_ms) override;
+
+   private:
+    std::atomic<webrtc::AudioTransport*> to_{nullptr};
+  };
+  CountingTransport counting_transport_;
 
   // Audio transport callback (registered by WebRTC)
   webrtc::AudioTransport* audio_transport_ RTC_GUARDED_BY(worker_thread_) =

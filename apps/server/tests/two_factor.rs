@@ -393,7 +393,7 @@ async fn a_recovery_code_turns_it_off_and_says_so_to_apps_that_know(pool: PgPool
     let codes = yapp_server::recovery::renew(&c.pool, c.s.bob, PW)
         .await
         .unwrap();
-    yapp_server::recovery::confirm(&c.pool, c.s.bob, codes.batch)
+    yapp_server::recovery::confirm_for(&c.pool, c.s.bob, codes.batch)
         .await
         .unwrap();
 
@@ -448,6 +448,9 @@ async fn the_operator_turns_it_off_by_username(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(done, Some((c.s.bob, true)));
+    let old = c.get(&bob, "/v1/account").await.status();
+    assert_eq!(old, StatusCode::UNAUTHORIZED, "signed out");
+    let bob = c.login("bob").await;
     assert_eq!(c.status(&bob).await.enabled_at, None);
     let again = yapp_server::two_factor::turn_off_by_operator(&c.pool, &username)
         .await

@@ -111,6 +111,17 @@ impl BotGateways {
         }
     }
 
+    /// The tokens of `installations` may have ended: as
+    /// [`agents_look_again`](Self::agents_look_again).
+    pub(super) fn look_again(&self, installations: &[InstallationId]) {
+        let open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        for installation in installations {
+            if let Some(open) = open.get(&installation.as_uuid()) {
+                open.look.notify_one();
+            }
+        }
+    }
+
     /// Who looks at the live sheets of `installation`'s bot may have changed: its connection
     /// tells it, if it has one.
     pub(super) fn watching_changed(&self, installation: InstallationId) {

@@ -20,6 +20,7 @@ use crate::app_nodes::Place;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::focus::says_disabled;
 
 /// A button in a widget or on a panel, to draw.
 pub(crate) struct BotButton<'a> {
@@ -197,11 +198,12 @@ impl Shell {
                     .child(icon(Icon::Check, 12.0, c.accent_text))
             })
             .when(off, |d| {
-                d.aria_label(SharedString::from(format!(
-                    "{whole}, not while you're offline"
-                )))
-                .opacity(0.5)
-                .cursor_default()
+                says_disabled(d)
+                    .aria_label(SharedString::from(format!(
+                        "{whole}, not while you're offline"
+                    )))
+                    .opacity(0.5)
+                    .cursor_default()
             })
             .map(|d| match reach {
                 Reach::Tab => d,

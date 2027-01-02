@@ -278,7 +278,7 @@ impl Shell {
             .aria_label("In the call")
             .flex_none()
             .flex()
-            .bg(self.theme.colors.sidebar);
+            .bg(self.theme.colors.bg);
         match strip {
             Strip::Beside(_) => list
                 .h_full()

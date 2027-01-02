@@ -1,0 +1,294 @@
+# A part of the tests on Linux (scripts/affected-tests.sh), built once and run on several
+# machines beside each other (scripts/test-shares.py), for ci.yml.
+#
+# "Every test ran once" then holds what ran against what the build has. A machine that failed
+# can be started again by itself: the programs stay for a day.
+name: linux-tests
+
+on:
+  workflow_call:
+    inputs:
+      part:
+        type: string
+        required: true
+      machines:
+        description: On how many machines, at most. Three can be handed their programs
+        type: number
+        required: true
+      files:
+        description: The changed files, one a line. None means every test
+        type: string
+        required: true
+      cached:
+        description: Whether main's caches fit, for the time limits
+        type: boolean
+        required: true
+      save:
+        description: Whether this part saves the caches (.github/actions/cargo-setup)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in ci.yml, or the caches would be of no use.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
+  LIBWEBRTC_TAG: webrtc-a6e4448
+  YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.cached && 35 || 60 }}
+    outputs:
+      machines: ${{ steps.plan.outputs.machines }}
+      tests: ${{ steps.tests.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
+        uses: ./.github/actions/linux-desktop-deps
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        run: scripts/libwebrtc.sh
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
+        with:
+          cache: linux
+          save: ${{ inputs.save }}
+      - name: Tests to run, for a pull request those its changes can break
+        id: tests
+        env:
+          FILES: ${{ inputs.files }}
+          PART: ${{ inputs.part }}
+        run: scripts/tests-to-run.sh "$PART"
+      - name: Build the tests
+        if: env.TESTS != ''
+        run: cargo test --workspace $TESTS --no-run
+      # A run without them would pass as well.
+      - name: The app's tests are among them
+        if: inputs.part == 'media'
+        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
+      - name: Which machine runs what
+        id: plan
+        if: env.TESTS != ''
+        env:
+          MACHINES: ${{ inputs.machines }}
+        run: |
+          scripts/test-shares.py plan shares "$MACHINES" --workspace $TESTS
+          for files in shares/files-*.txt; do
+            who="$(basename "$files" .txt)"
+            tar --use-compress-program "zstd -T0 -3" -cf "shares/${who#files-}.tar.zst" -T "$files"
+          done
+          ls -l shares
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[0]
+        with:
+          name: programs-linux-${{ inputs.part }}-1
+          path: shares/1.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true # by this job, if it runs again
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[1]
+        with:
+          name: programs-linux-${{ inputs.part }}-2
+          path: shares/2.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[2]
+        with:
+          name: programs-linux-${{ inputs.part }}-3
+          path: shares/3.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: contains(env.TESTS, '--test impaired')
+        with:
+          name: programs-linux-${{ inputs.part }}-bad-network
+          path: shares/bad-network.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != ''
+        with:
+          name: plan-linux-${{ inputs.part }}
+          path: shares/plan.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  tests:
+    name: Tests ${{ matrix.machine }}
+    needs: build
+    if: needs.build.outputs.tests != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.cached && 35 || 45 }}
+    strategy:
+      fail-fast: false # one machine's failure doesn't hide another's
+      matrix:
+        machine: ${{ fromJSON(needs.build.outputs.machines) }}
+    services:
+      postgres:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: yapp
+          POSTGRES_PASSWORD: yapp-dev-only
+          POSTGRES_DB: yapp
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yapp" --health-interval 2s --health-timeout 5s
+          --health-retries 30 --tmpfs /var/lib/postgresql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The server's and the client's programs need none of them.
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
+        if: inputs.part != 'server'
+        uses: ./.github/actions/linux-desktop-deps
+      - name: LiveKit for the call engine's end-to-end test (loopback only)
+        if: inputs.part == 'media'
+        uses: ./.github/actions/livekit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{plan-linux-${{ inputs.part }},programs-linux-${{ inputs.part }}-${{ matrix.machine }}}"
+          path: shares
+          merge-multiple: true
+      - name: The programs, where they were built
+        run: tar --use-compress-program "zstd -d" -xf "shares/$MACHINE.tar.zst"
+        env:
+          MACHINE: ${{ matrix.machine }}
+      # Half of a database test's time went to the migrations
+      # (apps/server/tests/new_databases.rs).
+      - name: New databases start out migrated
+        run: scripts/test-shares.py program shares yapp-server/test/new_databases --ignored
+      # Every program, so one failure does not hide the others.
+      - name: Run the tests
+        # Below the job's own limit: a job stopped at that leaves no log.
+        timeout-minutes: ${{ inputs.cached && 22 || 32 }}
+        env:
+          MACHINE: ${{ matrix.machine }}
+          PART: ${{ inputs.part }}
+        run: scripts/test-shares.py run shares "$MACHINE" "report/linux-$PART-$MACHINE.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: report-linux-${{ inputs.part }}-${{ matrix.machine }}
+          path: report
+          retention-days: 1
+          overwrite: true # by this machine, if it runs again
+
+  # On a machine of their own: they measure, one call at a time.
+  bad-network:
+    name: Calls over a bad network
+    needs: build
+    if: contains(needs.build.outputs.tests, '--test impaired')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: yapp
+          POSTGRES_PASSWORD: yapp-dev-only
+          POSTGRES_DB: yapp
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yapp" --health-interval 2s --health-timeout 5s
+          --health-retries 30 --tmpfs /var/lib/postgresql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
+        uses: ./.github/actions/linux-desktop-deps
+      - name: LiveKit for the call engine's end-to-end test (loopback only)
+        uses: ./.github/actions/livekit
+      - name: A worse network for LiveKit, for the impaired-network test
+        # `tc netem` from a helper container in LiveKit's network namespace: it changes only
+        # what LiveKit sends, never the runner's own network. The test removes its netem
+        # after each scenario, also when it fails (crates/media-livekit/tests/impaired.rs);
+        # it runs in its own step below, so that its numbers show in the log. `tc` is pinned
+        # to its upstream version (`~6.15`), not one build: Alpine keeps only a package's
+        # newest build in a branch, so an exact pin would break on its next security fix.
+        run: |
+          sudo modprobe sch_netem
+          docker run -d --name livekit-netem --network container:livekit --cap-add NET_ADMIN \
+            alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
+            sh -c 'apk add --no-cache -q "iproute2-tc~6.15" && exec sleep infinity'
+          for _ in $(seq 60); do
+            docker exec livekit-netem tc -V >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec livekit-netem tc qdisc show dev eth0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{plan-linux-${{ inputs.part }},programs-linux-${{ inputs.part }}-bad-network}"
+          path: shares
+          merge-multiple: true
+      - name: The programs, where they were built
+        run: tar --use-compress-program "zstd -d" -xf shares/bad-network.tar.zst
+      - name: Calls and screen shares over a bad network (prints what it measured)
+        env:
+          YAPP_TEST_NETEM_CONTAINER: livekit-netem
+        # One after the other, so only one call goes through the impaired network at a time.
+        run: |
+          for test in impaired share_impaired; do
+            scripts/test-shares.py program shares "yapp-media-livekit/test/$test" --nocapture
+          done
+      - name: Mouth-to-ear rig and join timeline (prints what it measured)
+        # docs/benchmarks/voice.md: about two minutes; ignored in the full run, as it
+        # measures. It prints a table and a `RIG-JSON` line per test. Not blocking yet:
+        # a busy shared runner could miss a burst, and there's no baseline for this
+        # runner to check against. It becomes blocking (this line goes, and the step
+        # gets YAPP_RIG_BASELINE) once a baseline from a few CI runs is committed under
+        # docs/benchmarks/raw/.
+        continue-on-error: true
+        env:
+          YAPP_TEST_NETEM_CONTAINER: livekit-netem
+          YAPP_RIG_MACHINE: github-ubuntu-24.04
+        run: |
+          rig() { scripts/test-shares.py program shares yapp-media-livekit/test/mouth_to_ear "$@" --ignored --nocapture --test-threads=1; }
+          rig
+          # Again with the jitter buffer's tuning, off in the app until these say it
+          # helps on the jittery and lossy network (crates/media-livekit/src/neteq.rs).
+          YAPP_VOICE_NETEQ_TUNING=1 rig mouth_to_ear_per_noise_preset
+
+  every-test:
+    name: Every test ran once
+    needs: [build, tests]
+    if: ${{ !cancelled() && needs.build.outputs.tests != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-linux-${{ inputs.part }}
+          path: shares
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-linux-${{ inputs.part }}-*
+          path: reports
+      - run: scripts/test-shares.py check shares reports

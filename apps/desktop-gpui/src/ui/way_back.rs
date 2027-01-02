@@ -20,7 +20,7 @@ use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::ui_font::{ui_font, width_of};
 
 actions!(yapp, [GoBack]);
@@ -49,7 +49,7 @@ pub(crate) fn back_button(
         Some(key) => button.shortcut(key),
         None => button,
     };
-    button.build(t).border_color(t.colors.line)
+    button.framed(t.colors.line).build(t)
 }
 
 /// A name on the path before the last. Pressed, it leads there.
@@ -172,7 +172,7 @@ pub(crate) fn path(
             .debug_selector(move || here.id.to_owned())
             .role(Role::Heading)
             .aria_label(here.says)
-            .when(is_cut, |d| d.tooltip(Tooltip::builder(whole, t)))
+            .when(is_cut, |d| d.tip(Tooltip::builder(whole, t)))
             .flex_1()
             .min_w_0()
             // As far from its "/" as the others are.
@@ -285,7 +285,7 @@ fn name(
         .role(Role::Link)
         .aria_label(place.name.clone())
         .when_some(place.more, |d, more| d.aria_description(more))
-        .when_some(hint, |d, hint| d.tooltip(Tooltip::builder(hint, theme)))
+        .when_some(hint, |d, hint| d.tip(Tooltip::builder(hint, theme)))
         .on_click(move |click, window, cx| go(click, window, cx))
         .child(
             div()
@@ -303,7 +303,7 @@ pub(crate) fn dots(id: &'static str, behind: String, is_open: bool, t: &Theme) -
         .role(Role::Button)
         .aria_label(SharedString::from(format!("More of the path: {behind}")))
         .aria_expanded(is_open)
-        .when(!is_open, |d| d.tooltip(Tooltip::builder(behind, *t)))
+        .when(!is_open, |d| d.tip(Tooltip::builder(behind, *t)))
         .min_w(px(NAME_HIGH))
         .justify_center()
         .child("…")

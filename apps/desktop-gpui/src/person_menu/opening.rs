@@ -343,7 +343,7 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
             }
             PersonAction::TheText => {
-                if let Some(page) = self.docs_page().cloned() {
+                if let Some(page) = self.docs_in_sight().cloned() {
                     page.update(cx, |p, cx| p.show_text_behind_name(window, cx));
                 }
             }

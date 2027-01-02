@@ -19,7 +19,7 @@ pub mod http;
 mod line;
 pub mod rooms;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use sqlx::{FromRow, PgConnection};
@@ -57,9 +57,9 @@ impl From<NoPlace> for AppError {
     fn from(refused: NoPlace) -> Self {
         match refused {
             NoPlace::SentOut => AppError::Forbidden,
-            NoPlace::NobodyThere => AppError::Conflict("nobody is in that room"),
-            NoPlace::RoomFull => AppError::Conflict("as many bots play in that room as may"),
-            NoPlace::TooManyRooms => AppError::Conflict("it plays in as many rooms as it may"),
+            NoPlace::NobodyThere => AppError::RoomEmpty,
+            NoPlace::RoomFull => AppError::BotsFull,
+            NoPlace::TooManyRooms => AppError::TooManyRooms,
         }
     }
 }
@@ -75,6 +75,8 @@ struct Look {
     allowed: bool,
     /// What keeps it from joining and speaking there.
     kept: Option<CantPlay>,
+    /// Everybody in the workspace sees the room, whatever the bot may.
+    everyone: bool,
 }
 
 impl Look {
@@ -119,6 +121,7 @@ struct LookRow {
     runs: bool,
     room: bool,
     allowed: bool,
+    everyone: bool,
 }
 
 /// [`Look`] at each of `speakers`, in their order.
@@ -136,7 +139,10 @@ async fn look_at_each(
          coalesce(c.medium = 'voice' AND c.workspace_id = i.workspace_id \
            AND i.bot_id = s.bot, false) AS room, \
          EXISTS (SELECT 1 FROM bot_voice_rooms r \
-           WHERE r.installation_id = s.installation AND r.channel_id = s.room) AS allowed \
+           WHERE r.installation_id = s.installation AND r.channel_id = s.room) AS allowed, \
+         coalesce(",
+        authz::open_to_all_predicate!(),
+        ", false) AS everyone \
          FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bytea[]) WITH ORDINALITY \
            AS s (installation, bot, room, token, n) \
          LEFT JOIN app_installations i ON i.id = s.installation \
@@ -162,6 +168,7 @@ async fn look_at_each(
             sees: row.room && !matches!(kept.why, Some(CantPlay::Private | CantPlay::KeptOut)),
             allowed: row.allowed,
             kept: kept.why,
+            everyone: row.everyone,
         })
         .collect())
 }
@@ -347,11 +354,11 @@ async fn of_bot(state: &AppState, bot: &BotPrincipal) -> Result<BotVoiceRooms, A
     require(bot, Scope::VoiceSpeak)?;
     let mut conn = state.pool.acquire().await?;
     let looks = rooms_of(&mut conn, bot).await?;
-    let seen: Vec<ChannelId> = (looks.iter())
+    let seen: HashMap<ChannelId, bool> = (looks.into_iter())
         .filter(|(_, look)| look.sees)
-        .map(|(room, _)| *room)
+        .map(|(room, look)| (room, look.everyone))
         .collect();
-    let ids: Vec<Uuid> = seen.iter().map(|room| room.as_uuid()).collect();
+    let ids: Vec<Uuid> = seen.keys().map(|room| room.as_uuid()).collect();
     let named: Vec<(Uuid, String)> =
         sqlx::query_as("SELECT id, name FROM channels WHERE id = ANY($1) ORDER BY name, id")
             .bind(ids)
@@ -360,13 +367,14 @@ async fn of_bot(state: &AppState, bot: &BotPrincipal) -> Result<BotVoiceRooms, A
     let named = named
         .into_iter()
         .map(|(id, name)| (ChannelId::from_uuid(id), name));
-    let (seen, names): (Vec<_>, Vec<_>) = named.unzip();
-    let now = state.hub.heard_in(bot.user.id, &seen);
-    let rooms = seen.into_iter().zip(names).zip(now);
+    let (rooms, names): (Vec<_>, Vec<_>) = named.unzip();
+    let now = state.hub.heard_in(bot.user.id, &rooms);
+    let rooms = rooms.into_iter().zip(names).zip(now);
     let rooms = rooms.map(|((channel_id, name), (anyone, _))| BotVoiceRoomDto {
         channel_id,
         name,
         anyone,
+        everyone: seen.get(&channel_id) == Some(&true),
     });
     Ok(BotVoiceRooms {
         rooms: rooms.collect(),
@@ -401,6 +409,19 @@ pub async fn changed(state: &AppState) {
         tracing::warn!(error = %e, "looking at what bots in voice rooms may do failed");
     }
     state.speaking_changed.send_replace(());
+}
+
+/// Who sees `room` changed: the bots that may play there hear whether everybody does.
+pub async fn seen_by_others(state: &AppState, room: ChannelId) {
+    let any = "SELECT EXISTS (SELECT 1 FROM bot_voice_rooms WHERE channel_id = $1)";
+    let any: Result<bool, _> = sqlx::query_scalar(any)
+        .bind(room.as_uuid())
+        .fetch_one(&state.pool)
+        .await;
+    // Each connected bot looks at its rooms again: not for a room that none plays in.
+    if any.unwrap_or(true) {
+        state.speaking_changed.send_replace(());
+    }
 }
 
 /// What `users` can read, or may do, changed: [`changed`] if one of them is a bot that plays.

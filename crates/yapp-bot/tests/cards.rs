@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use yapp_bot::types::{ChannelId, UserId};
-use yapp_bot::{BotToken, Card, Client, Message};
+use yapp_bot::{BotToken, Card, Client, Message, TestRun};
 
 /// The next request on `tcp`: its first line and its JSON body, if any.
 async fn read(tcp: &mut TcpStream) -> (String, Value) {
@@ -108,6 +108,32 @@ async fn an_older_server_gets_the_text_and_the_buttons() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen[1].1["body"], "Who's in?");
     assert_eq!(kinds(&seen[1].1), ["button"]);
+}
+
+/// A card with rows for a server from before them (`message_cards.v2`).
+#[tokio::test]
+async fn a_server_with_cards_alone_gets_the_card_without_the_rows() {
+    let run = || TestRun::new(212).failed("an empty basket can't be paid", "got 200");
+    let whole = || Message::text("Failed").card(Card::new().heading("Tests").tests(run()));
+    let sent = async |features: Value, message: Message| {
+        let (client, seen) = server(features).await;
+        client.post(ChannelId::new(), message).await.unwrap();
+        let seen = seen.lock().unwrap();
+        seen[1].1["components"].clone()
+    };
+    let old = json!(["message_cards.v1"]);
+    let kinds = |components: &Value| {
+        let content = components[0]["content"].as_array().unwrap();
+        (content.iter())
+            .map(|node| node["type"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&sent(old.clone(), whole()).await), ["heading"]);
+    let both = json!(["message_cards.v1", "message_cards.v2"]);
+    assert_eq!(kinds(&sent(both, whole()).await), ["heading", "rows"]);
+    // Nothing left of it is no card.
+    let rows = Message::text("Failed").card(Card::new().tests(run()));
+    assert_eq!(sent(old, rows).await, Value::Null);
 }
 
 #[tokio::test]

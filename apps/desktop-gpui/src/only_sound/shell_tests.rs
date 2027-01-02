@@ -788,3 +788,22 @@ fn the_tabs_and_the_buttons_are_in_the_narrowest_window(cx: &mut TestAppContext)
         );
     }
 }
+
+#[gpui::test]
+fn that_it_couldnt_be_listed_is_said_at_once(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    s.open();
+    s.o.shell(|s, _, cx| {
+        let picker = s.modal_view::<super::SoundPickerDialog>(ModalKind::SoundPicker);
+        picker
+            .expect("open")
+            .update(cx, |p, cx| p.pretend_failed("denied", cx));
+    });
+    let why = "Couldn't list what plays: denied";
+    let tree = s.tree();
+    assert!(
+        tree.said().contains(&("Assertive", why)),
+        "{:?}",
+        tree.said()
+    );
+}

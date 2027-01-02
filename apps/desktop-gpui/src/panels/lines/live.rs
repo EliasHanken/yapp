@@ -35,9 +35,10 @@ use crate::keys;
 use crate::shell::Shell;
 use crate::terminal_screen::skipped;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::{button_over, primary_button};
 use crate::ui::empty_state::{drawn_empty_state, moves_row};
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
+use crate::ui::press::ROUND;
 use crate::ui::problem::alert;
 
 /// Lines that say something's wrong are told to a screen reader once in so long.
@@ -500,10 +501,8 @@ impl LinesBox {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         sheet.follow.as_ref().filter(|follow| follow.unseen)?;
-        let button = secondary_button("lines-newer", "New lines", t)
+        let button = button_over("lines-newer", "New lines", t.colors.bg, ROUND, t)
             .debug_selector(|| "lines-newer".into())
-            .bg(t.colors.bg)
-            .rounded_full()
             .py(px(3.0))
             .text_size(px(t.size.small))
             .on_click(cx.listener(|this, _, window, cx| this.go_to_the_newest(window, cx)));

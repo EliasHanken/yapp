@@ -69,6 +69,8 @@ pub(super) struct Aside {
     wish: Arc<watch::Sender<Wish>>,
     turns: SharedTurns,
     task: JoinHandle<()>,
+    /// Hands what you say to whom it's for ([`super::handing`]).
+    hands_over: JoinHandle<()>,
 }
 
 type SharedTurns = Arc<Mutex<Turns>>;
@@ -86,6 +88,8 @@ impl Aside {
         events: CallEvents,
     ) -> Self {
         let (wish, wished) = watch::channel(Wish::default());
+        let hands_over = microphone.clone().hand_over(direct.clone());
+        let hands_over = yapp_client_core::spawning::spawn(hands_over);
         let turns = Arc::new(Mutex::new(Turns::new(microphone.clone(), direct)));
         let talk = Talk {
             turns: turns.clone(),
@@ -112,6 +116,7 @@ impl Aside {
             wish: Arc::new(wish),
             turns,
             task,
+            hands_over,
         }
     }
 
@@ -146,6 +151,7 @@ impl Aside {
 
     pub(super) fn stop(&self) {
         self.task.abort();
+        self.hands_over.abort();
     }
 }
 
@@ -268,6 +274,7 @@ impl Talk {
             return;
         }
         let mut happens = self.sounds.room.subscribe();
+        let microphone = self.sounds.microphone.clone();
         loop {
             let wait = {
                 let turns = self.turns.clone();
@@ -286,6 +293,7 @@ impl Talk {
                 },
                 known = self.telling.done() => self.told(known),
                 placed = self.placing.done() => self.placed(placed),
+                () = microphone.handed_to_others() => {}
                 () = tokio::time::sleep(wait) => {}
             }
         }
@@ -398,6 +406,7 @@ impl Talk {
     fn say(&mut self, way: Way, wanted: bool, is_aside: bool) {
         let now = match way.is_open() && (way.taken || is_aside) {
             _ if !wanted => AsideWay::Off,
+            _ if self.sounds.microphone.hands_over_late() => AsideWay::Failed,
             true if is_aside => AsideWay::Open,
             true => AsideWay::Ready,
             false if self.placing.failed.max(self.telling.failed) > WAITS.len() => AsideWay::Failed,

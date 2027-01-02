@@ -11,7 +11,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, eventually};
-use yapp_client_core::cache::MessageView;
+use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::{
     ClientError, ClientHandle, ConnectionState, Picture, PictureHold, PictureSent, PictureTo,
 };
@@ -45,6 +45,19 @@ fn rows(c: &ClientHandle, ch: ChannelId) -> Vec<MessageView> {
         return Vec::new();
     };
     v.rows(0..v.len()).unwrap()
+}
+
+/// The newest message there is sent, and this computer's clock is past it. A message has this
+/// computer's time until it's sent and the server's from then on, which may be a little ahead:
+/// only now is the next one surely newer.
+async fn sent_and_past(c: &ClientHandle, ch: ChannelId) {
+    let past = || async {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        rows(c, ch).last().is_some_and(|newest| {
+            newest.state == DeliveryState::Sent && i128::from(newest.created_at_ms) < now
+        })
+    };
+    assert!(eventually(T, past).await);
 }
 
 /// How many files the server holds, sent or not.
@@ -245,10 +258,10 @@ async fn the_places_you_wrote_in_last_come_newest_first(pool: PgPool) {
     assert_eq!(alice.last_written_in(5).unwrap(), []);
     let direct = alice.open_direct(&[env.s.bob]).await.unwrap();
     alice.send_message(general, "one").await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    sent_and_past(&alice, general).await;
     alice.send_message(direct, "two").await.unwrap();
     assert_eq!(alice.last_written_in(5).unwrap(), [direct, general]);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    sent_and_past(&alice, direct).await;
     alice.send_message(general, "three").await.unwrap();
     assert_eq!(alice.last_written_in(5).unwrap(), [general, direct]);
     assert_eq!(alice.last_written_in(1).unwrap(), [general]);
@@ -256,8 +269,8 @@ async fn the_places_you_wrote_in_last_come_newest_first(pool: PgPool) {
     assert!(eventually(T, || async { rows(&bob, direct).len() == 1 }).await);
     assert_eq!(bob.last_written_in(5).unwrap(), []);
     // One still waiting to go counts too: you just wrote there.
+    sent_and_past(&alice, general).await;
     env.stop_server().await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
     alice.send_message(direct, "four").await.unwrap();
     assert_eq!(alice.last_written_in(5).unwrap(), [direct, general]);
 }

@@ -29,6 +29,7 @@ pub mod ffi {
         fn set(self: &CaptureProcessorSlot, processor: Box<CaptureProcessorWrapper>);
         fn clear(self: &CaptureProcessorSlot);
         fn capture_frames_processed() -> u64;
+        fn recorded_in_hand() -> bool;
     }
 
     impl SharedPtr<CaptureProcessorSlot> {}

@@ -15,7 +15,7 @@ use crate::remote::Known;
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, secondary_button};
 use crate::ui::focus::reachable;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::ui::waiting::waiting;
 
 /// The narrowest a fact is: half the card, so two stand side by side.
@@ -127,7 +127,7 @@ fn in_common(
         .cursor_pointer()
         .hover(|s| s.text_color(c.text))
         .focus_visible(|s| s.border_color(c.focus_ring))
-        .tooltip(Tooltip::builder(model::in_common_line(names), *t))
+        .tip(Tooltip::builder(model::in_common_line(names), *t))
         .debug_selector(|| format!("{:?}", CardAction::ShowInCommon))
         .on_click(move |click, window, cx| on(CardAction::ShowInCommon, click, window, cx))
         .into_any_element()

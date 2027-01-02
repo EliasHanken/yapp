@@ -56,7 +56,7 @@ async fn a_panel_is_listed_read_pressed_and_gone(pool: PgPool) {
                     title = \"Scores\"\n";
     let app = json!({ "manifest": manifest });
     let app = ask(&env, &alice, post("/v1/apps"), app).await;
-    let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets", "messages:write"] });
+    let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets", "messages:write"], "proof": { "password": support::PW } });
     let path = format!("/v1/workspaces/{}/apps", env.s.ws_a);
     let installed = ask(&env, &alice, post(&path), install).await;
     let bot = installed["token"].as_str().unwrap().to_owned();

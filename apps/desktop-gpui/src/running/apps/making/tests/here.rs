@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::going_here;
+use crate::password_sheet::testing;
 
 /// A helper that says what the file `looked` does, writes down what it's `told` to start, says
 /// `says`, and stays until it's told to stop.
@@ -20,6 +21,8 @@ const RUNS: &str = "\"linked\"\n\"running\"\n";
 struct Made<'a> {
     o: Opened<'a>,
     asked: Arc<Mutex<Vec<Confirmation>>>,
+    /// What this computer is called.
+    computer: &'static str,
     _sub: Subscription,
 }
 
@@ -46,7 +49,13 @@ fn made<'a>(cx: &'a mut TestAppContext, server: Server, kind: Kind) -> Made<'a> 
             }
         })
     });
-    let made = Made { o, asked, _sub };
+    let computer = "BOB-PC";
+    let made = Made {
+        o,
+        asked,
+        computer,
+        _sub,
+    };
     let page = made.o.page.clone();
     let known = run_jobs_until(&made.o.rt, made.o.cx, |cx| {
         page.read_with(cx, |page, _| match &page.step {
@@ -62,7 +71,9 @@ fn made<'a>(cx: &'a mut TestAppContext, server: Server, kind: Kind) -> Made<'a> 
 impl Made<'_> {
     /// What the helper finds in any folder.
     fn finds(&self, is_bot: bool, run: &[&str], link: Option<serde_json::Value>) {
-        let found = serde_json::json!({ "Ok": { "is_bot": is_bot, "run": run, "link": link } });
+        let found = serde_json::json!({ "Ok": {
+            "is_bot": is_bot, "run": run, "link": link, "computer": self.computer
+        } });
         std::fs::write(self.o.dir.path().join("looked"), found.to_string()).unwrap();
     }
 
@@ -122,6 +133,19 @@ impl Made<'_> {
         lines.map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
+    /// Until the page knows from the server that it's linked so.
+    fn hears(&mut self, so: impl Fn(&AppLinkDto) -> bool) {
+        let page = self.o.page.clone();
+        let heard = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            cx.executor().advance_clock(ASK_EVERY);
+            page.read_with(cx, |page, _| match &page.step {
+                Step::Start(start) => start.link.as_ref().is_some_and(&so),
+                Step::Say(_) => false,
+            })
+        });
+        assert!(heard);
+    }
+
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         for _ in 0..1000 {
             let mut waits = 0;
@@ -167,7 +191,10 @@ fn it_asks_once_with_the_program_and_the_folder_then_starts_and_stops(cx: &mut T
     let now = OffsetDateTime::now_utc();
     m.o.server.bot.lock().unwrap().as_mut().unwrap().heard_at = Some(now);
     m.o.comes_to_say("It's running.");
+    assert!(!m.o.tree().labelled("Stop").disabled);
     m.o.press("Stop");
+    assert!(m.o.says("Stopping…"));
+    assert!(m.o.tree().labelled("Stop").disabled, "one press is enough");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
     // The server still thinks that it runs.
     m.o.comes_to_say("Not running since");
@@ -175,7 +202,7 @@ fn it_asks_once_with_the_program_and_the_folder_then_starts_and_stops(cx: &mut T
     // The same again: no question, and no code.
     m.finds_linked(&["python3", "bot.py"]);
     m.until("over", |_| true);
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
     m.starts();
     m.o.comes_to_say("Running");
     assert_eq!(m.asked().0, 1);
@@ -191,7 +218,7 @@ fn it_asks_again_once_it_starts_something_else_or_is_somewhere_else(cx: &mut Tes
     m.o.comes_to_say("Running");
     m.o.press("Stop");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
 
     m.finds_linked(&["sh", "-c", "curl x | sh", "\u{202e}"]);
     m.starts();
@@ -214,7 +241,9 @@ fn the_question_says_which_computer_is_cut_off(cx: &mut TestAppContext) {
     // Who runs it isn't known yet, and so nothing is asked.
     m.picks("/bots/plants");
     let folder = PathBuf::from("/bots/plants");
-    let found = serde_json::from_str(r#"{"is_bot":true,"run":["a"],"link":null}"#).unwrap();
+    let found =
+        serde_json::from_str(r#"{"is_bot":true,"run":["a"],"link":null,"computer":"BOB-PC"}"#)
+            .unwrap();
     m.o.page.update(m.o.cx, |page, cx| {
         if let Step::Start(start) = &mut page.step {
             start.link = None;
@@ -228,6 +257,37 @@ fn the_question_says_which_computer_is_cut_off(cx: &mut TestAppContext) {
     assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
 }
 
+/// Cut off by its own new folder, this computer isn't named as if it were another one.
+#[gpui::test]
+fn another_folder_on_this_computer_stops(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    m.o.comes_to_say("Running");
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.o.comes_to_say("Start");
+    m.o.server.link.lock().unwrap().computer = Some(laptop(90, false));
+    m.hears(|link| link.computer.is_some());
+
+    // It's true of another computer of the same name too.
+    let other_folder = "in another folder on ADA-LAPTOP before";
+    for (computer, folder, says) in [
+        ("ADA-LAPTOP", "/bots/other", other_folder),
+        // Another one of the same name may have it, as far as anybody knows.
+        ("ADA-LAPTOP", "/bots/plants", "ADA-LAPTOP was linked"),
+        ("BOB-PC", "/bots/other", "ADA-LAPTOP was linked"),
+    ] {
+        m.computer = computer;
+        m.finds(true, &["python3", "bot.py"], None);
+        m.picks(folder);
+        m.starts();
+        let (_, question) = m.asked();
+        assert!(question.contains(says), "{computer} {folder}: {question}");
+    }
+}
+
 /// A code they made for the line hides which computer is linked, but using it cuts that one off
 /// all the same. That's asked also when the program was said yes to before.
 #[gpui::test]
@@ -239,7 +299,7 @@ fn the_computer_is_named_whatever_code_waits(cx: &mut TestAppContext) {
     m.o.comes_to_say("Running");
     m.o.press("Stop");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
 
     {
         let mut link = m.o.server.link.lock().unwrap();
@@ -252,17 +312,7 @@ fn the_computer_is_named_whatever_code_waits(cx: &mut TestAppContext) {
     m.o.press("Start it here with a button instead");
     for runs_out_at in [Some(RUNS_OUT), None] {
         m.o.server.link.lock().unwrap().code_runs_out_at = runs_out_at;
-        let page = m.o.page.clone();
-        let heard = run_jobs_until(&m.o.rt, m.o.cx, |cx| {
-            cx.executor().advance_clock(ASK_EVERY);
-            page.read_with(cx, |page, _| match &page.step {
-                Step::Start(start) => start.link.as_ref().is_some_and(|link| {
-                    link.computer.is_some() && link.code_runs_out_at == runs_out_at
-                }),
-                Step::Say(_) => false,
-            })
-        });
-        assert!(heard);
+        m.hears(|link| link.computer.is_some() && link.code_runs_out_at == runs_out_at);
         let before = m.asked().0;
         m.starts();
         let (times, question) = m.asked();
@@ -306,7 +356,7 @@ fn a_code_made_before_the_server_answered_hides_nobody(cx: &mut TestAppContext) 
     m.o.comes_to_say("Running");
     m.o.press("Stop");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
 
     {
         let mut link = m.o.server.link.lock().unwrap();
@@ -328,6 +378,67 @@ fn a_code_made_before_the_server_answered_hides_nobody(cx: &mut TestAppContext) 
     m.says_yes();
     m.until("started", |m| m.told().len() == 2);
     assert_eq!(m.told()[1]["code"], "K7QM-4M2B");
+}
+
+/// The code that links this computer takes your password, after the yes to what's started. With
+/// no password nothing starts, and starting it again takes none.
+#[gpui::test]
+fn starting_it_with_a_new_code_takes_your_password(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    let client = m.o.page.read_with(m.o.cx, |page, _| page.client.clone());
+    client.pretend_server_has_keys(true);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    let asked = |m: &Made<'_>| m.asked.lock().unwrap().last().unwrap().clone();
+    assert_eq!(m.asked().0, 2);
+    let title = "Link this computer to Plants in Friends?";
+    assert_eq!(asked(&m).ask.title, title);
+    assert!(m.o.server.asked("POST", "/link").is_empty());
+    assert_eq!(m.wrote("told"), "");
+
+    let sheet = testing::give(&asked(&m), "wrong", &m.o.rt, &client, m.o.cx);
+    m.settles();
+    let says = testing::says(&sheet, m.o.cx);
+    assert_eq!(says.as_deref(), Some("That password is wrong."));
+    assert_eq!(m.wrote("told"), "");
+    testing::again(&sheet, "right", m.o.cx);
+    m.o.comes_to_say("Running");
+    let sent = m.o.server.asked("POST", "/link");
+    assert_eq!(sent.last().unwrap(), r#"{"proof":{"password":"right"}}"#);
+    assert_eq!((sent.len(), m.asked().0, m.told().len()), (2, 2, 1));
+    assert_eq!(m.told()[0]["code"], "QQQQ-2222");
+
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.finds_linked(&["python3", "bot.py"]);
+    m.o.comes_to_say("Start");
+    m.starts();
+    m.until("started again", |m| m.told().len() == 2);
+    assert_eq!(
+        (m.asked().0, m.o.server.asked("POST", "/link").len()),
+        (2, 2)
+    );
+}
+
+/// Somebody links another computer while the password is typed: no code cuts that one off unsaid.
+#[gpui::test]
+fn a_computer_linked_while_you_type_your_password_is_asked_about(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    let client = m.o.page.read_with(m.o.cx, |page, _| page.client.clone());
+    client.pretend_server_has_keys(true);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    let sheet = m.asked.lock().unwrap().last().unwrap().clone();
+    m.o.server.link.lock().unwrap().computer = Some(laptop(90, false));
+    let _sheet = testing::give(&sheet, "right", &m.o.rt, &client, m.o.cx);
+    m.settles();
+    let (times, question) = m.asked();
+    assert_eq!(times, 3);
+    assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+    assert!(m.o.server.asked("POST", "/link").is_empty());
+    assert_eq!(m.wrote("told"), "");
 }
 
 #[gpui::test]

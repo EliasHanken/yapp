@@ -51,7 +51,7 @@ pub mod webhook;
 
 pub use api::{Client, Page};
 pub use bot::{Bot, Dispatched};
-pub use card::Card;
+pub use card::{Card, TestRun};
 pub use error::{Error, Result};
 pub use interaction::Interaction;
 pub use later::WENT_WRONG;
@@ -66,6 +66,9 @@ pub mod types {
     pub use yapp_domain::{
         AppId, ChannelId, ClientMessageId, DeliveryId, DocChange, DocEditId, DocId, InstallationId,
         InteractionId, MessageId, UserId, WorkspaceId,
+    };
+    pub use yapp_protocol::agent_doing::{
+        AgentDoingKind, HOLDS_FOR_S, MOST_HELPERS, SayAgentDoingRequest, helpers_of,
     };
     pub use yapp_protocol::agent_tabs::{
         FileIs, JobFile, JobFiles, JobHow, JobPage, JobStep, LinesChanged, MakeTabRequest, StepHow,
@@ -91,6 +94,8 @@ pub mod types {
     pub use yapp_protocol::panels::{
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
-    pub use yapp_protocol::version::{AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, BOT_FORWARDED};
+    pub use yapp_protocol::version::{
+        AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, BOT_FORWARDED, MESSAGE_CARDS_2,
+    };
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

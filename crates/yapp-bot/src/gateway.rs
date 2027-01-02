@@ -200,11 +200,13 @@ fn took(
                 allowed,
                 anyone,
                 listened,
+                everyone,
             }) => bot.heard(VoiceNews::Room {
                 channel,
                 allowed,
                 anyone,
                 listened,
+                everyone,
             }),
             Ok(BotServerFrame::VoiceEnded {
                 channel_id: channel,

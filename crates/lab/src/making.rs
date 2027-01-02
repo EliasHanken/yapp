@@ -13,7 +13,7 @@ use yapp_protocol::panels::{ChangePanelRequest, PanelDto, PanelState, PanelsResp
 
 use crate::api::{Api, Session};
 use crate::bots::at_home;
-use crate::seed::{channel_named, password};
+use crate::seed::{channel_named, password, proof};
 use crate::story::{Press, Story};
 
 /// How long a program has for its first page, and for each press before the next one.
@@ -35,6 +35,7 @@ pub async fn make_panel(
         name: name.to_owned(),
         bot,
         writes: false,
+        proof: Some(proof(&story.owner().name)),
     };
     let path = ["v1", "channels", &id, "panels", "make"];
     let made: MadePanelResponse = owner.post(&path, &ask).await?;

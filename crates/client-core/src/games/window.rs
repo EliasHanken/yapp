@@ -256,7 +256,7 @@ type Said = FramedRead<ChildStdout, LinesCodec>;
 /// the pipe does.
 fn started(program: &Path, ends_with_us: bool) -> io::Result<(Child, ChildStdin, Said)> {
     let kept = ENVIRONMENT.iter().copied();
-    let mut child = Command::new(program)
+    let mut child = Command::from(yapp_quiet_start::command(program))
         .env_clear()
         .envs(kept.filter_map(|name| Some((name, std::env::var_os(name)?))))
         .stdin(Stdio::piped())

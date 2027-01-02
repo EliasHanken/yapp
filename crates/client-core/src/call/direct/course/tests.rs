@@ -302,6 +302,21 @@ fn a_path_that_goes_quiet_is_listened_to_again_after_longer_each_time() {
     assert_eq!(a.wake_at(), Some(at + FIRST_WAIT));
 }
 
+/// As on a computer too busy for it at first. It's there, so nothing is made anew.
+#[test]
+fn a_path_that_is_there_before_it_works_is_waited_for() {
+    let now = Instant::now();
+    let (me, them) = two();
+    let (mut a, acts) = offered(me, them, now);
+    let (the_try, id) = the_offer(acts);
+    a.signal(room(1), them, answer(id), now);
+    assert_eq!(a.news(the_try, DirectNews::Quiet, now), []);
+    assert_eq!(a.due(now + TRY_FOR), []);
+    let at = now + TRY_FOR * 2;
+    a.news(the_try, DirectNews::Works, at);
+    assert_eq!(a.due(at + FIRST_WAIT), [Do::Listen(the_try)]);
+}
+
 /// As when a replaced microphone takes the voice out of the room for a moment.
 #[test]
 fn a_connection_that_is_over_is_made_again_after_longer_each_time() {

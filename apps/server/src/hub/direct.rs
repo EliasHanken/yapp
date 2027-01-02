@@ -87,12 +87,16 @@ impl Hub {
     /// with nothing sent, unless `to` is still [`Hub::direct_peer`] of that seat. One that
     /// stands between these two seats isn't made again, or their apps would start anew: as
     /// one connects while the other joins, both ask, and the second is told it still stands.
+    ///
+    /// Without an answer to say it in (`by_gateway`), `session` is told of a new offer here as
+    /// well, before the other device can send it a signal.
     pub fn offer_direct(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
         to: UserId,
+        by_gateway: bool,
     ) -> Option<DirectOffer> {
         let mut out = Outbox::default();
         {
@@ -108,6 +112,9 @@ impl Hub {
                 channel_id: channel,
                 direct: DirectOffer::Offered,
             };
+            if by_gateway {
+                inner.tell_direct(&mut out, (user, session), &offered);
+            }
             inner.tell_direct(&mut out, peer, &offered);
         }
         self.finish_voice(out);
@@ -165,10 +172,10 @@ impl Hub {
 
     /// `user`'s device `session` just connected: what it was told of a direct connection
     /// may have been lost, so it's told how that stands. One that was offered none hears
-    /// nothing: returns the call it's in then.
+    /// nothing. Returns the call it's in if no offer stands there.
     pub fn tell_direct_again(&self, user: UserId, session: SessionId) -> Option<ChannelId> {
         let mut out = Outbox::default();
-        {
+        let without = {
             let inner = self.read();
             let Some((channel_id, stands)) = inner.seats.direct_word(user, session) else {
                 let seat = inner.seats.holder(user)?;
@@ -180,9 +187,10 @@ impl Hub {
             };
             let frame = ServerFrame::CallDirect { channel_id, direct };
             inner.tell_direct(&mut out, (user, session), &frame);
-        }
+            (!stands).then_some(channel_id)
+        };
         self.finish_voice(out);
-        None
+        without
     }
 
     /// Send `frame` from `session`, the device holding `user`'s seat in `channel`'s

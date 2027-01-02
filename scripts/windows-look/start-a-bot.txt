@@ -105,8 +105,7 @@ key enter
 until Answer 5:
 programs
 watch
-clock menu
-press Quit YAPP
+quit clock
 gone
 app alice
 wait 6000
@@ -197,6 +196,23 @@ picture 17-no-python.png
 names
 gone
 
+part Python installed while YAPP is open
+python installed
+press Start
+until on this computer?
+press Start it
+until Running
+open #general
+type /tulips hello
+key enter
+until Answer 1:
+open apps
+wait 1500
+press Open its page: Tulips
+until Running
+press Stop
+gone
+
 part Only the Store's python3
 python store
 fresh alice
@@ -265,8 +281,7 @@ type /tulips start
 key enter
 until Answer 2:
 programs
-clock menu
-press Quit YAPP
+quit clock
 gone
 
 part YAPP in a job object: ended by force

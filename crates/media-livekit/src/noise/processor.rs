@@ -65,6 +65,9 @@ pub(crate) enum Running {
     /// Too slow even for RNNoise, or a capture format it can't take: the audio passes,
     /// and libwebrtc's own suppressor should take over.
     GaveUp = 4,
+    /// RNNoise, in place of a DFN3 that would run well: nobody is there to hear it
+    /// ([`NoiseControl::alone`]).
+    Resting = 5,
 }
 
 impl Running {
@@ -74,6 +77,7 @@ impl Running {
             2 => Running::Dfn3,
             3 => Running::Rnnoise,
             4 => Running::GaveUp,
+            5 => Running::Resting,
             _ => Running::Starting,
         }
     }
@@ -105,6 +109,8 @@ fn unpack(n: u8) -> (Running, Option<NoiseFallback>) {
 struct Shared {
     /// Whether Strong's suppressor should run.
     wanted: AtomicBool,
+    /// Whether nobody else is in the call ([`NoiseControl::alone`]).
+    alone: AtomicBool,
     /// Counts the times it was asked for anew: each is a fresh chance after a fallback.
     asked: AtomicU32,
     /// What runs, and why while it's a fallback ([`pack`]).
@@ -147,6 +153,13 @@ impl NoiseControl {
                 .running
                 .store(pack(Running::Starting, None), Ordering::SeqCst);
         }
+    }
+
+    /// Whether nobody else is in the call. DFN3 rests then, and RNNoise does its work at a
+    /// small part of the cost: your own ring still lights for your voice, and not for your
+    /// keyboard. DFN3 stays loaded, and takes the first frame after somebody came.
+    pub(crate) fn alone(&self, alone: bool) {
+        self.0.alone.store(alone, Ordering::SeqCst);
     }
 
     /// Loads DFN3 on a thread of its own and hands it to the processor, unless that
@@ -248,6 +261,8 @@ pub(crate) struct CaptureNoise {
     clean_since: Option<Instant>,
     /// It panicked: for good, as its state can't be trusted.
     broken: bool,
+    /// See [`CaptureNoise::heard_here`].
+    heard_here: bool,
     used: Used,
     last_frame: Option<Instant>,
     /// [`Shared::asked`] as last seen.
@@ -278,6 +293,7 @@ impl CaptureNoise {
     pub(crate) fn with_clock(gain: bool, clock: SharedClock) -> (CaptureNoise, NoiseControl) {
         let shared = Arc::new(Shared {
             wanted: AtomicBool::new(false),
+            alone: AtomicBool::new(false),
             asked: AtomicU32::new(0),
             running: AtomicU8::new(pack(Running::Starting, None)),
             retries: AtomicU32::new(0),
@@ -299,6 +315,7 @@ impl CaptureNoise {
             cool_down: COOL_DOWN,
             clean_since: None,
             broken: false,
+            heard_here: false,
             used: Used::Neither,
             last_frame: None,
             asked: 0,
@@ -328,6 +345,12 @@ impl CaptureNoise {
     pub(crate) fn with_light(mut self, light: Box<dyn Suppressor + Send>) -> CaptureNoise {
         self.light = light;
         self
+    }
+
+    /// Whether something on this computer listens to you ([`crate::ear`]): it gets DFN3's
+    /// result, also while nobody else is in the call.
+    pub(crate) fn heard_here(&mut self, heard: bool) {
+        self.heard_here = heard;
     }
 
     /// The capture is at `rate` from now on. Allocates: not per frame.
@@ -383,7 +406,7 @@ impl CaptureNoise {
             Running::Rnnoise => Some(NoiseFallback::Unavailable),
             Running::GaveUp if self.gave_up && !self.broken => Some(NoiseFallback::TooSlow),
             Running::GaveUp => Some(NoiseFallback::Unavailable),
-            Running::Starting | Running::Bypass | Running::Dfn3 => None,
+            Running::Starting | Running::Bypass | Running::Dfn3 | Running::Resting => None,
         }
     }
 
@@ -432,7 +455,9 @@ impl CaptureNoise {
             self.used = Used::Neither;
             return Running::Bypass;
         }
-        if self.retry_at.is_some_and(|at| now >= at) {
+        let rests = self.shared.alone.load(Ordering::SeqCst) && !self.heard_here;
+        // Resting, a try would try nothing: it waits for somebody to come.
+        if !rests && self.retry_at.is_some_and(|at| now >= at) {
             // The cool-down is over: DFN3 again (a fresh start, as after any pause).
             self.retry_at = None;
             self.another_chance();
@@ -451,8 +476,9 @@ impl CaptureNoise {
         {
             self.dfn3 = offer.take();
         }
+        let would_run = !self.dfn3_too_slow && self.resamplers.is_none();
         let running = match &mut self.dfn3 {
-            Some(dfn3) if !self.dfn3_too_slow && self.resamplers.is_none() => {
+            Some(dfn3) if would_run && !rests => {
                 if self.used != Used::Dfn3 {
                     // Running again after a pause, a fallback or a gap: nothing from
                     // before may come out.
@@ -504,6 +530,10 @@ impl CaptureNoise {
                 if loading && self.dfn3.is_none() && self.resamplers.is_none() {
                     // Standing in for a moment, until DFN3 is here.
                     Running::Starting
+                } else if rests && would_run && self.dfn3.is_some() {
+                    // Not a clean run of DFN3's ([`CLEAN_RUN`]).
+                    self.clean_since = None;
+                    Running::Resting
                 } else {
                     Running::Rnnoise
                 }

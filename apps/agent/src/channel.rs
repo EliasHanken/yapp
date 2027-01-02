@@ -13,12 +13,14 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::time::Instant;
+use yapp_bot::Card;
 use yapp_bot::types::{BotMessageDto, DocChange};
 use yapp_domain::{DocEditId, DocId, DocPictureId, MessageId, Seq};
 
 use crate::board::{Board, Show};
 use crate::checked::{Checked, HELD_BACK, looks_like_a_token};
 use crate::deletes::Deletes;
+use crate::in_answer::{InAnswer, KEPT, TOO_OLD};
 use crate::job::{Ended, shown};
 use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{self, Asked, AtWork, Job, Made, Not, Write};
@@ -75,7 +77,8 @@ pub const INSTRUCTIONS: &str = "You're this person's agent in YAPP, their team's
     message_id=\"…\">. Do what they ask, and answer with the tool reply: message_id from the \
     tag, and your answer as text. They don't see what you write here. Answer each message once, \
     when you're done; use the tool say for a word in between, if it takes long: five \
-    times at most. Everybody in \
+    times at most. If a chart, a list or test results say it better, add_to_answer puts them under \
+    your answer: call it first. Everybody in \
     the channel reads it, so keep it short, and never put a password, a token or a key in it. \
     If another message of theirs comes while you work, answer it first, in a sentence, and then go \
     on. If you're asked to call the tool hello, do just that. Your person can stop you from there: \
@@ -218,6 +221,8 @@ struct Open {
     says: u32,
     /// Why every step is refused, once the channel heard that.
     shut: Option<&'static str>,
+    /// What stands under its answer.
+    shows: InAnswer,
     /// When the channel last heard that the console waits for a yes.
     asked: Option<Instant>,
     /// How often it heard that for something that's deleted.
@@ -239,6 +244,7 @@ impl Open {
             mute: false,
             says: 0,
             shut: None,
+            shows: InAnswer::default(),
             asked: None,
             deletes: 0,
         }
@@ -1214,6 +1220,12 @@ impl Channel {
         self.and_shown(then, now)
     }
 
+    /// Something its person should know of, that stops nothing.
+    pub fn tells(&self, what: &str) -> Vec<Do> {
+        let open = self.open.iter();
+        open.map(|open| Do::Say(open.id, what.to_owned())).collect()
+    }
+
     /// Whether to show it as typing now, as one shows a person: from its owner's message until its
     /// answer, unless it's the person's turn.
     pub fn types(&mut self, now: Instant) -> bool {
@@ -1408,6 +1420,36 @@ impl Channel {
             open.says += 1;
         }
         called
+    }
+
+    /// The AI puts something under the answer to the order it's on. To the other agent it says it in
+    /// words, which is all that one can read.
+    pub fn add_to_answer(&mut self, with: &Value) -> Called {
+        if self.stop.is_some() {
+            return Called::No(self.stopped());
+        }
+        if !self.me.shows_charts {
+            return Called::No(TOO_OLD.to_owned());
+        }
+        if self.open_letter().is_some() {
+            return Called::No(format!("{OF_THE_OTHER} Answer it in words."));
+        }
+        let given = &self.given;
+        let open = self.open.as_mut();
+        let open = open.filter(|open| given.get(&open.id) != Some(&true));
+        let Some(open) = open else {
+            return Called::No("There's no message of your person to answer.".to_owned());
+        };
+        match open.shows.add(with, &self.secrets) {
+            Ok(()) => Called::Told(KEPT.to_owned()),
+            Err(why) => Called::No(why),
+        }
+    }
+
+    /// What stands under the AI's answer to `answers`.
+    pub fn under(&self, answers: Option<MessageId>) -> Card {
+        let open = self.open.as_ref().filter(|open| answers == Some(open.id));
+        open.map_or_else(Card::new, |open| open.shows.card().clone())
     }
 
     /// The AI asks the other agent something. Only while it's on an order of its owner's, or on the

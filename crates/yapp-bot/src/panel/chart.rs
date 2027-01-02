@@ -1,4 +1,4 @@
-//! A chart on a page ([`super::PanelPage::chart`]), and what the server would say of it.
+//! A chart on a page ([`super::PanelPage::chart`]) or a card ([`crate::Card::chart`]), and what the server would say of it.
 
 use std::time::Duration;
 
@@ -31,14 +31,14 @@ const SMALLEST: f64 = 1e-300;
 /// - **A step without a number is `None`:** a gap in the line. Zero is a number.
 /// - **The app chooses the axis,** colours and size, and always writes the ends of the axis.
 ///   With [`low`](Self::low) and [`high`](Self::high) it stays the same from page to page.
-/// - **At most:** 8 charts on a page, each with 3 series of 120 numbers. For a longer time take
+/// - **At most:** 8 charts on a page and one on a card, each with 3 series of 120 numbers. For a longer time take
 ///   longer steps, each with its highest number, so nothing short is lost.
 /// - **No number** is further from zero than 1,000,000,000,000, nor nearer to it than 1e-300
 ///   unless it is zero.
 /// - **An older server** knows no charts. They're left out of the page there, the log says so
 ///   once, and the rest of the page is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chart(pub(super) Drawn);
+pub struct Chart(pub(crate) Drawn);
 
 /// One number of a chart, or none: made from any number, and from an `Option` of one. What
 /// isn't a number, like the result of `0.0 / 0.0`, is none.
@@ -56,6 +56,12 @@ macro_rules! whole_numbers {
 }
 
 whole_numbers!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize Number);
+
+impl Point {
+    pub(crate) fn into_number(self) -> Option<Number> {
+        self.0
+    }
+}
 
 impl From<f64> for Point {
     fn from(number: f64) -> Point {

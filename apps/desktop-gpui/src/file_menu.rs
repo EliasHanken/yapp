@@ -133,16 +133,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> E {
         let Some(menu) = menu else { return el };
+        let by_key = menu.clone();
         el.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, press: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.row_menu.right_clicked(menu, press, window, cx);
+                this.row_menu.right_clicked(menu.clone(), press, window, cx);
                 cx.notify();
             }),
         )
         .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-            this.row_menu.keyed(menu, window, cx);
+            this.row_menu.keyed(by_key.clone(), window, cx);
             cx.notify();
         }))
     }
@@ -167,7 +168,10 @@ impl Shell {
                 self.forget_image_failure(cx);
                 cx.notify();
             }
-            (FileAction::Open, _) => self.open_image_viewer(file.clone(), window, cx),
+            (FileAction::Open, _) => {
+                let pane = shown.map_or(ComposeTarget::Channel, |(pane, _)| pane);
+                self.open_image_viewer_from(file.clone(), pane, window, cx)
+            }
             (FileAction::Watch(_), _) => {
                 if let Some((pane, row)) = shown {
                     self.watch_or_pause(row, pane, file, window, cx);

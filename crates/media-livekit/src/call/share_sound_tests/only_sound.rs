@@ -71,10 +71,19 @@ fn sounds_sent(call: &LiveKitCall) -> Vec<String> {
     sounds.map(|p| p.name()).collect()
 }
 
-/// Until `call` has the sounds of these names in the room, and no others.
+/// Until `call` has the sounds of these names in the room, and no others: a screen's without
+/// the id of its share.
 async fn comes_to_send(call: &LiveKitCall, names: &[&str]) {
     let until = Instant::now() + T;
-    while sounds_sent(call) != names {
+    let sent = || {
+        sounds_sent(call)
+            .into_iter()
+            .map(|name| match name.split_once(':') {
+                Some((kind, _)) => kind.to_owned(),
+                None => name,
+            })
+    };
+    while !sent().eq(names.iter().copied()) {
         let sent = sounds_sent(call);
         assert!(Instant::now() < until, "{sent:?} sent, not {names:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;

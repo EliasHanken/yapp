@@ -295,14 +295,10 @@ fn an_edit_that_couldnt_be_saved_waits_too(cx: &mut TestAppContext) {
         s.save_edit(window, cx);
         s.go_to_chat(window, cx);
     });
-    o.run_jobs();
+    assert!(o.until(|s| s.edits_left.iter().any(|edit| !edit.saving)));
     in_a_thread(&mut o);
     assert_eq!(edited(&mut o).as_deref(), Some("Which branch"));
-    let (saving, error) = o.shell(|s, _, _| {
-        let edit = s.editing.as_ref().expect("editing");
-        (edit.saving, edit.error.clone())
-    });
-    assert!(!saving);
+    let error = o.shell(|s, _, _| s.editing.as_ref().and_then(|edit| edit.error.clone()));
     assert!(error.is_some_and(|e| e.starts_with("Not saved")));
 }
 

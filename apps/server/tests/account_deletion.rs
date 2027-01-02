@@ -191,7 +191,7 @@ async fn deletion_waits_seven_days_and_sign_in_cancels_it(pool: sqlx::PgPool) {
     let codes = yapp_server::recovery::renew(&c.pool, c.s.bob, PW)
         .await
         .unwrap();
-    yapp_server::recovery::confirm(&c.pool, c.s.bob, codes.batch)
+    yapp_server::recovery::confirm_for(&c.pool, c.s.bob, codes.batch)
         .await
         .unwrap();
     let r = c.delete_account(&again.token, delete_bob()).await;
@@ -634,7 +634,7 @@ async fn a_deleted_account_signs_in_nowhere(pool: sqlx::PgPool) {
     let codes = yapp_server::recovery::renew(&c.pool, c.s.bob, PW)
         .await
         .unwrap();
-    yapp_server::recovery::confirm(&c.pool, c.s.bob, codes.batch)
+    yapp_server::recovery::confirm_for(&c.pool, c.s.bob, codes.batch)
         .await
         .unwrap();
     c.delete_account(&bob, delete_bob()).await;
@@ -690,6 +690,7 @@ const KEPT: &[(&str, &str)] = &[
     ("app_asks", "answered_by"),
     ("app_installations", "installed_by"),
     ("app_installations", "token_holder"),
+    ("bot_tokens", "made_by"),
     ("apps", "developer_id"),
     ("app_installations", "bot_id"),
     ("official_bots", "bot_id"),

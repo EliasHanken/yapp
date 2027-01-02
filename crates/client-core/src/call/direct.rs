@@ -69,7 +69,8 @@ pub struct DirectTry(pub u64);
 pub enum DirectNews {
     /// What they send arrives steadily: it can be listened to ([`DirectWay::listen`]).
     Works,
-    /// Nothing arrives, or no sound where the media server has some. The engine has gone
+    /// Nothing arrives, or not steadily, or no sound where the media server has some. It may
+    /// be the first news of a connection that is there and doesn't work yet. The engine has gone
     /// back to the media server's copy by itself, and stays there until told otherwise.
     /// [`DirectNews::Works`] follows if it comes back.
     Quiet,

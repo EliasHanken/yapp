@@ -34,6 +34,7 @@ fn sharing(seat: VoiceStateDto) -> VoiceStateDto {
         sharing: Some(ShareDto {
             kind: Some(ShareKind::Screen),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         }),
         ..seat
     }

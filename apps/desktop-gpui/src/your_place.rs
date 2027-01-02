@@ -16,8 +16,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
+    MouseButton, ParentElement as _, Pixels, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::ConnectionState;
@@ -35,12 +36,15 @@ use crate::rail::{AROUND, dot_on_corner, number_on_corner, ringed};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::in_view::{follow, in_view};
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::{heading_button, section_label};
+use crate::ui::sheet;
 use crate::ui::shortcut;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::unread::badge;
 use crate::workspace_icon::corner;
 
@@ -85,6 +89,8 @@ pub(crate) struct YourPlace {
     without_channel: bool,
     /// How many of the others All messages shows; none while it's folded.
     unfolded: usize,
+    /// Where the sidebar is scrolled to.
+    scroll: ScrollHandle,
 }
 
 impl YourPlace {
@@ -110,6 +116,7 @@ impl YourPlace {
             reading: None,
             without_channel: false,
             unfolded: 0,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -386,14 +393,14 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .bg(c.selected)
+            .bg(c.fill)
             .child(icon(HOME_ICON, ON_THE_RAIL, tint));
         let button = ringed(div().id("home"), size, open, &t)
             .debug_selector(|| "home".into())
             .role(Role::Button)
             .aria_label(said(HOME, open, waits))
             .track_focus(&self.rail.yours)
-            .tooltip(Tooltip::with_keys(HOME, Some(keys::YOUR_PLACE.shown()), t))
+            .tip(Tooltip::with_keys(HOME, Some(keys::YOUR_PLACE.shown()), t))
             .on_click(cx.listener(|this, _, window, cx| this.open_your_place(window, cx)))
             .child(tile);
         // Beside it, or the ring would go over the number.
@@ -429,13 +436,13 @@ impl Shell {
         let foot = self.render_foot(window, cx);
         let messages = self.render_your_messages(cx);
         let header = div()
+            // Level with the page's header.
+            .mt(px(sheet::AROUND))
             .h(px(t.layout.header_height))
             .flex_none()
             .flex()
             .items_center()
             .px(Theme::space(2))
-            .border_b_1()
-            .border_color(c.line)
             .gap(Theme::space(1))
             .child(
                 div()
@@ -459,23 +466,23 @@ impl Shell {
             .w(px(t.layout.sidebar_width))
             .h_full()
             .bg(c.sidebar)
-            .border_r_1()
-            .border_color(c.line)
             .flex()
             .flex_col()
             .child(header)
             .child(
                 div()
+                    .on_children_prepainted(follow(&self.yours.scroll))
                     .id("your-rows")
+                    .debug_selector(|| "your-rows".into())
                     .flex_1()
                     .px(Theme::space(2))
                     .py(Theme::space(3))
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
-                    .child(self.render_your_places(cx))
+                    .child(in_view("your-places-in-view", self.render_your_places(cx)))
                     .child(messages)
-                    .scrolls(&t),
+                    .scrolls_with(&self.yours.scroll, &t),
             )
             .children(update_notice)
             .child(foot)
@@ -687,12 +694,10 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.new_direct(window, cx))),
             );
         let nobody = few.listed.is_empty().then(|| {
-            div()
+            note("Nobody yet. Write to someone with +.", &t)
                 .px(Theme::space(2))
                 .py(px(5.0))
                 .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child("Nobody yet. Write to someone with +.")
         });
         let all = (!few.others.is_empty()).then(|| self.render_all_messages(&few, cx));
         let more = few.others.len().saturating_sub(unfolded).min(MORE);
@@ -717,12 +722,12 @@ impl Shell {
             })
         };
         rows()
-            .child(heading)
+            .child(in_view("messages-heading-in-view", heading))
             .children(nobody)
             .children(list("your-messages", "Your conversations", listed))
-            .children(all)
+            .children(all.map(|all| in_view("all-messages-in-view", all)))
             .children(list("your-others", "Your other conversations", others))
-            .children(more)
+            .children(more.map(|more| in_view("more-messages-in-view", more)))
             .into_any_element()
     }
 
@@ -733,7 +738,9 @@ impl Shell {
     ) -> Option<AnyElement> {
         let direct = self.directs.iter().find(|d| d.id == channel)?.clone();
         let pinned = self.yours.pinned.contains(&channel);
-        Some(self.direct_row(&direct, pinned, cx))
+        let row = self.direct_row(&direct, pinned, cx);
+        let id = SharedString::from(format!("conversation-in-view-{channel}"));
+        Some(in_view(id, row).into_any_element())
     }
 
     /// The row that unfolds the others, with how many conversations there are in all. A dot

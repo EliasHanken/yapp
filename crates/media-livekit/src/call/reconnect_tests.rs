@@ -89,6 +89,7 @@ pub(super) fn pass(media: &LiveKit, channel: ChannelId, sources: &[MediaSource])
         url: pass.url,
         token: pass.token,
         microphone: sources.contains(&MediaSource::Microphone),
+        share_max_kbps: None,
     }
 }
 
@@ -143,12 +144,22 @@ pub(super) async fn placed_sharing(
     audio: Headless,
     screens: Arc<dyn ScreenSource>,
 ) -> Placed {
-    let (events, heard) = CallEvents::channel();
     let hear = audio.hear.clone();
     let mut engine = LiveKitEngine::headless(audio).with_screens(screens);
     if let Some(hear) = hear {
         engine = engine.with_share_ear(hear);
     }
+    placed_by(engine, media, channel, pass).await
+}
+
+/// The call that `engine` places in `channel` with `pass`.
+pub(super) async fn placed_by(
+    engine: LiveKitEngine,
+    media: LiveKit,
+    channel: ChannelId,
+    pass: MediaPass,
+) -> Placed {
+    let (events, heard) = CallEvents::channel();
     let (call, _) = LiveKitCall::connect(
         engine,
         pass,

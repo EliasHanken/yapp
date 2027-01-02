@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
@@ -29,6 +29,7 @@ use yapp_protocol::http::InvitePreviewResponse;
 use yapp_protocol::invite::AppInvite;
 use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 
+use crate::appearance;
 use crate::avatar;
 use crate::errors;
 use crate::form;
@@ -36,6 +37,8 @@ use crate::servers::Servers;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::note::note;
+use crate::ui::problem::outcome;
+use crate::ui::say;
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 /// The most of a workspace's name the card shows.
@@ -71,6 +74,9 @@ pub(crate) enum Stage {
     Acting,
     /// The link can't be used here, or something went wrong; nothing to do.
     Failed(String),
+    /// It's only for people with an account on a server this app doesn't use: there's another
+    /// link to ask for, and words to ask for it with.
+    NeedsAccount,
     /// Signed in to another server: nothing to do here.
     Elsewhere { host: String },
 }
@@ -135,10 +141,7 @@ impl Offer {
             // Only for people with an account there, on a server this app doesn't use:
             // signing in is never offered from a link.
             Ok(Some(p)) if !p.creates_accounts && !self.signed_in && !self.known => {
-                Stage::Failed(format!(
-                    "This invite is only for people who already have an account on {host}. \
-                     YAPP doesn’t offer signing in to a server from a link."
-                ))
+                Stage::NeedsAccount
             }
             Ok(Some(p)) => {
                 self.workspace = p.workspace_name.as_deref().map(shown_name);
@@ -196,6 +199,7 @@ impl Offer {
             (Stage::Unknown, _) => "Open an invite for another server?",
             (Stage::Elsewhere { .. }, _) => "This invite is for another server",
             (Stage::Failed(_), _) => "This invite can’t be used",
+            (Stage::NeedsAccount, _) => "This link needs an account",
             (_, Some(_)) => "Join this workspace?",
             (_, None) => "Join a workspace on this server?",
         }
@@ -264,6 +268,9 @@ impl Offer {
                 )
             }
             Stage::Failed(why) => why.clone(),
+            Stage::NeedsAccount => {
+                "Have an account on that server? Sign in first, then open the link again.".into()
+            }
             Stage::Elsewhere { host: current } => format!(
                 "You’re signed in to {current}. This app uses one server at a time for now."
             ),
@@ -366,6 +373,15 @@ fn is_quote(c: char) -> bool {
     )
 }
 
+/// What someone without an account asks for, in the words of the page that makes the links
+/// (`running/invite_who.rs`).
+pub(crate) const ASK: &str =
+    "No account yet? Ask whoever sent it for a link for someone new to YAPP.";
+
+/// And what they can send back.
+const MESSAGE: &str = "I don’t have an account yet, so your link doesn’t work for me. Can you \
+                       send me one for someone new to YAPP? It’s under Invite people.";
+
 /// What the sign-in form gets for an invite the person chose to use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FormFill {
@@ -396,6 +412,9 @@ pub(crate) fn form_fill(
         return None;
     }
     let notice = match current.filter(|_| !known) {
+        None if register_with.is_none() => {
+            format!("This invite is for people who already have an account on {host}. {ASK}")
+        }
         None => format!("This invite is for {host}."),
         Some(current) => format!("This invite is for {host}, not {current}: a new account there."),
     };
@@ -423,9 +442,10 @@ pub struct InviteOffer {
     offer: Offer,
     rt: crate::job::Jobs,
     servers: Servers,
-    theme: Theme,
     /// The picture on the workspace's icon, once it's here.
     picture: Option<Arc<RenderImage>>,
+    /// The words to send back are on the clipboard.
+    copied: bool,
     focus: FocusHandle,
 }
 
@@ -442,15 +462,14 @@ impl InviteOffer {
         offer: Offer,
         rt: crate::job::Jobs,
         servers: Servers,
-        theme: Theme,
         cx: &mut Context<Self>,
     ) -> InviteOffer {
         let mut this = InviteOffer {
             offer,
             rt,
             servers,
-            theme,
             picture: None,
+            copied: false,
             focus: cx.focus_handle(),
         };
         cx.on_release(|this, cx| {
@@ -473,7 +492,16 @@ impl InviteOffer {
     }
 
     /// Joining didn't work: say why.
-    pub(crate) fn join_failed(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(crate) fn join_failed(
+        &mut self,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The button that had the keys goes.
+        if self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         self.offer.failed(message);
         cx.notify();
     }
@@ -529,9 +557,17 @@ impl InviteOffer {
         .detach();
     }
 
-    fn trust(&mut self, cx: &mut Context<Self>) {
+    fn trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The button that had them goes.
+        window.focus(&self.focus, cx);
         self.offer.trust();
         self.preview_if_due(cx);
+        cx.notify();
+    }
+
+    fn copy_message(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(MESSAGE.to_owned()));
+        self.copied = true;
         cx.notify();
     }
 
@@ -560,8 +596,9 @@ impl InviteOffer {
 }
 
 impl Render for InviteOffer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Not kept: light and dark may change while the card is open.
+        let t = appearance::theme(window, cx);
         let c = t.colors;
         let offer = &self.offer;
         let host = offer.invite.host.clone();
@@ -576,9 +613,9 @@ impl Render for InviteOffer {
                         true,
                         &t,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.trust(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.trust(window, cx))),
                 )
-                .child(cancel(&t, cx))
+                .child(leave("Cancel", &t, cx))
                 .into_any_element(),
             Stage::Ask { .. } | Stage::Acting => div()
                 .flex()
@@ -587,11 +624,21 @@ impl Render for InviteOffer {
                     button::primary_button("invite-offer-act", offer.action(), offer.may_act(), &t)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx))),
                 )
-                .child(cancel(&t, cx))
+                .child(leave("Cancel", &t, cx))
                 .into_any_element(),
-            Stage::Checking | Stage::Failed(_) | Stage::Elsewhere { .. } => {
-                div().flex().child(cancel(&t, cx)).into_any_element()
-            }
+            Stage::NeedsAccount => div()
+                .flex()
+                .gap(Theme::space(2))
+                .child(
+                    button::primary_button("invite-offer-copy", "Copy this message", true, &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_message(cx))),
+                )
+                .child(leave("Close", &t, cx))
+                .into_any_element(),
+            Stage::Checking | Stage::Failed(_) | Stage::Elsewhere { .. } => div()
+                .flex()
+                .child(leave("Cancel", &t, cx))
+                .into_any_element(),
         };
         let label = |text: &'static str| {
             div()
@@ -654,13 +701,37 @@ impl Render for InviteOffer {
                         ),
                 )
             })
-            .child(
-                div()
+            .child({
+                let question = div()
+                    .id("invite-offer-question")
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(offer.question()),
-            )
+                    .child(offer.question());
+                // As the card opens it's the card's name. The server's answer comes later.
+                match offer.stage {
+                    Stage::Ask { .. } | Stage::Failed(_) | Stage::NeedsAccount => {
+                        say::politely(question.role(Role::Status), offer.question())
+                    }
+                    _ => question,
+                }
+            })
             .child(note(offer.detail(), &t))
+            .when(offer.stage == Stage::NeedsAccount, |d| {
+                d.child(note(ASK, &t)).child(
+                    note(MESSAGE, &t)
+                        .px(Theme::space(3))
+                        .py(Theme::space(2))
+                        .rounded(px(t.radius.md))
+                        .bg(c.hover)
+                        .text_color(c.text),
+                )
+            })
             .child(buttons)
+            .when(self.copied, |d| {
+                d.child(outcome::<SharedString>(
+                    Ok("Copied. Send it to whoever sent you the link.".into()),
+                    &t,
+                ))
+            })
     }
 }
 
@@ -668,8 +739,14 @@ impl Render for InviteOffer {
 const SERVER: &str = "Invite link for the server";
 const WORKSPACE: &str = "Workspace, as that server names it";
 
-fn cancel(t: &Theme, cx: &mut Context<InviteOffer>) -> impl IntoElement + use<> {
-    button::secondary_button("invite-offer-cancel", "Cancel", t)
+/// The button that closes the card. It's the same one whatever it's called, so who is on it
+/// as the server answers still has the keys.
+fn leave(
+    label: &'static str,
+    t: &Theme,
+    cx: &mut Context<InviteOffer>,
+) -> impl IntoElement + use<> {
+    button::secondary_button("invite-offer-leave", label, t)
         .on_click(cx.listener(|_, _, _, cx| cx.emit(OfferEvent::Dismiss)))
 }
 
@@ -812,11 +889,7 @@ mod tests {
         offer.previewed(said("Lobby", false));
         assert!(!offer.may_act());
         assert!(!offer.act());
-        assert!(
-            offer
-                .detail()
-                .contains("only for people who already have an account")
-        );
+        assert_eq!(offer.stage, Stage::NeedsAccount);
         // And the form is never set up for it either.
         assert_eq!(
             form_fill(&invite(), false, false, Some("home.example.net")),
@@ -847,6 +920,12 @@ mod tests {
         assert_eq!(fill.register_with, None);
         assert!(!fill.clear_username);
         assert_eq!(fill.then_ask, Some(invite()), "asked again once signed in");
+        assert!(
+            fill.notice.contains("already have an account"),
+            "{}",
+            fill.notice
+        );
+        assert!(fill.notice.ends_with(ASK), "{}", fill.notice);
     }
 
     #[test]
@@ -972,12 +1051,10 @@ mod tests {
         let offer = Offer::new(parse_app_link(&link).unwrap(), out(false));
         let servers = Servers::new(None, dir.path().into());
         let handle = crate::job::Jobs::on(rt.handle());
-        let (card, cx) = cx.add_window_view(|_, cx| {
-            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
-        });
+        let (card, cx) = cx.add_window_view(|_, cx| InviteOffer::new(offer, handle, servers, cx));
         run_jobs(&rt, cx);
         assert!(asked.lock().unwrap().is_empty(), "nothing before Continue");
-        cx.update(|_, cx| card.update(cx, |card, cx| card.trust(cx)));
+        cx.update(|window, cx| card.update(cx, |card, cx| card.trust(window, cx)));
         let both = run_jobs_until(&rt, cx, |_| asked.lock().unwrap().len() == 2);
         assert!(both, "{:?}", asked.lock().unwrap());
         run_jobs(&rt, cx);
@@ -998,9 +1075,7 @@ mod tests {
         let servers = Servers::new(None, dir.path().into());
         let handle = crate::job::Jobs::on(rt.handle());
         let offer = Offer::new(invite(), out(false));
-        let (card, cx) = cx.add_window_view(|_, cx| {
-            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
-        });
+        let (card, cx) = cx.add_window_view(|_, cx| InviteOffer::new(offer, handle, servers, cx));
         let server = "Invite link for the server chat.example.org";
         let says = |cx: &mut gpui::VisualTestContext| {
             let tree = crate::a11y_tree::tree(cx);
@@ -1019,6 +1094,144 @@ mod tests {
         });
         let named = "Workspace, as that server names it: Lobby";
         assert!(says(cx).has("Label", named));
+    }
+
+    /// A friend without an account reads what's missing, and has the words to ask for it.
+    #[gpui::test]
+    fn a_link_for_people_with_an_account_says_what_to_ask_for(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        let (rt, _client, dir) = crate::form::testing::offline_client();
+        let servers = Servers::new(None, dir.path().into());
+        let handle = crate::job::Jobs::on(rt.handle());
+        let mut offer = Offer::new(invite(), out(false));
+        offer.trust();
+        offer.previewed(said("Lobby", false));
+        let (card, cx) = cx.add_window_view(|window, cx| {
+            let card = InviteOffer::new(offer, handle, servers, cx);
+            window.focus(&card.focus, cx);
+            card
+        });
+        let tree = crate::a11y_tree::tree(cx);
+        let dialog = tree.one("Dialog");
+        assert_eq!(dialog.label.as_deref(), Some("This link needs an account"));
+        let why = "Have an account on that server? Sign in first, then open the link again.";
+        assert!(tree.has("Note", why));
+        let ask = "No account yet? Ask whoever sent it for a link for someone new to YAPP.";
+        assert!(tree.has("Note", ask));
+        assert!(tree.has("Note", MESSAGE));
+        // The words the page for links has, but for its first letter.
+        let choice = crate::running::SOMEONE_NEW.replacen('S', "s", 1);
+        assert!(MESSAGE.contains(&choice) && ask.contains(&choice));
+        // Signing in there isn't offered, and the workspace isn't named.
+        let says = |n: &crate::a11y_tree::A11yNode, what| {
+            n.label.as_deref().is_some_and(|l| l.contains(what))
+        };
+        assert!(
+            !tree
+                .with_role("Button")
+                .into_iter()
+                .any(|n| says(n, "Sign in"))
+        );
+        assert!(!tree.nodes.iter().any(|n| says(n, "Lobby")));
+
+        cx.simulate_keystrokes("tab");
+        crate::reach_tests::press(cx, "enter");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some(MESSAGE));
+        assert!(card.read_with(cx, |card, _| card.copied));
+        let tree = crate::a11y_tree::tree(cx);
+        assert!(tree.has("Status", "Copied. Send it to whoever sent you the link."));
+        assert!(tree.has("Button", "Close"));
+    }
+
+    /// Continue goes with its press, and the keys with it: they come back to the card, or Tab
+    /// would reach nothing on it any more. And the answer is said.
+    #[gpui::test]
+    fn after_continue_the_keys_are_on_the_card_and_the_answer_is_said(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::form::testing::{Asked, offline_client, run_jobs_until, serve};
+        cx.update(crate::keys::bind_keys);
+        let (rt, _client, dir) = offline_client();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = listener.expect("a port");
+        let host = listener.local_addr().expect("its address");
+        let answer = serde_json::to_vec(&said("Lobby", false).unwrap().unwrap()).unwrap();
+        rt.spawn(serve(listener, move |_: Asked| {
+            std::future::ready((200, answer.clone()))
+        }));
+        let link = format!("yapp://invite/{host}/yapp_i_abc");
+        let offer = Offer::new(parse_app_link(&link).unwrap(), out(false));
+        let servers = Servers::new(None, dir.path().into());
+        let handle = crate::job::Jobs::on(rt.handle());
+        let (card, cx) = cx.add_window_view(|window, cx| {
+            let card = InviteOffer::new(offer, handle, servers, cx);
+            window.focus(&card.focus, cx);
+            card
+        });
+        cx.simulate_keystrokes("tab");
+        crate::reach_tests::press(cx, "enter");
+        let answered = run_jobs_until(&rt, cx, |cx| {
+            card.read_with(cx, |card, _| card.offer.stage == Stage::NeedsAccount)
+        });
+        assert!(answered);
+        let question = "This link needs an account";
+        assert!(crate::a11y_tree::tree(cx).has("Status", question));
+
+        cx.simulate_keystrokes("tab");
+        crate::reach_tests::press(cx, "enter");
+        assert!(card.read_with(cx, |card, _| card.copied), "Tab gets there");
+    }
+
+    /// On Cancel as the answer comes: Close is there then, and has the keys.
+    #[gpui::test]
+    fn the_keys_on_cancel_are_on_close_after_the_answer(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        cx.update(crate::keys::bind_keys);
+        let mut closed = Vec::new();
+        for key in ["enter", "escape"] {
+            let (rt, _client, dir) = crate::form::testing::offline_client();
+            let servers = Servers::new(None, dir.path().into());
+            let handle = crate::job::Jobs::on(rt.handle());
+            let offer = Offer::new(invite(), out(false));
+            let (card, cx) = cx.add_window_view(|window, cx| {
+                let card = InviteOffer::new(offer, handle, servers, cx);
+                window.focus(&card.focus, cx);
+                card
+            });
+            let times = Rc::new(Cell::new(0));
+            let heard = times.clone();
+            cx.update(|_, cx| {
+                let count = move |_, e: &OfferEvent, _: &mut App| {
+                    if matches!(e, OfferEvent::Dismiss) {
+                        heard.set(heard.get() + 1);
+                    }
+                };
+                cx.subscribe(&card, count).detach();
+            });
+            let has_the_keys = |cx: &mut gpui::VisualTestContext| {
+                let tree = crate::a11y_tree::tree(cx);
+                let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+                on.and_then(|n| n.label.clone())
+            };
+            card.update(cx, |card, cx| {
+                card.offer.trust();
+                cx.notify();
+            });
+            cx.simulate_keystrokes("tab");
+            assert_eq!(has_the_keys(cx).as_deref(), Some("Cancel"));
+            card.update(cx, |card, cx| {
+                card.offer.previewed(said("Lobby", false));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let on = has_the_keys(cx);
+            crate::reach_tests::press(cx, key);
+            closed.push((key, on, times.get()));
+        }
+        let close = || Some("Close".to_owned());
+        assert_eq!(closed, [("enter", close(), 1), ("escape", close(), 1)]);
     }
 
     #[gpui::test]

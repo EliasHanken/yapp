@@ -7,7 +7,7 @@ use gpui::{
     px,
 };
 
-use crate::shell::MODAL_TOP;
+use crate::shell::modal_top;
 use crate::theme::Theme;
 use crate::ui::in_view::follow;
 use crate::ui::scrollbar::Scrolls as _;
@@ -20,7 +20,7 @@ const AROUND: u8 = 5;
 
 /// The most height a dialog has in `window`, for its `max_h`.
 pub(crate) fn room(window: &Window) -> Pixels {
-    window.viewport_size().height - px(MODAL_TOP) - Theme::space(5)
+    window.viewport_size().height - modal_top(window) - Theme::space(5)
 }
 
 /// `parts` over `buttons`, for a dialog that's a column, has [`room`] and `Theme::space(5)`

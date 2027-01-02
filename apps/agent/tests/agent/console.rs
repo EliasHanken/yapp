@@ -5,7 +5,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 
 use serde_json::{Value, json};
-use yapp_agent::folder::gits_below;
 
 use crate::made_up_console::{Console, Does, Home, OURS, TOKEN, read, words};
 use crate::made_up_program::makes_program;
@@ -55,6 +54,7 @@ fn start_opens_claude_code_in_its_folder_with_our_settings() {
             "mcp__yapp__ask",
             "mcp__yapp__read_request",
             "mcp__yapp__read_channel",
+            "mcp__yapp__add_to_answer",
             "Bash(cargo test *)"
         ])
     );
@@ -401,13 +401,7 @@ fn a_git_folder_that_turned_up_ends_it_also_after_a_restart() {
     fs::create_dir_all(&old).unwrap();
     assert!(home.prepare(&atlas).status.success());
     let kept = read(&atlas.gits());
-    match cfg!(target_os = "macos") {
-        // There the sandbox keeps commands from making one.
-        true => assert_eq!(kept, Value::Null),
-        false => assert_eq!(kept["found"][0]["path"], json!(old)),
-    }
-    let gits = gits_below(&home.shop(), None).unwrap();
-    fs::write(atlas.gits(), serde_json::to_string(&gits).unwrap()).unwrap();
+    assert_eq!(kept["found"][0]["path"], json!(old));
     let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
     console.step("Bash", "default").unwrap();
     fs::create_dir_all(home.shop().join("docs/.git")).unwrap();

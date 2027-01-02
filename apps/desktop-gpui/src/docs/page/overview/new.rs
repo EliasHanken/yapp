@@ -18,7 +18,7 @@ use crate::remote::Remote;
 use crate::ui::button::primary_button;
 use crate::ui::list::Room;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum New {
@@ -181,12 +181,12 @@ impl DocsPage {
         let says = SharedString::from(format!("New in {}", spot.name));
         let words = room != Room::Narrow;
         let is_open = self.overview.new_menu.target().is_some();
-        let glyph = icon(Icon::Add, 14.0, t.colors.on_strong).flex_none();
+        let glyph = icon(Icon::Add, 14.0, t.colors.on_act).flex_none();
         let button = primary_button("docs-new", "", true, &t)
             .debug_selector(|| "docs-new".to_owned())
             .aria_label(says.clone())
             // The menu says it too, right where the hint would be.
-            .when(!is_open, |d| d.tooltip(Tooltip::builder(says, t)))
+            .when(!is_open, |d| d.tip(Tooltip::builder(says, t)))
             .h(px(t.layout.icon_button))
             .py_0()
             .items_center()

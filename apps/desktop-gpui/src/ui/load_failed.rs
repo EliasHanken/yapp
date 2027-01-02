@@ -51,7 +51,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let t = Theme::load(false);
             load_failed(
-                "Can't reach the server. Is the server running?",
+                "Can't reach the server.",
                 retry_button("devices-retry", &t),
                 &t,
             )
@@ -65,7 +65,7 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         assert_eq!(
             tree.one("Alert").label.as_deref(),
-            Some("Can't reach the server. Is the server running?")
+            Some("Can't reach the server.")
         );
         assert_eq!(tree.one("Button").label.as_deref(), Some("Try again"));
         assert_eq!(tree.said().len(), 1, "why, and not the button");
