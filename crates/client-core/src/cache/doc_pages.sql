@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS doc_pages (
     text         TEXT NOT NULL,
     -- When the server had it so.
     seen_ms      INTEGER NOT NULL,
+    -- When the server last gave or listed it to you, whether or not it still says this.
+    sure_ms      INTEGER NOT NULL,
     -- Higher is opened later: the lowest go when there are too many.
     turn         INTEGER NOT NULL
 ) STRICT;

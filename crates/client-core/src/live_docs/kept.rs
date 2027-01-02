@@ -204,7 +204,7 @@ pub(crate) async fn listed(
             LiveDocs::over(sh, open.id);
         }
     }
-    sh.cache.keep_only_docs(workspace, seen).await
+    sh.cache.keep_only_docs(workspace, seen, now_ms()).await
 }
 
 /// The server says that what was asked for isn't there for you.

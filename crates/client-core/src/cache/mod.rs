@@ -1167,6 +1167,7 @@ impl Cache {
         conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn)?;
         overwrite_deleted(&conn)?;
+        doc_pages::forget_old(&conn, crate::engine::now_ms())?;
         conn.busy_timeout(PATIENCE)?;
         Ok(Cache {
             inner: Arc::new(Inner {

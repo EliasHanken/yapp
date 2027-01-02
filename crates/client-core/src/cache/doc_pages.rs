@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use yapp_domain::{DocId, MAX_DOC_CHARS, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
@@ -23,6 +23,9 @@ pub(crate) const MOST_PAGES: i64 = 50;
 
 /// What is said about a page is at most so long, as JSON: its name and who wrote in it.
 pub(crate) const MOST_ABOUT: usize = 16 * 1024;
+
+/// A page goes when the server hasn't said for so long that you see it: 30 days.
+const LONGEST_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 
 /// A page as the server had it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,11 +49,12 @@ impl Cache {
         let write = self.inner.writer.run(move |conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO doc_pages (doc_id, workspace_id, doc, text, seen_ms, turn)
-                 SELECT ?1, id, ?3, ?4, ?5, (SELECT coalesce(max(turn), 0) + 1 FROM doc_pages)
+                "INSERT INTO doc_pages (doc_id, workspace_id, doc, text, seen_ms, sure_ms, turn)
+                 SELECT ?1, id, ?3, ?4, ?5, ?5, (SELECT coalesce(max(turn), 0) + 1 FROM doc_pages)
                  FROM workspaces WHERE id = ?2
                  ON CONFLICT (doc_id) DO UPDATE SET workspace_id = excluded.workspace_id,
                  doc = excluded.doc, text = excluded.text, seen_ms = excluded.seen_ms,
+                 sure_ms = max(sure_ms, excluded.sure_ms),
                  turn = iif(?6, excluded.turn, turn)",
                 params![
                     blob(page.doc.id.as_uuid()),
@@ -104,11 +108,12 @@ impl Cache {
         })
     }
 
-    /// The server says that you see these docs of `workspace` and no others: the rest goes.
+    /// The server says `now` that you see these docs of `workspace` and no others: the rest goes.
     pub(crate) async fn keep_only_docs(
         &self,
         workspace: WorkspaceId,
         seen: HashSet<DocId>,
+        now_ms: i64,
     ) -> Result<()> {
         let write = self.inner.writer.run(move |conn| {
             let tx = conn.transaction()?;
@@ -123,6 +128,10 @@ impl Cache {
             for id in kept.into_iter().filter(|id| !seen.contains(id)) {
                 forget(&tx, id)?;
             }
+            tx.execute(
+                "UPDATE doc_pages SET sure_ms = ?2 WHERE workspace_id = ?1",
+                params![blob(workspace.as_uuid()), now_ms],
+            )?;
             tx.commit()?;
             Ok(())
         });
@@ -140,6 +149,13 @@ impl Cache {
         write.await
     }
 
+    /// Let go of those the server hasn't given or listed for [`LONGEST_MS`]: nobody can say that
+    /// you still see them.
+    pub(crate) async fn forget_old_doc_pages(&self, now_ms: i64) -> Result<()> {
+        let write = (self.inner.writer).run(move |conn| forget_old(conn, now_ms));
+        write.await
+    }
+
     /// The server has no docs any more, for anyone.
     pub(crate) async fn forget_doc_pages(&self) -> Result<()> {
         let write = self.inner.writer.run(|conn| {
@@ -150,6 +166,15 @@ impl Cache {
         });
         write.await
     }
+}
+
+/// As the cache is opened, and now and then after that.
+pub(super) fn forget_old(conn: &Connection, now_ms: i64) -> Result<()> {
+    let last = now_ms.saturating_sub(LONGEST_MS);
+    if conn.execute("DELETE FROM doc_pages WHERE sure_ms < ?1", [last])? > 0 {
+        wipe();
+    }
+    Ok(())
 }
 
 fn forget(tx: &Transaction<'_>, id: DocId) -> Result<()> {
@@ -272,7 +297,7 @@ mod tests {
         assert_eq!(of, both);
 
         let seen = HashSet::from([stays.doc.id]);
-        cache.keep_only_docs(here, seen).await.unwrap();
+        cache.keep_only_docs(here, seen, 1_000).await.unwrap();
         let is_kept = |page: &KeptPage| cache.doc_page(page.doc.id).unwrap().is_some();
         assert_eq!([&stays, &lost, &other].map(is_kept), [true, false, true]);
 
@@ -319,6 +344,35 @@ mod tests {
         std::io::Read::read_to_string(&mut read, &mut log).unwrap();
         assert!(log.contains("a kept page can't be read"), "{log}");
         assert!(!log.contains("secret"), "{log}");
+    }
+
+    const DAY: i64 = 24 * 60 * 60 * 1_000;
+
+    /// Without a connection nobody says that you still see them.
+    #[tokio::test]
+    async fn what_the_server_hasnt_said_for_30_days_goes_also_at_the_next_start() {
+        let (dir, cache, workspace) = of_one().await;
+        let now = crate::engine::now_ms();
+        let days_ago = |days: i64| KeptPage {
+            seen_ms: now - days * DAY,
+            ..page(workspace, "text")
+        };
+        let (old, newer) = (days_ago(31), days_ago(29));
+        let (old_id, id) = (old.doc.id, newer.doc.id);
+        cache.keep_doc_page(old, true).await.unwrap();
+        cache.keep_doc_page(newer.clone(), true).await.unwrap();
+        cache.close().await;
+        let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+        assert_eq!(cache.doc_page(old_id).unwrap(), None);
+        assert_eq!(cache.doc_page(id).unwrap().as_ref(), Some(&newer));
+
+        // Listed, it's sure again, and still from when it was seen.
+        let seen = HashSet::from([id]);
+        cache.keep_only_docs(workspace, seen, now).await.unwrap();
+        cache.forget_old_doc_pages(now + 29 * DAY).await.unwrap();
+        assert_eq!(cache.doc_page(id).unwrap(), Some(newer));
+        cache.forget_old_doc_pages(now + 31 * DAY).await.unwrap();
+        assert_eq!(cache.doc_page(id).unwrap(), None);
     }
 
     /// Whatever a server sends: what's too long isn't kept, nor what was kept of it before.
