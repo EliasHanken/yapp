@@ -14,7 +14,7 @@ use gpui::{
 use yapp_domain::{ChannelId, UserId};
 
 use super::{ChannelEntry, EntryKind, Hit, SearchOverlay, ServerSearch};
-use crate::motion::{SMALL, in_turn};
+use crate::motion::SMALL;
 use crate::theme::Theme;
 
 #[cfg(test)]
@@ -22,9 +22,10 @@ mod tests;
 
 /// How far each comes from.
 const FROM: Pixels = px(10.0);
-/// The channels come as if they were at least this many, so that two of them don't wait long
-/// for each other.
-const TURNS: usize = 5;
+/// How far one channel is when the next begins, which is 20 ms or so later, and how far the
+/// first is at most when the last does.
+const NEXT: f32 = 0.12;
+const LAST: f32 = 0.6;
 
 /// Which message it is, here and on the server: where, whose and when.
 type Said = (ChannelId, UserId, i64);
@@ -196,13 +197,15 @@ impl SearchOverlay {
         let Some(turn) = turn else {
             return row.into_any_element();
         };
-        let turns = self.arrivals.turns.max(TURNS);
+        let others = self.arrivals.turns.saturating_sub(1).max(1);
+        let waits = turn as f32 * NEXT.min(LAST / others as f32);
         let id = ElementId::Name(format!("{name}-{}-{ix}", self.generation).into());
         row.with_spring(id, SMALL.once(), move |row, at| match at.0 == 1.0 {
             true => row,
             false => {
-                let at = in_turn(at.0, turn, turns);
-                row.relative().top(FROM * (1.0 - at)).opacity(at)
+                // They all end together.
+                let at = ((at.0 - waits) / (1.0 - waits)).max(0.0);
+                row.relative().top(FROM * (1.0 - at)).opacity(at.min(1.0))
             }
         })
         .into_any_element()

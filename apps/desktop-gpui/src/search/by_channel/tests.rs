@@ -166,7 +166,7 @@ fn what_comes_settles_and_what_was_there_stands(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nothing_is_drawn_once_all_of_it_is_there(cx: &mut TestAppContext) {
-    let mut search = Search::begin(cx);
+    let search = Search::begin(cx);
     let found = vec![search.said(1, 5, "boat five"), search.held.clone()];
     let overlay = search.overlay.clone();
     // By itself: the whole app's window asks for frames of its own in tests.
