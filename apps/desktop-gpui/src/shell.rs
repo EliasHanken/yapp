@@ -662,6 +662,12 @@ pub struct Shell {
     _tasks: Vec<Task<()>>,
 }
 
+/// Whether `:)` becomes an emoji as you write, as Settings says now.
+pub(crate) fn wants_short_emoji(client: &ClientHandle) -> impl Fn() -> bool + use<> {
+    let client = client.clone();
+    move || client.short_emoji()
+}
+
 impl Shell {
     /// The chat for a signed-in (or fixture) client. Marks `interactive` at the first
     /// paint and then starts the benchmark, if one was asked for.
@@ -682,6 +688,7 @@ impl Shell {
                 .takes_tab()
                 .accepts_files()
                 .formatted(rich_colors(&theme))
+                .short_emoji(wants_short_emoji(&client))
         });
         let gif_images = cx.new(|_| crate::gif_images::GifImages::new(client.clone(), rt.clone()));
         let gif_library =

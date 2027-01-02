@@ -146,6 +146,51 @@ fn what_is_sent_is_your_message_with_its_name(cx: &mut TestAppContext) {
     );
 }
 
+/// However it's sent, and whoever reads it: to people, to an agent, in a thread and in an edit.
+#[gpui::test]
+fn a_short_one_is_sent_as_its_emoji_everywhere(cx: &mut TestAppContext) {
+    let (mut o, _) = with_agents(cx, &["Atlas"]);
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    o.cx.simulate_input(":) you <3");
+    assert_eq!(text(&mut o), "🙂 you <3", "not before the word is done");
+    o.press("enter");
+    assert_eq!(sent(&mut o).as_deref(), Some("🙂 you ❤️"));
+    o.cx.simulate_input(":D");
+    o.shell(|s, window, cx| s.submit_as(true, window, cx));
+    assert_eq!(sent(&mut o).as_deref(), Some("😄"), "silently");
+    o.press(AI);
+    o.cx.simulate_input("thanks :)");
+    o.press("enter");
+    assert_eq!(sent(&mut o).as_deref(), Some("@atlas-bot thanks 🙂"));
+
+    let first = o.shell(|s, _, _| {
+        let list = s.list_of(ComposeTarget::Channel).expect("open");
+        list.row(0).expect("Ann's")
+    });
+    o.shell(|s, window, cx| s.start_edit(ComposeTarget::Channel, &first, window, cx));
+    o.cx.simulate_input(" ;) :P");
+    o.press("enter");
+    let edited = o.shell(|s, _, cx| {
+        let edit = s.editing.as_ref().expect("open until the server has it");
+        edit.input.read(cx).text().to_owned()
+    });
+    assert_eq!(edited, format!("{} 😉 😛", first.body));
+
+    o.shell(|s, window, cx| {
+        s.cancel_edit(window, cx);
+        s.open_thread(&first, window, cx);
+        s.focus_composer_of(ComposeTarget::Thread, window, cx);
+    });
+    o.cx.simulate_input("xD :(");
+    o.press("enter");
+    o.run_jobs();
+    let reply = o.shell(|s, _, _| {
+        let list = s.list_of(ComposeTarget::Thread).expect("open");
+        list.row(list.len() - 1).expect("the reply").body
+    });
+    assert_eq!(reply, "😆 🙁");
+}
+
 /// One that can't be sent stays, as it was written.
 #[gpui::test]
 fn what_cant_be_sent_stays_as_it_was_written(cx: &mut TestAppContext) {

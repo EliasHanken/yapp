@@ -203,6 +203,7 @@ async fn change_all_of_the_app(client: &ClientHandle) {
     client.choose_speech_language("nb-NO").await.unwrap();
     client.set_voice_speed(VoiceSpeed::Double).unwrap();
     client.set_skin_tone(SkinTone::Dark).await.unwrap();
+    client.set_short_emoji(false).await.unwrap();
     client.keep_games_out(true);
     client.let_games_inside(false);
     client.keep_docs_tree_hidden(true).unwrap();
@@ -249,6 +250,7 @@ async fn nothing_else_gets_into_the_file() {
     let expected = serde_json::json!({ "settings": {
         "appearance": r#""dark""#,
         "docs.tree_hidden": "true",
+        "emoji.short": "off",
         "emoji.skin_tone": "dark",
         "games.own_window": "true",
         "games.try_inside": "false",

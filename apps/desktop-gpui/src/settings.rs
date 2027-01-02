@@ -305,7 +305,7 @@ pub struct SettingsPanel {
     whats_new: FocusHandle,
     /// Crash reports on this device (beta slice 8).
     privacy: privacy::PrivacyPage,
-    /// Why the last Undo Send choice didn't save.
+    /// Why the last choice on the Messages page didn't save.
     undo_send_result: Option<String>,
     /// The window: which page is shown, and the field that finds a setting.
     frame: Frame<SettingsTab>,
@@ -1831,6 +1831,20 @@ mod tests {
             .unwrap();
         redraw(&view, cx);
         assert!(has_label(cx, "Sample message: Sent at once"));
+    }
+
+    #[gpui::test]
+    fn short_emoji_are_turned_off_and_on(cx: &mut TestAppContext) {
+        let (_view, cx, rt, client) = panel(cx, SettingsTab::Messages);
+        assert!(client.short_emoji(), "on at first");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for on in [false, true] {
+            let at = cx.debug_bounds("short-emoji").unwrap().center();
+            cx.simulate_click(at, Default::default());
+            let done =
+                crate::form::testing::run_jobs_until(&rt, cx, |_| client.short_emoji() == on);
+            assert!(done, "{on}");
+        }
     }
 
     #[gpui::test]

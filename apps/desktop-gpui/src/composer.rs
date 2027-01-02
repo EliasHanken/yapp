@@ -379,6 +379,7 @@ impl Shell {
             cx.notify();
             return;
         }
+        composer.input.clone().update(cx, |i, cx| i.ends_word(cx));
         // In a forum, the channel's composer writes a new post (forum slice 1b).
         if target == ComposeTarget::Channel && self.forum.is_some() {
             return self.submit_post(silent, window, cx);

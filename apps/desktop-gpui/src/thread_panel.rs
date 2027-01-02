@@ -184,12 +184,14 @@ impl Shell {
         };
         let theme = self.theme;
         let placeholder = self.placeholder_in(ComposeTarget::Thread);
+        let short_emoji = crate::shell::wants_short_emoji(&self.client);
         let input = cx.new(|cx| {
             TextInput::new(placeholder, input_colors(&theme), cx)
                 .multiline(10)
                 .of_kind(crate::message_row::COMPOSER_KIND)
                 .takes_tab()
                 .formatted(crate::shell::rich_colors(&theme))
+                .short_emoji(short_emoji)
         });
         let list_focus = cx.focus_handle();
         let mut subs = vec![
