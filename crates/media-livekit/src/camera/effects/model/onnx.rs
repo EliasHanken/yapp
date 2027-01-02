@@ -1,5 +1,5 @@
-//! The TFLite model ([`super::tflite::Model`]) written as an ONNX graph for `tract-onnx`,
-//! by hand: no conversion tool, no new crate. Route B of the camera plan done in our own
+//! The TFLite model ([`super::tflite::Model`]) written as an ONNX graph for `tract-onnx`
+//! (and for Windows' own Windows ML, [`Reader`]), by hand: no conversion tool, no new crate. Route B of the camera plan done in our own
 //! code, at load time, from the bytes Google published (docs/research/camera-effects.md).
 //!
 //! TFLite is NHWC; ONNX convolutions are NCHW. Every activation tensor is kept NCHW here
@@ -13,8 +13,25 @@
 
 use super::tflite::{Activation, Kind, Model, Padding, R, same_pads};
 
-/// Opset 14: the first with HardSwish; ReduceMean still takes `axes` as an attribute.
-const OPSET: i64 = 14;
+/// Who reads the graph: the same sums, in the words each of them knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// `tract-onnx` 0.22, which needs the 2× resize written its own way.
+    Tract,
+    /// The Windows ML that's part of Windows 11, which reads up to opset 12.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Windows,
+}
+
+impl Reader {
+    /// 14 is the first with HardSwish. In both ReduceMean still takes `axes` as an attribute.
+    fn opset(self) -> i64 {
+        match self {
+            Reader::Tract => 14,
+            Reader::Windows => 12,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Pb(Vec<u8>);
@@ -92,11 +109,12 @@ fn value_info(name: &str, dims: &[usize]) -> Pb {
 
 enum Attr<'a> {
     Int(i64),
+    Float(f32),
     Ints(&'a [i64]),
     Str(&'a str),
 }
 
-/// AttributeProto: name 1, i 3, s 4, ints 8, type 20 (INT 2, STRING 3, INTS 7).
+/// AttributeProto: name 1, f 2, i 3, s 4, ints 8, type 20 (FLOAT 1, INT 2, STRING 3, INTS 7).
 fn attribute(name: &str, value: Attr) -> Pb {
     let mut a = Pb::default();
     a.str(1, name);
@@ -104,6 +122,12 @@ fn attribute(name: &str, value: Attr) -> Pb {
         Attr::Int(i) => {
             a.int(3, i);
             a.int(20, 2);
+        }
+        Attr::Float(f) => {
+            // The one field here that isn't a varint: 32 bits, wire type 5.
+            a.varint(2 << 3 | 5);
+            a.0.extend_from_slice(&f.to_le_bytes());
+            a.int(20, 1);
         }
         Attr::Str(s) => {
             a.str(4, s);
@@ -199,7 +223,8 @@ fn continue_act(
 pub(crate) const INPUT: &str = "input_nhwc";
 pub(crate) const OUTPUT: &str = "mask_nhwc";
 
-pub(crate) fn convert(m: &Model) -> R<Vec<u8>> {
+/// `m` as an ONNX file for `reader`.
+pub(crate) fn convert(m: &Model, reader: Reader) -> R<Vec<u8>> {
     let mut graph = Pb::default();
     // Initializers by name: a constant used twice is written once.
     let mut inits = std::collections::BTreeMap::new();
@@ -377,7 +402,32 @@ pub(crate) fn convert(m: &Model) -> R<Vec<u8>> {
                 let in_shape = shape4(&m.tensors[op.inputs[0]].shape)?;
                 let size = m.i32s(op.inputs[1])?;
                 let doubles = size == [2 * in_shape[1] as i32, 2 * in_shape[2] as i32];
-                if *half_pixel && !*align_corners && doubles {
+                let doubles = *half_pixel && !*align_corners && doubles;
+                if reader == Reader::Windows {
+                    if !doubles {
+                        return Err(format!("{id}: only a 2x resize is written for Windows"));
+                    }
+                    // Before opset 13 `roi` and `scales` have to be there, `roi` empty.
+                    for (name, dims, values) in [
+                        ("no_roi", &[0][..], &[][..]),
+                        ("twice", &[4], &[1.0, 1.0, 2.0, 2.0]),
+                    ] {
+                        inits.insert(name.into(), f32_tensor(name, dims, values));
+                    }
+                    nodes.push(node(
+                        "Resize",
+                        &id,
+                        &[&x, "no_roi", "twice"],
+                        &[&target],
+                        vec![
+                            ("mode", Attr::Str("linear")),
+                            ("coordinate_transformation_mode", Attr::Str("half_pixel")),
+                        ],
+                    ));
+                    continue_act(&mut nodes, &mut inits, act, &id, &pre, &out);
+                    continue;
+                }
+                if doubles {
                     // Exactly 2×, half-pixel centres (all three in this model). tract 0.22's
                     // Resize extrapolates at the first row and column (it doesn't clamp the
                     // source coordinate, as TF and ONNX do). Repeat the edge once, resize
@@ -460,6 +510,15 @@ pub(crate) fn convert(m: &Model) -> R<Vec<u8>> {
                     ],
                 ));
             }
+            Kind::HardSwish if reader == Reader::Windows => {
+                // What HardSwish is, in parts opset 12 has: x · HardSigmoid(x).
+                let gate = format!("{id}_gate");
+                let sixth = ("alpha", Attr::Float(1.0 / 6.0));
+                let half = ("beta", Attr::Float(0.5));
+                let of = format!("{id}_sigmoid");
+                nodes.push(node("HardSigmoid", &of, &[&x], &[&gate], vec![sixth, half]));
+                nodes.push(node("Mul", &id, &[&x, &gate], &[&target], vec![]));
+            }
             Kind::HardSwish => nodes.push(node("HardSwish", &id, &[&x], &[&target], vec![])),
             Kind::Relu => nodes.push(node("Relu", &id, &[&x], &[&target], vec![])),
             Kind::Logistic => nodes.push(node("Sigmoid", &id, &[&x], &[&target], vec![])),
@@ -492,7 +551,7 @@ pub(crate) fn convert(m: &Model) -> R<Vec<u8>> {
     model.msg(7, graph);
     let mut opset = Pb::default();
     opset.str(1, "");
-    opset.int(2, OPSET);
+    opset.int(2, reader.opset());
     model.msg(8, opset);
     Ok(model.0)
 }
