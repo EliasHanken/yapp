@@ -6,13 +6,15 @@
 //! are all still pictures, going to a chat you see that has messages. Any other draft waits in
 //! its field until it's sent, and so do all of them with less motion asked for.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Hsla, ImgResourceLoader, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Resource, Role, SharedString,
+    IntoElement, ParentElement as _, Pixels, Resource, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, canvas, div, img, point, px, quad,
 };
 use tokio::sync::watch;
@@ -50,6 +52,8 @@ pub(crate) struct PicturesSent {
     on_way: Vec<OnWay>,
     /// The drafts they're from, until those were sent.
     not_in_field: HashSet<Timeline>,
+    /// How high the files are in each of the two fields, as last drawn.
+    files_high: [Rc<Cell<Pixels>>; 2],
     /// The messages that took their place, by their local id, until their room is open.
     landed: Vec<(i64, Room)>,
     /// By the file each became: drawn until the message has its own picture ready.
@@ -151,7 +155,7 @@ impl Picture {
             move |whole: Bounds<_>, _, window, _| {
                 let down = PIECES / across;
                 // On whole points, so that no line of the picture shows between two of them.
-                let edge = |far: gpui::Pixels, nth: usize, of: usize| {
+                let edge = |far: Pixels, nth: usize, of: usize| {
                     px((f32::from(far) * nth as f32 / of as f32).round())
                 };
                 for (piece, hidden) in order(across).into_iter().zip(hidden) {
@@ -214,6 +218,13 @@ impl PicturesSent {
     /// their message has them and the draft isn't cleared yet.
     pub(crate) fn has_those_of(&self, timeline: Timeline) -> bool {
         self.not_in_field.contains(&timeline)
+    }
+
+    /// Tells how high `target`'s files are, in whose row this is.
+    pub(crate) fn files_are_here(&self, target: ComposeTarget) -> impl IntoElement + use<> {
+        let high = self.files_high[target as usize].clone();
+        let here = canvas(move |at, _, _| high.set(at.size.height), |_, _, _, _| {});
+        here.absolute().top_0().left_0().size_full()
     }
 
     /// `timeline`'s draft was sent, or it wasn't (`went`): then its pictures are in its field again.
@@ -317,6 +328,7 @@ impl Shell {
             return tells;
         }
         let sent = &mut self.pictures_sent;
+        let from = sent.files_high[target as usize].get().into();
         sent.on_way.retain(|sent| sent.of != of);
         sent.there.clear();
         sent.landed.clear();
@@ -326,7 +338,7 @@ impl Shell {
             to,
             files: told.clone(),
             pictures,
-            room: Room::opens(now),
+            room: Room::opens(from, now),
             failed: false,
         });
         self.follow_pictures(told, cx);

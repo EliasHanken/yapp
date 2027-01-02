@@ -91,7 +91,9 @@ impl Shell {
         let c = self.theme.colors;
         let is_dark = c.bg.l < 0.5;
         let asks = in_channel && self.asks_agent().is_some();
-        let files = (!composer.model().attachments().is_empty())
+        let of = self.timeline_of(target);
+        let in_chat = of.is_some_and(|of| self.pictures_sent.has_those_of(of));
+        let files = (!composer.model().attachments().is_empty() && !in_chat)
             .then(|| self.render_pending_files(target, cx).into_any_element());
         let typo = self.render_typo_line(target, cx);
         let voice = self.render_voice_message_draft(target, cx);

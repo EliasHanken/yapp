@@ -208,6 +208,23 @@ fn the_message_takes_the_place_of_its_pictures(cx: &mut TestAppContext) {
     assert_eq!(left, (0, 0), "the message has its own");
 }
 
+/// The field gets lower as they leave it, and their room is as high as that at once.
+#[gpui::test]
+fn the_chat_never_goes_down_as_they_set_out(cx: &mut TestAppContext) {
+    let mut s = draft(cx, 40, &[("cat.png", WIDE)]);
+    let mut before = s.at("text-39").expect("the last one").top();
+    let _tells = s.sends();
+    for nth in 0..60 {
+        let now = s.at("text-39").expect("the last one").top();
+        assert!(
+            now <= before + px(1.0),
+            "frame {nth}: {before:?} to {now:?}"
+        );
+        before = now;
+        frame(s.o.cx);
+    }
+}
+
 /// A small one may be there before its room is open.
 #[gpui::test]
 fn one_that_is_there_at_once_goes_on_from_where_it_is(cx: &mut TestAppContext) {
@@ -220,7 +237,11 @@ fn one_that_is_there_at_once_goes_on_from_where_it_is(cx: &mut TestAppContext) {
     s.arrives(&tells);
     for nth in 0..60 {
         let now = s.at("picture-cat.png").expect("there").bottom();
-        assert!(near(before, now), "frame {nth}: from {before:?} to {now:?}");
+        // The field gets lower softly meanwhile, and the end of the chat with it.
+        assert!(
+            (before - now).abs() < px(6.0),
+            "frame {nth}: from {before:?} to {now:?}"
+        );
         before = now;
         frame(s.o.cx);
     }

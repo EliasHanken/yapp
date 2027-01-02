@@ -17,19 +17,19 @@ const HIGH: f32 = 200.0;
 #[derive(Clone)]
 pub(crate) struct Room {
     began: Instant,
-    shows: Moving,
+    /// How high it is at first.
+    from: f32,
     /// How high it is in points, once it's known how high it will be.
     high: Rc<Cell<Option<Moving>>>,
     closes: bool,
 }
 
 impl Room {
-    pub(super) fn opens(now: Instant) -> Self {
-        let mut shows = Moving::share(0.0, now);
-        shows.go(1.0, motion::LET_GO, now);
+    /// Opens from as many points as the chat got higher by, so that the chat doesn't go down first.
+    pub(super) fn opens(from: f32, now: Instant) -> Self {
         Room {
             began: now,
-            shows,
+            from,
             high: Rc::default(),
             closes: false,
         }
@@ -38,15 +38,14 @@ impl Room {
     /// Nothing comes in it after all.
     pub(super) fn closes(&mut self, now: Instant) {
         self.closes = true;
-        self.shows.go(0.0, motion::LEAVING, now);
         let high = self.high.get();
-        let mut high = high.unwrap_or_else(|| Moving::points(0.0, now));
+        let mut high = high.unwrap_or_else(|| Moving::points(self.from, now));
         high.go(0.0, motion::LEAVING, now);
         self.high.set(Some(high));
     }
 
     pub(super) fn moves(&self, now: Instant) -> bool {
-        self.shows.moves(now) || self.high.get().is_none_or(|high| high.moves(now))
+        self.high.get().is_none_or(|high| high.moves(now))
     }
 
     /// What's in it turned out to be this high.
@@ -57,7 +56,7 @@ impl Room {
         let (mut high, from) = match self.high.get() {
             Some(high) if (high.goal() - points).abs() < SAME => return,
             Some(high) => (high, now),
-            None => (Moving::points(0.0, self.began), self.began),
+            None => (Moving::points(self.from, self.began), self.began),
         };
         let by = match points > HIGH {
             true => motion::trip(points),
@@ -77,13 +76,12 @@ impl Room {
             },
             |_, _, _, _| {},
         );
-        let high = self.high.get().map_or(0.0, |high| high.at(now));
+        let high = self.high.get().map_or(self.from, |high| high.at(now));
         div()
             .relative()
             .w_full()
             .h(px(high))
             .overflow_hidden()
-            .opacity(self.shows.at(now).clamp(0.0, 1.0))
             .child(
                 (div().absolute().bottom_0().left_0().w_full())
                     .child(inside)

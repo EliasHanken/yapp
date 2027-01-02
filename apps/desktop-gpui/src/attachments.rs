@@ -847,8 +847,6 @@ impl Shell {
             .map(|c| c.model().attachments().to_vec())
             .unwrap_or_default();
         let limit = self.client.upload_limit();
-        let in_chat =
-            (self.timeline_of(target)).is_some_and(|t| self.pictures_sent.has_those_of(t));
         let gliding = Gliding::default();
         div()
             .id("draft-files")
@@ -862,100 +860,86 @@ impl Shell {
             .px(Theme::space(3))
             .pb(px(10.0))
             .child(gliding.top_mark())
-            .children(
-                files
-                    .iter()
-                    .enumerate()
-                    .filter(|_| !in_chat)
-                    .map(|(i, file)| {
-                        let over = too_large(&file.name, file.bytes, limit);
-                        let picture = if let Some(path) = self.draft_pictures.of(file) {
-                            img(path)
-                                .size(px(34.0))
-                                .rounded(px(t.radius.sm))
-                                .object_fit(ObjectFit::Cover)
-                                .into_any_element()
-                        } else {
-                            div()
-                                .size(px(34.0))
-                                .flex_none()
-                                .rounded(px(t.radius.sm))
-                                .bg(c.hover)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(Icon::File, 16.0, c.soft))
-                                .into_any_element()
-                        };
-                        let path = file.path.display();
-                        let place = SharedString::from(format!("draft-file-place-{path}"));
-                        let card = div()
-                            .id(("draft-file", i))
-                            .role(Role::ListItem)
-                            .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
-                                format!("{}, {}", file.name, format_size(file.bytes))
-                            })))
-                            .group("draft-file")
-                            .w(px(196.0))
+            .child(self.pictures_sent.files_are_here(target))
+            .children(files.iter().enumerate().map(|(i, file)| {
+                let over = too_large(&file.name, file.bytes, limit);
+                let picture = if let Some(path) = self.draft_pictures.of(file) {
+                    img(path)
+                        .size(px(34.0))
+                        .rounded(px(t.radius.sm))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    div()
+                        .size(px(34.0))
+                        .flex_none()
+                        .rounded(px(t.radius.sm))
+                        .bg(c.hover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::File, 16.0, c.soft))
+                        .into_any_element()
+                };
+                let path = file.path.display();
+                let place = SharedString::from(format!("draft-file-place-{path}"));
+                let card = div()
+                    .id(("draft-file", i))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
+                        format!("{}, {}", file.name, format_size(file.bytes))
+                    })))
+                    .group("draft-file")
+                    .w(px(196.0))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .pl(px(5.0))
+                    .pr(px(4.0))
+                    .py(px(5.0))
+                    .rounded(px(t.radius.md))
+                    .border_1()
+                    // A file the server is known to refuse is marked until
+                    // it's taken off.
+                    .border_color(if over.is_some() { c.danger } else { c.line })
+                    .bg(c.bg)
+                    .child(picture)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap(Theme::space(2))
-                            .pl(px(5.0))
-                            .pr(px(4.0))
-                            .py(px(5.0))
-                            .rounded(px(t.radius.md))
-                            .border_1()
-                            // A file the server is known to refuse is marked until
-                            // it's taken off.
-                            .border_color(if over.is_some() { c.danger } else { c.line })
-                            .bg(c.bg)
-                            .child(picture)
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(t.size.small))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(file.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(t.size.caption - 0.5))
-                                            .text_color(if over.is_some() {
-                                                c.danger
-                                            } else {
-                                                c.muted
-                                            })
-                                            .child(match over {
-                                                Some(_) => {
-                                                    format!("{}, too large", size_text(file.bytes))
-                                                }
-                                                None => format_size(file.bytes),
-                                            }),
-                                    ),
+                                    .truncate()
+                                    .text_size(px(t.size.small))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(file.name.clone()),
                             )
-                            .when(!sending, |d| {
-                                d.child(
-                                    icon_button(
-                                        ("draft-file-remove", i),
-                                        Icon::Close,
-                                        "Remove file",
-                                        &t,
-                                    )
-                                    .size(px(22.0))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| this.remove_attachment(target, i, cx),
-                                    )),
-                                )
-                            });
-                        gliding.pushed(place.into(), i, card)
-                    }),
-            )
+                            .child(
+                                div()
+                                    .text_size(px(t.size.caption - 0.5))
+                                    .text_color(if over.is_some() { c.danger } else { c.muted })
+                                    .child(match over {
+                                        Some(_) => {
+                                            format!("{}, too large", size_text(file.bytes))
+                                        }
+                                        None => format_size(file.bytes),
+                                    }),
+                            ),
+                    )
+                    .when(!sending, |d| {
+                        d.child(
+                            icon_button(("draft-file-remove", i), Icon::Close, "Remove file", &t)
+                                .size(px(22.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_attachment(target, i, cx)
+                                })),
+                        )
+                    });
+                gliding.pushed(place.into(), i, card)
+            }))
             .when(sending, |d| {
                 d.child(
                     div()
