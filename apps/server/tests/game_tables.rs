@@ -5,6 +5,7 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+mod named;
 mod programs;
 #[path = "support/mod.rs"]
 mod support;

@@ -9,7 +9,7 @@
 
 mod lines;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use time::UtcOffset;
 use yapp_domain::{ChannelId, UserId};
@@ -202,6 +202,28 @@ impl Named {
             if !self.people.contains(id) {
                 self.people.push(*id);
             }
+        }
+    }
+}
+
+/// Puts whom `who` has for an id in its place, wherever `content` names people.
+pub fn name(content: &mut [WidgetNode], who: &HashMap<UserId, UserId>) {
+    let put = |id: &mut UserId| {
+        if let Some(who) = who.get(id) {
+            *id = *who;
+        }
+    };
+    for node in content {
+        match node {
+            WidgetNode::List { items } => name(items, who),
+            WidgetNode::People { ids, .. } => ids.iter_mut().for_each(put),
+            WidgetNode::Rows { rows } => {
+                for row in rows {
+                    let pressed = row.button.iter_mut().flat_map(|b| &mut b.on);
+                    row.person.iter_mut().chain(pressed).for_each(put);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -763,6 +785,23 @@ mod tests {
 
     fn ok(content: Vec<WidgetNode>) -> bool {
         WidgetTree::parse(content).is_ok()
+    }
+
+    #[test]
+    fn whoever_is_put_in_an_ids_place_is_there_wherever_it_was() {
+        let [ada, bo, number] = [(); 3].map(|()| UserId::new());
+        let content = |id: UserId| -> Vec<WidgetNode> {
+            serde_json::from_value(serde_json::json!([
+                { "type": "rows", "rows": [{ "id": "1", "person": id, "button":
+                    { "custom_id": "cheer", "label": "Cheer", "on": [bo, id] } }] },
+                { "type": "list", "items": [{ "type": "people", "ids": [id, bo] }] },
+                { "type": "people", "ids": [id] }
+            ]))
+            .unwrap()
+        };
+        let mut page = content(number);
+        name(&mut page, &HashMap::from([(number, ada)]));
+        assert_eq!(page, content(ada));
     }
 
     #[test]

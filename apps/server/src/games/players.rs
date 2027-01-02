@@ -6,6 +6,7 @@
 //! Taken back, the number is gone here at once, and the app is told to forget it, for as long as
 //! it hasn't said it did. We can't make it.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::Json;
@@ -25,7 +26,9 @@ use super::programs;
 use super::tables::{Served, TableOf};
 use crate::app::AppState;
 use crate::apps::live::installation_live;
+use crate::apps::panels;
 use crate::auth::AuthedSession;
+use crate::authz::readable_predicate;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
@@ -120,12 +123,14 @@ pub async fn say_yes(
     let installation = installation.ok_or(AppError::NotFound)?;
     // By the clock that says when they sat down ([`at_the_table`]).
     sqlx::query(
-        "INSERT INTO game_players (installation_id, user_id, since) VALUES ($1, $2, $3) \
-         ON CONFLICT (installation_id, user_id) DO NOTHING",
+        "INSERT INTO game_players (installation_id, user_id, since, named) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (installation_id, user_id) DO UPDATE SET named = true \
+         WHERE excluded.named AND NOT game_players.named",
     )
     .bind(installation)
     .bind(user.as_uuid())
     .bind(OffsetDateTime::now_utc())
+    .bind(features.games_names)
     .execute(&mut *tx)
     .await?;
     let known_to: Vec<Row> = sqlx::query_as(KNOWN_TO)
@@ -160,13 +165,18 @@ pub async fn take_back(
         let numbers = state.tables.numbers.write().await;
         let mut conn = state.pool.acquire().await?;
         let which = Some((workspace, app));
-        if forget(&mut conn, user, which).await? {
+        let gone = forget(&mut conn, user, which).await?;
+        if !gone.is_empty() {
             get_up(&state, &mut conn, user, workspace, app).await?;
             drop((conn, numbers));
             programs::recheck(&state, |p| {
                 (p.served.app, p.served.workspace) == (app, workspace)
             })
             .await;
+            // Last, as it may wait for a page that's on its way.
+            for (installation, number) in gone {
+                panels::unnamed(&state, installation, number).await?;
+            }
         }
         Ok(StatusCode::NO_CONTENT)
     })
@@ -174,17 +184,17 @@ pub async fn take_back(
 }
 
 /// `user`'s number at `which` app is gone, or with `None` at all of them, as their account goes.
-/// Whether there was one.
+/// Those that are, and where the app was added.
 ///
 /// Each app of a deleted account is told at a moment of its own, within [`SPREAD_OVER_DAYS`].
 pub(crate) async fn forget(
     conn: &mut PgConnection,
     user: UserId,
     which: Option<(WorkspaceId, AppId)>,
-) -> Result<bool, AppError> {
+) -> Result<Vec<(InstallationId, GamePlayerId)>, AppError> {
     let (workspace, app) = which.unzip();
     // Whose it was isn't written down with it.
-    let gone: i64 = sqlx::query_scalar(
+    let gone: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "WITH gone AS (DELETE FROM game_players p USING app_installations i \
              WHERE i.id = p.installation_id AND p.user_id = $1 \
              AND ($2::uuid IS NULL OR (i.workspace_id = $2 AND i.app_id = $3)) \
@@ -196,15 +206,47 @@ pub(crate) async fn forget(
                      + random() * (make_interval(days => $4) - make_interval(mins => 1)) \
                  ELSE now() END \
              FROM gone WHERE told) \
-         SELECT count(*) FROM gone",
+         SELECT installation_id, id FROM gone",
     )
     .bind(user.as_uuid())
     .bind(workspace.map(|id| id.as_uuid()))
     .bind(app.map(|id| id.as_uuid()))
     .bind(SPREAD_OVER_DAYS)
-    .fetch_one(conn)
+    .fetch_all(conn)
     .await?;
-    Ok(gone > 0)
+    let gone = gone.into_iter();
+    Ok(gone
+        .map(|(at, id)| (InstallationId::from_uuid(at), GamePlayerId::from_uuid(id)))
+        .collect())
+}
+
+/// Who those of `numbers` are that players of `installation`'s games have, for its panel in
+/// `channel`: whoever was told that it may name them, where they can read it. Everybody else's
+/// number stays one.
+pub(crate) async fn named(
+    conn: &mut PgConnection,
+    installation: InstallationId,
+    channel: ChannelId,
+    numbers: &[UserId],
+) -> Result<HashMap<UserId, UserId>, AppError> {
+    if numbers.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let numbers: Vec<Uuid> = numbers.iter().map(|id| id.as_uuid()).collect();
+    let named: Vec<(Uuid, Uuid)> = sqlx::query_as(concat!(
+        "SELECT p.id, p.user_id FROM game_players p JOIN channels c ON c.id = $2 \
+         WHERE p.id = ANY($3) AND p.installation_id = $1 AND p.named AND ",
+        readable_predicate!("p.user_id")
+    ))
+    .bind(installation.as_uuid())
+    .bind(channel.as_uuid())
+    .bind(numbers)
+    .fetch_all(conn)
+    .await?;
+    let named = named.into_iter();
+    Ok(named
+        .map(|(number, user)| (UserId::from_uuid(number), UserId::from_uuid(user)))
+        .collect())
 }
 
 /// `user` gets up from a table of `app`'s in `workspace`: back at it, they'd have the same seat,
