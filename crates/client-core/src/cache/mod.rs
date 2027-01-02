@@ -91,6 +91,7 @@ const DEVICE_TABLES: &[&str] = &[
     "channel_opened",
     "messages",
     "channels",
+    "doc_pages",
     "workspaces",
     "users",
     "remembered",

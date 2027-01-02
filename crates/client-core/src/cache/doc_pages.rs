@@ -332,4 +332,21 @@ mod tests {
         cache.close().await;
         assert!(!has_them());
     }
+
+    /// For a sign-out that can't delete the file: the page goes from it all the same.
+    #[tokio::test]
+    async fn an_emptied_cache_has_no_page_and_none_of_its_words() {
+        let (dir, cache, workspace) = of_one().await;
+        let path = dir.path().join("c.sqlite3");
+        let words = "a secret that only some may read";
+        let kept = page(workspace, words);
+        let id = kept.doc.id;
+        cache.keep_doc_page(kept, true).await.unwrap();
+        cache.close().await;
+        Cache::empty(&path).unwrap();
+        let file = std::fs::read(&path).unwrap();
+        assert!(!file.windows(words.len()).any(|at| at == words.as_bytes()));
+        let cache = Cache::open(&path).unwrap();
+        assert_eq!(cache.doc_page(id).unwrap(), None);
+    }
 }
