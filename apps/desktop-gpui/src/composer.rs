@@ -1,15 +1,15 @@
 //! Composer: validates locally, queues text through client-core or sends a draft with
 //! files or a GIF at once, shows errors and delivery hints. Its state is client-core's
 //! composer model (#165); its look is "Composer, ours" (M3 slice 11): a raised surface
-//! with a hairline that brightens while you write, no coloured ring. At rest one line;
-//! while you write, the reply line, the text, the files and one row of tools
-//! (`composer_tools.rs`), or a command's chip and who answers it (`command_chip.rs`).
+//! with a hairline that brightens while you write, no coloured ring. It's one line that grows
+//! with what you write (`composer/shape.rs`): + at its left (`composer_tools.rs`), and a round
+//! button at its right that sends (`ai_field/stop.rs`).
 //! Delivery state of sent messages is shown on the rows themselves.
 
 use gpui::{
-    AnimationExt as _, AnimationPhase, AnyElement, App, Context, Entity, Focusable,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Role, StatefulInteractiveElement as _, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
@@ -18,23 +18,17 @@ use yapp_client_core::{ClientError, SendOptions, StuckFile, TRYING_OUT, name_of}
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::composer_tools::TOOL_ROW;
 use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
 use crate::drafts::left_of;
 use crate::edit_lost::NOT_SENT;
-use crate::icons::{Icon, icon};
-use crate::message_list::PENDING_GRACE_MS;
-use crate::motion::{self, between};
 use crate::sections::Part;
 use crate::shell::Shell;
-use crate::text_input::{MESSAGE_ROW, TextInput};
+use crate::soft_height::soft_height;
+use crate::text_input::TextInput;
 use crate::theme::Theme;
-use crate::ui::press::pointed_fill;
-use crate::ui::shortcut;
-use crate::ui::tooltip::Tips as _;
 
 /// Where you write and read: the open channel, or the thread open beside it. Names a
 /// composer, and the list of messages above it.
@@ -80,6 +74,8 @@ pub(crate) struct ComposerState {
     /// You've been writing in it here: it stays open when something else gets the keys
     /// (`composer_rest`).
     pub(crate) stays_open: bool,
+    /// How it was last drawn.
+    drawn: shape::Drawn,
 }
 
 impl ComposerState {
@@ -97,6 +93,7 @@ impl ComposerState {
             form_stash: None,
             options: None,
             stays_open: false,
+            drawn: Default::default(),
         }
     }
 
@@ -311,7 +308,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if target == ComposeTarget::Channel && self.focus_panel(window, cx) {
+        let covered = self.panel_over_the_chat() || self.side_covers_the_chat();
+        if target == ComposeTarget::Channel && covered && self.focus_panel(window, cx) {
             return;
         }
         if let Some(composer) = self.composer(target) {
@@ -496,11 +494,6 @@ impl Shell {
                 }
                 cx.notify();
             });
-            // Redraw once the grace period is over, so a send that is still in flight
-            // then shows "Sending…".
-            let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
-            cx.background_executor().timer(grace).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -710,11 +703,9 @@ impl Shell {
         .opened()
     }
 
-    /// `target`'s composer, the channel's or the open thread's (one component, ADR-0015):
-    /// at rest one line (⇧⌘J, or Chat and AI, the placeholder and a faint "/ commands"; in the channel
-    /// "Scheduled (n)" while you have some); while you write, the reply line, the text,
-    /// the files and one row of tools, or a command's chip and who answers it. The ⇧⌘J
-    /// palette, the draft's GIF and the suggestion lists open above it.
+    /// `target`'s composer, the channel's or the open thread's (one component, ADR-0015): one
+    /// shape that grows (`composer/shape.rs`), or a command's form. The ⇧⌘J palette, the draft's
+    /// GIF and the suggestion lists open above it.
     pub(crate) fn render_composer(
         &self,
         target: ComposeTarget,
@@ -728,12 +719,10 @@ impl Shell {
         let c = t.colors;
         let in_channel = target == ComposeTarget::Channel;
         let focused = composer.input.focus_handle(cx).is_focused(window);
-        let model = composer.model();
         let around = match target {
             ComposeTarget::Channel => &self.composer_focus,
             ComposeTarget::Thread => &self.thread_composer_focus,
         };
-        let writing = self.is_opened(target, cx);
         let asks = in_channel && self.asks_agent().is_some();
         let offers_ai = in_channel && self.offers_ai();
         let status = self
@@ -757,8 +746,11 @@ impl Shell {
                 window.prevent_default()
             });
         // Another channel's field isn't this one on its way: it's there at once.
-        let place = (self.timeline_of(target)).map(|timeline| timeline.channel().to_string());
-        let shape = SharedString::from(format!("shape-{}", place.unwrap_or_default()));
+        let place = match self.timeline_of(target) {
+            Some(Timeline::Channel(channel)) => channel.to_string(),
+            Some(Timeline::Thread { root, .. }) => root.to_string(),
+            None => String::new(),
+        };
         let is_dark = c.bg.l < 0.5;
         let light = offers_ai.then(|| {
             let runs = self.asked_is_at_work();
@@ -766,102 +758,11 @@ impl Shell {
         });
         let frame = if let Some(recording) = self.render_recording_bar(target, window, cx) {
             recording
-        } else if writing {
+        } else if let Some(form) = self.render_form(target, cx) {
             let reply = self.render_reply_bar(target, cx);
-            let voice = self.render_voice_message_draft(target, cx);
-            let form = self.render_form(target, cx);
-            let text = match form {
-                Some(_) => None,
-                None => Some(self.render_text_row(target, cx)),
-            };
-            // Below one line of text the field has room for more, and a press there writes.
-            let writes = cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                this.focus_composer_of(target, window, cx)
-            });
-            let files = (!model.attachments().is_empty())
-                .then(|| self.render_pending_files(target, cx).into_any_element());
-            let strip = (model.form().is_none()).then(|| self.render_composer_strip(target, cx));
-            // It grows into the AI field as one shape: text and tools in one go.
-            let opens = if in_channel { self.ai_opens(cx) } else { 1.0 };
-            if opens != 1.0 {
-                window.request_animation_frame();
-            }
-            let grown = move |frame: gpui::Stateful<gpui::Div>, at: AnimationPhase| {
-                // From one line it's new here, and its own spring begins at the end.
-                let ai = at.0 * opens;
-                // In light it's white for AI, as the light round it is clearest on that.
-                let ground = match is_dark {
-                    true => c.raised,
-                    false => motion::mix(c.raised, c.bg, ai),
-                };
-                let text = text.map(|text| {
-                    div()
-                        .min_h(px(between(ONE_LINE, AI_TEXT, ai)))
-                        .pt(px(13.0))
-                        .pb(px(6.0))
-                        .px(px(14.0))
-                        .when(asks, |d| d.on_mouse_down(MouseButton::Left, writes))
-                        .child(text)
-                });
-                let strip = strip.map(|strip| {
-                    let shown = between(RESTS_HIGHER, TOOL_ROW, opens);
-                    div()
-                        .flex_none()
-                        .when(opens != 1.0, |d| d.h(px(shown)).overflow_hidden())
-                        .child(strip)
-                });
-                frame
-                    .bg(ground)
-                    .children(reply)
-                    .children(voice)
-                    .children(form)
-                    .children(text)
-                    .children(files)
-                    .children(strip)
-            };
-            frame
-                .with_spring(shape.clone(), motion::PAGE.to(asks), grown)
-                .into_any_element()
+            frame.children(reply).child(form).into_any_element()
         } else {
-            let scheduled = in_channel.then(|| self.render_scheduled_pill(true, cx));
-            let scheduled = scheduled.flatten();
-            frame
-                .h(px(AT_REST))
-                .pl(px(9.0))
-                .pr(px(16.0))
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                // Tab goes to the text first, which opens the box; the button is then
-                // after it.
-                .child(match offers_ai {
-                    true => self.render_chat_or_ai(true, cx),
-                    false => actions_button(&t, target, true, cx)
-                        .tab_stop(false)
-                        .into_any_element(),
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_height(px(MESSAGE_ROW))
-                        // One line, however narrow the box.
-                        .max_h(px(MESSAGE_ROW))
-                        .overflow_hidden()
-                        .child(composer.input.clone()),
-                )
-                // Your scheduled messages stay one click away while the box rests.
-                .map(|d| match scheduled {
-                    Some(scheduled) => d.child(scheduled),
-                    None => d.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.faint)
-                            .child("/ commands"),
-                    ),
-                })
-                .into_any_element()
+            self.render_field(target, frame, &place, cx)
         };
         // The mouse may come up anywhere after holding the microphone button down.
         let let_go = cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
@@ -894,11 +795,11 @@ impl Shell {
                     .children(self.render_actions(target, cx))
                     .child(frame),
             )
-            .children(status.map(|status| {
-                div()
-                    .pt(Theme::space(1))
-                    .text_size(px(t.size.caption))
-                    .child(status)
+            .child(soft_height(format!("{id}-status-{place}"), {
+                let line = div().text_size(px(t.size.caption));
+                let line =
+                    line.children(status.map(|status| div().pt(Theme::space(1)).child(status)));
+                line.into_any_element()
             }))
             // The channel's says so with what may stand in its place (`shell.rs`).
             .when(!in_channel, |d| {
@@ -914,11 +815,19 @@ impl Shell {
         let notice = self
             .render_composer_notice(cx)
             .or_else(|| self.render_slow_wait());
-        if let Some(first) = notice.or_else(|| self.render_command_state()) {
-            return Some(first);
-        }
+        let first = notice.or_else(|| self.render_command_state());
         let typing = self.typing_line();
         let agents = self.render_agents_at_work();
+        if self.asks_agent().is_some() {
+            let typing = typing.map(|typing| {
+                let typing = div().min_w_0().truncate().child(typing);
+                typing.into_any_element()
+            });
+            return self.render_ai_line(first, agents.into_iter().chain(typing).collect(), cx);
+        }
+        if first.is_some() {
+            return first;
+        }
         (typing.is_some() || !agents.is_empty()).then(|| {
             div()
                 .flex()
@@ -930,20 +839,6 @@ impl Shell {
                 .into_any_element()
         })
     }
-
-    /// The row at the foot of `target`'s open composer: what's wrong with a `/name`,
-    /// else (in the channel) a command's "who answers" and Run, else the tools and Send.
-    fn render_composer_strip(&self, target: ComposeTarget, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(typo) = self.render_typo_line(target, cx) {
-            return typo;
-        }
-        if target == ComposeTarget::Channel
-            && let Some(strip) = self.render_command_strip(cx)
-        {
-            return strip;
-        }
-        self.render_tool_row(target, cx)
-    }
 }
 
 /// What keeps the channel's composer open rather than resting as one slim line.
@@ -953,8 +848,7 @@ struct Open {
     focused: bool,
     /// The ⇧⌘J palette is open over it.
     palette: bool,
-    /// One of its menus is open (Send ▾, +): a menu hangs off its tool row, so the row
-    /// must show.
+    /// One of its menus is open (the ways to send, +).
     send_menu: bool,
     /// It asks an agent (`ai_field.rs`).
     asks_agent: bool,
@@ -973,9 +867,9 @@ impl Open {
 
 /// How round the composer's corners are: nearly half of its height at rest, and the same
 /// while it's open, so it grows without changing its shape.
-pub(crate) const COMPOSER_CORNER: f32 = 22.0;
+pub(crate) const COMPOSER_CORNER: f32 = 26.0;
 /// How high it is at rest.
-const AT_REST: f32 = 48.0;
+const AT_REST: f32 = 52.0;
 
 /// The composer's frame: a soft raised surface without a line around it. While you write in
 /// it a hairline shows its edge and a soft shadow lifts it. No coloured ring: colour lives in
@@ -1001,102 +895,9 @@ pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
         })
 }
 
-/// How high the text is with one line in it, and at least while the field asks an agent.
-const ONE_LINE: f32 = 13.0 + MESSAGE_ROW + 6.0;
-const AI_TEXT: f32 = ONE_LINE + 26.0;
-/// How much higher than one line the composer is at rest: from there its tools come out.
-const RESTS_HIGHER: f32 = AT_REST - 2.0 - ONE_LINE;
-
 /// The size of what you write in the composer: a step up from the 13 px of the page,
 /// so writing has room.
 pub(crate) const COMPOSER_TEXT: f32 = 14.0;
-
-/// The ⇧⌘J button, at the start of `target`'s composer at rest and of its tool row: the
-/// actions palette, for that composer. With its key beside the icon, if `with_key`.
-pub(crate) fn actions_button(
-    t: &Theme,
-    target: ComposeTarget,
-    with_key: bool,
-    cx: &mut Context<Shell>,
-) -> gpui::Stateful<gpui::Div> {
-    let c = t.colors;
-    div()
-        .id("composer-actions-button")
-        .debug_selector(|| "composer-actions-button".into())
-        .role(Role::Button)
-        .aria_label("Actions")
-        .map(crate::ui::focus::reachable)
-        .tip(crate::ui::tooltip::Tooltip::with_keys(
-            "Actions",
-            Some(crate::keys::ACTIONS.shown()),
-            *t,
-        ))
-        .flex_none()
-        .h(px(28.0))
-        .px(Theme::space(2))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .rounded_full()
-        .bg(c.fill)
-        .text_color(c.soft)
-        .text_size(px(t.size.caption))
-        .cursor_pointer()
-        .hover(|s| s.bg(pointed_fill(Some(c.fill), t)))
-        .child(icon(Icon::Actions, 14.0, c.soft))
-        .when(with_key, |d| {
-            d.child(shortcut::label(crate::keys::ACTIONS.shown()))
-        })
-        .on_click(cx.listener(move |this, click, window, cx| {
-            this.writing_in = target;
-            this.actions_button(click, window, cx)
-        }))
-}
-
-/// The labelled half of the split at the end of the tool row: `Send ↵`, or `Run ↵`
-/// for a command. Without `in_words` it's the arrow alone, and the tooltip says it: drawn,
-/// as the key's name is a word of its own away from macOS.
-pub(crate) fn send_button(
-    label: &'static str,
-    in_words: bool,
-    t: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let c = t.colors;
-    div()
-        .id("send")
-        .debug_selector(|| "send".into())
-        .role(Role::Button)
-        .aria_label(label)
-        .map(crate::ui::focus::reachable)
-        .flex_none()
-        .h(px(28.0))
-        .px(px(10.0))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .rounded_full()
-        .bg(c.act)
-        .text_color(c.on_act)
-        .text_size(px(12.5))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.9))
-        .map(|d| match in_words {
-            true => d.child(label).child(
-                div()
-                    .text_size(px(t.size.caption - 0.5))
-                    .opacity(0.7)
-                    .child(shortcut::label(crate::keys::SEND.shown())),
-            ),
-            false => d
-                .tip(crate::ui::tooltip::Tooltip::with_keys(
-                    label,
-                    Some(crate::keys::SEND.shown()),
-                    *t,
-                ))
-                .child(icon(Icon::Enter, 14.0, c.on_act)),
-        })
-}
 
 /// Which composer shows `timeline`, given what the channel's and the thread's show.
 fn showing(
@@ -1121,6 +922,7 @@ pub(crate) fn notice_line(showing: Option<ComposeTarget>) -> ComposeTarget {
 
 #[cfg(test)]
 mod meanwhile_tests;
+mod shape;
 
 #[cfg(test)]
 mod tests {

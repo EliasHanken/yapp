@@ -27,26 +27,28 @@ fn what_just_happened_soon_hasnt() {
     assert_eq!(just.0.len(), 1, "nothing piles up");
 }
 
-/// Which rows settle when a list goes from `before` rows to `after`.
-fn settled(before: usize, prepended: usize, after: usize, end_in_view: bool) -> Vec<i64> {
+/// Which rows arrive when a list goes from `before` rows to `after`.
+fn arrived(before: usize, prepended: usize, after: usize, end_in_view: bool) -> Vec<i64> {
     let mut moves = RowMoves::default();
     moves.grew([before, prepended, after], end_in_view, |ix| {
         Some(ix as i64)
     });
-    (0..after as i64).filter(|id| moves.settles(*id)).collect()
+    (0..after as i64)
+        .filter(|id| moves.arrivals.is_new(*id))
+        .collect()
 }
 
 #[test]
-fn only_what_was_just_said_settles_and_only_in_view() {
-    assert_eq!(settled(5, 0, 6, true), [5]);
-    assert_eq!(settled(5, 20, 26, true), [25], "older ones loaded above");
+fn only_what_was_just_said_arrives_and_only_in_view() {
+    assert_eq!(arrived(5, 0, 6, true), [5]);
+    assert_eq!(arrived(5, 20, 26, true), [25], "older ones loaded above");
     assert!(
-        settled(5, 0, 6, false).is_empty(),
+        arrived(5, 0, 6, false).is_empty(),
         "you're reading further up"
     );
-    assert!(settled(0, 0, 3, true).is_empty(), "the channel opened");
-    assert!(settled(5, 0, 30, true).is_empty(), "catching up");
-    assert!(settled(5, 0, 4, true).is_empty(), "one was deleted");
+    assert!(arrived(0, 0, 3, true).is_empty(), "the channel opened");
+    assert!(arrived(5, 0, 30, true).is_empty(), "catching up");
+    assert!(arrived(5, 0, 4, true).is_empty(), "one was deleted");
 }
 
 #[test]
@@ -157,7 +159,7 @@ impl Said<'_> {
                 .map(|row| {
                     let rolls = moves.reactions.roll(id(row), &thumbs(), time());
                     let rolled = rolls.map(|roll| roll.from());
-                    (moves.settles(id(row)), rolled)
+                    (moves.arrivals.is_new(id(row)), rolled)
                 })
                 .collect()
         })
@@ -165,7 +167,7 @@ impl Said<'_> {
 }
 
 #[gpui::test]
-fn a_new_message_settles_and_the_ones_above_stand_still(cx: &mut TestAppContext) {
+fn a_new_message_arrives_and_no_other(cx: &mut TestAppContext) {
     let mut said = general(cx);
     let next = message(said.channel, 2, &person("Ben"), "Yes");
     assert_eq!(said.comes(vec![next]), [(false, None), (true, None)]);
@@ -216,8 +218,7 @@ impl Render for Moving {
 /// With less motion asked for, everything is where it ends from the first moment.
 #[gpui::test]
 fn less_motion_means_none(cx: &mut TestAppContext) {
-    let all: [fn(AnyElement) -> AnyElement; 3] = [
-        |what| settling(what, 1),
+    let all: [fn(AnyElement) -> AnyElement; 2] = [
         |what| stepping_in(what, UserId::from_uuid(uuid::Uuid::nil())),
         |what| sliding(what, true),
     ];

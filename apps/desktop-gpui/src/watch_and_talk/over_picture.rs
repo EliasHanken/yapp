@@ -199,7 +199,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Your microphone, your camera, the sound, the end of what you share, and the way back:
+    /// Your microphone, your camera, the sound, the end of what you share, how close you are
+    /// to theirs, and the way back:
     /// always in this order, so each is where it was.
     fn render_bar_alone(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
@@ -207,6 +208,10 @@ impl Shell {
         let theirs = match self.large_tile().and_then(|id| self.brings(id)) {
             Some(tile) if tile.volume.is_some() => Some(tile.id.whose()),
             _ => None,
+        };
+        let closer = match self.large_tile() {
+            Some(TileId::Share(share)) => self.closer_buttons(share, cx),
+            _ => Vec::new(),
         };
         let sound = self.your_sound_switch();
         let stop = self.stop_yours("full-screen-stop", cx);
@@ -255,6 +260,7 @@ impl Shell {
             .children(theirs.map(|user| self.render_share_volume_button(user, cx)))
             .children(sound.map(|s| self.render_sound_switch("full-screen-sound", &s, cx)))
             .children(stop)
+            .children(closer)
             .child(back)
             .child(self.toast_room.keeps_off(Part::Shell));
         div()
