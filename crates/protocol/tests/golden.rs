@@ -105,6 +105,7 @@ fn golden_login() {
             deletion_cancelled: false,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     check(
@@ -121,6 +122,7 @@ fn golden_login() {
             deletion_cancelled: false,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     check(
@@ -523,7 +525,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_DOING),
+        Some(&yapp_protocol::version::KEYS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -771,6 +773,7 @@ fn secrets_never_appear_in_debug_output() {
         deletion_cancelled: false,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -3342,6 +3345,7 @@ fn account_deletion() {
             deletion_cancelled: true,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     // Off unless asked, and nothing it doesn't know.
@@ -3656,6 +3660,7 @@ fn webhook_types() {
         created_by: Some(user()),
         created_at: datetime!(2026-12-19 10:00:00 UTC),
         last_used_at: Some(datetime!(2026-12-19 11:30:00 UTC)),
+        needs_address: false,
     };
     check(
         "webhooks_response",
@@ -3669,9 +3674,15 @@ fn webhook_types() {
         ..webhook.clone()
     };
     check("webhook_never_used", &never_used);
+    let ended = WebhookDto {
+        needs_address: true,
+        ..never_used
+    };
+    check("webhook_needs_address", &ended);
     let req = CreateWebhookRequest {
         name: "GitHub".into(),
         channel_id: ChannelId::from_uuid(uid(3)),
+        proof: None,
     };
     check("create_webhook_request", &req);
     assert!(
@@ -3730,6 +3741,7 @@ fn webhook_types() {
         AuditAction::WebhookCreated,
         AuditAction::WebhookRegenerated,
         AuditAction::WebhookDeleted,
+        AuditAction::WebhookEnded,
     ] {
         let name = serde_json::to_value(action).unwrap();
         assert!(name.as_str().unwrap().starts_with("webhook_"), "{name}");
