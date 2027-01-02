@@ -3142,7 +3142,8 @@ mod forget_tests {
     /// One from an older YAPP doesn't have them all: what's there goes all the same.
     #[tokio::test]
     async fn a_cache_without_some_of_the_tables_is_emptied_too() {
-        for lacks in ["DROP TABLE doc_pages;", "DROP TABLE messages_fts;"] {
+        let no_messages = "DROP TABLE messages; DROP TABLE messages_fts;";
+        for lacks in ["DROP TABLE doc_pages;", no_messages] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("c.sqlite3");
             Cache::open(&path).unwrap().close().await;
