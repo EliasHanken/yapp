@@ -31,6 +31,10 @@ pub mod ffi {
         /// Bits a second at the start, and the most it will be told.
         pub start_bps: u32,
         pub max_bps: u32,
+        /// The share went on before, with an encoder that [`H264Encoder::owes_ms`] so much when
+        /// it was let go of: it's opened anew, as for another size.
+        pub goes_on: bool,
+        pub owes_ms: u32,
     }
 
     /// A picture's three planes (I420), each with its rows so many bytes apart.
@@ -67,11 +71,12 @@ pub mod ffi {
             key_frame: bool,
         ) -> H264Outcome;
         fn coded(self: &H264EncoderWrapper) -> &[u8];
+        fn owes_ms(self: &H264EncoderWrapper) -> u32;
+        fn say_own_h264(what: &str);
     }
 
     unsafe extern "C++" {
         include!("livekit/own_h264.h");
-        fn say_own_h264(what: &str);
     }
 }
 
@@ -80,6 +85,10 @@ pub use ffi::{H264Outcome, H264Picture, H264Wanted};
 /// One open encoder. libwebrtc goes on with its own one from the picture that got
 /// [`H264Outcome::Lost`] on.
 pub trait H264Encoder: Send {
+    /// How long the line still takes for what it was given, as far as this encoder counts that.
+    fn owes_ms(&self) -> u32 {
+        0
+    }
     /// From the next picture on: so many bits a second, for so many pictures a second as
     /// come in. 0 bits: nothing is to be sent.
     fn set_rates(&mut self, bps: u32, fps: f64);
@@ -118,6 +127,11 @@ fn caught<T>(of: impl FnOnce() -> T) -> Option<T> {
     said.ok()
 }
 
+/// A line in the log from C++, where a refusal would else be silent.
+fn say_own_h264(what: &str) {
+    log::info!("{what}");
+}
+
 fn open_own_h264(wanted: &H264Wanted) -> Box<H264EncoderWrapper> {
     let encoder = OPEN.get().and_then(|open| caught(|| open(wanted)).flatten());
     Box::new(H264EncoderWrapper { encoder, coded: Vec::new() })
@@ -127,11 +141,6 @@ impl H264EncoderWrapper {
     fn is_open(&self) -> bool {
         self.encoder.is_some()
     }
-/// A line in the log from C++, where a refusal would else be silent.
-fn say_own_h264(what: &str) {
-    log::info!("{what}");
-}
-
 
     fn set_rates(&mut self, bps: u32, fps: f64) {
         if let Some(encoder) = &mut self.encoder {
@@ -152,6 +161,10 @@ fn say_own_h264(what: &str) {
             self.encoder = None;
         }
         outcome
+    }
+
+    fn owes_ms(&self) -> u32 {
+        self.encoder.as_ref().and_then(|encoder| caught(|| encoder.owes_ms())).unwrap_or(0)
     }
 
     fn coded(&self) -> &[u8] {

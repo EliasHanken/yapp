@@ -64,12 +64,15 @@ class OwnH264Encoder final : public webrtc::VideoEncoder {
         .fps = std::max<uint32_t>(codec->maxFramerate, 1),
         .start_bps = codec->startBitrate * 1000,
         .max_bps = codec->maxBitrate * 1000,
+        .goes_on = opened_before_,
+        .owes_ms = owed_ms_,
     };
     auto encoder = open_own_h264(wanted);
     if (!encoder->is_open()) {
       return WEBRTC_VIDEO_CODEC_ERROR;
     }
     encoder_.emplace(std::move(encoder));
+    opened_before_ = true;
     return WEBRTC_VIDEO_CODEC_OK;
   }
 
@@ -80,6 +83,9 @@ class OwnH264Encoder final : public webrtc::VideoEncoder {
   }
 
   int32_t Release() override {
+    if (encoder_) {
+      owed_ms_ = (*encoder_)->owes_ms();
+    }
     encoder_.reset();
     return WEBRTC_VIDEO_CODEC_OK;
   }
@@ -194,9 +200,16 @@ class OwnH264Encoder final : public webrtc::VideoEncoder {
   webrtc::H264BitstreamParser parser_;
   int width_ = 0;
   int height_ = 0;
+  // Kept when it's opened anew, as for another size of the same share.
+  bool opened_before_ = false;
+  uint32_t owed_ms_ = 0;
 };
 
 }  // namespace
+
+void SayAskedFor(const webrtc::SdpVideoFormat& format) {
+  Say("an encoder is asked for: " + format.ToString());
+}
 
 std::unique_ptr<webrtc::VideoEncoder> WithOwnH264(
     const webrtc::Environment& env,
@@ -210,10 +223,6 @@ std::unique_ptr<webrtc::VideoEncoder> WithOwnH264(
   if (mode == format.parameters.end() || mode->second != "1") {
     Say("own H.264: not without packetization-mode=1");
     return software;
-void SayAskedFor(const webrtc::SdpVideoFormat& format) {
-  Say("an encoder is asked for: " + format.ToString());
-}
-
   }
   return webrtc::CreateVideoEncoderSoftwareFallbackWrapper(
       env, std::move(software), std::make_unique<OwnH264Encoder>(),

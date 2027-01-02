@@ -12,6 +12,8 @@ fn wanted(width: u32, height: u32, fps: u32) -> H264Wanted {
         fps,
         start_bps: 4_000_000,
         max_bps: 10_000_000,
+        goes_on: false,
+        owes_ms: 0,
     }
 }
 

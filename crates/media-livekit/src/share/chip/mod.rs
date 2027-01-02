@@ -22,7 +22,7 @@ mod windows;
 mod worker;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use livekit::webrtc::native::own_h264::{
     H264Encoder, H264Outcome, H264Picture, H264Wanted, use_own_h264,
@@ -71,7 +71,6 @@ fn is_for_the_chip(wanted: &H264Wanted) -> bool {
     long <= 1920 && short <= 1080 && wanted.fps <= 60
 }
 
-fn open(wanted: &H264Wanted) -> Option<Box<dyn H264Encoder>> {
 /// Why a share isn't even tried on the chip.
 fn not_tried(wanted: &H264Wanted) -> Option<&'static str> {
     if OFF.load(Ordering::SeqCst) {
@@ -87,6 +86,7 @@ fn not_tried(wanted: &H264Wanted) -> Option<&'static str> {
     }
 }
 
+fn open(wanted: &H264Wanted) -> Option<Box<dyn H264Encoder>> {
     if let Some(why) = not_tried(wanted) {
         tracing::info!(
             why,
@@ -105,6 +105,8 @@ struct OnChip {
     width: usize,
     pace: Pace,
     opened: Instant,
+    /// What [`Pace`] counts from that on.
+    begins: Duration,
     /// Nothing is to be sent at all.
     paused: bool,
     told: u32,
@@ -142,10 +144,15 @@ impl OnChip {
                 return None;
             }
         };
+        let mut pace = Pace::new((wanted.width, wanted.height), wanted.fps, wanted.start_bps);
+        if wanted.goes_on {
+            pace = pace.goes_on(Duration::from_millis(wanted.owes_ms.into()));
+        }
         Some(OnChip {
             worker,
             width: wanted.width as usize,
-            pace: Pace::new((wanted.width, wanted.height), wanted.fps, wanted.start_bps),
+            begins: pace.begins(),
+            pace,
             opened: Instant::now(),
             paused: false,
             told: wanted.start_bps,
@@ -155,9 +162,19 @@ impl OnChip {
 }
 
 impl H264Encoder for OnChip {
+    fn owes_ms(&self) -> u32 {
+        self.pace.owes().as_millis() as u32
+    }
+
     fn set_rates(&mut self, bps: u32, fps: f64) {
-        self.paused = bps == 0;
-        if self.paused {
+        let paused = bps == 0;
+        if paused != std::mem::replace(&mut self.paused, paused) {
+            tracing::info!(
+                paused,
+                "nothing of the share may be sent, or something again"
+            );
+        }
+        if paused {
             return;
         }
         let tell = self.pace.allow(bps, fps);
@@ -176,7 +193,17 @@ impl H264Encoder for OnChip {
         if !may_be_used() {
             return H264Outcome::Lost;
         }
-        if self.paused || !self.pace.takes(self.opened.elapsed(), key_frame) {
+        if self.paused {
+            return H264Outcome::Skipped;
+        }
+        let at = self.begins + self.opened.elapsed();
+        if !self.pace.takes(at, key_frame) {
+            if let Some(held) = self.pace.held_up() {
+                tracing::info!(
+                    ?held,
+                    "no picture of the share went for a while: the line is slow"
+                );
+            }
             return H264Outcome::Skipped;
         }
         let mut next = std::mem::take(&mut self.spare);
