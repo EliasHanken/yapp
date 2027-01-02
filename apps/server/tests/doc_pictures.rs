@@ -305,7 +305,7 @@ async fn a_picture_stays_while_anything_on_its_page_names_it(pool: PgPool) {
                 c.picture_in(&alice, map).await,
             );
             if binned {
-                let status = c.deleted(&alice, map, 1).await;
+                let status = c.deleted(&alice, map, 0).await;
                 assert_eq!(status, StatusCode::NO_CONTENT);
             }
             c.uses(map, used, statement).await.commit().await.unwrap();
