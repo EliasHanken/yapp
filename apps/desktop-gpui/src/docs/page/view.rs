@@ -24,6 +24,7 @@ use crate::call_in_view::{
     Place as CallPlace, ROOM_ABOVE, ROOM_HIGH, ROOM_WIDE, beside_call, redraw_after_this,
 };
 use crate::icons::{Icon, icon};
+use crate::message_list::past_label;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
@@ -185,7 +186,7 @@ impl DocsPage {
                 live.filter(|_| read)
                     .and_then(|live| self.render_comments_button(live, cx)),
             )
-            .children(live.filter(|_| may_write && read).map(|live| {
+            .children(live.filter(|live| live.read(cx).may_write()).map(|live| {
                 let (glyph, words) = match live.read(cx).reads() {
                     true => (Icon::Edit, "Write"),
                     false => (Icon::Show, "Preview"),
@@ -598,7 +599,10 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (t, c) = (self.theme, self.theme.colors);
-        let (short, says, is_wrong): (_, SharedString, _) = match live.read(cx).status()? {
+        let (short, says, is_wrong): (_, SharedString, _) = match live
+            .read(cx)
+            .status(|then, now| past_label(then, now, &self.tz))?
+        {
             Status::Saved => return self.render_saved(live, cx),
             Status::OnItsWay(short, full) => (short, full.into(), false),
             Status::NotConnected(more) => {

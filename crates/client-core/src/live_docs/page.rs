@@ -177,6 +177,11 @@ impl Page {
         self.number
     }
 
+    /// The text as the server has it.
+    pub(super) fn theirs(&self) -> &str {
+        &self.theirs
+    }
+
     #[cfg(test)]
     pub(super) fn text(&self) -> &str {
         &self.text

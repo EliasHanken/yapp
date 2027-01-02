@@ -5,6 +5,7 @@
 
 mod channel_events;
 mod codec;
+pub(crate) mod doc_pages;
 pub(crate) mod docs;
 mod drafts;
 mod follows;
@@ -66,7 +67,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 43;
+const SCHEMA_VERSION: i64 = 44;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -92,6 +93,7 @@ const DEVICE_TABLES: &[&str] = &[
     "channel_opened",
     "messages",
     "channels",
+    "doc_pages",
     "workspaces",
     "users",
     "remembered",
@@ -523,6 +525,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.execute_batch(remembered::TABLE)?;
+            conn.execute_batch(doc_pages::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
@@ -593,6 +596,14 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                  PRAGMA user_version = 43;
                  COMMIT;",
             )?;
+            Ok(())
+        }
+        43 => {
+            // v44: the pages opened last, to read without a connection (#1249).
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(doc_pages::TABLE)?;
+            tx.pragma_update(None, "user_version", 44)?;
+            tx.commit()?;
             Ok(())
         }
         35 => {
@@ -1075,6 +1086,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             drop_all(conn)?;
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.execute_batch(remembered::TABLE)?;
+            conn.execute_batch(doc_pages::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
@@ -1207,6 +1219,7 @@ impl Cache {
         conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn)?;
         overwrite_deleted(&conn)?;
+        doc_pages::forget_old(&conn, crate::engine::now_ms())?;
         conn.busy_timeout(PATIENCE)?;
         Ok(Cache {
             inner: Arc::new(Inner {
@@ -1899,19 +1912,27 @@ impl Cache {
     }
 
     /// Delete every row of every table in [`DEVICE_TABLES`] of the closed cache at `path`,
-    /// in one transaction: for when its file can't be deleted.
+    /// in one transaction: for when its file can't be deleted. One from an older YAPP may not have
+    /// them all.
     pub fn empty(path: &Path) -> Result<()> {
         let mut conn = Connection::open(path)?;
-        overwrite_deleted(&conn)?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         let tx = conn.transaction()?;
-        overwrite_words(&tx, false)?;
-        for table in DEVICE_TABLES {
-            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        let has_words = tx.table_exists(None, "messages_fts")?;
+        if has_words {
+            overwrite_words(&tx, false)?;
         }
-        tx.execute(
-            "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
-            [],
-        )?;
+        for table in DEVICE_TABLES {
+            if tx.table_exists(None, *table)? {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+        }
+        if has_words {
+            tx.execute(
+                "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
+                [],
+            )?;
+        }
         Ok(tx.commit()?)
     }
 
@@ -3130,6 +3151,27 @@ mod forget_tests {
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 0, "{table} kept rows");
+        }
+    }
+
+    /// One from an older YAPP doesn't have them all: what's there goes all the same.
+    #[tokio::test]
+    async fn a_cache_without_some_of_the_tables_is_emptied_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = dir.path().join("newer.sqlite3");
+        Cache::open(&newer).unwrap().close().await;
+        let older = dir.path().join("older.sqlite3");
+        for (path, is_so) in [
+            (newer, "DROP TABLE doc_pages;"),
+            (older, "CREATE TABLE prefs (key TEXT, value TEXT);"),
+        ] {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let has = "INSERT INTO prefs (key, value) VALUES ('recent_emoji', '[]');";
+            conn.execute_batch(&format!("{is_so} {has}")).unwrap();
+            Cache::empty(&path).unwrap();
+            let left = "SELECT count(*) FROM prefs";
+            let left: i64 = conn.query_row(left, [], |r| r.get(0)).unwrap();
+            assert_eq!(left, 0, "{is_so}");
         }
     }
 }

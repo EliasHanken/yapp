@@ -1,5 +1,6 @@
 //! A workspace's docs from the client (`docs.v1`, docs/plans/2026-12-27-docs.md): asked for
-//! when they're shown, and not kept. Who may write them is the server's to say.
+//! when they're shown. The pages opened last are kept ([`crate::live_docs::kept`]). Who may see
+//! and write them is the server's to say.
 
 use std::sync::atomic::Ordering;
 
@@ -15,6 +16,7 @@ use yapp_protocol::http::ErrorCode;
 use crate::api::{ApiError, transport};
 use crate::client::ClientHandle;
 use crate::error::ClientError;
+use crate::live_docs::kept;
 
 /// What came of saving a doc.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +80,11 @@ impl ClientHandle {
     /// `workspace`'s docs by title, without their texts, and whether you may write them.
     pub async fn docs(&self, workspace: WorkspaceId) -> Result<DocsResponse, ClientError> {
         let path = format!("/v1/workspaces/{workspace}/docs");
-        Ok(self.shared.api.get_json(&path).await?)
+        let docs: DocsResponse = self.shared.api.get_json(&path).await?;
+        if let Err(e) = kept::listed(&self.shared, workspace, &docs.docs).await {
+            tracing::warn!("letting go of pages you don't see any more failed: {e}");
+        }
+        Ok(docs)
     }
 
     /// The pages of `workspace` that you see and whose text has every word of `query`

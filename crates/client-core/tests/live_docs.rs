@@ -1115,3 +1115,153 @@ async fn what_you_wrote_waits_while_the_server_has_docs_switched_off(pool: PgPoo
     bob.shutdown().await;
     t.alice.shutdown().await;
 }
+
+/// Bob opened the page, and a second one, and left them: both are on his disk. He's a member like
+/// others.
+async fn bob_has_read_two(t: &Two, proxy: &FaultProxy) -> (ClientHandle, DocId) {
+    sqlx::query("UPDATE memberships SET role = 'member' WHERE workspace_id = $1 AND user_id = $2")
+        .bind(t.env.s.ws_a.as_uuid())
+        .bind(t.env.s.bob.as_uuid())
+        .execute(&t.env.pool)
+        .await
+        .unwrap();
+    let other = t.alice.new_doc(t.env.s.ws_a, None, "Other", "two").await;
+    let other = other.unwrap().summary.id;
+    let bob = t.env.client_via(proxy, "bob").await;
+    back_online(&[&bob]).await;
+    for doc in [t.doc, other] {
+        drop(Screen::of(&bob, doc).await);
+        let kept = || async { bob.keeps_doc_page(doc).is_some() };
+        assert!(eventually(T, kept).await, "{doc} is kept");
+    }
+    (bob, other)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn pages_opened_lately_are_read_without_a_connection_after_a_restart(pool: PgPool) {
+    let t = Two::new(pool, "one").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let (bob, _) = bob_has_read_two(&t, &proxy).await;
+    cut_off(&proxy, &bob).await;
+    bob.shutdown().await;
+    let alices = Screen::of(&t.alice, t.doc).await;
+    alices.write(3, 0, " more");
+    alices.all_sent().await;
+
+    let bob = again(&t.env, &proxy, "bob").await;
+    let bobs = Screen::on(&bob, t.doc);
+    bobs.shows("one").await;
+    let now = bobs.doc.now();
+    assert_eq!(
+        (now.state, now.doc.unwrap().title),
+        (LiveState::Offline, "Plan".into())
+    );
+    assert!(now.kept_at.is_some());
+    let edit = DocEdit::replacing(0, 0, "x");
+    assert_eq!(bobs.doc.write(&edit), Err(CantWrite::NotYet));
+
+    proxy.set_accepting(true);
+    bobs.shows("one more").await;
+    bobs.is(LiveState::Live).await;
+    assert_eq!(bobs.doc.now().kept_at, None);
+    bobs.write(0, 0, "Now ");
+    alices.shows("Now one more").await;
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+/// One way to lose a page while away, and what stays of the two then.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Loses {
+    Closed,
+    Deleted,
+    Workspace,
+}
+
+async fn a_page_goes(pool: PgPool, loses: Loses) {
+    let t = Two::new(pool, "one").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let (bob, other) = bob_has_read_two(&t, &proxy).await;
+    cut_off(&proxy, &bob).await;
+    bob.shutdown().await;
+    match loses {
+        Loses::Closed => {
+            let from = t.alice.doc_access(t.doc).await.unwrap().version;
+            let to = SetDocAccessRequest {
+                from,
+                everyone: false,
+                roles: Vec::new(),
+                people: Vec::new(),
+                changers: DocChangers::AsAbove,
+                change_roles: Vec::new(),
+                change_people: Vec::new(),
+            };
+            t.alice.set_doc_access(t.doc, &to).await.unwrap();
+        }
+        Loses::Deleted => t.alice.delete_doc(t.doc, 0).await.unwrap(),
+        Loses::Workspace => {
+            let removed = t.alice.remove_member(t.env.s.ws_a, t.env.s.bob);
+            removed.await.unwrap();
+        }
+    }
+    // Nobody can tell yet.
+    let bob = again(&t.env, &proxy, "bob").await;
+    assert!(bob.keeps_doc_page(t.doc).is_some());
+    proxy.set_accepting(true);
+    let gone = || async { bob.keeps_doc_page(t.doc).is_none() };
+    assert!(
+        eventually(T, gone).await,
+        "{loses:?}: though nobody opened it"
+    );
+    if loses == Loses::Workspace {
+        assert_eq!(bob.keeps_doc_page(other), None);
+    } else {
+        back_online(&[&bob]).await;
+        // Long enough for what's asked as it connects.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(bob.keeps_doc_page(other).is_some(), "{loses:?}");
+    }
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_page_closed_to_you_while_you_were_away_goes(pool: PgPool) {
+    a_page_goes(pool, Loses::Closed).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_page_deleted_while_you_were_away_goes(pool: PgPool) {
+    a_page_goes(pool, Loses::Deleted).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_pages_of_a_community_go_as_you_are_removed(pool: PgPool) {
+    a_page_goes(pool, Loses::Workspace).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn signing_out_leaves_no_page_on_the_disk(pool: PgPool) {
+    let t = Two::new(pool, "a text that only members read").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let (bob, _) = bob_has_read_two(&t, &proxy).await;
+    // One is open as he signs out.
+    let _bobs = Screen::of(&bob, t.doc).await;
+    let cache = cache_of(&t.env, &proxy, "bob", t.env.s.bob);
+    assert!(cache.exists());
+    bob.logout().await.unwrap();
+    let beside = std::fs::read_dir(cache.parent().unwrap()).unwrap();
+    let words = "a text that only members read".as_bytes();
+    for file in beside
+        .map(|file| file.unwrap().path())
+        .filter(|path| path.is_file())
+    {
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(
+            !bytes.windows(words.len()).any(|at| at == words),
+            "{file:?}"
+        );
+    }
+    assert!(!cache.exists());
+    t.alice.shutdown().await;
+}

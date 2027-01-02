@@ -377,7 +377,7 @@ fn whats_kept_and_cant_be_read_becomes_a_copy_of_its_words() {
     }
 }
 
-fn about() -> DocSummaryDto {
+pub(super) fn about() -> DocSummaryDto {
     DocSummaryDto {
         id: DocId::new(),
         workspace_id: WorkspaceId::new(),
@@ -431,6 +431,8 @@ fn a_server_set_back_to_an_older_text_isnt_asked_for_what_it_never_had() {
     going.was_opened(going.turn, Ok(set_back(1)));
     // Only what's said about the page.
     assert!(matches!(going.step(Instant::now()), Step::Threads));
+    // And the page is kept for when there's no connection.
+    assert!(matches!(going.step(Instant::now()), Step::KeepPage(..)));
     let next = going.step(Instant::now());
     assert!(matches!(next, Step::Wait(_)), "nothing is missing");
     // Those that others write from here on are taken, and none from before.

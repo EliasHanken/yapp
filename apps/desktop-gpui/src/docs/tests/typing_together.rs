@@ -421,6 +421,84 @@ fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut Tes
 }
 
 impl Fx<'_> {
+    /// House rules was opened here `hours` ago, and said `text`. Without a connection, it's opened
+    /// again.
+    fn at_kept_rules(&mut self, may_change: bool, text: &str, hours: i64) {
+        let doc = DocSummaryDto {
+            may_change: Some(may_change),
+            ..self.rules()
+        };
+        let then = time::OffsetDateTime::now_utc().unix_timestamp() - hours * 3600;
+        let client = self.client();
+        let kept = client.pretend_doc_kept(doc, text, then * 1000);
+        self.o.rt.block_on(kept);
+        self.pretend_live();
+        self.at_docs();
+        self.click("doc-House rules");
+    }
+
+    /// What says that there's no connection.
+    fn not_connected(&mut self) -> String {
+        let named = self.named().into_iter();
+        let mut says = named.filter(|n| n.starts_with("Status Not connected"));
+        says.next().unwrap_or_default()
+    }
+}
+
+#[gpui::test]
+fn a_page_opened_lately_is_read_without_a_connection(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_kept_rules(true, "# Be kind\nAlways.", 24 * 400);
+    let says = f.not_connected();
+    let from = says
+        .strip_prefix("Status Not connected. This is from ")
+        .unwrap();
+    // The day it's from, and what can't be done.
+    let (day, then) = from.split_once(". ").unwrap();
+    assert!(day.contains(", ") && day.contains(" 20"), "{day}");
+    assert_eq!(then, "You can write here once you’re connected.");
+    f.sees("Heading", "Be kind");
+    assert_eq!(f.written(), None, "nothing to write in");
+    let is_offered = ["Write", "Preview"].map(|name| f.has("Button", name));
+    assert_eq!(is_offered, [false; 2], "{:#?}", f.named());
+    f.types("x");
+    assert_eq!(f.page(), "# Be kind\nAlways.");
+
+    // The connection is back, and somebody wrote in it meanwhile.
+    f.opened(true, 4, "# Be very kind\nAlways.");
+    assert_eq!(f.written().as_deref(), Some("# Be very kind\nAlways."));
+    assert_eq!(f.not_connected(), "");
+    f.types("x");
+    assert_eq!(f.page(), "x# Be very kind\nAlways.", "the keys are in it");
+}
+
+#[gpui::test]
+fn who_only_reads_a_kept_page_isnt_told_of_writing(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, false);
+    f.at_kept_rules(false, "Be kind.", 0);
+    let says = f.not_connected();
+    let from = says
+        .strip_prefix("Status Not connected. This is from ")
+        .unwrap();
+    assert!(
+        from.len() == "18:02.".len() && from.ends_with('.'),
+        "{from}"
+    );
+}
+
+#[gpui::test]
+fn a_kept_page_thats_gone_goes_while_its_read(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_kept_rules(true, "# Only for some", 1);
+    f.sees("Heading", "Only for some");
+    f.client().pretend_doc_gone(f.rules().id);
+    f.o.cx.run_until_parked();
+    assert!(!f.has("Heading", "Only for some"), "{:#?}", f.named());
+    let says = "This page isn’t here any more. Someone deleted it, or you can’t see it now.";
+    assert!(f.has("Status", says), "{:#?}", f.named());
+}
+
+impl Fx<'_> {
     /// From the page people type in, by its menu.
     pub(super) fn at_the_history(&mut self) {
         self.click("docs-more");
