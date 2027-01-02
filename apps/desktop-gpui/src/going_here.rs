@@ -172,6 +172,7 @@ impl GoingHere {
         let go = Go {
             is_bot: what.is_bot,
             run: what.run.clone(),
+            game: what.game.clone(),
             server: what.server.clone(),
             installation: installation.to_string(),
             code,

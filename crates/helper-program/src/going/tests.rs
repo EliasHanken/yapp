@@ -42,6 +42,7 @@ impl Env {
             go: Go {
                 is_bot: true,
                 run: vec!["python3".into(), "bot.py".into()],
+                game: None,
                 server: "https://yapp.example".into(),
                 installation: "one".into(),
                 code: Some("K7QM-4M2B".into()),

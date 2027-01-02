@@ -234,6 +234,47 @@ fn it_asks_again_once_it_starts_something_else_or_is_somewhere_else(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_game_beside_the_panel_is_in_the_question_and_starts_with_it(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Panel);
+    let finds = |m: &Made, game: &[&str]| {
+        let found = serde_json::json!({ "Ok": {
+            "is_bot": false, "run": ["python3", "panel.py"], "game": game, "link": null
+        } });
+        std::fs::write(m.o.dir.path().join("looked"), found.to_string()).unwrap();
+    };
+    finds(&m, &["python3", "game.py"]);
+    m.picks("/panels/lantern");
+    m.starts();
+    let (times, question) = m.asked();
+    assert_eq!(times, 1);
+    for words in [
+        "two programs, “python3 panel.py” for the panel and “python3 game.py” for the game",
+        "They can do all that you can do",
+    ] {
+        assert!(question.contains(words), "{question}");
+    }
+    m.says_yes();
+    m.o.comes_to_say("Running");
+    let game = serde_json::json!(["python3", "game.py"]);
+    assert_eq!(m.told()[0]["game"], game);
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.o.comes_to_offer("Start");
+
+    // That was no yes to another game.
+    finds(&m, &["python3", "other.py"]);
+    m.starts();
+    let (times, question) = m.asked();
+    assert_eq!(times, 2);
+    assert!(question.contains("“python3 other.py”"), "{question}");
+    // Nor can one that's too long to show be said yes to.
+    finds(&m, &["python3", &"x".repeat(400)]);
+    m.starts();
+    assert_eq!(m.asked().0, 2);
+    assert!(m.o.says("too long to show"));
+}
+
+#[gpui::test]
 fn the_question_says_which_computer_is_cut_off(cx: &mut TestAppContext) {
     let server = Server::default();
     server.link.lock().unwrap().computer = Some(laptop(90, false));

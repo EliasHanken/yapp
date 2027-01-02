@@ -438,8 +438,9 @@ run = ["python3", "game.py"]
   every game, and the app sends which it named: if others name the app by then, the server refuses and they look again. The
   yes is to the app, so it holds for games that name it later too, and the card says so. Without a game that names it there's
   no box, and the server refuses. To take it back the app is uninstalled, as with its other box.
-- **Not yet:** starting both from YAPP itself (which asks before it starts a
-  program, and knows of one), a game without a panel, and the new name.
+- **Started with Start in YAPP** both begin and stop together. The question before shows the two programs, and comes again
+  when one of them is another.
+- **Not yet:** a game without a panel, and the new name.
 
 ## 7. Full screen, its own window, and the pointer
 

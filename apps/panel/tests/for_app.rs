@@ -47,10 +47,15 @@ fn told(folder: &Path, go: &Go) -> Vec<Tell> {
     lines.map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
+fn parts(run: &[&str]) -> Vec<String> {
+    run.iter().map(|&part| part.to_owned()).collect()
+}
+
 fn go(run: &[&str], code: Option<&str>) -> Go {
     Go {
         is_bot: true,
-        run: run.iter().map(|&part| part.to_owned()).collect(),
+        run: parts(run),
+        game: None,
         // Nobody is there.
         server: "http://127.0.0.1:9".into(),
         installation: "0193f7a0-0000-7000-8000-000000000001".into(),
@@ -78,18 +83,27 @@ fn looking_into_a_folder_starts_nothing_and_leaves_nothing() {
     assert!(gone.contains("isn't there any more"), "{gone}");
 }
 
-/// The app asks about one program before it starts one, so it's not to start a second unasked.
+/// An app from before games asks about the panel's program alone, and the folder may have got
+/// another game since somebody was asked.
 #[test]
 fn a_game_beside_a_panel_isnt_started_unasked() {
     let folder = tempfile::tempdir().unwrap();
     let toml = format!("run = {MARKS:?}\n[game]\nrun = {MARKS:?}\n");
     std::fs::write(folder.path().join("panel.toml"), toml).unwrap();
-    let why = look(folder.path()).unwrap_err();
-    assert!(why.contains("Start it in a terminal"), "{why}");
+    let found = look(folder.path()).unwrap();
+    assert_eq!(found.game, Some(parts(&MARKS)));
     let mut a_panel = go(&MARKS, Some("K7QM-4M2B"));
     a_panel.is_bot = false;
-    told(folder.path(), &a_panel);
+    for game in [None, Some(parts(&["sh", "-c", "true"]))] {
+        a_panel.game = game;
+        assert_eq!(told(folder.path(), &a_panel), [Tell::Over(Over::Changed)]);
+    }
     assert!(!ran(&folder));
+    // With a yes to both the panel's is tried, before anybody asks the server.
+    a_panel.game = found.game;
+    let said = told(folder.path(), &a_panel);
+    assert!(!said.contains(&Tell::Over(Over::Changed)), "{said:?}");
+    assert!(ran(&folder));
 }
 
 /// Somebody said yes to something else than what's in the folder by now.
