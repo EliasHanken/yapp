@@ -113,8 +113,8 @@ fn blocked(what: &str, from: &str) -> String {
                 .to_owned();
         }
         "form-action" => {
-            return "It sends a form. A game can't send anything anywhere but with `yapp.say`: take \
-                    the form's `action` away, and read its fields in the page."
+            return "It sends a form, and a `<form>` doesn't work in a game. Use a button, and \
+                    `keydown` for Enter."
                 .to_owned();
         }
         "base-uri" => {

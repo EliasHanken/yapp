@@ -19,6 +19,7 @@ use crate::password_sheet::testing::give;
 use crate::shell_fixture::workspace;
 
 mod bots;
+mod games;
 #[cfg(unix)]
 mod here;
 

@@ -20,6 +20,7 @@
 pub mod blocks;
 pub mod bot_guide;
 pub mod chart;
+pub mod game_guide;
 pub mod guide;
 pub mod page;
 pub mod program;

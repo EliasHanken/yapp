@@ -1,7 +1,8 @@
 //! Make your own (docs/plans/2026-12-23-app-panels.md, section 7): a page inside Apps for someone
 //! who can't write a manifest. First they say what it's called, where it goes and which kind of
 //! computer keeps it going; then the page walks them through starting it, and ticks each step
-//! off by itself as it happens. It's a panel or a bot that answers ([`bot`]).
+//! off by itself as it happens. It's a panel or a bot that answers ([`bot`]). A [`game`] is for
+//! playing together, and isn't made on the server.
 
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use yapp_protocol::making::{
 };
 
 use self::bot::{Bot, News, Others, news};
+use self::game::Game;
 use self::line::System;
 use crate::confirm::{Confirmation, asks, first_prove};
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
@@ -35,6 +37,8 @@ use crate::theme::Theme;
 mod bot;
 mod bot_view;
 mod brief;
+mod game;
+mod game_view;
 mod here;
 mod here_view;
 mod line;
@@ -118,8 +122,12 @@ enum Step {
 /// What it's to be.
 struct Say {
     kind: Kind,
+    /// It's to be a game instead.
+    game: Option<Game>,
     /// There's a bot that answers to choose too.
     bots: bool,
+    /// And a game.
+    games: bool,
     name: Entity<TextInput>,
     /// What people write to a bot, if that isn't its name.
     command: Entity<TextInput>,
@@ -275,6 +283,8 @@ impl Making {
         }
         let say = Say {
             kind: Kind::Panel,
+            game: None,
+            games: here.client.server_has_games(),
             bots: here.client.server_makes_bots(),
             name,
             command,
@@ -388,7 +398,7 @@ impl Making {
         let Step::Say(say) = &self.step else {
             return;
         };
-        if self.is_asking() {
+        if self.is_asking() || say.game.is_some() {
             return;
         }
         if say.kind == Kind::Bot {

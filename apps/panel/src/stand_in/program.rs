@@ -38,9 +38,9 @@ struct Limits {
 
 impl Limits {
     fn new() -> Limits {
-        let seat = || Allowance::of(ROOM, (f64::INFINITY, TO_ONE_SEAT));
+        let seat = || Allowance::of(ROOM, (1e9, TO_ONE_SEAT));
         Limits {
-            messages: Allowance::of(ROOM, (SAYS, f64::INFINITY)),
+            messages: Allowance::of(ROOM, (SAYS, 1e9)),
             seats: std::array::from_fn(|_| seat()),
         }
     }
@@ -76,11 +76,14 @@ impl Stand {
             return;
         }
         let program = async {
-            let Some(run) = Panel::in_folder(&self.folder)?.game else {
+            // What's in the note may stand in it.
+            let quoted = |why: String| anyhow!(wrong::quoted(&why));
+            let note = Panel::in_folder(&self.folder).map_err(|e| quoted(format!("{e:#}")))?;
+            let Some(run) = note.game else {
                 return Ok(None);
             };
             let program = Program::find(run, &self.folder).await;
-            let program = program.map_err(|e| anyhow!("The game: {e}"))?;
+            let program = program.map_err(|e| quoted(e.to_string()))?;
             anyhow::Ok(Some((program.stopped_by(stop), self.alone()?)))
         };
         let (program, _held) = match program.await.context("The game's program isn't there") {
@@ -189,8 +192,36 @@ impl Drop for ProgramHere<'_> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use yapp_domain::ProgramTableId;
+    use yapp_server::games::tables;
 
     use super::*;
+
+    #[test]
+    fn it_has_the_limits_that_a_server_has() {
+        assert_eq!(SAYS, tables::PROGRAM_SAYS);
+        assert_eq!(TO_ONE_SEAT, tables::TO_ONE_SEAT as f64);
+        assert_eq!(super::super::line::MOST_WAITS, tables::MOST_WAITS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_wrong_with_it_is_over_once_it_runs_well() {
+        let ports = super::super::Two { desk: 1, game: 2 };
+        let stand = Stand::new("here".into(), ports, Arc::new(|_| {}));
+        stand.keep_of_program("before");
+        let (_says, hears) = mpsc::channel(1);
+        let runs = stand.hears_program(hears);
+        let looks = async {
+            sleep(RUNS_WELL - Duration::from_secs(1)).await;
+            assert_eq!(stand.held().program_wrong, ["before"]);
+            stand.keep_of_program("since");
+            sleep(Duration::from_secs(2)).await;
+            assert_eq!(stand.held().program_wrong, ["since"]);
+        };
+        tokio::select! {
+            () = runs => panic!("it goes on"),
+            () = looks => {}
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_program_that_says_too_much_waits_its_turn() {

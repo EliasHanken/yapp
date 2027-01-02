@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    ParentElement as _, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use time::OffsetDateTime;
 
@@ -22,20 +22,33 @@ use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::in_view::in_view;
 use crate::ui::problem::{not_yet, outcome, too_long};
 
+/// Room for a few words of the hint on each line.
+const CARD: Pixels = px(168.0);
+
 impl Making {
     // ---- while it's named ----------------------------------------------------------
 
-    /// A panel, or a bot that answers.
+    /// A panel, a bot that answers, or a game.
     pub(super) fn render_kinds(&self, say: &Say, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let card = |id, glyph, title, hint: &'static str, kind| {
-            form::choice_card(id, glyph, title, hint.into(), say.kind == kind, &t)
+            form::choice_card(
+                id,
+                glyph,
+                title,
+                hint.into(),
+                say.game.is_none() && say.kind == kind,
+                &t,
+            )
+            .min_w(CARD)
         };
         div()
             .id("making-kinds")
             .role(Role::RadioGroup)
             .aria_label("What do you want to make?")
             .flex()
+            // In a narrow window the last one goes below.
+            .flex_wrap()
             .gap(Theme::space(2))
             .child(
                 card(
@@ -47,7 +60,7 @@ impl Making {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.choose(Kind::Panel, cx))),
             )
-            .child(
+            .children(say.bots.then(|| {
                 card(
                     "making-bot",
                     Icon::NewMessage,
@@ -55,8 +68,24 @@ impl Making {
                     "Someone writes \"/plants who needs water?\", and it says who.",
                     Kind::Bot,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.choose(Kind::Bot, cx))),
-            )
+                .on_click(cx.listener(|this, _, _, cx| this.choose(Kind::Bot, cx)))
+            }))
+            .children(say.games.then(|| {
+                let (title, hint) = (
+                    "A game",
+                    "Something to play together, in a window of its own.",
+                );
+                form::choice_card(
+                    "making-game",
+                    Icon::Game,
+                    title,
+                    hint.into(),
+                    say.game.is_some(),
+                    &t,
+                )
+                .min_w(CARD)
+                .on_click(cx.listener(|this, _, _, cx| this.choose_game(cx)))
+            }))
     }
 
     /// Under its name: what people write to it, and what's awkward about that.
