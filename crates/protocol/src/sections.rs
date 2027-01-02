@@ -21,6 +21,13 @@
 //!   isn't there or that you can't see; `invalid_request` for a temporary room, which has
 //!   no place to choose, and for a conversation.
 //!
+//! All of it in one step (`sections.arrange.v1`), or none of it:
+//! - `PUT /v1/workspaces/{id}/arrangement` ([`ArrangeRequest`]): `204`. Where every section
+//!   and channel you see goes. `conflict` if what you see changed since the list you began
+//!   from, and nothing is done: read the list again. Channels you can't see stay beside those
+//!   they're beside, and nothing says that there are any. Temporary rooms aren't part of it,
+//!   and nothing is deleted by it.
+//!
 //! Apps hear of a change as of any to what they list: `directory.changed`, sent only to
 //! those who can see what changed: a section to those it's listed to, a channel's move to
 //! those who can read it, also when it was there already.
@@ -74,4 +81,44 @@ pub struct PlaceChannelRequest {
     /// The channel there that it goes right before; left out, it goes last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<ChannelId>,
+}
+
+/// Body of `PUT /v1/workspaces/{id}/arrangement`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangeRequest {
+    /// What you began from.
+    pub from: ListedOrder,
+    /// The channels in no section from now on, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<ArrangedChannel>,
+    /// The sections from now on, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ArrangedSection>,
+}
+
+/// A workspace's channels and sections as your list has them, temporary rooms left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListedOrder {
+    /// Those in no section, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<ChannelId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SectionDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangedSection {
+    pub id: SectionId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<ArrangedChannel>,
+}
+
+/// A channel in its place: `{"id": "…"}`, which leaves room for ones to make.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrangedChannel {
+    Id(ChannelId),
 }

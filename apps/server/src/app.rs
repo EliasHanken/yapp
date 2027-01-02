@@ -1267,6 +1267,12 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/sections",
             post(crate::sections::http::create),
         )
+        .route(
+            "/v1/workspaces/{id}/arrangement",
+            put(crate::sections::http::arrange).layer(DefaultBodyLimit::max(
+                crate::sections::http::MAX_ARRANGE_BYTES,
+            )),
+        )
         .route("/v1/sections/{id}", delete(crate::sections::http::delete))
         .route("/v1/sections/{id}/name", put(crate::sections::http::rename))
         .route("/v1/sections/{id}/place", put(crate::sections::http::place))

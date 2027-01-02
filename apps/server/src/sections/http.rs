@@ -1,5 +1,5 @@
 //! `/v1/workspaces/{id}/sections`, `/v1/sections/…` and `/v1/channels/{id}/place`
-//! (`sections.v1`). Apps without it are answered as on an unknown route.
+//! (`sections.v1`), and `/v1/workspaces/{id}/arrangement` (`sections.arrange.v1`). Apps without it are answered as on an unknown route.
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -7,14 +7,18 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use yapp_domain::{ChannelId, SectionId, SectionName, UserId, WorkspaceId};
 use yapp_protocol::sections::{
-    PlaceChannelRequest, PlaceSectionRequest, SectionDto, SectionNameRequest,
+    ArrangeRequest, PlaceChannelRequest, PlaceSectionRequest, SectionDto, SectionNameRequest,
 };
 
+use super::arranging;
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::http::{json_error, parse_id};
+
+/// What an [`ArrangeRequest`] may take: the largest workspace is a tenth of it.
+pub const MAX_ARRANGE_BYTES: usize = 512 * 1024;
 
 fn require(features: ClientFeatures) -> Result<(), AppError> {
     match features.sections {
@@ -114,5 +118,24 @@ pub async fn place_channel(
     state.limit_change(session.user.id)?;
     let (me, section) = (session.user.id, req.section);
     let told = super::place_channel(&state.pool, me, channel, section, req.before).await?;
+    Ok(done(&state, &told))
+}
+
+/// `PUT /v1/workspaces/{id}/arrangement`.
+pub async fn arrange(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(workspace): Path<String>,
+    body: Result<Json<ArrangeRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    if !features.arranges {
+        return Err(AppError::UnknownEndpoint);
+    }
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let Json(req) = body.map_err(json_error)?;
+    arranging::ensure_fits(&req)?;
+    state.limit_change(session.user.id)?;
+    let told = arranging::save(&state.pool, session.user.id, workspace, &req).await?;
     Ok(done(&state, &told))
 }

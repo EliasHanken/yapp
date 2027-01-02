@@ -10,9 +10,10 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use yapp_domain::{ChannelId, SectionId, SectionName, WorkspaceId};
 use yapp_protocol::sections::{
-    PlaceChannelRequest, PlaceSectionRequest, SectionDto, SectionNameRequest,
+    ArrangeRequest, ListedOrder, PlaceChannelRequest, PlaceSectionRequest, SectionDto,
+    SectionNameRequest,
 };
-use yapp_protocol::version::SECTIONS;
+use yapp_protocol::version::{SECTIONS, SECTIONS_ARRANGE};
 
 use crate::cache::SectionView;
 use crate::client::ClientHandle;
@@ -24,15 +25,19 @@ pub const QUIET_AFTER_DAYS: i64 = 14;
 
 const KEY: &str = "channel_list";
 
-/// Whether the server has sections, as of the last connection.
+/// Whether the server has sections, and arranges them in one step, as of the last connection.
 #[derive(Default)]
-pub(crate) struct ServerSections(AtomicBool);
+pub(crate) struct ServerSections {
+    has: AtomicBool,
+    arranges: AtomicBool,
+}
 
 impl ServerSections {
     /// Connected to a server with `features`.
     pub(crate) fn connected(&self, features: &[String]) {
-        let has = features.iter().any(|f| f == SECTIONS);
-        self.0.store(has, Ordering::Relaxed);
+        let named = |feature| features.iter().any(|f| f == feature);
+        self.has.store(named(SECTIONS), Ordering::Relaxed);
+        (self.arranges).store(named(SECTIONS_ARRANGE), Ordering::Relaxed);
     }
 }
 
@@ -58,13 +63,13 @@ impl ClientHandle {
     /// Whether the server has sections (`sections.v1`), as of the last connection: offer
     /// to arrange channels only then; false until connected once.
     pub fn server_has_sections(&self) -> bool {
-        self.shared.sections.0.load(Ordering::Relaxed)
+        self.shared.sections.has.load(Ordering::Relaxed)
     }
 
     /// Act as if the server had them, to test what's offered then.
     #[cfg(feature = "testing")]
     pub fn pretend_server_has_sections_for_tests(&self) {
-        self.shared.sections.0.store(true, Ordering::Relaxed);
+        self.shared.sections.has.store(true, Ordering::Relaxed);
     }
 
     /// Asked of a server without them, nothing is sent.
@@ -79,6 +84,30 @@ impl ClientHandle {
     /// held here also while offline.
     pub fn sections(&self, workspace: WorkspaceId) -> Result<Vec<SectionView>> {
         self.shared.cache.sections(workspace)
+    }
+
+    /// Whether the server arranges channels in one step (`sections.arrange.v1`), as of the
+    /// last connection: offer a draft to save only then. False until connected once.
+    pub fn server_arranges_at_once(&self) -> bool {
+        self.shared.sections.arranges.load(Ordering::Relaxed)
+    }
+
+    /// `workspace`'s channels and sections in order, as held here: what to begin arranging
+    /// from ([`ArrangeRequest::from`]). Temporary rooms have no place to choose, and aren't
+    /// in it.
+    pub fn listed_order(&self, workspace: WorkspaceId) -> Result<ListedOrder> {
+        let mut channels = self.shared.cache.in_no_section(workspace)?;
+        channels.retain(|c| self.room(*c).is_none());
+        let sections = self.sections(workspace)?.into_iter();
+        let sections = sections.map(|s| SectionDto {
+            id: s.id,
+            name: s.name,
+            channels: s.channels,
+        });
+        Ok(ListedOrder {
+            channels,
+            sections: sections.collect(),
+        })
     }
 
     /// Fold `section` on this device, or open it.
@@ -176,6 +205,21 @@ impl ClientHandle {
         let body = PlaceChannelRequest { section, before };
         self.shared.api.send_json(Method::PUT, &path, &body).await?;
         self.read_changed_list().await;
+        Ok(())
+    }
+
+    /// Arrange `workspace` as `wanted` says (those who manage channels): all of it, or nothing
+    /// if any of it is refused. The list is read again either way, so when it was refused as
+    /// someone else changed something meanwhile, [`listed_order`](Self::listed_order) differs
+    /// from [`ArrangeRequest::from`] when this returns, if it could be read.
+    pub async fn arrange(&self, workspace: WorkspaceId, wanted: &ArrangeRequest) -> Result<()> {
+        if !self.server_arranges_at_once() {
+            return Err(ClientError::ServerOutdated);
+        }
+        let path = format!("/v1/workspaces/{workspace}/arrangement");
+        let sent = self.shared.api.send_json(Method::PUT, &path, wanted).await;
+        self.read_changed_list().await;
+        sent?;
         Ok(())
     }
 }

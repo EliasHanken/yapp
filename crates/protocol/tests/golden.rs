@@ -5324,7 +5324,8 @@ fn a_card_says_the_same_whenever_it_was_looked_at() {
 fn golden_sections() {
     use yapp_domain::SectionId;
     use yapp_protocol::sections::{
-        PlaceChannelRequest, PlaceSectionRequest, SectionDto, SectionNameRequest,
+        ArrangeRequest, ArrangedChannel, ArrangedSection, ListedOrder, PlaceChannelRequest,
+        PlaceSectionRequest, SectionDto, SectionNameRequest,
     };
     let work = SectionId::from_uuid(uid(7));
     let channel = |n| ChannelId::from_uuid(uid(n));
@@ -5367,6 +5368,36 @@ fn golden_sections() {
             AuditAction::ChannelMoved,
         ],
     );
+    // In one step (`sections.arrange.v1`): they change places.
+    check(
+        "arrange_request",
+        &ArrangeRequest {
+            from: ListedOrder {
+                channels: vec![channel(3)],
+                sections: vec![SectionDto {
+                    id: work,
+                    name: "Work".into(),
+                    channels: vec![channel(4)],
+                }],
+            },
+            channels: vec![ArrangedChannel::Id(channel(4))],
+            sections: vec![ArrangedSection {
+                id: work,
+                channels: vec![ArrangedChannel::Id(channel(3))],
+            }],
+        },
+    );
+    // Nothing in it that this server doesn't know is left out without a word.
+    for wrong in [
+        r#"{"channels": []}"#,
+        r#"{"from": {}, "chanels": []}"#,
+        r#"{"from": {}, "channels": [{"name": "x"}]}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ArrangeRequest>(wrong).is_err(),
+            "{wrong}"
+        );
+    }
     // A mistyped field isn't taken for "to the end".
     assert!(serde_json::from_str::<PlaceChannelRequest>(r#"{"befor": null}"#).is_err());
     // An older server says nothing of sections; an empty one says only its name.
