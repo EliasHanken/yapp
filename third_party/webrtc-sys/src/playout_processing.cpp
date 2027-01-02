@@ -31,10 +31,19 @@ class TrackProcessor {
   explicit TrackProcessor(rust::Box<PlayoutProcessorWrapper> processor)
       : processor_(std::move(processor)) {}
 
-  void process(webrtc::AudioFrame* frame) {
+  // `in_stereo`: two channels are played.
+  void process(webrtc::AudioFrame* frame, bool in_stereo) {
     const size_t samples = frame->samples_per_channel() * frame->num_channels();
     processor_->process(frame->sample_rate_hz(), frame->num_channels(),
                         rust::Slice<int16_t>(frame->mutable_data(), samples));
+    // The frame has room for more than it holds.
+    if (in_stereo && frame->num_channels() == 1 &&
+        2 * samples <= frame->max_16bit_samples() &&
+        processor_->spread(
+            frame->sample_rate_hz(),
+            rust::Slice<int16_t>(frame->mutable_data(), 2 * samples))) {
+      frame->SetLayoutAndNumChannels(webrtc::CHANNEL_LAYOUT_STEREO, 2);
+    }
   }
 
  private:
@@ -44,6 +53,9 @@ class TrackProcessor {
 // The processor for the frame being made on this thread. Shared, as the track
 // may drop its processor between the sink's call and the frame's processing.
 thread_local std::shared_ptr<TrackProcessor> noted;
+
+// How many channels the mix being made on this thread has.
+thread_local size_t mixed_channels = 0;
 
 // See hold_unclaimed_playout.
 std::atomic<int> unclaimed_holds{0};
@@ -72,10 +84,17 @@ class ProcessorNote : public webrtc::AudioTrackSinkInterface {
 
 }  // namespace
 
+std::shared_ptr<PlayoutProcessorSink> new_playout_processor_sink(
+    rust::Box<PlayoutProcessorWrapper> processor) {
+  return std::make_shared<PlayoutProcessorSink>(
+      PlayoutProcessorSink{std::make_shared<ProcessorNote>(
+          std::make_shared<TrackProcessor>(std::move(processor)))});
+}
+
 void set_playout_processor(const AudioTrack& track,
                            rust::Box<PlayoutProcessorWrapper> processor) {
-  track.set_playout_sink(std::make_shared<ProcessorNote>(
-      std::make_shared<TrackProcessor>(std::move(processor))));
+  track.set_playout_sink(
+      new_playout_processor_sink(std::move(processor))->sink);
 }
 
 void clear_playout_processor(const AudioTrack& track) {
@@ -109,7 +128,7 @@ class PlayoutMixer::ProcessedSource : public webrtc::AudioMixer::Source {
     std::shared_ptr<TrackProcessor> processor = std::move(noted);
     // A muted frame has no samples to change.
     if (processor && info == AudioFrameInfo::kNormal && !frame->muted()) {
-      processor->process(frame);
+      processor->process(frame, mixed_channels == 2);
     } else if (!processor && info == AudioFrameInfo::kNormal &&
                !frame->muted() && unclaimed_holds.load() > 0) {
       frame->Mute();
@@ -192,6 +211,7 @@ std::unique_ptr<PlayoutMixer::Source> PlayoutMixer::TakeOwnSource() {
 
 void PlayoutMixer::Mix(size_t number_of_channels,
                        webrtc::AudioFrame* audio_frame_for_mixing) {
+  mixed_channels = number_of_channels;
   mixer_->Mix(number_of_channels, audio_frame_for_mixing);
   frames_mixed.fetch_add(1, std::memory_order_relaxed);
 }
