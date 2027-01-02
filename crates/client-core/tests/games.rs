@@ -927,8 +927,15 @@ async fn how_it_went_in_a_private_channel_is_never_read_in_the_next(pool: PgPool
         }
     };
     moves_to(Some(den)).await;
-    hers.says(r#"{"score":{"text":"private 3:1 over Mira"}}"#);
-    let said = || async { stands(&alice, den, a).as_deref() == Some("private 3:1 over Mira") };
+    // Until it stands: the channel may see her there before her own app hears that she sits, and
+    // what the page says in between is taken to be from where she was.
+    let said = || async {
+        let there = stands(&alice, den, a).as_deref() == Some("private 3:1 over Mira");
+        if !there {
+            hers.says(r#"{"score":{"text":"private 3:1 over Mira"}}"#);
+        }
+        there
+    };
     assert!(eventually(T, said).await);
     moves_to(Some(general)).await;
     stays_unread().await;

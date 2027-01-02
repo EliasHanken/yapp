@@ -71,6 +71,13 @@ fn refused<T: DeserializeOwned>(wire: Value) {
 }
 
 #[test]
+fn only_bots_are_told_of_it() {
+    use yapp_protocol::version::{ASKS, FEATURES};
+    assert_eq!(ASKS, "asks.v1");
+    assert!(!FEATURES.contains(&ASKS));
+}
+
+#[test]
 fn an_ask_as_it_goes_over_the_wire() {
     let whole: AskDto = frozen(ask());
     let card = whole.card.known().unwrap();

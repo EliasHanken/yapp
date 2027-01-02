@@ -150,3 +150,26 @@ by = "tove"
 text = "Somebody ordered nine green mugs. We don't make green mugs."
 answers = [{ by = "ada", text = "We do now, I think." }]
 react = { bo = "🟢" }
+
+[[scenes]]
+story = "arcade"
+in = "general"
+by = "nell"
+text = "I lost to my own little brother. He's asleep now, so it doesn't count."
+answers = [{ by = "otis", text = "It counts double." }]
+react = { yuki = "😂" }
+
+[[scenes]]
+story = "arcade"
+in = "games"
+by = "yuki"
+text = "Today's word has a letter in it. That's all I'm saying."
+answers = [{ by = "imran", text = "Thank you, that helps nobody." }]
+react = { nell = "🤐" }
+
+[[scenes]]
+story = "arcade"
+in = "games"
+by = "dario"
+text = "I've moved a pawn. Take your time."
+answers = [{ by = "nell", text = "It's been six days, Dario." }]

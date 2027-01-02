@@ -11,7 +11,7 @@ use yapp_protocol::apps::InstallationDto;
 
 use super::handover::Handover;
 use super::making::WRITES;
-use super::review::{Review, Target};
+use super::review::{Asked, Change, Review, Target};
 use super::status::{State, delivery_line};
 use super::{AppsPage, Kind, kind_of, writes};
 use crate::app_scopes::scope_meaning;
@@ -34,6 +34,12 @@ pub(crate) const MAKE_YOUR_OWN: &str =
 /// The same where there are bots that answer to make too.
 const PANEL_OR_BOT: &str = "A page beside a channel's chat, or a bot that answers what people write \
                             to it. You say what it does, and an AI you use writes it.";
+
+/// Above what an app asks people a yes for, as its manifest names it.
+const ASKS: &str = "It will ask for a yes to";
+/// In place of the button that approves.
+const NEEDS_NEWER_SERVER: &str = "This server can't read all of this version, so it can't be \
+                                  approved yet. Whoever runs the server has to update it first.";
 
 impl Render for AppsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -278,7 +284,10 @@ impl AppsPage {
                     ),
             )
             .children(i.pending_upgrade.as_ref().map(|p| {
-                let waits = format!("Version {} is waiting for your approval.", p.version);
+                let waits = match p.needs_newer_server {
+                    true => format!("Version {} needs a newer server.", p.version),
+                    false => format!("Version {} is waiting for your approval.", p.version),
+                };
                 div()
                     .flex()
                     .items_center()
@@ -389,9 +398,10 @@ impl AppsPage {
 }
 
 /// What an admin approves, as a card: the app's name, version and id, everything it
-/// will be able to do (what an upgrade adds marked New), a note, and the approve and
-/// Cancel buttons, which call `approve` and `cancel` on the page `V`. `prefix` keeps its
-/// controls' ids apart from another page's.
+/// will be able to do and ask people a yes for (what an upgrade adds marked New), a note, and
+/// the approve and Cancel buttons, which call `approve` and `cancel` on the page `V`. `prefix`
+/// keeps its controls' ids apart from another page's. Nobody approves here what the server
+/// can't read.
 pub(crate) fn review_card<V: 'static>(
     review: &Review,
     busy: bool,
@@ -422,20 +432,31 @@ pub(crate) fn review_card<V: 'static>(
         })
         .child(section_label("It will be able to", t))
         .child(scope_list(&review.scopes, &review.new_scopes, t))
+        .when(!review.asks.is_empty(), |d| {
+            d.child(section_label(ASKS, t))
+                .child(ask_list(&review.asks, t))
+        })
+        .when(!review.no_longer.is_empty(), |d| {
+            let gone = review.no_longer.join(" · ");
+            d.child(note(format!("No longer asks for a yes to: {gone}"), t))
+        })
+        .when(review.needs_newer_server, |d| {
+            d.child(problem(NEEDS_NEWER_SERVER, t))
+        })
         .children(review.note.clone().map(|n| note(n, t)))
         .child(
             div()
                 .flex()
                 .gap(Theme::space(2))
-                .child(
+                .children((!review.needs_newer_server).then(|| {
                     primary_button(
                         SharedString::from(format!("{prefix}-approve")),
                         label,
                         !busy,
                         t,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| approve(this, cx))),
-                )
+                    .on_click(cx.listener(move |this, _, _, cx| approve(this, cx)))
+                }))
                 .child(
                     secondary_button(SharedString::from(format!("{prefix}-cancel")), "Cancel", t)
                         .on_click(cx.listener(move |this, _, _, cx| cancel(this, cx))),
@@ -470,8 +491,58 @@ pub(crate) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Statef
                 .items_center()
                 .gap(Theme::space(2))
                 .child(div().text_color(c.muted).child("•"))
-                .child(div().child(may.to_owned()))
+                .child(div().min_w_0().child(may.to_owned()))
                 .when(new.contains(scope), |d| d.child(pill::tag("New", t)))
+        }))
+}
+
+/// What an app asks people a yes for, a line each: its title, its id as the card in the chat
+/// has it, and a mark where an upgrade changes it.
+fn ask_list(asks: &[Asked], t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id("ask-list")
+        .role(Role::List)
+        .aria_label(ASKS)
+        .flex()
+        .flex_col()
+        .gap(Theme::space(1))
+        .children(asks.iter().map(|asked| {
+            let (mark, before) = match &asked.change {
+                Change::Nothing => (None, None),
+                Change::New => (Some("New"), None),
+                Change::Changed(before) => (Some("Changed"), Some(format!("Before: {before}"))),
+            };
+            let quiet = |words: String| {
+                div()
+                    .min_w_0()
+                    .text_size(px(t.size.small))
+                    .text_color(c.muted)
+                    .child(words)
+            };
+            div()
+                .id(SharedString::from(format!("ask-{}", asked.action.id)))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(asked.said()))
+                .flex()
+                .gap(Theme::space(2))
+                .child(div().text_color(c.muted).child("•"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_x(Theme::space(2))
+                                .child(div().min_w_0().child(asked.action.title.clone()))
+                                .child(quiet(asked.action.id.clone()))
+                                .children(mark.map(|mark| pill::tag(mark, t))),
+                        )
+                        .children(before.map(quiet)),
+                )
         }))
 }
 

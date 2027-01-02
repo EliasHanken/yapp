@@ -306,16 +306,36 @@ pub enum Picture {
 /// Where an engine hands the frames of a share being watched. Cheap to clone; frames
 /// sent after the watch ended go nowhere.
 #[derive(Clone)]
-pub struct ShareFrames(Arc<dyn Fn(ShareFrame) + Send + Sync>);
+pub struct ShareFrames {
+    receive: Arc<dyn Fn(ShareFrame) + Send + Sync>,
+    stopped: Option<Arc<dyn Fn() + Send + Sync>>,
+}
 
 impl ShareFrames {
     /// Frames go to `receive` (for tests of an engine).
     pub fn new(receive: impl Fn(ShareFrame) + Send + Sync + 'static) -> Self {
-        ShareFrames(Arc::new(receive))
+        ShareFrames {
+            receive: Arc::new(receive),
+            stopped: None,
+        }
+    }
+
+    /// `stopped` hears each time [the picture stopped](Self::stopped).
+    pub(crate) fn heard_stopping(self, stopped: impl Fn() + Send + Sync + 'static) -> Self {
+        let stopped = Some(Arc::new(stopped) as _);
+        ShareFrames { stopped, ..self }
     }
 
     pub fn send(&self, frame: ShareFrame) {
-        (self.0)(frame);
+        (self.receive)(frame);
+    }
+
+    /// No picture comes though the share goes on, as too much of it is lost on the way or takes
+    /// too long, and the engine asked for a whole new one. Said again while that lasts.
+    pub fn stopped(&self) {
+        if let Some(stopped) = &self.stopped {
+            stopped();
+        }
     }
 }
 
