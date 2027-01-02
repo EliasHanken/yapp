@@ -3,9 +3,7 @@
 //! a secret, downloads only with your own session, and is gone after 7 days.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::collections::BTreeMap;

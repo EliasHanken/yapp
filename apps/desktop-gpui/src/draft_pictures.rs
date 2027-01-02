@@ -1,24 +1,30 @@
 //! Which of the files in a draft show a small picture of themselves on their card: the
 //! pictures that can be shown. Any other is a plain file there, and goes as one.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use gpui::Context;
 use yapp_client_core::composer::Attachment;
-use yapp_picture_size::{MAX_PIXELS, shown};
+use yapp_picture_size::{MAX_PIXELS, Picture, shown};
 
 use crate::shell::Shell;
 
-/// The files looked at that can be shown.
+/// The files looked at that can be shown, and what they are.
 #[derive(Debug, Default)]
-pub(crate) struct DraftPictures(HashSet<PathBuf>);
+pub(crate) struct DraftPictures(HashMap<PathBuf, Picture>);
 
 impl DraftPictures {
     /// What `file`'s card shows a small picture of, once it's known that it can.
     pub(crate) fn of(&self, file: &Attachment) -> Option<PathBuf> {
-        (file.image && self.0.contains(&file.path)).then(|| file.path.clone())
+        (file.image && self.0.contains_key(&file.path)).then(|| file.path.clone())
+    }
+
+    /// How wide and high `file` is, if it can be shown and doesn't move.
+    pub(crate) fn still(&self, file: &Attachment) -> Option<(u32, u32)> {
+        let picture = self.0.get(&file.path).filter(|_| file.image)?;
+        (picture.frames == 1).then_some((picture.width, picture.height))
     }
 }
 
@@ -28,16 +34,16 @@ impl Shell {
     pub(crate) fn look_at_draft_picture(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let file = path.clone();
         let looking = self.rt.spawn(async move {
-            let looking = tokio::task::spawn_blocking(move || can_be_shown(&file));
-            looking.await.unwrap_or(false)
+            let looking = tokio::task::spawn_blocking(move || picture_at(&file));
+            looking.await.ok().flatten()
         });
         cx.spawn(async move |this, cx| {
-            let can_be_shown = looking.await.unwrap_or(false);
+            let picture = looking.await.ok().flatten();
             let _ = this.update(cx, |s, cx| {
                 let DraftPictures(known) = &mut s.draft_pictures;
-                match can_be_shown {
-                    true => known.insert(path),
-                    false => known.remove(&path),
+                match picture {
+                    Some(picture) => known.insert(path, picture),
+                    None => known.remove(&path),
                 };
                 cx.notify();
             });
@@ -46,8 +52,10 @@ impl Shell {
     }
 }
 
-fn can_be_shown(path: &Path) -> bool {
-    std::fs::File::open(path).is_ok_and(|file| shown(BufReader::new(file), MAX_PIXELS).is_ok())
+/// The picture at `path`, if it can be shown.
+fn picture_at(path: &Path) -> Option<Picture> {
+    let file = std::fs::File::open(path).ok()?;
+    shown(BufReader::new(file), MAX_PIXELS).ok()
 }
 
 #[cfg(test)]

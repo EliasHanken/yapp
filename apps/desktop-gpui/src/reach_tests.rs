@@ -1,6 +1,8 @@
 //! No dead ends: whatever covers the app can be walked and left with the keys only. A new
 //! dialog doesn't compile until it says here how it opens ([`openings`]).
 
+pub(crate) mod pages;
+
 use gpui::{
     Entity, Focusable, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window,
 };
@@ -13,6 +15,7 @@ use yapp_protocol::welcome::{SuggestedChannelDto, WelcomeDto};
 
 use crate::a11y_tree::{self, A11yNode, A11yTree};
 use crate::appearance;
+use crate::at_rest;
 use crate::codes_step::{CodesStep, CodesStepDone};
 use crate::form::testing::offline_client;
 use crate::gallery::testing::image;
@@ -862,7 +865,7 @@ fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
 
 /// Whether arrows go through what's in it: a list, or a row of choices.
 fn is_list(role: &str) -> bool {
-    ["Grid", "List", "ListBox", "RadioGroup", "TabList"].contains(&role)
+    ["Grid", "List", "ListBox", "RadioGroup", "TabList", "Tree"].contains(&role)
 }
 
 /// What's in `node` that can be pressed.
@@ -1006,6 +1009,7 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
     for &(name, kind) in KINDS {
         let mut o = at_home(cx);
+        at_rest::watch(&o.shell, o.cx);
         o.shell(opening(kind));
         o.run_jobs();
         o.shell(|s, _, cx| fill(s, cx));
@@ -1013,6 +1017,10 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
         if !o.shell(|s, _, _| s.modal_is(kind)) {
             found("it didn't open");
             continue;
+        }
+        // Left alone, it isn't drawn again and again.
+        for what in at_rest::wrongs(o.cx, "left alone", &[]) {
+            found(&what);
         }
         for what in wrongs(o.cx) {
             found(&what);

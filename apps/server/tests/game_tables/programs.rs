@@ -21,9 +21,9 @@ use yapp_server::games::tables::{OTHERS, OURS, Served, Whose as WhoseProgram};
 use yapp_server::hub::WantedTable;
 use yapp_web_game::link::talk::LONGEST_HEARD;
 
-use super::app_support::manifest_for;
 use super::support::next_matching;
 use super::*;
+use crate::shared::app_support::manifest_for;
 
 const GAMES: &[&str] = &["games"];
 const PROGRAM: &str = "\"program\"";

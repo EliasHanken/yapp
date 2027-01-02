@@ -4,11 +4,9 @@
 //! approved manifest declares, with `widgets`, where the bot may post.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+use crate::shared::bot_gateway as bot_ws;
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;

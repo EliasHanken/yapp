@@ -895,7 +895,10 @@ impl Shell {
                     let chat = &mut this.panels.in_chat;
                     let goes = std::mem::take(&mut chat.goes);
                     match goes {
-                        true => cx.notify(),
+                        true => {
+                            crate::wake::rings();
+                            cx.notify();
+                        }
                         false => chat.clock = None,
                     }
                     goes

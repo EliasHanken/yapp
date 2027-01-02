@@ -3,18 +3,11 @@
 //! send, and how often. Each route is asked by someone who must be refused.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/hooks.rs"]
-mod hooks;
+use crate::shared::app_support;
+use crate::shared::bot_gateway as bot_ws;
 mod lines;
 mod live;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use std::time::Duration;
 

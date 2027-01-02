@@ -218,7 +218,7 @@ impl Element for Face {
             true => 0.0,
             false => {
                 if down.moves(now) {
-                    window.request_animation_frame();
+                    crate::wake::again(window);
                 }
                 down.at(now)
             }

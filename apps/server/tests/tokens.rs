@@ -3,15 +3,10 @@
 //! What others made goes on, and so does everything else of the bot's. Agents: `agents.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/hooks.rs"]
-mod hooks;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+use crate::shared::bot_gateway as bot_ws;
+use crate::shared::hooks;
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;

@@ -2,14 +2,8 @@
 //! channels name sections and order them and their channels; everyone sees the ones they
 //! have a channel in, and nothing about channels they can't see (T110).
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod roles;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::Duration;
 

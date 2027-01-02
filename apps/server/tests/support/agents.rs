@@ -7,13 +7,14 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
-use yapp_domain::{DocId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ClientMessageId, DocId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::agents::{
     AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, MadeAgentResponse,
 };
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::http::{AuditAction, AuditLogResponse};
 use yapp_protocol::making::TradeCodeResponse;
+use yapp_protocol::version::FEATURES;
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
 use yapp_server::apps::limits::Budget;
@@ -64,6 +65,24 @@ pub fn config() -> Config {
 }
 
 impl Agents {
+    /// A message of `person`'s to the agents here.
+    pub async fn order(&self, person: &str, channel: ChannelId) -> MessageId {
+        let to_them = json!({ "body": "@skipper @forge a dark theme" });
+        self.says(person, channel, to_them).await
+    }
+
+    pub async fn says(&self, person: &str, channel: ChannelId, mut body: Value) -> MessageId {
+        body["client_message_id"] = json!(ClientMessageId::new());
+        let path = format!("/v1/channels/{channel}/messages");
+        let ask = self.c.http.post(self.c.url(&path)).bearer_auth(person);
+        let ask = ask.header("yapp-features", FEATURES.join(","));
+        let r = ask.json(&body).send().await.unwrap();
+        let (status, text) = (r.status(), r.text().await.unwrap());
+        assert!(status.is_success(), "{text}");
+        let sent: Value = serde_json::from_str(&text).unwrap();
+        serde_json::from_value(sent["id"].clone()).unwrap()
+    }
+
     pub async fn new(pool: PgPool) -> Agents {
         Agents::with(pool, config()).await
     }
