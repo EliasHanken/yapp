@@ -1,0 +1,183 @@
+/* A workshop at dusk. The wire along the top fills with lit lamps as you get nearer to the next
+   thing you can have. */
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#e3ebe8, #10262b);
+  --bench: light-dark(#f4f8f6, #183640);
+  --text: light-dark(#17333a, #e6efeb);
+  --quiet: light-dark(#4d676c, #9db6b5);
+  --line: light-dark(#9fb5b3, #3d5f67);
+  --glow: light-dark(#f0a818, #ffcb52);
+  --on-glow: #2b1d00;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  padding: 20px clamp(16px, 5vw, 48px);
+  background: var(--back);
+  color: var(--text);
+  font: 16px/1.4 system-ui, sans-serif;
+}
+
+p {
+  margin: 0;
+}
+
+#wire {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 32px;
+  padding: 0;
+  border-top: 2px solid var(--line);
+  list-style: none;
+}
+
+#wire li {
+  width: 12px;
+  height: 18px;
+  border: 2px solid var(--line);
+  border-top-width: 5px;
+  border-radius: 3px 3px 8px 8px;
+}
+
+#wire .on {
+  border-color: var(--glow);
+  background: var(--glow);
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(220px, 3fr) minmax(220px, 2fr);
+  gap: 24px 40px;
+  align-items: start;
+}
+
+.bench {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+button {
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  background: var(--bench);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+[aria-disabled="true"] {
+  cursor: default;
+}
+
+#light {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(100%, 260px);
+  padding: 20px;
+  font-weight: 600;
+}
+
+#light svg {
+  width: 110px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.glass {
+  transition: fill 0.5s;
+}
+
+#light[aria-disabled="false"]:active .glass,
+#light.on .glass {
+  fill: var(--glow);
+  transition: none;
+}
+
+#light[aria-disabled="true"],
+.shop [aria-disabled="true"] {
+  border-style: dashed;
+  color: var(--quiet);
+}
+
+.lit {
+  margin-top: 10px;
+  font-size: 18px;
+}
+
+.lit strong {
+  font-size: 34px;
+  font-variant-numeric: tabular-nums;
+}
+
+#who {
+  max-width: 34ch;
+  color: var(--quiet);
+}
+
+.shop {
+  display: grid;
+  gap: 12px;
+}
+
+.left strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.shop button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  padding: 12px 14px;
+  text-align: left;
+}
+
+.shop .does {
+  grid-row: 2;
+  color: var(--quiet);
+}
+
+.shop .cost {
+  grid-row: 1 / 3;
+  grid-column: 2;
+  align-self: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.shop [aria-disabled="false"] {
+  border-color: var(--glow);
+}
+
+#say {
+  min-height: 1.4em;
+  margin-top: 20px;
+  text-align: center;
+}
+
+@media (max-width: 540px) {
+  main {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass {
+    transition: none;
+  }
+}
