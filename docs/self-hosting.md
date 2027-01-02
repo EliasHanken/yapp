@@ -797,6 +797,10 @@ Put the key back. This asks for it, so it doesn't end up in your shell's history
 read -rsp 'Key: ' key; echo "$key" | base64 -d | sudo install -o yapp -m 0600 /dev/stdin /var/lib/yapp/data/two-factor.key; unset key
 ```
 
+On Ubuntu 26.04 `install` fails on `/dev/stdin` when the file is there already. To do this a second
+time there, `sudo rm` the file first. Only once you have the key in your password manager: without
+it nobody's two-step codes work.
+
 And start the server:
 
 ```sh
