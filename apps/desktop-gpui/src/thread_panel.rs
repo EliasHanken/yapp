@@ -872,8 +872,6 @@ fn replies_said(here: usize, told: usize, hears: bool) -> String {
 mod tests {
     use super::*;
 
-    /// Slice 8: closing a thread takes focus back to the summary under its root when
-    /// the channel shows that row, else to the channel's composer.
     #[test]
     fn a_thread_is_only_called_empty_when_it_is() {
         assert_eq!(replies_said(0, 0, true), "No replies yet");
@@ -885,6 +883,8 @@ mod tests {
         assert_eq!(replies_said(2, 3, true), "2 replies");
     }
 
+    /// Slice 8: closing a thread takes focus back to the summary under its root when
+    /// the channel shows that row, else to the channel's composer.
     #[gpui::test]
     fn closing_a_thread_returns_to_its_summary(cx: &mut gpui::TestAppContext) {
         let at = |ix, on_screen| Some(SummaryAt { ix, on_screen });
