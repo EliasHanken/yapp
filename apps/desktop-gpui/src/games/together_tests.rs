@@ -546,6 +546,11 @@ fn nobody_seeing_it_is_said_with_the_reason(cx: &mut TestAppContext) {
     let off = "games are turned off in this community's channels";
     let said = says(NotShown::Other(off.into())).unwrap();
     assert_eq!(said, format!("Nobody sees that you play: {off}."));
+    let said = says(NotShown::Paused).unwrap();
+    assert_eq!(
+        said,
+        "Lantern is paused in #games. What you have open is only yours now."
+    );
 }
 
 #[gpui::test]

@@ -376,7 +376,7 @@ impl Hub {
             }
             seats.sat.insert(user, turn);
             if let Some(old) = before.filter(|old| *old != channel) {
-                out.tell_who_plays(inner, old, &left(user, old));
+                out.tell_who_plays(inner, old, &left(user, old, false));
             }
             out.tell_who_plays(inner, channel, &ServerFrame::GameJoined(shown.clone()));
             shown
@@ -450,11 +450,20 @@ impl Hub {
     /// End each of `seats` that is still the same one: whoever sat down again since is asked
     /// about by that request.
     pub fn end_held_games(&self, seats: &[HeldGameSeat]) {
+        self.end_held(seats, false);
+    }
+
+    /// The same, as their game was paused there: whoever reads the channel is told so.
+    pub fn end_paused_games(&self, seats: &[HeldGameSeat]) {
+        self.end_held(seats, true);
+    }
+
+    fn end_held(&self, seats: &[HeldGameSeat], paused: bool) {
         if seats.is_empty() {
             return;
         }
         let turns: HashMap<UserId, u64> = seats.iter().map(|s| (s.user, s.turn)).collect();
-        self.end_game_seats(|who, seat| turns.get(&who) == Some(&seat.turn));
+        self.end_seats(|who, seat| turns.get(&who) == Some(&seat.turn), paused);
     }
 
     /// `user` gets up if they sit at `game` in `channel`, whichever request got them that seat.
@@ -535,6 +544,11 @@ impl Hub {
 
     /// End every seat `over` takes, and tell those who can read its channel.
     fn end_game_seats(&self, over: impl Fn(UserId, &GameSeat) -> bool) {
+        self.end_seats(over, false);
+    }
+
+    /// The same; `paused`: as their game was paused there.
+    fn end_seats(&self, over: impl Fn(UserId, &GameSeat) -> bool, paused: bool) {
         let mut out = Outbox::default();
         {
             let mut guard = self.write();
@@ -551,16 +565,17 @@ impl Hub {
                 if let Some(place) = place {
                     inner.game_seats.tables.get_up(place);
                 }
-                out.tell_who_plays(inner, channel, &left(user, channel));
+                out.tell_who_plays(inner, channel, &left(user, channel, paused));
             }
         }
         self.finish_voice(out);
     }
 }
 
-fn left(user: UserId, channel: ChannelId) -> ServerFrame {
+fn left(user: UserId, channel: ChannelId, paused: bool) -> ServerFrame {
     ServerFrame::GameLeft {
         user_id: user,
         channel_id: channel,
+        paused,
     }
 }
