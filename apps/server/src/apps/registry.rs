@@ -11,6 +11,7 @@ use yapp_protocol::apps::{AppDto, UpdateAppRequest};
 use yapp_protocol::http::AuditAction;
 
 use crate::account::{self, Proven};
+use crate::apps::asks::ends::{self, Whose};
 use crate::apps::developers::{self, Action, AppRegistration, Developer};
 use crate::apps::limits::Asked;
 use crate::apps::live::app_live;
@@ -40,13 +41,6 @@ fn parse(toml: &str) -> Result<Manifest, AppError> {
         return Err(AppError::InvalidManifest(format!(
             "scopes: {scope} is for agents, which people make in YAPP"
         )));
-    }
-    // An approval names a version and its scopes, and not yet what the app would ask people a yes
-    // for. So nobody has approved that, and no app that asks gets in.
-    if manifest.scopes().contains(&Scope::Asks) {
-        return Err(AppError::InvalidManifest(
-            "scopes: asks isn't open to apps on this server yet".into(),
-        ));
     }
     Ok(manifest)
 }
@@ -337,17 +331,7 @@ pub async fn upload(
     official: &OfficialBots,
     toml: &str,
 ) -> Result<AppDto, AppError> {
-    upload_read(pool, developer, app, official, &parse(toml)?).await
-}
-
-/// [`upload`], once the manifest is read. Tests store one with it that [`parse`] refuses.
-pub async fn upload_read(
-    pool: &PgPool,
-    developer: UserId,
-    app: AppId,
-    official: &OfficialBots,
-    manifest: &Manifest,
-) -> Result<AppDto, AppError> {
+    let manifest = &parse(toml)?;
     let mut tx = pool.begin().await?;
     // The developer first, then the app: the order registering and pausing take them in.
     let developer = Developer::lock(&mut tx, developer).await?;
@@ -625,6 +609,9 @@ pub(crate) async fn set_paused(
     } else {
         AuditAction::AppResumed
     };
+    if paused {
+        ends::stop(db, Whose::App(app)).await?;
+    }
     for (workspace, bot) in installed_in(db, app).await? {
         moderation::record_without_actor(db, workspace, action, Some(bot), manifest_id).await?;
     }
@@ -762,6 +749,9 @@ pub(crate) async fn kill_in(
     } else {
         AuditAction::AppUnkilled
     };
+    if killed {
+        ends::stop(db, Whose::App(app)).await?;
+    }
     for (workspace, bot) in installed_in(db, app).await? {
         match admin {
             Some(admin) => {

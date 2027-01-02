@@ -27,6 +27,7 @@ use crate::ui::button;
 use crate::ui::in_view::in_view;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// What resolving one group may do, for someone who stands at `me`: `them` is how high the
 /// reported person stands here. Closing it at all needs being above them, as the server
@@ -182,9 +183,8 @@ impl RunPanel {
     ) -> Option<impl IntoElement + use<>> {
         let reports = self.reports.as_ref()?;
         let t = self.theme;
-        let c = t.colors;
         let body = match reports {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => div().child(note(
                 "Nothing to look at. Reported messages and people show up here.",

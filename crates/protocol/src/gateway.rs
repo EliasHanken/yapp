@@ -244,11 +244,16 @@ pub enum ServerFrame {
     /// there: it replaces their seat.
     #[serde(rename = "game.joined")]
     GameJoined(crate::game_seats::GameSeatDto),
-    /// They don't play in that channel any more. It doesn't say why.
+    /// They don't play in that channel any more. It says why only when their game was paused
+    /// there ([`crate::game_seats`]).
     #[serde(rename = "game.left")]
     GameLeft {
         user_id: UserId,
         channel_id: ChannelId,
+        /// Whoever runs the community paused the game, so everyone at it there got up. An older
+        /// server never says so.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paused: bool,
     },
     /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
     /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so

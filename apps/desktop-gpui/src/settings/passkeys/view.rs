@@ -23,6 +23,7 @@ use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::note::note;
+use crate::ui::waiting::loading;
 
 const INTRO: &str = "Sign in with Touch ID, Windows Hello or a security key, without your \
     password or a code. You can still use your password.";
@@ -50,7 +51,7 @@ impl Render for PasskeysSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let body = match &self.list {
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => vec![
                 load_failed(
                     why.clone(),

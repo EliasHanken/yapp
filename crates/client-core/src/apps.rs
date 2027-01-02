@@ -106,8 +106,8 @@ impl ClientHandle {
         Ok(self.shared.api.get_json(&path).await?)
     }
 
-    /// Install `app` into `workspace`, approving exactly `approval` (the version and
-    /// scopes you were shown). The answer holds the bot's token, shown this once. `proof` is asked
+    /// Install `app` into `workspace`, approving exactly `approval` (the version, scopes and
+    /// actions you were shown). The answer holds the bot's token, shown this once. `proof` is asked
     /// for with [`server_has_keys`](Self::server_has_keys), unless it's one of YAPP's own.
     pub async fn install_app(
         &self,
@@ -131,7 +131,7 @@ impl ClientHandle {
         decode(resp).await
     }
 
-    /// Approve an installation's waiting upgrade: exactly the version and scopes shown.
+    /// Approve an installation's waiting upgrade: exactly the version, scopes and actions shown.
     pub async fn approve_app_upgrade(
         &self,
         installation: InstallationId,

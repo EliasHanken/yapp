@@ -9,8 +9,11 @@ use anyhow::{Result, bail};
 use panel_helper::shown;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
-use yapp_bot::types::{BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId, MESSAGE_CARDS_2};
-use yapp_bot::{Card, Client, Error, Message, Page};
+use url::Url;
+use yapp_bot::types::{
+    AGENTS_WAYS, BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId, MESSAGE_CARDS_2,
+};
+use yapp_bot::{BotToken, Card, Client, Error, Message, Page};
 use yapp_domain::{DocId, MessageId, Seq};
 
 use crate::config::Config;
@@ -85,6 +88,12 @@ pub struct Post {
     pub text: String,
     /// What stands under it, if there's anything.
     pub card: Card,
+}
+
+/// The way to YAPP with this agent's `token`. It says that this program goes by what's chosen with an
+/// order: the server keeps such an order from one that doesn't.
+pub fn client(server: &Url, token: BotToken) -> yapp_bot::Result<Client> {
+    Client::knowing(server.as_str(), token, &[AGENTS_WAYS])
 }
 
 /// For whoever starts the console: why their words won't get through now, if that's so.

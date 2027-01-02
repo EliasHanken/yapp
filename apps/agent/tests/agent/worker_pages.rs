@@ -34,7 +34,7 @@ async fn chooses(work: &mut Work, page: &str) {
     work.says_here("Pages of jobs go inside \"Jobs\"").await;
 }
 
-fn uses(tool: &str, with: &Value) -> Value {
+pub fn uses(tool: &str, with: &Value) -> Value {
     json!({ "use": { "tool": tool, "with": with } })
 }
 
@@ -42,7 +42,7 @@ fn at(step: u8) -> Value {
     uses("now", &json!({ "step": step }))
 }
 
-fn told(work: &Work) -> Vec<String> {
+pub fn told(work: &Work) -> Vec<String> {
     let told = work.ai.notes("told");
     told.iter()
         .map(|told| told.as_str().unwrap().to_owned())

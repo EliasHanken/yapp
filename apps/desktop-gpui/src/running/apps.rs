@@ -433,9 +433,36 @@ impl AppsPage {
         self.notice = None;
         let (client, id) = (self.client.clone(), installation.id);
         let job = (self.rt).spawn(async move { client.let_app_write(id).await });
-        let done = |i: &InstallationDto| {
+        let done = |_: &Self, i: &InstallationDto| {
             let name = &i.bot.display_name;
             format!("{name} can write messages in the chat now.")
+        };
+        self.after(job, done, cx);
+        cx.notify();
+    }
+
+    /// Let an app that was made here be the program of the games that name it.
+    fn let_run_its_games(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let name = installation.bot.display_name.clone();
+        if runs_its_games(installation) {
+            self.notice = Some(Ok(format!(
+                "{name} can do that already. To take that back, uninstall it."
+            )));
+            return cx.notify();
+        }
+        self.notice = None;
+        let (client, id) = (self.client.clone(), installation.id);
+        let shown = installation.games.iter().map(|game| game.id).collect();
+        let job = (self.rt).spawn(async move { client.let_app_run_its_games(id, shown).await });
+        let done = |_: &Self, i: &InstallationDto| {
+            format!(
+                "{}'s bot can run {} now.",
+                i.bot.display_name,
+                view::named(&i.games)
+            )
         };
         self.after(job, done, cx);
         cx.notify();
@@ -667,7 +694,12 @@ impl AppsPage {
                             i.bot.display_name, i.version
                         )));
                     }
-                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
+                    Ok(Err(e)) => {
+                        // Another version may wait by now: Review shows that one.
+                        let waits = |r: &Review| matches!(r.target, Target::Upgrade(_));
+                        this.review = this.review.take().filter(|r| !waits(r));
+                        this.notice = Some(Err(errors::user_message(&e, "the server")));
+                    }
                     Err(e) => this.notice = Some(Err(e.to_string())),
                 }
                 this.changed(cx);
@@ -689,18 +721,32 @@ impl AppsPage {
                 false => client.disable_app(id).await,
             }
         });
-        let done = move |i: &InstallationDto| match on {
-            true => format!("{} is running again.", i.bot.display_name),
-            false if i.official => format!(
-                "{} is disabled: it answers nobody until you enable it.",
-                i.bot.display_name
+        self.after(job, Self::switched, cx);
+    }
+
+    /// Whether `installation` is a game's program: it's paused then, and goes on.
+    fn is_a_game(&self, installation: &InstallationDto) -> bool {
+        let games = self.client.games();
+        (games.iter()).any(|game| game.program == Some(installation.app_id))
+    }
+
+    /// What's said once `i` was switched on or off.
+    fn switched(&self, i: &InstallationDto) -> String {
+        let name = &i.bot.display_name;
+        match (i.enabled, self.is_a_game(i)) {
+            (true, true) => format!("{name} goes on."),
+            (true, false) => format!("{name} is running again."),
+            (false, true) => format!(
+                "{name} is paused: nobody can play it here, and its bot answers nobody, until you \
+                 press Go on."
             ),
-            false => format!(
-                "{} is disabled: its token is refused and it gets no events.",
-                i.bot.display_name
-            ),
-        };
-        self.after(job, done, cx);
+            (false, false) if i.official => {
+                format!("{name} is disabled: it answers nobody until you enable it.")
+            }
+            (false, false) => {
+                format!("{name} is disabled: its token is refused and it gets no events.")
+            }
+        }
     }
 
     fn ask_to_uninstall(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
@@ -878,7 +924,7 @@ impl AppsPage {
     fn after(
         &mut self,
         job: crate::job::Answer<Result<InstallationDto, ClientError>>,
-        done: impl FnOnce(&InstallationDto) -> String + 'static,
+        done: impl FnOnce(&Self, &InstallationDto) -> String + 'static,
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
@@ -887,7 +933,7 @@ impl AppsPage {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.notice = Some(match changed {
-                    Ok(Ok(i)) => Ok(done(&i)),
+                    Ok(Ok(i)) => Ok(done(this, &i)),
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
                 });
@@ -970,6 +1016,11 @@ fn kind_of(installation: &InstallationDto) -> Kind {
         true => Kind::Bot,
         false => Kind::Panel,
     }
+}
+
+/// Whether it may be the program of the games that name it.
+fn runs_its_games(installation: &InstallationDto) -> bool {
+    installation.scopes.iter().any(|s| s == "games")
 }
 
 /// Whether its bot may write messages.

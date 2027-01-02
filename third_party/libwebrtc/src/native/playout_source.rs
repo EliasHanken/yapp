@@ -18,6 +18,9 @@
 
 use cxx::{SharedPtr, UniquePtr};
 pub use webrtc_sys::playout_source::PlayoutSource;
+use webrtc_sys::playout_processing::{
+    ffi as sys_pp, PlayoutProcessor, PlayoutProcessorWrapper,
+};
 use webrtc_sys::playout_source::{ffi as sys_ps, PlayoutSourceWrapper};
 
 /// A factory's place for a sound of one's own. Holds at most one [`PlayoutSource`];
@@ -67,6 +70,15 @@ impl PlayoutMix {
     /// Whether someone is received, here someone silent. No one is at first.
     pub fn set_received(&self, received: bool) {
         self.sys_handle.set_received(received);
+    }
+
+    /// Someone more is received, who says what `voice` gives, through `processor` as a
+    /// track's would go ([`super::playout_processing`]).
+    pub fn add_voice(&self, voice: Box<dyn PlayoutSource>, processor: Box<dyn PlayoutProcessor>) {
+        self.sys_handle.add_voice(
+            Box::new(PlayoutSourceWrapper::new(voice)),
+            sys_pp::new_playout_processor_sink(Box::new(PlayoutProcessorWrapper::new(processor))),
+        );
     }
 
     /// The next 10 ms, channels interleaved.

@@ -18,6 +18,7 @@ mod keys_in_lists;
 mod links;
 mod lists;
 mod look;
+mod narrow;
 mod secrets;
 mod sound_form;
 mod time_out;

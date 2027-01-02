@@ -15,6 +15,9 @@ use serde_json::value::RawValue;
 /// The longest message a page says with `say`, and with `now`, in bytes.
 pub const LONGEST_SAY: usize = 16 * 1024;
 pub const LONGEST_NOW: usize = 1024;
+/// The longest thing a page says about how it goes, in bytes: room for 40 characters of any
+/// kind, which is what the app counts.
+pub const LONGEST_SCORE: usize = 256;
 /// The longest message a page hears: a game's program may say more at once than a page.
 pub const LONGEST_HEARD: usize = 64 * 1024;
 /// What a page may say in a second, `say` and `now` together.
@@ -83,6 +86,24 @@ impl fmt::Debug for Message {
     }
 }
 
+/// What a page says about how it goes for whoever plays. Empty: nothing any more.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Score(String);
+
+impl Score {
+    /// The words themselves, as the game wrote them. Never for a log.
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Score {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Score({} bytes)", self.0.len())
+    }
+}
+
 /// Who a page says something to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,6 +134,9 @@ pub enum Said {
     Say { to: To, m: Message },
     /// Only the newest counts: where I stand now.
     Now { m: Message },
+    /// How it goes, in a few words, for the player's line in the channel. Nobody at the table
+    /// hears it: it goes to the app, and only the newest counts.
+    Score { text: Score },
     /// YAPP's part of the page missed something ([`Heard::Missed`]) and asks to come in afresh.
     Afresh,
     /// The page listens from now on: somebody there wants to hear a table.
@@ -211,6 +235,7 @@ impl Said {
         let fits = match &said {
             Said::Say { m, .. } => m.fits(LONGEST_SAY),
             Said::Now { m } => m.fits(LONGEST_NOW),
+            Said::Score { text } => text.text().len() <= LONGEST_SCORE,
             Said::Afresh | Said::Listens => true,
         };
         fits.then_some(said).ok_or(Refused::TooLong)
@@ -496,6 +521,36 @@ mod tests {
         let written = Said::read(r#"{"say":{"to":{"seat":3},"m":{"at":[4,12,9]}}}"#);
         assert_eq!(written, Ok(say(To::Seat(3), r#"{"at":[4,12,9]}"#)));
         assert_eq!(Said::read(r#""afresh""#), Ok(Said::Afresh));
+    }
+
+    #[test]
+    fn how_it_goes_is_a_few_words_and_never_printed() {
+        let score = |text: &str| Said::Score {
+            text: Score(text.to_owned()),
+        };
+        for text in [
+            "4 of 6 tries",
+            "",
+            "\u{1f3c6} \"3\" \\",
+            &"x".repeat(LONGEST_SCORE),
+        ] {
+            assert_eq!(Said::read(&score(text).to_line()), Ok(score(text)));
+        }
+        // As YAPP's part of the page writes it.
+        let written = Said::read(r#"{"score":{"text":"4 of 6 tries"}}"#);
+        assert_eq!(written, Ok(score("4 of 6 tries")));
+        let longer = score(&"x".repeat(LONGEST_SCORE + 1)).to_line();
+        assert_eq!(Said::read(&longer), Err(Refused::TooLong));
+        for odd in [
+            r#"{"score":"4 of 6"}"#,
+            r#"{"score":{"text":4}}"#,
+            r#"{"score":{"text":null}}"#,
+            r#"{"score":{"text":"4","of":"6"}}"#,
+            r#"{"score":{"text":"4","to":"all"}}"#,
+        ] {
+            assert_eq!(Said::read(odd), Err(Refused::Unknown), "{odd}");
+        }
+        assert!(!format!("{:?}", score("hunter2")).contains("hunter2"));
     }
 
     #[test]

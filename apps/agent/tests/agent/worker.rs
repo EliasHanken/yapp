@@ -212,6 +212,33 @@ impl Work {
         written["id"].as_str().unwrap().to_owned()
     }
 
+    /// What its owner may choose.
+    #[cfg(target_os = "macos")]
+    pub async fn offer(&self) -> Value {
+        self.env.offer("forge-bot").await
+    }
+
+    /// An order of its owner's, with what they chose in `with`: a `way`, a `model`, or what it answers.
+    #[cfg(target_os = "macos")]
+    pub async fn chooses(&self, body: &str, with: &Value) -> String {
+        let begun = Instant::now();
+        // Its program says what there is to choose right after its start.
+        while self.offer().await["ways"].is_null() {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "it offers nothing"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut message = json!({ "client_message_id": ClientMessageId::new(), "body": body });
+        for (name, is) in with.as_object().unwrap() {
+            message[name] = is.clone();
+        }
+        let channel = format!("/v1/channels/{}/messages", self.env.general);
+        let written = self.env.ask(&channel, &message).await;
+        written["id"].as_str().unwrap().to_owned()
+    }
+
     pub async fn write(&self, body: &str) -> String {
         self.write_as(&self.env.session, body).await
     }

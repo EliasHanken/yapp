@@ -28,6 +28,7 @@ use crate::ui::focus::reachable;
 use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 
 pub enum NewDirectEvent {
     Dismiss,
@@ -281,7 +282,7 @@ impl Render for NewDirectDialog {
         let c = t.colors;
         let body: Vec<AnyElement> = match &self.people {
             Remote::Loading => {
-                let loading = div().text_color(c.muted).child("Loading people…");
+                let loading = loading("Loading people…", &t);
                 vec![loading.into_any_element()]
             }
             Remote::Failed(e) => vec![problem(e.clone(), &t).into_any_element()],

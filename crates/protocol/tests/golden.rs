@@ -63,6 +63,7 @@ fn message() -> MessageDto {
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         link_cards: None,
     }
@@ -225,6 +226,27 @@ fn golden_messages() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
+        },
+    );
+    check(
+        "post_message_request_order",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(5)),
+            body: "@atlas is it blue?".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: None,
+            also_in_channel: false,
+            poll: None,
+            silent: false,
+            thread_read_seq: None,
+            way: Some(yapp_protocol::agent_offer::AgentWay::Ask),
+            model: Some("haiku".into()),
+            effort: Some("low".into()),
         },
     );
     check("message", &message());
@@ -241,6 +263,9 @@ fn golden_messages() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     let mut reply = message();
@@ -525,7 +550,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::KEYS),
+        Some(&yapp_protocol::version::GAMES_NAMES),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -560,7 +585,9 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::GAMES_TOGETHER, "games.together.v1");
     assert_eq!(yapp_protocol::version::GAMES_TABLE, "games.table.v1");
     assert_eq!(yapp_protocol::version::GAMES_PROGRAM, "games.program.v1");
+    assert_eq!(yapp_protocol::version::GAMES_NAMES, "games.names.v1");
     assert_eq!(yapp_protocol::version::GAMES_CARD, "games.card.v1");
+    assert_eq!(yapp_protocol::version::GAMES_SCORE, "games.score.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
     assert_eq!(yapp_protocol::version::AGENTS, "agents.v1");
@@ -569,6 +596,12 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::AGENTS_READERS, "agents.readers.v1");
     assert_eq!(yapp_protocol::version::AGENTS_TAB, "agents.tab.v1");
     assert_eq!(yapp_protocol::version::AGENTS_DOING, "agents.doing.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_TAB_2, "agents.tab.v2");
+    assert_eq!(
+        yapp_protocol::version::ACCOUNT_COMMENTS,
+        "account.comments.v1"
+    );
+    assert_eq!(yapp_protocol::version::AGENTS_WAYS, "agents.ways.v1");
 }
 
 #[test]
@@ -1444,6 +1477,9 @@ fn attachment_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
 }
@@ -2436,6 +2472,9 @@ fn gif_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2584,6 +2623,9 @@ fn thread_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2599,6 +2641,9 @@ fn thread_types() {
             poll: None,
             silent: false,
             thread_read_seq: Some(Seq::try_from(3).unwrap()),
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2614,6 +2659,9 @@ fn thread_types() {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -2799,6 +2847,9 @@ fn poll_types() {
             }),
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         },
     );
     check(
@@ -3325,8 +3376,15 @@ fn account_deletion() {
         password: "delete-pw-secret".into(),
         username: "Alice".into(),
         delete_messages: true,
+        delete_comments: false,
     };
+    // As older servers know it: they'd refuse a field more.
     check("delete_account_request", &req);
+    let with_comments = DeleteAccountRequest {
+        delete_comments: true,
+        ..req.clone()
+    };
+    check("delete_account_request_comments", &with_comments);
     assert!(!format!("{req:?}").contains("delete-pw-secret"));
     check(
         "delete_account_response",
@@ -3351,7 +3409,7 @@ fn account_deletion() {
     // Off unless asked, and nothing it doesn't know.
     let plain: DeleteAccountRequest =
         serde_json::from_str(r#"{"password":"p","username":"alice"}"#).unwrap();
-    assert!(!plain.delete_messages);
+    assert!(!plain.delete_messages && !plain.delete_comments);
     let extra = r#"{"password":"p","username":"alice","keep_files":true}"#;
     assert!(serde_json::from_str::<DeleteAccountRequest>(extra).is_err());
 }

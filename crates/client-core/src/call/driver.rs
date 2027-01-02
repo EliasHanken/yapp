@@ -1091,6 +1091,7 @@ impl Driver {
             live.watching.remove(&of);
             live.call.unwatch(&of.user.to_string(), of.slot);
             sh.calls.frames.close(of);
+            sh.calls.narrow.forget(of);
         }
         let up_to = company::your_share_up_to(sh);
         if known && std::mem::replace(&mut live.share_up_to, up_to) != up_to {
@@ -1299,12 +1300,26 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 /// Where the engine hands the frames of the share `of`, from now on: the app is told of them.
-fn frames_of(sh: &Shared, of: ShareId) -> ShareFrames {
+fn frames_of(sh: &Arc<Shared>, of: ShareId) -> ShareFrames {
     let watch = sh.calls.frames.open(of);
     let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
-    ShareFrames::new(move |frame| {
+    let narrow = sh.calls.narrow.clone();
+    let frames = ShareFrames::new(move |frame| {
+        if narrow.came(of, &frame) {
+            let _ = events.send(ClientEvent::ShareMadeSmaller { share: of });
+        }
         if slots.put(of, watch, frame) {
             let _ = events.send(ClientEvent::ShareFrame { share: of });
+        }
+    });
+    // The call holds on to this, and must not to the client.
+    let sh = Arc::downgrade(sh);
+    frames.heard_stopping(move || {
+        let Some(sh) = sh.upgrade() else { return };
+        let asked = sh.calls.shown_up_to(of).is_some();
+        if (sh.calls.narrow).stopped(of, asked, std::time::Instant::now()) {
+            tracing::info!("a large shared screen kept stopping: asking for a smaller one");
+            sh.calls.command(CallCommand::Follow);
         }
     })
 }

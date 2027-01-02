@@ -34,6 +34,8 @@ struct Watched {
     you: Placed,
     /// The height of the last picture that came.
     high: Arc<AtomicU32>,
+    /// One came smaller again, where that's looked at.
+    smaller: Arc<AtomicBool>,
 }
 
 impl Watched {
@@ -73,7 +75,12 @@ async fn watched(
     you.call.watch(&who, ShareSlot::First, frames);
     let comes = async || high.load(Ordering::SeqCst) > 0;
     assert!(eventually(comes).await, "{size:?}");
-    Some(Watched { ada, you, high })
+    Some(Watched {
+        ada,
+        you,
+        high,
+        smaller: Default::default(),
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -118,6 +125,33 @@ async fn a_share_follows_what_somebody_can_use() {
     assert!(down > Duration::from_secs(4), "not at once: {down:?}");
     // Shown anew, it isn't small until somebody says so.
     assert!(share.comes(1440, 1440).await);
+    share.over().await;
+}
+
+/// Nobody watches for a while: what wasn't sent meanwhile isn't lost, and it goes on as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_nobody_watches_for_a_while_goes_on_as_large() {
+    let _turn = turn().await;
+    let Some(share) = watched(screen(), ShareSize::Sharp, Some(20_000)).await else {
+        return;
+    };
+    assert!(share.comes(1440, 1440).await);
+    let who = share.ada.call.room.local_participant().identity();
+    let who = who.to_string();
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        share.you.call.unwatch(&who, ShareSlot::First);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let (last, smaller) = (share.high.clone(), share.smaller.clone());
+        let frames = ShareFrames::new(move |picture| {
+            last.store(picture.height, Ordering::SeqCst);
+            smaller.fetch_or(picture.height < 1440, Ordering::SeqCst);
+        });
+        share.you.call.watch(&who, ShareSlot::First, frames);
+    }
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(share.high.load(Ordering::SeqCst), 1440);
+    assert!(!share.smaller.load(Ordering::SeqCst), "nor in between");
     share.over().await;
 }
 
@@ -301,5 +335,37 @@ async fn what_each_size_costs() {
             );
             share.over().await;
         }
+    }
+}
+
+/// A share that moves, opened large right at the start: libwebrtc doesn't know yet how much the
+/// line carries. Each second, how large it came, what went and what was lost. Half a minute
+/// each: `cargo test -p yapp-media-livekit --lib opened_large_at_once -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, run by hand"]
+async fn opened_large_at_once_while_it_moves() {
+    for size in [ShareSize::Sharp, ShareSize::FourK] {
+        let screen = Arc::new(Drawn { moves: true });
+        let Some(share) = watched(screen, size, Some(20_000)).await else {
+            return;
+        };
+        share.ada.call.share_up_to(2160);
+        let (mut before, _) = sent(&share.ada).await;
+        println!("{size:?}: {:.1} Mbit/s at first", before.may_use / 1e6);
+        for second in 1..=30 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let (now, _) = sent(&share.ada).await;
+            println!(
+                "{size:?} {second:>2} s: {} lines, {:.0} of {:.0} pictures, {:.1} ms each, {:.1} of {:.1} Mbit/s",
+                share.high.load(Ordering::SeqCst),
+                now.encoded - before.encoded,
+                now.given - before.given,
+                (now.encoding_s - before.encoding_s) * 1000.0 / (now.encoded - before.encoded),
+                (now.bytes - before.bytes) * 8.0 / 1e6,
+                now.may_use / 1e6,
+            );
+            before = now;
+        }
+        share.over().await;
     }
 }
