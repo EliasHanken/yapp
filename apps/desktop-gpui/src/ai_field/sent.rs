@@ -29,6 +29,9 @@ struct Asked {
     /// The newest row before it.
     after: i64,
     row: Option<Row>,
+    /// It was at work as you asked: what you wrote may be an answer, such as a yes, and no job. So
+    /// it has no entry before the agent takes it up.
+    busy: bool,
     /// The agent is at work on it, or was.
     taken: bool,
     /// Its ball set out, or needn't any more.
@@ -43,12 +46,13 @@ struct Row {
 }
 
 impl Sent {
-    fn asked(&mut self, agent: UserId, body: &str, after: i64) {
+    fn asked(&mut self, agent: UserId, busy: bool, body: &str, after: i64) {
         if self.0.len() == MOST {
             self.0.remove(0);
         }
         self.0.push(Asked {
             agent,
+            busy,
             body: body.trim().to_owned(),
             after,
             row: None,
@@ -78,12 +82,6 @@ impl Sent {
         Some((asked, new))
     }
 
-    /// `agent` was told to stop: what it hasn't taken up by now isn't said to be on its way.
-    pub(super) fn stops(&mut self, agent: UserId) {
-        let asked = self.0.iter_mut().filter(|asked| asked.agent == agent);
-        asked.for_each(|asked| (asked.taken, asked.went) = (true, true));
-    }
-
     fn by(&mut self, order: MessageId, agent: UserId) -> Option<&mut Asked> {
         let is_it = |asked: &&mut Asked| {
             let known = asked.row.as_ref().and_then(|row| row.order);
@@ -111,7 +109,8 @@ impl Shell {
         let rows = self.list.as_ref().map(|list| list.loaded_rows());
         let newest = rows.and_then(|rows| rows.map(|row| row.local_id).max());
         let after = newest.unwrap_or(i64::MIN);
-        self.ai_field.sent.asked(agent, body, after);
+        let busy = self.agent_does(agent).is_some();
+        self.ai_field.sent.asked(agent, busy, body, after);
     }
 
     /// Who is at work on `row`, of those that `work` on it, and who was asked and hasn't taken it up
@@ -146,7 +145,7 @@ impl Shell {
         }
         if passed < BEGINS_AFTER {
             work.retain(|one| *one != agent);
-        } else if !asked.taken && passed < TAKEN_WITHIN {
+        } else if !asked.taken && !asked.busy && passed < TAKEN_WITHIN {
             work.push(agent);
         }
         work
@@ -172,7 +171,7 @@ impl Shell {
             .map(|row| (row.local_id, row.body.clone()))
             .expect("drawn");
         self.ai_field.sent.forget();
-        self.ai_field.sent.asked(agent, &body, row - 1);
+        self.ai_field.sent.asked(agent, false, &body, row - 1);
         cx.notify();
     }
 }

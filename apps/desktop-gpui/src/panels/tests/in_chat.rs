@@ -890,10 +890,10 @@ fn no_ball_flies_over_a_dialog(cx: &mut TestAppContext) {
     assert!(!sets_out(&mut o, 60), "nor later");
 }
 
-/// What you take back, or stop, isn't said to have been sent any more.
+/// What you take back isn't said to have been sent any more.
 #[gpui::test]
-fn what_was_sent_goes_with_its_message_and_with_a_stop(cx: &mut TestAppContext) {
-    let (mut o, channel, bot) = asks_atlas(cx);
+fn what_was_sent_goes_with_its_message(cx: &mut TestAppContext) {
+    let (mut o, channel, _) = asks_atlas(cx);
     let order = sends(&mut o, channel, 1, "make a start page");
     crate::motion::frames::a_second(o.cx);
     assert!(says(&mut o, "Sent to Atlas"));
@@ -907,16 +907,28 @@ fn what_was_sent_goes_with_its_message_and_with_a_stop(cx: &mut TestAppContext) 
     crate::motion::frames::a_second(o.cx);
     assert!(!says(&mut o, "Sent to Atlas"));
     assert!(o.cx.debug_bounds("work-taken-up").is_none());
+}
 
-    let first = sends(&mut o, channel, 2, "make a start page");
-    does(&mut o, &first, &bot, Some(AgentDoingKind::Thinking));
-    sends(&mut o, channel, 3, "and a chart");
+/// What you write to an agent at work may be its yes, which it never takes up. If it was another
+/// job, its entry and its ball come once it is.
+#[gpui::test]
+fn what_an_agent_at_work_is_told_isnt_said_to_be_sent(cx: &mut TestAppContext) {
+    let (mut o, channel, bot) = asks_atlas(cx);
+    let first = sends(&mut o, channel, 1, "make a start page");
+    does(&mut o, &first, &bot, Some(AgentDoingKind::WaitingForYes));
     crate::motion::frames::a_second(o.cx);
-    assert!(says(&mut o, "Sent to Atlas"), "it waits behind the first");
-    let online = yapp_client_core::ConnectionState::Online;
-    o.shell(|s, _, _| s.client.pretend_connection(online));
-    let stop = o.cx.debug_bounds("send").expect("Stop");
-    o.cx.simulate_click(stop.center(), gpui::Modifiers::default());
-    crate::motion::frames::a_second(o.cx);
+    sends(&mut o, channel, 2, "yes");
+    assert!(!sets_out(&mut o, 60));
     assert!(!says(&mut o, "Sent to Atlas"));
+    let next = sends(&mut o, channel, 3, "and a chart");
+    assert!(!sets_out(&mut o, 60));
+    assert!(!says(&mut o, "Sent to Atlas"));
+    does(&mut o, &first, &bot, None);
+    crate::motion::frames::a_second(o.cx);
+    assert!(!says(&mut o, "Sent to Atlas"), "nor once it's done");
+    does(&mut o, &next, &bot, Some(AgentDoingKind::Thinking));
+    assert!(sets_out(&mut o, 30));
+    crate::motion::frames::a_second(o.cx);
+    does(&mut o, &next, &bot, Some(AgentDoingKind::Running));
+    assert!(!sets_out(&mut o, 30), "only once");
 }
