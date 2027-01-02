@@ -19,6 +19,7 @@ use crate::ui::button;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::pill;
+use crate::ui::waiting::loading;
 
 const INTRO: &str = "You made what they sign in or post with. When you change your password, bots \
     and webhooks go on, and agents need linking again. End any you don't know or need.";
@@ -86,7 +87,7 @@ impl Render for StillSignIn {
         let t = self.theme;
         let body = match &self.list {
             Remote::Loading => {
-                let loading = div().text_color(t.colors.muted).child("Loading…");
+                let loading = loading("Loading…", &t);
                 vec![loading.into_any_element()]
             }
             Remote::Failed(why) => vec![

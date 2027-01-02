@@ -28,6 +28,7 @@ use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::in_view::follow;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 
 /// How large the picture of who wrote something is.
 const FACE: f32 = 20.0;
@@ -538,9 +539,9 @@ impl Comments {
     fn render_nothing(&self) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let says = match (self.live.knows_threads(), self.is_offline()) {
+            (false, false) => return loading("Loading…", &t).small().into_any_element(),
             (true, _) => "No comments yet. Select some words in the page to comment on them.",
             (false, true) => "Not connected. The comments come as soon as the server answers.",
-            (false, false) => "Loading…",
         };
         div()
             .id("doc-comments-none")

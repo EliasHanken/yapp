@@ -23,6 +23,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 
 pub(super) enum KeptOutEvent {
     Dismiss,
@@ -190,7 +191,7 @@ impl Render for KeptOutList {
                 .into_any_element()
         };
         let body = match &self.bans {
-            Remote::Loading => vec![quiet("Loading…")],
+            Remote::Loading => vec![loading("Loading…", &t).into_any_element()],
             Remote::Failed(e) => vec![problem(e.clone(), &t).into_any_element()],
             Remote::Loaded(bans) if bans.is_empty() => vec![quiet(
                 "Nobody is kept out. To keep someone out, right-click their name in the channel.",

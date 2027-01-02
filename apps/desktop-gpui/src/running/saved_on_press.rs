@@ -14,6 +14,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 pub(super) struct SavedOnPress<T> {
     /// What the server holds.
@@ -92,9 +93,8 @@ impl<T: Copy + PartialEq + Send + 'static> SavedOnPress<T> {
         t: &Theme,
         choices: impl FnOnce(T) -> Div,
     ) -> Stateful<Div> {
-        let c = t.colors;
         let body = match &self.kept {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", t)),
             Remote::Failed(e) => div().child(problem(e.clone(), t)),
             Remote::Loaded(kept) => choices(self.saving.unwrap_or(*kept)),
         };

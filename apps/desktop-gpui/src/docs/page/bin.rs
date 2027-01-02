@@ -33,6 +33,7 @@ use crate::ui::list::Room;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::Here;
 
 /// In a narrower window than this there's no room for the button beside the words.
@@ -379,12 +380,7 @@ impl DocsPage {
                 .child(problem(format!("This may be old. {why}"), &t).id("bin-problem"))
                 .child(retry(cx))
         });
-        let loading = is_loading.then(|| {
-            div()
-                .px(Theme::space(3))
-                .text_color(c.muted)
-                .child("Loading…")
-        });
+        let loading = is_loading.then(|| div().px(Theme::space(3)).child(loading("Loading…", &t)));
         let now = OffsetDateTime::now_utc();
         let rows: Vec<AnyElement> = (bin.docs().iter().enumerate())
             .map(|(nth, gone)| self.render_gone(nth, place, gone, now, window, cx))

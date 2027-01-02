@@ -32,6 +32,7 @@ use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 
 /// What each "Who can message me" choice is called, what it means, its icon, and its
 /// element id. With `friends` (a server with them), each says what friends get: they
@@ -345,10 +346,9 @@ impl SettingsPanel {
             return None;
         }
         let t = self.theme;
-        let c = t.colors;
         let card = section(&t, NAME);
         let card = match self.privacy.dm_from.as_ref()? {
-            Remote::Loading => card.child(div().text_color(c.muted).child("Loading…")),
+            Remote::Loading => card.child(loading("Loading…", &t)),
             Remote::Failed(why) => card.child(load_failed(
                 why.clone(),
                 retry_button("dm-from-retry", &t)
