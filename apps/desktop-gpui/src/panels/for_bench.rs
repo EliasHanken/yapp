@@ -79,6 +79,7 @@ impl Shell {
             sent_at: now,
             quiet_since: None,
             now: Some(now),
+            job: None,
         };
         self.page_answered(ask, Ok(answer), cx);
     }
@@ -100,6 +101,7 @@ impl Shell {
             sent_at: now,
             quiet_since: None,
             ahead: time::Duration::ZERO,
+            job: None,
         };
         let key = PanelKey::from(&tab);
         self.panels.held.insert(key, PanelShows::Page(page));
