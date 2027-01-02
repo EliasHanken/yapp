@@ -52,6 +52,8 @@ pub enum AppsEvent {
     Confirm(Confirmation),
     /// An app was added, removed or changed here.
     Changed,
+    /// Show the agents here, to stop them all.
+    AgentsHere(WorkspaceId),
     /// A page inside it opened.
     Opened,
     /// Go to this panel.

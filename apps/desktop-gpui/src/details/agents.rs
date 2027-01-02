@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt as _, AnyElement, Context, InteractiveElement as _, IntoElement as _,
+    AnimationExt as _, AnyElement, Context, Div, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     px,
 };
@@ -30,9 +30,12 @@ use crate::motion::{LEAVING, SMALL};
 use crate::shell::Shell;
 use crate::small_moves::glide::Gliding;
 use crate::small_moves::{JustNow, time};
+use crate::stop_agents::{self, here::who_and_when};
 use crate::ui::avatar::AvatarSize;
+use crate::ui::button::secondary_button;
 use crate::ui::icon_button::IconButton;
 use crate::ui::list::{AFTER_LEAD_AIRY, AIRY, Asked, Doing, PeopleKey, Person};
+use crate::ui::note::note;
 use crate::ui::section_label::section_label;
 
 /// The same for all of them here, where their names tell them apart: at rest they look at rest, and
@@ -94,8 +97,14 @@ fn at_work(doing: &AgentDoing, whose: Whose<'_>) -> Doing {
     }
 }
 
-/// The word for one that does nothing here.
-fn at_rest(agent: &AgentDto) -> Doing {
+/// The word for one that does nothing here. `stopped` is that all agents here are.
+fn at_rest(agent: &AgentDto, stopped: bool) -> Doing {
+    if let Some(stop) = agent.stop.as_ref().filter(|_| stopped) {
+        return Doing {
+            word: stop_agents::word(stop.how).into(),
+            said: stop_agents::said(stop.how).into(),
+        };
+    }
     let word = match (agent.off, agent.connected) {
         (true, _) => "Switched off",
         (false, true) => "Ready",
@@ -150,7 +159,10 @@ impl Shell {
             return (State::Working, Some(word));
         }
         let online = self.connection == ConnectionState::Online;
-        (State::Idle, known.filter(|_| online).map(at_rest))
+        let here = self.open_channel_workspace();
+        let stopped = here.is_some_and(|here| self.agents_here.stopped(here).is_some());
+        let word = known.filter(|_| online);
+        (State::Idle, word.map(|agent| at_rest(agent, stopped)))
     }
 
     /// The tab of the job that `agent` is at in `channel`: its key and what it's called.
@@ -233,7 +245,45 @@ impl Shell {
             .child(gliding.top_mark())
             .children(self.render_agents_leaving())
             .children(rows);
-        Some(listed(section_label("Agents", &t), rows))
+        let stopped = self.render_agents_stopped(cx);
+        let list = listed(section_label("Agents", &t), rows);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(list)
+                .children(stopped)
+                .into_any_element(),
+        )
+    }
+
+    /// Why none of them answers, if somebody stopped them all.
+    fn render_agents_stopped(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let workspace = self.open_channel_workspace()?;
+        let stopped = self.agents_here.stopped(workspace)?;
+        let t = self.theme;
+        let says = who_and_when(stopped, self.client.user_id());
+        let button = self.may_stop_agents_in(workspace).then(|| {
+            secondary_button("details-agents-stopped", "See, or turn on again", &t)
+                .debug_selector(|| "details-agents-stopped".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_agents_here(workspace, window, cx)
+                }))
+        });
+        let says = note(
+            format!("{says}. None begins anything until they're turned on again."),
+            &t,
+        );
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.0))
+                .child(says)
+                .children(button),
+        )
     }
 
     /// Each that just left fades where it was as the others close up.

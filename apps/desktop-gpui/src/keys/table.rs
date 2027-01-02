@@ -86,6 +86,10 @@ pub const ASK_AI: Key = Key::new(
     SHELL,
     || Box::new(shell::ToggleAi),
 );
+/// A for "agents". It asks first: next to it is S, for your screen.
+pub const STOP_AGENTS: Key = Key::new(&["mod-shift-a"], "Stop all your agents", SHELL, || {
+    Box::new(shell::StopAgents)
+});
 pub const ACTIONS: Key = Key::new(
     &["mod-shift-j"],
     "Actions for what you write",
@@ -147,6 +151,7 @@ pub const FIND_SETTING: Key = Key::new(
 const ANYWHERE: &[Key] = &[
     SEARCH,
     ASK_AI,
+    STOP_AGENTS,
     ACTIONS,
     SETTINGS,
     BACK,

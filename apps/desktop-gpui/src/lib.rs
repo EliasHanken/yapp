@@ -262,6 +262,7 @@ mod staying;
 mod sticker_shelves;
 mod sticker_suggestions;
 mod still_sending;
+mod stop_agents;
 mod suggestions;
 mod tabbing;
 mod terminal_door;

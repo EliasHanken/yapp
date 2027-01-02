@@ -62,6 +62,10 @@ pub enum Command {
     ShareAnotherSound,
     Games,
     AskAgent,
+    /// All of yours, in every workspace.
+    StopAgents,
+    /// Everyone's, in this one: it opens where that's done.
+    StopAgentsHere,
     /// Show something else in a share that is on.
     SwitchShare,
     SwitchSecondShare,
@@ -109,7 +113,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 72] = [
+    pub(crate) const ALL: [Command; 74] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -148,6 +152,8 @@ impl Command {
         Command::ShareAnotherSound,
         Command::Games,
         Command::AskAgent,
+        Command::StopAgents,
+        Command::StopAgentsHere,
         Command::SwitchShare,
         Command::SwitchSecondShare,
         Command::StopSharing,
@@ -225,6 +231,8 @@ impl Command {
             Command::ShareAnotherSound => crate::only_sound::ANOTHER,
             Command::Games => crate::games::LABEL,
             Command::AskAgent => "Ask an agent",
+            Command::StopAgents => crate::stop_agents::LABEL,
+            Command::StopAgentsHere => crate::stop_agents::here::LABEL,
             Command::SwitchShare => crate::share::SWITCH,
             Command::SwitchSecondShare => "Switch the second share…",
             Command::StopSharing => "Stop sharing your screen",
@@ -306,6 +314,8 @@ impl Command {
             }
             Command::Games => "games fun arcade puzzle",
             Command::AskAgent => "ai bot claude order write",
+            Command::StopAgentsHere => "ai bot claude turn on again workspace server everyone",
+            Command::StopAgents => "ai bot claude end halt cancel kill everything emergency",
             Command::SwitchShare | Command::SwitchSecondShare => {
                 "present stream show change replace other instead"
             }
@@ -357,6 +367,7 @@ impl Command {
             Command::Sidebar => Some(keys::SIDEBAR.shown()),
             Command::Details => Some(keys::DETAILS.shown()),
             Command::AskAgent => Some(keys::ASK_AI.shown()),
+            Command::StopAgents => Some(keys::STOP_AGENTS.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
             Command::Sounds => Some(keys::SOUNDS.shown()),
@@ -399,6 +410,7 @@ impl Command {
             | Command::StopSecondShare
             | Command::StopOnlySound
             | Command::Games
+            | Command::StopAgentsHere
             | Command::StopTerminal
             | Command::CaptureScreen
             | Command::Camera
@@ -456,6 +468,7 @@ impl Command {
             Command::ShareOnlySound | Command::ShareAnotherSound => Icon::Sounds,
             Command::Games => Icon::Play,
             Command::AskAgent => Icon::Actions,
+            Command::StopAgents | Command::StopAgentsHere => Icon::Stop,
             Command::SwitchShare | Command::SwitchSecondShare => crate::share::SWITCH_ICON,
             Command::StopSharing | Command::StopSecondShare => Icon::StopSharing,
             Command::OnlyPicture => Icon::FullScreen,
@@ -499,7 +512,11 @@ impl Command {
 
     /// Whether it stops something: your call, or what people get from you in it.
     fn stops(self) -> bool {
-        self.ends_what_runs() || matches!(self, Command::StopEverything | Command::LeaveVoice)
+        self.ends_what_runs()
+            || matches!(
+                self,
+                Command::StopEverything | Command::StopAgents | Command::LeaveVoice
+            )
     }
 
     /// Whether it does something where you are.
@@ -517,6 +534,8 @@ impl Command {
             Command::StopListening => here.listening,
             Command::Games => here.games,
             Command::AskAgent => here.agents,
+            Command::StopAgents => here.stops_agents,
+            Command::StopAgentsHere => here.stops_agents_here,
             Command::AddPanel => here.panels,
             Command::SwitchShare => here.may_switch[0],
             Command::SwitchSecondShare => here.may_switch[1],

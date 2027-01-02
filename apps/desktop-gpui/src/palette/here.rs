@@ -46,6 +46,10 @@ pub struct Here {
     pub games: bool,
     /// The open channel's field can ask an agent of yours.
     pub agents: bool,
+    /// The server can stop all of your agents at once.
+    pub stops_agents: bool,
+    /// And you may stop everyone's in the workspace on screen.
+    pub stops_agents_here: bool,
     /// You may add a bot's panel to the open channel.
     pub panels: bool,
     /// Someone's share or camera is large (`watch_and_talk.rs`).
@@ -117,6 +121,8 @@ impl Shell {
             listening: self.sharers().iter().any(|sharer| sharer.heard),
             games: crate::games::offered(client, community, cx),
             agents: self.offers_ai(),
+            stops_agents: self.can_stop_agents(),
+            stops_agents_here: workspace.is_some_and(|(ws, _)| self.may_stop_agents_in(ws)),
             panels: self.channel.is_some_and(|ch| self.manages_panels(ch)),
             watching: self.watching_large(),
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),

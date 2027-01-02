@@ -13,7 +13,7 @@ use super::handover::Handover;
 use super::making::WRITES;
 use super::review::{Asked, Change, Review, Target};
 use super::status::{State, delivery_line};
-use super::{AppsPage, Kind, kind_of, runs_its_games, writes};
+use super::{AppsEvent, AppsPage, Kind, kind_of, runs_its_games, writes};
 use crate::app_scopes::scope_meaning;
 use crate::dm_requests::and_list;
 use crate::icons::Icon;
@@ -84,6 +84,7 @@ impl Render for AppsPage {
             ),
             &t,
         ))
+        .children((self.client.server_agents_stop()).then(|| self.render_agents(cx)))
         .children(self.render_from_yapp(cx))
         .children(self.may_make().then(|| self.render_make(cx)))
         .child(match &self.review {
@@ -100,6 +101,27 @@ impl AppsPage {
     /// Whether there are voice rooms to choose for it.
     fn plays(&self, installation: &InstallationDto) -> bool {
         self.client.server_has_bot_voice() && voice_rooms::speaks(&installation.scopes)
+    }
+
+    fn render_agents(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let says = "How they stand, and a button that stops them all, whoever's they are.";
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(section_label("Agents", &t))
+            .child(
+                secondary_button("apps-agents", "Stop all agents here…", &t)
+                    .debug_selector(|| "apps-agents".into())
+                    .on_click(
+                        cx.listener(|this, _, _, cx| {
+                            cx.emit(AppsEvent::AgentsHere(this.workspace))
+                        }),
+                    ),
+            )
+            .child(note(says, &t).text_size(px(t.size.caption)))
     }
 
     fn render_make(&self, cx: &mut Context<Self>) -> Div {

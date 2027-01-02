@@ -120,6 +120,8 @@ pub enum RunEvent {
     Report(crate::report_sheet::ReportSubject),
     /// Show this workspace's welcome page (beta slice 6).
     OpenWelcome(WorkspaceId),
+    /// Show its agents, to stop them all or turn them on again (Apps).
+    AgentsHere(WorkspaceId),
     /// Call them (from a person's menu).
     Call(UserDto),
     /// Do this about a friendship with them (from a person's menu).
