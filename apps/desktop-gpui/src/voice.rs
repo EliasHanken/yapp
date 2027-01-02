@@ -29,6 +29,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::in_view::in_view;
 use crate::ui::menu::{ShowMenu, UnderButton};
 use crate::ui::problem::problem;
 use crate::ui::tooltip::{Tips as _, Tooltip};
@@ -428,7 +429,9 @@ impl Shell {
                 .flex_col()
                 .gap(px(2.0))
                 .pl(Theme::space(6))
-                .children(rows)
+                .children(
+                    (rows.into_iter().enumerate()).map(|(i, row)| in_view(("in-room", i), row)),
+                )
                 .into_any_element();
             rosters.insert(channel, roster);
         }

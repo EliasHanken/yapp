@@ -176,6 +176,9 @@ YAPP_MEDIA_API_SECRET=$secret
 YAPP_WORKSPACE_SIGN_UP=1
 # The most accounts this server takes; 0 is no limit. Whoever has one keeps it.
 YAPP_MAX_ACCOUNTS=500
+# The most megabits a second a shared screen may use, for each person watching: 10 is enough for
+# 1080p, 12 for 1440p, 20 for 4K.
+YAPP_MAX_SHARE_MBIT=20
 ENV
     )
 fi

@@ -146,7 +146,7 @@ Want somebody to talk to? `scripts/sandbox.sh app bob` opens a second window as 
 
 | What you see | What to do |
 |---|---|
-| `There's no libwebrtc in …` | Run `scripts/libwebrtc.sh`. |
+| `There's no libwebrtc in …`, or `libwebrtc isn't the checked copy` | Run `scripts/libwebrtc.sh`. Did you build libwebrtc yourself? Then set `LK_CUSTOM_WEBRTC` to its folder and `YAPP_OWN_WEBRTC=1`. |
 | `Cannot connect to the Docker daemon`, or `No such container: yapp-dev-postgres-1` | Start Docker, then run the `docker compose` line again. |
 | Windows: `docker: command not found` | Docker isn't installed, or this Git Bash was open before it was: open a new one. |
 | Windows: an error about `link.exe` | The C++ tools are missing or too old. Install Build Tools 2022 and tick **Desktop development with C++**. |

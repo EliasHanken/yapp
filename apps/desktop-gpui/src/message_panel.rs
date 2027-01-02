@@ -4,8 +4,9 @@
 
 use gpui::{
     App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -25,6 +26,7 @@ use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row, not_connected};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
@@ -177,6 +179,7 @@ pub struct MessagePanel {
     taken_off: Vec<MessageId>,
     client: ClientHandle,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     theme: Theme,
 }
 
@@ -213,6 +216,7 @@ impl MessagePanel {
             taken_off: Vec::new(),
             client,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             theme,
         }
     }
@@ -270,8 +274,9 @@ impl Render for MessagePanel {
                 .children(rows.into_iter().map(|(i, row)| {
                     let (channel, target) = (row.channel, row.target);
                     let remove = row.message.filter(|_| self.kind.removable);
-                    div()
+                    let shown = div()
                         .id(("panel-row", i))
+                        .debug_selector(|| format!("panel-row-{i}"))
                         .role(Role::ListItem)
                         .aria_label(row.name())
                         .map(reachable)
@@ -338,7 +343,8 @@ impl Render for MessagePanel {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(row.text.clone()),
-                        )
+                        );
+                    in_view(("panel-row-in-view", i), shown)
                 }))
                 .into_any_element(),
         };
@@ -379,11 +385,13 @@ impl Render for MessagePanel {
             )
             .child(
                 div()
+                    .on_children_prepainted(follow(&self.scroll))
                     .id("mentions-list")
+                    .debug_selector(|| "panel-list".to_owned())
                     .role(Role::List)
                     .p(Theme::space(2))
                     .child(body)
-                    .scrolls(&t),
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }
@@ -477,6 +485,7 @@ pub(crate) mod tests {
                 body: body.into(),
                 created_at_ms: 0,
                 state: DeliveryState::Sent,
+                held_until_ms: None,
                 edited: false,
                 attachments: Vec::new(),
                 reactions: Vec::new(),

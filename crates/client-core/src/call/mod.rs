@@ -523,6 +523,9 @@ pub struct MediaPass {
     /// Whether it lets you send your microphone. If not (timed out, say), the call is for
     /// listening: a media server refuses to connect someone who offers one all the same.
     pub microphone: bool,
+    /// The most kilobits a second each screen you share may use, as whoever runs the server
+    /// set it. `None`: an older server, which doesn't say.
+    pub share_max_kbps: Option<u32>,
 }
 
 impl fmt::Debug for MediaPass {
@@ -531,6 +534,7 @@ impl fmt::Debug for MediaPass {
             .field("url", &self.url)
             .field("token", &"<redacted>")
             .field("microphone", &self.microphone)
+            .field("share_max_kbps", &self.share_max_kbps)
             .finish()
     }
 }

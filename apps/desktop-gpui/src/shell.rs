@@ -364,6 +364,7 @@ pub struct Shell {
     pub(crate) hearing: crate::listen_together::Hearing,
     /// The presses on what fills the main area.
     pub(crate) large_press: crate::watch_and_talk::Presses,
+    pub(crate) closer: crate::watching::closer::Closer,
     /// Where the bars at the top of the main area ended when last drawn.
     pub(crate) bars_end: Rc<Cell<gpui::Pixels>>,
     /// What a toast keeps clear of.
@@ -442,8 +443,6 @@ pub struct Shell {
     /// Files picked or dropped to go with the next message.
     /// The ⇧⌘J palette, while it's open (#165).
     pub(crate) actions: Option<crate::composer_palette::ActionsPalette>,
-    /// The press that closed the palette, and whose it was.
-    pub(crate) actions_closed_by: crate::popover::ClosingPress<ComposeTarget>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
     /// Which of the drafts' files are pictures that can be shown.
@@ -479,6 +478,8 @@ pub struct Shell {
     /// The next of the sentences there that ends.
     pub(crate) details_sentence_ends: crate::status_sentence::EndTimer,
     pub(crate) details_scroll: ScrollHandle,
+    /// Where the list of channels is scrolled to.
+    channels_scroll: ScrollHandle,
     /// How long each Join has shown there.
     pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
@@ -608,6 +609,7 @@ pub struct Shell {
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
     /// What you sent, on its way to its row.
     pub(crate) landings: crate::landing::Landings,
+    pub(crate) still_sending: crate::still_sending::StillSending,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -891,6 +893,7 @@ impl Shell {
             listen_menu: crate::ui::menu::ContextMenu::new(cx),
             hearing: Default::default(),
             large_press: Default::default(),
+            closer: Default::default(),
             bars_end: Rc::default(),
             toast_room: Default::default(),
             ring_clock: Default::default(),
@@ -952,7 +955,6 @@ impl Shell {
             window_active: window.is_window_active(),
             motion_checked: None,
             actions: None,
-            actions_closed_by: Default::default(),
             pasted: HashMap::new(),
             draft_pictures: Default::default(),
             parked_drafts: Default::default(),
@@ -973,6 +975,7 @@ impl Shell {
             agents_beside: Default::default(),
             details_sentence_ends: Default::default(),
             details_scroll,
+            channels_scroll: ScrollHandle::new(),
             details_joins: HashMap::new(),
             member_roles: Default::default(),
             kept_out_here: Default::default(),
@@ -1026,6 +1029,7 @@ impl Shell {
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             landings: Default::default(),
+            still_sending: Default::default(),
             stepped_in: Default::default(),
             side_panel: Default::default(),
             beside: crate::beside_chat::BesideChat::new(cx),
@@ -1778,6 +1782,7 @@ impl Shell {
         }
         self.channel = Some(channel);
         self.landings.cut_short();
+        self.still_sending.forget();
         self.ai_field_elsewhere(cx);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
@@ -3331,7 +3336,9 @@ impl Shell {
                             .child(row)
                             .children(self.render_room_join(channel, cx))
                             .children(self.render_channel_menu(channel, Place::Sidebar, cx));
-                        self.row_to_pick_up(row, ch, cx)
+                        let row = self.row_to_pick_up(row, ch, cx);
+                        let id = SharedString::from(format!("room-in-view-{channel}"));
+                        in_view::in_view(id, row)
                     })
                     .children(self.render_card_beside(channel, cx))
                     .children(rosters.remove(&ch.id))
@@ -3369,6 +3376,7 @@ impl Shell {
             )
             .child(
                 div()
+                    .on_children_prepainted(in_view::follow(&self.channels_scroll))
                     .id("channels")
                     .debug_selector(|| "channels".to_owned())
                     .role(Role::List)
@@ -3381,27 +3389,37 @@ impl Shell {
                     .flex_col()
                     .gap(px(14.0))
                     .children(banner)
-                    .child(self.render_places(cx))
+                    .child(in_view::in_view("places-in-view", self.render_places(cx)))
                     .child(
                         group()
-                            .child(label("Channels").when(
-                                !self.fixture
-                                    && ws.is_some_and(|w| {
-                                        w.standing.may(yapp_domain::Power::ManageChannels)
-                                    }),
-                                |d| {
-                                    d.child(
-                                        heading_button("new-channel", Icon::Add, "New channel", &t)
+                            .child(in_view::in_view(
+                                "channels-heading-in-view",
+                                label("Channels").when(
+                                    !self.fixture
+                                        && ws.is_some_and(|w| {
+                                            w.standing.may(yapp_domain::Power::ManageChannels)
+                                        }),
+                                    |d| {
+                                        d.child(
+                                            heading_button(
+                                                "new-channel",
+                                                Icon::Add,
+                                                "New channel",
+                                                &t,
+                                            )
                                             .debug_selector(|| "new-channel".to_owned())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.new_channel(window, cx)
-                                            })),
-                                    )
-                                },
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.new_channel(window, cx)
+                                                }),
+                                            ),
+                                        )
+                                    },
+                                ),
                             ))
                             .child(channels),
                     )
-                    .scrolls(&t),
+                    .scrolls_with(&self.channels_scroll, &t),
             )
             .children(update_notice)
             .child(foot)
@@ -3507,6 +3525,7 @@ impl Shell {
         // By conversation: a row that moves keeps the keys.
         div()
             .id(SharedString::from(format!("conversation-{}", d.id)))
+            .debug_selector(|| format!("conversation-{}", d.id))
             .child(self.sidebar_item(item, cx))
             .into_any_element()
     }
@@ -3842,6 +3861,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
                 this.escape_or_leave_page(window, cx)
             }))
+            .on_key_down(cx.listener(Self::closer_key))
             .on_action(
                 cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {
                     this.step_control(true, window, cx)

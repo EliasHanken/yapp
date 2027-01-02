@@ -28,7 +28,7 @@ use crate::remote::Remote;
 use crate::shell::{ModalKind, Shell, modal_top};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::in_view::in_view;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys;
@@ -447,6 +447,7 @@ impl WelcomeSheet {
         let (words, goes) = (thing.goes.words(), thing.goes.clone());
         let go = button::secondary_button(("welcome-go", i), words, &t)
             .aria_label(goes.spoken())
+            .debug_selector(|| format!("welcome-go-{i}"))
             .flex_none()
             .on_click(cx.listener(move |this, _, window, cx| match &goes {
                 Goes::ToRules => this.read_rules(true, window, cx),
@@ -524,7 +525,9 @@ impl Render for WelcomeSheet {
             .child(top)
             .child(
                 div()
+                    .on_children_prepainted(follow(&self.scroll))
                     .id("welcome-body")
+                    .debug_selector(|| "welcome-body".into())
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
