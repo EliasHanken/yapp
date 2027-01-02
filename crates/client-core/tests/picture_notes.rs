@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState, ProfileImage, Stickers};
+use yapp_client_core::{
+    ClientError, ClientHandle, ConnectionState, GoingUp, ProfileImage, Stickers,
+};
 use yapp_picture_notes::samples::{KINDS, PLACE, plain, png_chunk, with_notes};
 use yapp_picture_notes::{Kind, without_notes};
 use yapp_protocol::http::AttachmentDto;
@@ -87,6 +89,32 @@ async fn a_file_that_is_no_picture_goes_as_it_is(pool: PgPool) {
         let sent = sent.await.unwrap();
         assert_eq!(arrives(&alice, &bob, &env, &sent[0]).await, bytes, "{name}");
     }
+}
+
+/// What shows them as they go is told which of them the server has, and as what.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn each_file_is_told_of_once_the_server_has_it(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = online(&env, "alice").await;
+    let files = [
+        file(&env, "beach.jpg", plain(Kind::Jpeg)),
+        file(&env, "notes.txt", b"hello"),
+    ];
+    let still_to_go = vec![GoingUp::of(1), GoingUp::of(5)];
+    let (tells, told) = tokio::sync::watch::channel(still_to_go.clone());
+    let nowhere = [files[0].clone(), env.dir.path().join("gone.txt")];
+    let refused = alice.upload_telling(env.s.a_general, &nowhere, &[], &tells);
+    refused.await.unwrap_err();
+    assert_eq!(*told.borrow(), still_to_go, "none goes if one is missing");
+
+    let sent = alice.upload_telling(env.s.a_general, &files, &[], &tells);
+    let sent = sent.await.unwrap();
+    let now = sent.iter().map(|file| GoingUp {
+        size: file.size,
+        sent: file.size,
+        there: Some(file.id),
+    });
+    assert!(told.borrow().iter().copied().eq(now));
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
