@@ -2782,6 +2782,7 @@ impl ClientHandle {
     /// Ends every task and waits for it, so each of them has to end once `cancel` is
     /// cancelled, whatever it's in the middle of (tests/closing.rs).
     async fn stop(&self) {
+        self.shared.calls.one_call().closes(&self.shared);
         crate::call::ready::leaving(&self.shared);
         self.shared.cancel.cancel();
         let tasks: Vec<_> =

@@ -273,7 +273,7 @@ impl ClientHandle {
         self.ensure_not_trying_out()?;
         self.ensure_may_use(channel, ChannelUse::Join)?;
         // A call in another client of this app ends here.
-        let muted = self.shared.calls.one_call().take(&self.shared).await? || muted;
+        self.shared.calls.one_call().take(&self.shared).await?;
         // Joins, leaves and telling the server your choice go one at a time, in the
         // order asked: each is for the seat the one before left.
         let _turn = self.shared.voice.turn().lock().await;
@@ -287,6 +287,7 @@ impl ClientHandle {
     }
 
     async fn join_now(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
+        let muted = muted || self.shared.calls.one_call().comes_muted();
         // The seat can reach us from the gateway before this answer does; the call waits
         // for the pass that comes with it instead of fetching another.
         let mut joining = Joining::start(&self.shared, channel, muted);
@@ -400,6 +401,14 @@ impl ClientHandle {
         &self,
         change: impl Fn(VoiceChoice) -> VoiceChoice,
     ) -> Result<(), ClientError> {
+        // What opens the microphone here lifts a mute brought along from another client too.
+        let muted = VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        };
+        if !change(muted).self_mute {
+            self.shared.calls.one_call().unmuted();
+        }
         let tell_now = self.shared.voice.choose(self.shared.user.id, change);
         self.voice_changed();
         if !tell_now {
@@ -585,6 +594,9 @@ impl Drop for Joining<'_> {
             // One whose word came while this join was on its way.
             give_up_seat(self.sh);
             let _ = self.sh.events.send(ClientEvent::VoiceChanged);
+        }
+        if self.sh.voice.here() == Some(self.channel) {
+            self.sh.calls.one_call().came_in(self.sh);
         }
     }
 }

@@ -28,6 +28,7 @@ struct Two {
     b: Side,
     /// Of bob's app, for both.
     engine: Arc<FakeEngine>,
+    one_call: OneCall,
     lounge: ChannelId,
     studio: ChannelId,
 }
@@ -99,6 +100,7 @@ async fn two(pool: PgPool) -> Two {
             alice: alice_on_b,
         },
         engine,
+        one_call,
         lounge,
         studio,
     }
@@ -287,6 +289,122 @@ async fn goes_over_muted(two: Two) {
     let open = || async { two.engine.call(1).unwrap().1.send };
     assert!(eventually(T, open).await, "a press opens it");
     two.over().await;
+}
+
+/// It refuses him, as when he may not join there, and lets him in at his next press.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_outlives_a_server_that_refuses_you(pool: PgPool) {
+    let two = muted_on_a(pool).await;
+    two.b_refuses().await;
+    goes_over_muted(two).await;
+}
+
+/// Or he gives up before it has answered.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_outlives_a_join_you_gave_up(pool: PgPool) {
+    let two = muted_on_a(pool).await;
+    let join = join_request(two.lounge);
+    two.b.way.hold_requests(Some(&join));
+    let joined = join_soon(&two.b.bob, two.lounge);
+    let asked = || async { two.b.way.asked_for(&join) == 1 };
+    assert!(eventually(T, asked).await);
+    let bob = two.b.bob.clone();
+    let left = tokio::spawn(async move { bob.leave_voice().await });
+    let out = || async { two.b.bob.voice_debug().contains("joining None") };
+    assert!(eventually(T, out).await);
+    assert!(two.b.way.cut_unanswered(&join).await);
+    two.b.way.hold_requests(None);
+    joined.await.unwrap().unwrap_err();
+    left.await.unwrap().unwrap();
+    assert!(two.b.comes_to_have_him_in(None).await);
+    goes_over_muted(two).await;
+}
+
+/// The press that lifts it can come while he's in no call.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_thats_kept_is_over_once_you_unmute(pool: PgPool) {
+    let two = muted_on_a(pool).await;
+    two.b_refuses().await;
+    two.b.bob.set_self_mute(false).await.unwrap();
+    two.joins(&two.b, two.lounge).await;
+    let open = || async { two.engine.call(1).unwrap().1.send };
+    assert!(eventually(T, open).await);
+    two.over().await;
+}
+
+/// He presses Join on B and then on a third server, while the call on A still hangs up: the
+/// join on B never began.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_outlives_a_join_that_was_overtaken(pool: PgPool) {
+    let two = muted_on_a(pool).await;
+    let (c, bob) = two.third().await;
+    two.engine.hang_up_forever.store(true, Ordering::SeqCst);
+    let overtaken = join_soon(&two.b.bob, two.lounge);
+    let hanging_up = || async { two.engine.call(0).unwrap().2 };
+    assert!(eventually(T, hanging_up).await);
+    bob.join_voice(two.lounge).await.unwrap();
+    overtaken.await.unwrap().unwrap();
+    assert!(asked_of_calls(&two.b).is_empty());
+    two.comes_in_muted_on(c, bob).await;
+}
+
+/// B lets him in, and puts him out again: his next call is on a third server.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_outlives_a_call_that_the_next_server_ended(pool: PgPool) {
+    let two = muted_on_a(pool).await;
+    let (c, bob) = two.third().await;
+    two.joins(&two.b, two.lounge).await;
+    two.b.says(ServerFrame::VoiceLeft {
+        user_id: two.b.bob.user().id,
+        channel_id: two.lounge,
+    });
+    two.b.says(ServerFrame::VoiceSeat { channel_id: None });
+    let out = || async { two.b.bob.voice_here().is_none() };
+    assert!(eventually(T, out).await);
+    bob.join_voice(two.lounge).await.unwrap();
+    two.comes_in_muted_on(c, bob).await;
+}
+
+async fn muted_on_a(pool: PgPool) -> Two {
+    let two = two(pool).await;
+    two.joins(&two.a, two.lounge).await;
+    two.a.bob.set_self_mute(true).await.unwrap();
+    two
+}
+
+impl Two {
+    /// There's no such room there.
+    async fn b_refuses(&self) {
+        let refused = self.b.bob.join_voice(ChannelId::new()).await;
+        assert!(matches!(refused, Err(ClientError::NotFound)), "{refused:?}");
+        assert!(
+            !asked_of_calls(&self.b).is_empty(),
+            "it was the server that did"
+        );
+    }
+
+    /// A third server, with bob's app there too.
+    async fn third(&self) -> (Env, ClientHandle) {
+        let c = (self.a.env)
+            .with_the_same_ids(with_media(&media_at("wss://media.c.example.test")))
+            .await;
+        let config = ClientConfig {
+            call_engine: Some(self.engine.clone()),
+            one_call: Some(self.one_call.clone()),
+            ..self.a.env.config(c.origin(), "app")
+        };
+        let bob = signed_in(config, "bob").await;
+        support::back_online(&[&bob]).await;
+        (c, bob)
+    }
+
+    async fn comes_in_muted_on(self, mut c: Env, bob: ClientHandle) {
+        assert!(state_becomes(&bob, CallState::Connected).await);
+        assert_eq!(bob.voice_here(), Some(self.lounge));
+        assert!(never_sent_but(&self.engine, 0) && !bob.mic_open());
+        c.stop_server().await;
+        self.over().await;
+    }
 }
 
 /// What B says goes for B, whatever it is and whichever ids it names.

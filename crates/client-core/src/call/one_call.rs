@@ -12,6 +12,10 @@
 //! server that you left, and only then is the next server asked for a seat. So neither sees
 //! more than someone leaving, or joining. What the next server answers, and when, doesn't
 //! matter to the call you had: it's over by your press.
+//!
+//! **Muted in one, you're muted in the next**, however it comes to that: after a server that
+//! refused you, a join given up or overtaken, a call that a server ended, or signing out of the
+//! one you were muted on. Only your own unmute ends it.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -35,13 +39,20 @@ pub struct OneCall(Arc<Inner>);
 
 #[derive(Default)]
 struct Inner {
-    /// The client you last joined a call with. It stays so once that's over: another client only
-    /// gets its turn by a press of its own.
-    latest: Mutex<Weak<Shared>>,
+    latest: Mutex<Latest>,
     /// Held by a call from before it opens anything until it has hung up.
     line: Arc<tokio::sync::Mutex<()>>,
     /// How quiet the app keeps the call, whichever client has it.
     quiet: Quiet,
+}
+
+#[derive(Default)]
+struct Latest {
+    /// The client you last joined a call with. It stays so once that's over: another client only
+    /// gets its turn by a press of its own.
+    with: Weak<Shared>,
+    /// You were muted in the client before, and haven't come in muted here yet, nor unmuted.
+    muted: bool,
 }
 
 /// The line, for as long as this is kept.
@@ -54,20 +65,20 @@ impl fmt::Debug for OneCall {
 }
 
 impl OneCall {
-    fn latest(&self) -> MutexGuard<'_, Weak<Shared>> {
-        // Each change is a single store: nothing a panic could leave halfway.
+    fn latest(&self) -> MutexGuard<'_, Latest> {
+        // Each change is a few plain stores: nothing a panic could leave halfway.
         self.0.latest.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether `sh` is the client you last joined a call with.
     pub(crate) fn is_with(&self, sh: &Shared) -> bool {
         // A client that's gone keeps its address until nobody points to it.
-        std::ptr::eq(self.latest().as_ptr(), sh)
+        std::ptr::eq(self.latest().with.as_ptr(), sh)
     }
 
     /// The client you last joined a call with, if it's still there.
     pub(super) fn whose(&self) -> Option<Arc<Shared>> {
-        self.latest().upgrade()
+        self.latest().with.upgrade()
     }
 
     pub(crate) fn quiet(&self) -> &Quiet {
@@ -75,25 +86,27 @@ impl OneCall {
     }
 
     /// You pressed Join in `sh`: a call in another client ends, and has let go of the microphone
-    /// once this is done. Returns whether you were muted or deafened there: then you are here
-    /// too, as no press should open your microphone but one that says so.
+    /// once this is done. Muted or deafened there, you come in muted ([`Self::comes_muted`]).
     ///
     /// Refused, with nothing ended, while `sh` is offline: it couldn't join.
-    pub(crate) async fn take(&self, sh: &Arc<Shared>) -> Result<bool, ClientError> {
+    pub(crate) async fn take(&self, sh: &Arc<Shared>) -> Result<(), ClientError> {
         let before = {
             let mut latest = self.latest();
-            if std::ptr::eq(latest.as_ptr(), Arc::as_ptr(sh)) {
-                return Ok(false);
+            if std::ptr::eq(latest.with.as_ptr(), Arc::as_ptr(sh)) {
+                return Ok(());
             }
-            let before = latest.upgrade();
+            let before = latest.with.upgrade();
             let online = *sh.state.borrow() == ConnectionState::Online;
             if !online && before.as_deref().is_some_and(in_a_call) {
                 return Err(ClientError::Network("not connected".into()));
             }
-            *latest = Arc::downgrade(sh);
+            latest.muted |= before.as_deref().is_some_and(is_muted);
+            latest.with = Arc::downgrade(sh);
             before
         };
-        let muted = before.is_some_and(|before| leave(&before));
+        if let Some(before) = before {
+            leave(&before);
+        }
         // Also a client that's gone may still be hanging up.
         if tokio::time::timeout(HUNG_UP_WITHIN, self.0.line.lock())
             .await
@@ -101,7 +114,33 @@ impl OneCall {
         {
             tracing::warn!("the call before is still hanging up");
         }
-        Ok(muted)
+        Ok(())
+    }
+
+    /// Whether the join that begins now is to be muted, as you were in another client.
+    pub(crate) fn comes_muted(&self) -> bool {
+        self.latest().muted
+    }
+
+    /// You're in a room with `sh`: from here on, its own mute says whether you're muted.
+    pub(crate) fn came_in(&self, sh: &Shared) {
+        let mut latest = self.latest();
+        if std::ptr::eq(latest.with.as_ptr(), sh) && is_muted(sh) {
+            latest.muted = false;
+        }
+    }
+
+    /// You unmuted, in whichever client.
+    pub(crate) fn unmuted(&self) {
+        self.latest().muted = false;
+    }
+
+    /// `sh` closes, and its mute would go with it.
+    pub(crate) fn closes(&self, sh: &Shared) {
+        let mut latest = self.latest();
+        if std::ptr::eq(latest.with.as_ptr(), sh) {
+            latest.muted |= is_muted(sh);
+        }
     }
 
     /// The line, for a call of `sh`, once the last one is off it. `None` unless it's the client you
@@ -115,18 +154,23 @@ impl OneCall {
     }
 }
 
+/// Your choice there, which stays after a call.
+fn is_muted(sh: &Shared) -> bool {
+    let choice = sh.voice.choice();
+    choice.self_mute || choice.self_deaf
+}
+
 /// In a room, or on the way into one.
 fn in_a_call(sh: &Shared) -> bool {
     sh.voice.here().or(sh.voice.joining()).is_some()
 }
 
 /// Leaves `sh`'s call, if it has one, as [`crate::ClientHandle::leave_voice`] does: its own server
-/// is told by itself, however long that takes. Returns whether you were muted or deafened.
-fn leave(sh: &Arc<Shared>) -> bool {
+/// is told by itself, however long that takes.
+fn leave(sh: &Arc<Shared>) {
     if !in_a_call(sh) {
-        return false;
+        return;
     }
-    let choice = sh.voice.choice();
     // Its key goes to the call you're joining from now on, so letting go of it isn't heard here.
     // Were it still down, the next press wouldn't count, and the whole room would hear you.
     sh.calls.aside_key.let_go();
@@ -142,7 +186,6 @@ fn leave(sh: &Arc<Shared>) -> bool {
             tracing::warn!(error = %e, "couldn't tell the server that you left for another call");
         }
     });
-    choice.self_mute || choice.self_deaf
 }
 
 #[cfg(test)]
@@ -183,6 +226,23 @@ mod tests {
         one.take(b).await.unwrap();
         assert!(one.line(a).await.is_none());
         assert!(one.line(b).await.is_some());
+    }
+
+    /// Its mute would go with it.
+    #[tokio::test]
+    async fn a_mute_outlives_signing_out_of_the_one_you_were_muted_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, [a, b]) = two(dir.path());
+        one.take(&a.shared).await.unwrap();
+        a.set_self_mute(true).await.unwrap();
+        a.logout().await.unwrap();
+        assert!(one.whose().is_none(), "it's gone");
+        one.take(&b.shared).await.unwrap();
+        assert!(one.comes_muted());
+        b.set_self_deaf(false).await.unwrap();
+        assert!(one.comes_muted(), "that opens no microphone");
+        b.set_self_mute(false).await.unwrap();
+        assert!(!one.comes_muted());
     }
 
     /// Else the next press of it there would be no news, and wouldn't shut the room out.
