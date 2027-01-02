@@ -179,8 +179,10 @@ pub(super) async fn unlist_of(tx: &mut PgConnection, docs: &[Uuid]) -> Result<()
 /// The pictures older than `$1` hours that nothing on their page names, with the page and its newest
 /// version: of every page, or of `$2` alone, where only versions after `$3` are looked at.
 ///
-/// Each text is read once, however many pictures its page has: what follows each "yapp:" in it is
-/// a name. Looking for each picture in every text took seconds for a page with thousands.
+/// Each text is read once at most, however many pictures its page has: what follows each "yapp:" in
+/// it is a name. First what the page says now, which names nearly all of them, and older versions
+/// only where one is missing there. Looking for each picture in each version took seconds for a
+/// page with thousands.
 ///
 /// None of a page with edits that aren't in its stored text yet: what it says isn't known here. It's
 /// stored when they pause, or when somebody opens the page after the server stopped.
@@ -190,15 +192,22 @@ const UNUSED: &str = "WITH old AS MATERIALIZED ( \
        WHERE p.created_at < now() - make_interval(hours => $1) AND ($2::uuid IS NULL OR d.id = $2) \
        AND NOT EXISTS (SELECT 1 FROM workspace_doc_edits e WHERE e.doc_id = d.id AND e.number > \
          coalesce((SELECT t.number FROM workspace_doc_texts t WHERE t.doc_id = d.id), 0)) \
-     ), pages AS MATERIALIZED (SELECT DISTINCT doc_id FROM old \
-     ), texts AS ( \
-       SELECT doc_id, body FROM workspace_doc_versions JOIN pages USING (doc_id) WHERE version > $3 \
-       UNION ALL SELECT doc_id, body FROM workspace_doc_texts JOIN pages USING (doc_id) \
-       UNION ALL SELECT doc_id, words || ' ' || text FROM doc_comments JOIN pages USING (doc_id) \
-     ), named AS MATERIALIZED ( \
-       SELECT DISTINCT doc_id, left(part, 36) AS id FROM texts, string_to_table(body, 'yapp:') part \
-     ) SELECT id, doc_id, version FROM old WHERE NOT EXISTS ( \
-       SELECT 1 FROM named WHERE named.doc_id = old.doc_id AND named.id = old.id::text)";
+     ), pages AS MATERIALIZED (SELECT DISTINCT doc_id, version FROM old \
+     ), now_named AS MATERIALIZED ( \
+       SELECT DISTINCT doc_id, left(part, 36) AS id FROM ( \
+         SELECT doc_id, body FROM pages JOIN workspace_doc_versions USING (doc_id, version) \
+         UNION ALL SELECT doc_id, body FROM pages JOIN workspace_doc_texts USING (doc_id) \
+         UNION ALL SELECT doc_id, words || ' ' || text FROM pages JOIN doc_comments USING (doc_id) \
+       ) texts, string_to_table(body, 'yapp:') part \
+     ), missing AS MATERIALIZED (SELECT * FROM old WHERE NOT EXISTS ( \
+       SELECT 1 FROM now_named n WHERE n.doc_id = old.doc_id AND n.id = old.id::text) \
+     ), once_named AS MATERIALIZED ( \
+       SELECT DISTINCT v.doc_id, left(part, 36) AS id \
+       FROM (SELECT DISTINCT doc_id, version FROM missing) m \
+       JOIN workspace_doc_versions v ON v.doc_id = m.doc_id AND v.version <> m.version \
+         AND v.version > $3, string_to_table(v.body, 'yapp:') part \
+     ) SELECT id, doc_id, version FROM missing WHERE NOT EXISTS ( \
+       SELECT 1 FROM once_named n WHERE n.doc_id = missing.doc_id AND n.id = missing.id::text)";
 
 async fn unused(
     db: &mut PgConnection,
@@ -212,7 +221,7 @@ async fn unused(
 /// Delete the pictures that nothing on their page names, once they're as old as an upload that's
 /// never sent may get. Returns how many.
 pub(crate) async fn sweep(state: &AppState) -> Result<usize, AppError> {
-    // First without holding anybody up: this reads every version of every page with pictures.
+    // First without holding anybody up: this may read all versions of many pages.
     let mut conn = state.pool.acquire().await?;
     let mut pages: HashMap<(Uuid, i32), Vec<Uuid>> = HashMap::new();
     for (id, page, version) in unused(&mut conn, None, 0).await? {
@@ -290,7 +299,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn each_version_is_read_once_however_many_pictures_there_are(pool: PgPool) {
+    async fn the_versions_arent_read_again_for_each_picture(pool: PgPool) {
         sqlx::raw_sql(
             "INSERT INTO workspaces (id, name) VALUES (gen_random_uuid(), 'Kitchen'); \
              INSERT INTO workspace_docs (id, workspace_id, version) \
@@ -321,7 +330,8 @@ mod tests {
                 .await
                 .unwrap();
             let read = read(&plan[0]["Plan"], "workspace_doc_versions");
-            assert!((read - 20.0).abs() < 0.5, "{pictures} pictures: {read}");
+            // All 20, and the newest once more to leave it out.
+            assert!((20.0..=21.0).contains(&read), "{pictures} pictures: {read}");
         }
     }
 }
