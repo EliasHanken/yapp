@@ -1,6 +1,7 @@
 //! Agents from the client ([`yapp_protocol::agents`]): making one of your own, and saying which
 //! pages it reads. `yapp-cli agent` uses these.
 
+use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
 use reqwest::Method;
@@ -63,7 +64,27 @@ impl ClientHandle {
     pub async fn agents(&self, workspace: WorkspaceId) -> Result<Vec<AgentDto>, ClientError> {
         let path = format!("/v1/workspaces/{workspace}/agents");
         let all: AgentsResponse = self.shared.api.get_json(&path).await?;
+        self.know_agents(all.agents.iter().map(|agent| agent.bot.id));
         Ok(all.agents)
+    }
+
+    /// Whether `user` is an agent, as far as the server told since this began.
+    pub fn is_agent(&self, user: UserId) -> bool {
+        let known = self.shared.agents.lock();
+        known
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&user)
+    }
+
+    fn know_agents(&self, agents: impl Iterator<Item = UserId>) {
+        let known = self.shared.agents.lock();
+        known.unwrap_or_else(PoisonError::into_inner).extend(agents);
+    }
+
+    /// Pretend the server told of `agents`, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_agents(&self, agents: impl Iterator<Item = UserId>) {
+        self.know_agents(agents);
     }
 
     /// Let `agent`, which is yours, read `doc` and what's in it, or change it too. It's as said last.

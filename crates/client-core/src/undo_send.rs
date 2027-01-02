@@ -6,7 +6,9 @@
 use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, ClientMessageId};
+use yapp_protocol::http::AttachmentDto;
 
+use crate::cache::Before;
 use crate::client::{ClientHandle, Queued, SendOptions};
 use crate::error::ClientError;
 
@@ -94,36 +96,46 @@ impl ClientHandle {
         Ok(TakeBack::Taken(taken.body))
     }
 
-    /// Sends `body` in `channel` now, after what's still held there: that goes now too, and can't be
-    /// taken back any more.
+    /// Whether the message sent as `message` is still held: an Undo for it would work.
+    pub fn is_held(&self, message: ClientMessageId) -> bool {
+        self.shared.cache.is_held(message).unwrap_or(false)
+    }
+
+    /// Sends `body` with `attachments` in `channel` now, after what's still held where it goes: that
+    /// goes now too, and can't be taken back any more. Offline nothing goes, so what's held stays so,
+    /// and this waits for its turn.
     pub async fn send_at_once(
         &self,
         channel: ChannelId,
         body: &str,
+        attachments: Vec<AttachmentDto>,
         options: SendOptions,
     ) -> Result<Queued, ClientError> {
         self.ensure_not_trying_out()?;
-        (self.shared.cache)
-            .release_holds_in(channel, crate::engine::now_ms())
-            .await?;
+        if self.connection() == crate::ConnectionState::Online {
+            let before = Before::of(channel, options.thread_root, options.also_in_channel);
+            (self.shared.cache)
+                .release_holds_in(before, crate::engine::now_ms())
+                .await?;
+        }
         let options = SendOptions {
             hold: None,
             ..options
         };
-        self.send_with(channel, body, Vec::new(), options).await
+        self.send_with(channel, body, attachments, options).await
     }
 
-    /// Before something that goes at once (a GIF) is sent in `channel`: let the
-    /// messages held there go now and wait until they've left, so it doesn't overtake
+    /// Before something that goes at once (a GIF) is sent: let the messages held
+    /// `before` it go now and wait until they've left, so it doesn't overtake
     /// them. They can't be taken back from then on. Offline there's nothing to wait
     /// for: what goes at once can't go either, and the holds stay.
-    pub(crate) async fn let_holds_go(&self, channel: ChannelId) -> Result<(), ClientError> {
+    pub(crate) async fn let_holds_go(&self, before: Before) -> Result<(), ClientError> {
         self.ensure_not_trying_out()?;
         if self.connection() != crate::ConnectionState::Online {
             return Ok(());
         }
         let released = (self.shared.cache)
-            .release_holds_in(channel, crate::engine::now_ms())
+            .release_holds_in(before, crate::engine::now_ms())
             .await?;
         if released.is_empty() {
             return Ok(());
