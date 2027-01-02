@@ -66,8 +66,9 @@ const ENDS_A_QUOTE: &str = "\"“”„‟«»‹›❝❞❠⹂〝〞〟＂🙶
 /// Two of these side by side look like a quote.
 const HALF_A_QUOTE: &str = "'‘’‚‛′‵ʹʼ`´❛❜＇";
 
-/// `text`, marked as a run of its own if anything in it is written from right to left: signs and
-/// numbers beside it, which are ours or somebody else's, would turn round with it otherwise.
+/// `text`, with a left-to-right mark on each side if anything in it is written from right to left:
+/// signs and numbers beside it, which are ours or somebody else's, would turn round with it
+/// otherwise. Not the marks that are made for this (U+2068 and U+2069): Windows doesn't heed them.
 fn by_itself(text: String) -> String {
     let from_the_right = |c: char| {
         matches!(
@@ -80,7 +81,7 @@ fn by_itself(text: String) -> String {
         )
     };
     match text.chars().any(from_the_right) {
-        true => format!("\u{2068}{text}\u{2069}"),
+        true => format!("\u{200e}{text}\u{200e}"),
         false => text,
     }
 }
@@ -568,9 +569,9 @@ mod tests {
     fn what_goes_from_right_to_left_turns_nothing_beside_it() {
         let two = going(&[("נועה", "שלב 3"), ("דן", "12")]);
         let said =
-            "Lantern says: \u{2068}נועה\u{2069} “\u{2068}שלב 3\u{2069}” · \u{2068}דן\u{2069} “12”";
+            "Lantern says: \u{200e}נועה\u{200e} “\u{200e}שלב 3\u{200e}” · \u{200e}דן\u{200e} “12”";
         assert_eq!(two.under().as_deref(), Some(said));
-        let who = "\u{2068}נועה\u{2069} and \u{2068}דן\u{2069} are playing Lantern";
+        let who = "\u{200e}נועה\u{200e} and \u{200e}דן\u{200e} are playing Lantern";
         assert_eq!(two.words(), who);
     }
 
