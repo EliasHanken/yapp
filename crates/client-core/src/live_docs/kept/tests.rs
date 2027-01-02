@@ -360,6 +360,34 @@ async fn a_page_that_cant_be_deleted_from_the_disk_is_tried_again() {
 }
 
 #[tokio::test]
+async fn another_page_than_the_one_asked_for_is_no_answer() {
+    let f = fixture().await;
+    let (a, b) = (f.has_page("a"), f.has_page("b"));
+    f.client.shared.live_docs.lock().connected = true;
+    f.pages.is_mixed_up.store(true, Ordering::SeqCst);
+    let live = f.open(a);
+    assert!(is(&live, LiveState::Offline).await);
+    assert_eq!((live.text().as_str(), live.now().doc), ("", None));
+    f.pages.is_mixed_up.store(false, Ordering::SeqCst);
+    assert!(is(&live, LiveState::Live).await);
+    assert_eq!(live.text(), "a");
+    assert!(eventually(|| f.kept(a).as_deref() == Some("a")).await);
+    assert_eq!(f.kept(b), None);
+}
+
+#[tokio::test]
+async fn a_page_you_may_not_open_isnt_shown_from_the_disk_but_goes() {
+    let f = fixture().await;
+    let id = f.opened_lately("Only for some.").await;
+    f.pages.is_forbidden.store(true, Ordering::SeqCst);
+    f.client.shared.live_docs.lock().connected = true;
+    let live = f.open(id);
+    assert!(is(&live, LiveState::Gone).await);
+    assert_eq!(live.text(), "");
+    assert!(eventually(|| f.kept(id).is_none()).await);
+}
+
+#[tokio::test]
 async fn whats_kept_is_what_the_server_has_and_not_what_you_wrote() {
     let f = fixture().await;
     let id = f.has_page("text");

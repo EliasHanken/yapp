@@ -654,10 +654,7 @@ impl Going {
     fn was_opened(&mut self, turn: u64, answer: std::result::Result<OpenDocResponse, ApiError>) {
         let mut answer = match answer {
             Ok(answer) => answer,
-            Err(ApiError::Status {
-                code: ErrorCode::NotFound,
-                ..
-            }) => return self.is_gone(),
+            Err(e) if kept::sees_none(&e) => return self.is_gone(),
             Err(e) => return self.later(&e),
         };
         self.answered();
@@ -1225,7 +1222,11 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             let answer = async {
                 let path = format!("{path}/open");
                 let answer = api.send_json(Method::PUT, &path, &request).await?;
-                answer.json().await.map_err(transport)
+                let answer: OpenDocResponse = answer.json().await.map_err(transport)?;
+                match answer.doc.id == open.id {
+                    true => Ok(answer),
+                    false => Err(ApiError::Transport("another doc was answered".into())),
+                }
             };
             let answer = answer.await;
             open.lock().was_opened(turn, answer);

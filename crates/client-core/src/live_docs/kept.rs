@@ -207,6 +207,15 @@ pub(crate) async fn listed(
     sh.cache.keep_only_docs(workspace, seen).await
 }
 
+/// The server says that what was asked for isn't there for you.
+pub(super) fn sees_none(error: &ApiError) -> bool {
+    let code = match error {
+        ApiError::Status { code, .. } => code,
+        _ => return false,
+    };
+    matches!(code, ErrorCode::NotFound | ErrorCode::Forbidden)
+}
+
 /// There's a new connection: the server is asked which of the kept pages you still see, until it
 /// has answered. Without docs there you see none.
 pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
@@ -223,10 +232,7 @@ pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
             let path = format!("/v1/workspaces/{workspace}/docs");
             let docs = match sh.api.get_json::<DocsResponse>(&path).await {
                 Ok(answer) => answer.docs,
-                Err(ApiError::Status {
-                    code: ErrorCode::NotFound | ErrorCode::Forbidden,
-                    ..
-                }) => Vec::new(),
+                Err(e) if sees_none(&e) => Vec::new(),
                 Err(e) => return Err(e.into()),
             };
             listed(&sh, workspace, &docs).await?;
