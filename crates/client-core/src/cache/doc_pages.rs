@@ -82,7 +82,8 @@ impl Cache {
         })?;
         Ok(found.and_then(|(doc, text, seen_ms)| {
             let doc = serde_json::from_str(&doc)
-                .inspect_err(|e| tracing::warn!("a kept page can't be read: {e}"));
+                // Not what's wrong with it: that can have words of the page in it.
+                .inspect_err(|e| tracing::warn!("a kept page can't be read: {:?}", e.classify()));
             doc.ok().map(|doc| KeptPage { doc, text, seen_ms })
         }))
     }
@@ -284,6 +285,33 @@ mod tests {
         // One that was on its way to the disk as you left.
         cache.keep_doc_page(kept.clone(), true).await.unwrap();
         assert_eq!(cache.doc_page(kept.doc.id).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn one_that_cant_be_read_is_none_and_nothing_of_it_is_logged() {
+        let (_dir, cache, workspace) = of_one().await;
+        let kept = page(workspace, "secret text");
+        let id = kept.doc.id;
+        let (log, mut read) = std::io::pipe().map(|(read, log)| (log, read)).unwrap();
+        let to_log = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::sync::Mutex::new(log))
+            .finish();
+        // With one log alone, a line another test writes first, without a log, stays off here too.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logged = tracing::subscriber::set_default(to_log);
+        cache.keep_doc_page(kept, true).await.unwrap();
+        let broken = cache.inner.writer.run(|conn| {
+            conn.execute("UPDATE doc_pages SET doc = '{\"id\":\"secret name\"}'", [])?;
+            Ok(())
+        });
+        broken.await.unwrap();
+        assert_eq!(cache.doc_page(id).unwrap(), None);
+        drop(logged);
+        let mut log = String::new();
+        std::io::Read::read_to_string(&mut read, &mut log).unwrap();
+        assert!(log.contains("a kept page can't be read"), "{log}");
+        assert!(!log.contains("secret"), "{log}");
     }
 
     /// Overwritten, and not only marked as free: neither file has the words any more.
