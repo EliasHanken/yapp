@@ -56,4 +56,10 @@ button {
 button:hover { background: var(--hover); }
 button.main { background: var(--strong); border-color: var(--strong); color: #fff; }
 button.main:hover { opacity: 0.9; }
+/* Narrow, as beside the chat: the buttons have a line of their own. */
+@media (max-width: 480px) {
+  body { --wide: min(100vw - 28px, (100vh - 176px) * 16 / 9); }
+  footer { flex-direction: column; align-items: stretch; gap: 6px; height: 100px; }
+  #buttons button { flex: 1; }
+}
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

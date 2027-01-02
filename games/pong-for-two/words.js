@@ -34,5 +34,6 @@ function words(table) {
   if (!plays) return says(`${won}${names[0]} and ${names[1]} play next.`);
   const start = winner < 0 ? "Start" : "Play again";
   if (i.ready === game.round) return says(`${won}Waiting for ${names[1 - side]} to press ${start}.`, watch);
-  return says(`${won}Press ${start} when you're ready. Move with ↑ and ↓, or the mouse.`, button(start, { ready: game.round }), watch);
+  const how = won ? "" : " Move with ↑ and ↓, or the mouse.";
+  return says(`${won}Press ${start} when you're ready.${how}`, button(start, { ready: game.round }), watch);
 }
