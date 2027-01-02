@@ -1,6 +1,6 @@
 //! `yapp-cli app install <workspace>`: from a bot project's folder, register its app (or
 //! upload the manifest's new version), install it into the workspace approving exactly
-//! the scopes the manifest asks for, and keep the bot's token in `.yapp/bot-token`.
+//! what the manifest asks for, and keep the bot's token in `.yapp/bot-token`.
 //!
 //! Run again after changing the manifest: a higher version is uploaded, and an upgrade
 //! asking for new scopes is approved (the scopes are listed first, so the person
@@ -17,7 +17,7 @@ use yapp_app_manifest::Manifest;
 use yapp_client_core::keys::Proof;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::WorkspaceId;
-use yapp_protocol::apps::{AppDto, Approval};
+use yapp_protocol::apps::{AppActionDto, AppDto, Approval};
 
 /// The manifest's file name in a project.
 pub const MANIFEST: &str = "yapp-app.toml";
@@ -48,7 +48,13 @@ pub async fn install(
     let app = registered(c, project, &manifest, &text, &mut done).await?;
     let approval = Approval {
         version: version.clone(),
-        scopes: scopes.clone(),
+        scopes,
+        actions: (manifest.actions().iter())
+            .map(|a| AppActionDto {
+                id: a.id.clone(),
+                title: a.title.clone(),
+            })
+            .collect(),
     };
     let token_file = secrets::token_file(project);
     let installed = c
@@ -58,7 +64,7 @@ pub async fn install(
         .find(|i| i.app_id == app.id);
     match installed {
         None => {
-            done.push(approving(&scopes));
+            done.push(approving(&approval));
             let r = ask
                 .first(c, async |proof| {
                     c.install_app(ws, app.id, approval.clone(), proof).await
@@ -76,7 +82,7 @@ pub async fn install(
                 .as_ref()
                 .is_some_and(|p| p.version == version)
             {
-                done.push(approving(&scopes));
+                done.push(approving(&approval));
                 c.approve_app_upgrade(i.id, approval).await?;
                 done.push(format!("approved the upgrade to {version}"));
             } else {
@@ -168,8 +174,15 @@ async fn registered(
     }
 }
 
-fn approving(scopes: &[String]) -> String {
-    format!("approving the scopes it asks for: {}", scopes.join(", "))
+fn approving(approval: &Approval) -> String {
+    let scopes = approval.scopes.join(", ");
+    let line = format!("approving the scopes it asks for: {scopes}");
+    if approval.actions.is_empty() {
+        return line;
+    }
+    let named = (approval.actions.iter()).map(|a| format!("{} ({})", a.title, a.id));
+    let named = named.collect::<Vec<_>>().join(", ");
+    format!("{line}; and that it asks people for a yes to: {named}")
 }
 
 /// The workspace named `name` (any case) among yours.

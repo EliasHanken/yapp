@@ -45,6 +45,10 @@ fn new_ask() -> Value {
     })
 }
 
+fn answer() -> Value {
+    json!({ "answer": "yes", "seen": "0f".repeat(32), "says": "secret" })
+}
+
 /// `value` with `new` at `pointer`, set or added.
 fn with(mut value: Value, pointer: &str, new: Value) -> Value {
     let (parent, key) = pointer.rsplit_once('/').unwrap();
@@ -67,6 +71,13 @@ fn refused<T: DeserializeOwned>(wire: Value) {
 }
 
 #[test]
+fn only_bots_are_told_of_it() {
+    use yapp_protocol::version::{ASKS, FEATURES};
+    assert_eq!(ASKS, "asks.v1");
+    assert!(!FEATURES.contains(&ASKS));
+}
+
+#[test]
 fn an_ask_as_it_goes_over_the_wire() {
     let whole: AskDto = frozen(ask());
     let card = whole.card.known().unwrap();
@@ -84,6 +95,9 @@ fn an_ask_as_it_goes_over_the_wire() {
         "state": "open",
     }));
     frozen::<AskMade>(json!({ "message_id": B, "card": self::card() }));
+    frozen::<TakenAsk>(json!({
+        "card": self::card(), "fingerprint": "0f".repeat(32),
+    }));
 }
 
 fn card_of(card: &AskCardDto) -> Value {
@@ -94,6 +108,12 @@ fn card_of(card: &AskCardDto) -> Value {
 #[test]
 fn what_a_bot_hears_of_its_asks() {
     use yapp_protocol::events::{Event, EventEnvelope};
+    let answered = include_str!("golden/event_ask_answered.json");
+    let answered: EventEnvelope = frozen(serde_json::from_str(answered).unwrap());
+    let Event::AskAnswered(answered) = answered.event else {
+        panic!("ask.answered");
+    };
+    assert_eq!(answered.answer, YesOrNo::Yes);
     let over = include_str!("golden/event_ask_over.json");
     let over: EventEnvelope = frozen(serde_json::from_str(over).unwrap());
     let Event::AskOver(over) = over.event else {
@@ -124,6 +144,10 @@ fn every_state_by_its_name() {
 #[test]
 fn what_is_sent_and_nothing_else() {
     frozen::<NewAsk>(new_ask());
+    frozen::<AnswerAsk>(answer());
+    frozen::<TakeAsk>(json!({ "run": A }));
+    frozen::<AskResult>(json!({ "went": "done", "says": "secret" }));
+    frozen::<AskResult>(json!({ "went": "failed" }));
     frozen::<TakeBackAsk>(json!({ "says": "secret" }));
     frozen::<TakeBackAsk>(json!({}));
 
@@ -133,6 +157,11 @@ fn what_is_sent_and_nothing_else() {
     refused::<NewAsk>(with(new_ask(), "/undo/can", "maybe".into()));
     refused::<NewAsk>(with(new_ask(), "/exactly/type", "link".into()));
     refused::<NewAsk>(with(new_ask(), "/exactly/note", "hi".into()));
+    refused::<AnswerAsk>(with(answer(), "/answer", "unknown".into()));
+    refused::<AnswerAsk>(with(answer(), "/answer", "always".into()));
+    refused::<AnswerAsk>(with(answer(), "/seen", "0F".repeat(32).into()));
+    refused::<AnswerAsk>(with(answer(), "/seen", Value::Null));
+    refused::<TakeAsk>(json!({}));
 }
 
 /// An app that can't read all of a card shows no buttons, and keeps the rest of the message.

@@ -991,7 +991,7 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
     // Exactly: one that isn't found here isn't asked for below either.
-    assert_eq!(routes.len(), 40, "{routes:#?}");
+    assert_eq!(routes.len(), 42, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
@@ -1217,6 +1217,21 @@ async fn an_agent_can_do_none_of_these(pool: PgPool) {
 
 /// Docs on the bot API are for agents: any other bot finds nothing there, whatever it asked for,
 /// and none can ask for more.
+/// It can't have the scope (ADR-0016's amendment of 2026-12-28).
+#[sqlx::test]
+async fn an_agent_isnt_told_that_bots_may_ask_for_a_yes(pool: PgPool) {
+    let asks = true;
+    let a = Agents::with(pool, Config { asks, ..config() }).await;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    let bot =
+        a.c.bot_app(&a.alice, "example.board", &["messages:read"], "");
+    for (token, is_told) in [(&agent.token, false), (&bot.await.token, true)] {
+        let me: Value = ok(a.c.bot_me(token).await).await;
+        let features = me["features"].as_array().unwrap();
+        assert_eq!(features.contains(&json!("asks.v1")), is_told);
+    }
+}
+
 #[sqlx::test]
 async fn other_bots_have_no_docs(pool: PgPool) {
     let a = Agents::new(pool).await;

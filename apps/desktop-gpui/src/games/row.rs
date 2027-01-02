@@ -74,15 +74,18 @@ impl Shell {
         for here in self.client.games_played_in(channel) {
             let (you, others): (Vec<UserId>, Vec<UserId>) =
                 here.players.iter().partition(|p| **p == me);
+            let score = |who: &UserId| here.scores.get(who).map(|s| s.as_str().to_owned());
             let player = |id| Player {
                 id,
                 name: self.name_in_call(id),
+                score: score(&id),
             };
             lines.push(Line {
                 game: here.game.id,
                 name: here.game.name.to_string(),
                 others: others.into_iter().map(player).collect(),
                 yours: (elsewhere && !you.is_empty()).then_some(Yours::Elsewhere),
+                your_score: score(&me),
                 no_room: false,
                 knows_you: None,
                 joining: self.joining(channel, here.game.kind, cx),
@@ -100,6 +103,7 @@ impl Shell {
                 name,
                 others: Vec::new(),
                 yours: Some(yours),
+                your_score: None,
                 // By yourself it's at no table.
                 no_room: false,
                 knows_you: None,
@@ -145,6 +149,7 @@ impl Shell {
                 name,
                 others: Vec::new(),
                 yours: Some(yours),
+                your_score: None,
                 no_room,
                 knows_you: None,
                 joining: Joining::Can,

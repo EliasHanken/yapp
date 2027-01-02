@@ -1,6 +1,6 @@
 # Networked games: how a game talks
 
-**Status: approved by the founder** (2026-12-25), with all five picks in section 15. The first half of slice 1 is on `main` (#679), and the first half
+**Status: approved by the founder** (2026-12-25), with all five picks in section 15. Slice 1 is on `main` (#679, and `score` with #696), and the first half
 of slice 2, the table without a program, is built (#697), and so is the server's end of the program (#698). The rest is for 0.0.11 ([#764](https://github.com/EliasHanken/yapp/issues/764)), but the block world comes later ([#760](https://github.com/EliasHanken/yapp/issues/760)).
 Code read at cda3d8aed. *Not checked* marks what nobody has tried, *read* what we know only from documents or source.
 Sizes (S, M, L) are guesses. The trial is on `spike/net-games`, kept on one Mac and never merged. So is the one with Unity
@@ -101,6 +101,15 @@ yapp.score("4 of 6 tries");            // for the row, as the game says it
 keeps nothing, so a page then asks whoever leads how things are. At no table, `yapp.me` is `null` and what's said goes
 nowhere. **Leading** is whoever has been connected the longest. Who comes back after a dropped line keeps the seat and goes to
 the end of that line, so the lead never jumps back.
+
+**How it goes** (#696): `yapp.score("4 of 6 tries")` stands on the player's line in the channel, as the game's own word:
+`Lantern says “4 of 6 tries”`. An empty text takes it back. It's 1 to 40 characters in one line, without hidden ones;
+anything else changes nothing. It belongs to the seat and not to the table, so a game for one has it too, and nobody at
+the table hears it. The app sends the first at once and then only the newest, every 2 seconds at most; the server takes 40
+a minute from one person and holds it to the community's word filter. It's gone with the seat, when another device takes
+over, and when the player changes tables. What a page says is for where it's seen then: the app doesn't say it again in the
+next channel or at the next table, nor what it said while nobody saw it, and the server takes it only for the table it names.
+In the row, quotes and the dots between people are taken out of it. The feature is `games.score.v1`, the route `PUT /v1/games/seat/score`.
 
 **With a program** (#698): `yapp.program` says whether it's connected, and `{here: …}` comes again when that changes. What's
 said to `"program"` while it isn't goes nowhere. The program hears who sits where and what's said to it, and **not what pages

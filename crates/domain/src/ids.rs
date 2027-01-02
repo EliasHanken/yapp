@@ -220,6 +220,10 @@ id_type!(
     /// An ask as the bot that makes it knows it: sent twice, it's one ask.
     ClientAskId
 );
+random_id!(
+    /// One try of a bot at doing what it got a yes for: only the first to come gets the yes.
+    AskRunId
+);
 id_type!(
     /// One option of a poll (#161). Options get new ids whenever the author edits them,
     /// which is only allowed before anyone votes, so a vote never lands on an option

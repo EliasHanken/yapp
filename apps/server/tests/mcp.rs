@@ -1750,3 +1750,45 @@ async fn a_token_loses_a_channel_its_person_is_kept_out_of(pool: PgPool) {
     let found = c.call(&token, "search_messages", zebra).await.ok();
     assert!(texts(&found, "messages").is_empty());
 }
+
+/// Here, as this binary reads all that it logs. What a bot asks (`asks.v1`) is for whoever reads the
+/// channel, and for no log: not in a refusal either.
+#[sqlx::test(migrations = "./migrations")]
+async fn no_log_holds_a_word_of_an_ask(pool: PgPool) {
+    let buf = all_logs();
+    let asks = true;
+    let c = Mcp::new(pool, Config { asks, ..with_mcp() }).await;
+    let alice = c.login("alice").await;
+    let more = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+    let scopes = ["asks", "messages:write"];
+    let app = c.bot_app(&alice, "com.example.shop", &scopes, more).await;
+    let text = "a-text-nobody-logs-55c2";
+    let path = format!("/v1/bot/channels/{}/asks", c.s.a_general);
+    let mut asks = json!({
+        "client_ask_id": uuid::Uuid::now_v7(), "action": "order", "title": text,
+        "exactly": { "type": "text", "text": text }, "yes": "send", "undo": { "can": "no" },
+    });
+    let made = c.post_json(&app.token, &path, &asks).await;
+    assert_eq!(made.status(), StatusCode::CREATED);
+    let made: yapp_protocol::asks::AskMade = made.json().await.unwrap();
+    let card = made.card.known().unwrap();
+    let body = json!({
+        "answer": "yes", "seen": card.fingerprint().unwrap().to_string(), "says": text,
+    });
+    let path_of_answer = format!("/v1/asks/{}/answer", card.ask_id);
+    // A token for AI tools says yes to nobody, its owner's own included.
+    let (ai, _) = c.mint(&alice, false, &["messages:read"]).await;
+    let r = c.post_json(&ai, &path_of_answer, &body).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = c.post_json(&alice, &path_of_answer, &body).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    for bad in [json!(format!("{text}\u{202e}")), json!([text])] {
+        asks["title"] = bad;
+        let r = c.post_json(&app.token, &path, &asks).await;
+        assert!(r.status().is_client_error());
+        assert!(!r.text().await.unwrap().contains(text));
+    }
+    let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("an ask was answered"));
+    assert!(!logs.contains(text));
+}

@@ -1464,7 +1464,12 @@ impl Ctx {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_new_token_ends_what_an_official_bot_asked(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let asks = true;
+    let config = Config {
+        asks,
+        ..with_bots(dir.path())
+    };
+    let c = Ctx::with_config(pool, config).await;
     let alice = c.login("alice").await;
     let probe = c.add_probe(&alice).await.installation;
     // None of ours asks yet, so this one is made by another bot, and then the probe's.

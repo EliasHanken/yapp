@@ -22,11 +22,11 @@ use yapp_protocol::version::{
     APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS,
     CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE,
     DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES,
-    GAMES_CARD, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, KEYS, LINK_CARDS, LOOK, MCP, MODERATION,
-    MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST, VOICE_MESSAGES,
-    VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    GAMES_CARD, GAMES_PROGRAM, GAMES_SCORE, GAMES_TOGETHER, INBOX, KEYS, LINK_CARDS, LOOK, MCP,
+    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
+    READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST,
+    VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -154,6 +154,8 @@ pub(crate) struct Shared {
     pub(crate) games: crate::games::Games,
     /// Who plays what in the channels you read, and where you're seen playing.
     pub(crate) game_seats: crate::games::seats::Seats,
+    /// What your games say of how it goes.
+    pub(crate) game_scores: crate::games::scores::Scores,
     /// Games people are asked to.
     pub(crate) play_cards: crate::play_cards::PlayCards,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
@@ -199,6 +201,8 @@ pub(crate) struct Shared {
     pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
     /// Whether it has agents (`agents.v1`).
     pub(crate) server_agents: std::sync::atomic::AtomicBool,
+    /// Who is known to be an agent, in any workspace.
+    pub(crate) agents: std::sync::Mutex<std::collections::HashSet<yapp_domain::UserId>>,
     /// Whether they may change pages (`agents.write.v1`).
     pub(crate) server_agents_write: std::sync::atomic::AtomicBool,
     /// It asks for your password before it makes what works without signing in.
@@ -876,6 +880,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             let together = ready.features.iter().any(|f| f == GAMES_TOGETHER);
             sh.game_seats.server_has(together);
+            let scores = ready.features.iter().any(|f| f == GAMES_SCORE);
+            sh.game_scores.server_has(scores);
             let cards = ready.features.iter().any(|f| f == GAMES_CARD);
             sh.play_cards.connected(cards);
             sh.server_panels.store(

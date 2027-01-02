@@ -42,13 +42,6 @@ fn parse(toml: &str) -> Result<Manifest, AppError> {
             "scopes: {scope} is for agents, which people make in YAPP"
         )));
     }
-    // An approval names a version and its scopes, and not yet what the app would ask people a yes
-    // for. So nobody has approved that, and no app that asks gets in.
-    if manifest.scopes().contains(&Scope::Asks) {
-        return Err(AppError::InvalidManifest(
-            "scopes: asks isn't open to apps on this server yet".into(),
-        ));
-    }
     Ok(manifest)
 }
 
@@ -338,17 +331,7 @@ pub async fn upload(
     official: &OfficialBots,
     toml: &str,
 ) -> Result<AppDto, AppError> {
-    upload_read(pool, developer, app, official, &parse(toml)?).await
-}
-
-/// [`upload`], once the manifest is read. Tests store one with it that [`parse`] refuses.
-pub async fn upload_read(
-    pool: &PgPool,
-    developer: UserId,
-    app: AppId,
-    official: &OfficialBots,
-    manifest: &Manifest,
-) -> Result<AppDto, AppError> {
+    let manifest = &parse(toml)?;
     let mut tx = pool.begin().await?;
     // The developer first, then the app: the order registering and pausing take them in.
     let developer = Developer::lock(&mut tx, developer).await?;

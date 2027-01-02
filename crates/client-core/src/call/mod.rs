@@ -46,6 +46,7 @@ mod even_voices;
 mod in_view;
 mod listening;
 mod microphone;
+mod narrow;
 mod noise;
 mod only_sound;
 mod own_pictures;
@@ -765,6 +766,8 @@ pub(crate) struct Calls {
     commands: OnceLock<mpsc::UnboundedSender<CallCommand>>,
     /// The newest frame of each share watched.
     pub(crate) frames: Arc<share::FrameSlots<ShareId>>,
+    /// Which of them your line can't carry in a large size.
+    pub(crate) narrow: Arc<narrow::NarrowLines>,
     /// The newest frame of each camera received, yours included while shown.
     pub(crate) camera_frames: Arc<share::FrameSlots<UserId>>,
     /// Each person's delay in the call, and what it's worked out from.
@@ -1224,8 +1227,12 @@ impl Calls {
         self.lock().yours(slot).preview
     }
 
-    /// How many lines of the share `of` you can use, if more than 1080.
+    /// How many lines of the share `of` you can use, if more than 1080: what you show, as far as
+    /// your line carries it.
     pub(crate) fn shown_up_to(&self, of: ShareId) -> Option<u32> {
+        if self.narrow.gave_up(of) {
+            return None;
+        }
         let state = self.lock();
         let (here, apart) = (state.shown_up_to.get(&of), state.apart_up_to.get(&of));
         here.max(apart).copied()
@@ -1523,6 +1530,7 @@ impl ClientHandle {
             .map(|share| share.since);
         let opened = |watching: &mut share::Watching| watching.insert(of, since) != Some(since);
         if sh.calls.update_watching(stay, opened) {
+            sh.calls.narrow.forget(of);
             sh.calls.command(CallCommand::Follow);
         }
     }

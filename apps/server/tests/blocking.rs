@@ -587,6 +587,7 @@ mod hub {
             wants_panels: false,
             wants_later: false,
             wants_games_together: false,
+            wants_games_score: false,
             wants_live_lines: false,
         });
         // It has its list: from here on it's told of changes as they happen.

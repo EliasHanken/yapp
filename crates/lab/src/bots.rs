@@ -398,6 +398,10 @@ pub fn as_asked(app: &AppDto, who: &str) -> Result<InstallAppRequest> {
             scopes: (scopes.context("a manifest without scopes")?.iter())
                 .filter_map(|s| s.as_str().map(str::to_owned))
                 .collect(),
+            actions: match &app.manifest["actions"] {
+                serde_json::Value::Null => Vec::new(),
+                actions => serde_json::from_value(actions.clone())?,
+            },
         },
         proof: Some(proof(who)),
     })

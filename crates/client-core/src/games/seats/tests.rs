@@ -36,6 +36,7 @@ fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
         },
         since: at(second),
         table: None,
+        score: None,
     }
 }
 
@@ -1884,6 +1885,63 @@ async fn a_channels_games_are_told_by_game_in_the_order_people_sat_down() {
     assert_eq!(played(&here), [(pong.game, vec![bo])], "one seat each");
     assert!(here.client.shared.game_seats.forget());
     assert_eq!(played(&here), []);
+}
+
+/// What a page says is for where it's seen then, and for nowhere else.
+#[test]
+fn a_page_is_heard_where_its_seen_and_on_the_way_there_only_if_it_just_opened() {
+    let (me, den) = (UserId::new(), place());
+    let general = GamePlace {
+        channel: ChannelId::new(),
+        ..den
+    };
+    let sits = |state: &mut State, place: GamePlace, second| {
+        let table = Some(GameTableId::new());
+        let seat = seat(me, place, second);
+        state.sat(me, place, Ok(GameSeatDto { table, ..seat }));
+        state.seated().unwrap()
+    };
+    let mut state = State::default();
+    assert_eq!(state.stay_of(den.game), None, "played alone");
+    state.wish(Some(den));
+    let on_its_way = state.stay_of(den.game).unwrap();
+    assert_eq!(state.stay_of(GameId::new()), None);
+    let first = sits(&mut state, den, 1);
+    assert!(on_its_way.is_at(first));
+    let there = state.stay_of(den.game).unwrap();
+    assert!(there.is_at(first));
+    // Away and back, or a server that was away: another table, and you went nowhere.
+    state.seat = Seat::None;
+    let away = state.stay_of(den.game).unwrap();
+    let back = sits(&mut state, den, 2);
+    assert!(there.is_at(back) && away.is_at(back));
+    // Play on a message in the same channel: maybe at another table.
+    state.wish_by(den, Some(MessageId::new()));
+    let other = sits(&mut state, den, 3);
+    assert!(!there.is_at(other) && !away.is_at(other));
+
+    let there = state.stay_of(den.game).unwrap();
+    state.wish(Some(general));
+    assert_eq!(
+        state.stay_of(den.game),
+        None,
+        "it may still speak of the den"
+    );
+    let moved = sits(&mut state, general, 4);
+    assert!(!there.is_at(moved));
+    assert!(state.stay_of(den.game).unwrap().is_at(moved));
+    state.wish(None);
+    assert_eq!(state.stay_of(den.game), None, "kept to yourself");
+    state.seat = Seat::None;
+    state.wish(Some(general));
+    assert_eq!(state.stay_of(den.game), None);
+
+    // Closed and opened again it comes from nowhere.
+    state.wish(None);
+    state.forget_table(den.game);
+    state.wish(Some(general));
+    let opened = state.stay_of(den.game).unwrap();
+    assert!(opened.is_at(sits(&mut state, general, 5)));
 }
 
 // ---- the table -------------------------------------------------------------------------

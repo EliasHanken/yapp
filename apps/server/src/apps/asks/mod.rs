@@ -1,6 +1,7 @@
 //! A bot asks, a person says yes (`asks.v1`, ADR-0016's amendment of 2026-12-28). The server
-//! freezes what the bot wrote. Its time and what stops the bot end it ([`ends`]), and the bot may
-//! take it back ([`own`]). Nobody can answer yet, and no bot can fetch a yes.
+//! freezes what the bot wrote, takes the first answer of somebody who may give one ([`answers`]),
+//! and hands a yes out once, for exactly that, in its time ([`once`]). What stops the bot ends its
+//! asks ([`ends`]), and the bot may take one back ([`own`]).
 //!
 //! **Locks, then questions.** Whatever changes an ask holds, in this order: the workspace (if
 //! somebody's rights matter: a change of role, a removal, a ban and a time-out wait for it), the
@@ -45,7 +46,9 @@ use crate::messaging::{self, Content, PostOutcome};
 use crate::moderation::{BanLock, lock_bans};
 use crate::threads;
 
+pub mod answers;
 pub(crate) mod ends;
+pub mod once;
 pub mod own;
 
 /// At most this many open asks of an app in one channel, and in its workspace, and this many a day
@@ -110,6 +113,7 @@ macro_rules! long_enough {
           AND r.role_since <= clock_timestamp() - interval '24 hours')"
     };
 }
+use long_enough;
 
 /// A card that can't be shown as it is, said to whoever sent it.
 fn refused(why: AskCardError) -> AppError {
@@ -226,6 +230,12 @@ pub(crate) async fn forget(tx: &mut PgConnection, message: MessageId) -> sqlx::R
     Ok(())
 }
 
+/// [`Config::asks`](crate::app::Config::asks) is off.
+const SWITCHED_OFF: AppError = AppError::Unavailable(
+    "bots can't ask people for a yes on this server yet: `asks.v1` isn't in `features` of \
+     GET /v1/bot/me",
+);
+
 /// `POST /v1/bot/channels/{id}/asks`.
 pub async fn ask(
     State(state): State<AppState>,
@@ -267,6 +277,10 @@ async fn make(
     let running = hold_app(&mut tx, bot.installation, &bot).await?;
     if let Some(before) = asked_before(&mut tx, &bot, &req, &asked).await? {
         return Ok((StatusCode::OK, before));
+    }
+    // Only now, as whoever asked before it was turned off has an ask to hear of.
+    if !state.config.asks {
+        return Err(SWITCHED_OFF);
     }
     let title = (running.actions.iter().find(|(id, _)| *id == req.action))
         .map(|(_, title)| title.clone())
@@ -553,9 +567,18 @@ struct Held {
     client_ask_id: Uuid,
     message_id: Uuid,
     channel_id: Uuid,
+    workspace_id: Uuid,
     installation_id: Uuid,
     /// [`state_now`].
     state: String,
+    card: sqlx::types::Json<AskCard>,
+    fingerprint: Vec<u8>,
+    action_title: String,
+    answer: Option<String>,
+    answered_by: Option<Uuid>,
+    run: Option<Uuid>,
+    /// It was taken in the last minute.
+    just_taken: bool,
     /// The revision that a change to its message takes.
     #[sqlx(skip)]
     rev: i64,
@@ -574,9 +597,12 @@ impl Held {
             .await?;
         // By itself: with the lock, the clock would be read before the wait for it.
         let held: Option<Self> = sqlx::query_as(concat!(
-            "SELECT k.id, k.client_ask_id, k.message_id, k.channel_id, k.installation_id, ",
+            "SELECT k.id, k.client_ask_id, k.message_id, k.channel_id, k.workspace_id, \
+             k.installation_id, ",
             state_now!(),
-            " AS state FROM app_asks k WHERE k.id = $1 AND k.card IS NOT NULL"
+            " AS state, k.card, k.fingerprint, k.action_title, k.answer, k.answered_by, \
+             k.run, coalesce(k.taken_at > clock_timestamp() - interval '1 minute', false) \
+             AS just_taken FROM app_asks k WHERE k.id = $1 AND k.card IS NOT NULL"
         ))
         .bind(ask.as_uuid())
         .fetch_optional(tx)

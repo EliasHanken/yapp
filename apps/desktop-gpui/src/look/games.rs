@@ -4,7 +4,7 @@
 use gpui::{App, Context};
 use time::OffsetDateTime;
 use yapp_client_core::{GameNow, GamePlace, GameStop};
-use yapp_domain::{GameId, GameLabel, GameTableId, UserId};
+use yapp_domain::{GameId, GameLabel, GameScore, GameTableId, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
 use yapp_protocol::games::{GameDto, GameKind};
 use yapp_protocol::play_cards::PlayCardDto;
@@ -76,6 +76,7 @@ pub(super) fn cards(shell: &mut Shell, cards: &[Card], cx: &mut App) -> Result<(
                 game: card.game.clone(),
                 since: now + time::Duration::seconds(seats.len() as i64),
                 table: Some(table),
+                score: None,
             });
         }
         let late = *stands == Stands::Late;
@@ -91,7 +92,8 @@ pub(super) fn cards(shell: &mut Shell, cards: &[Card], cx: &mut App) -> Result<(
     Ok(())
 }
 
-/// These people play these games in the open channel, and nobody else.
+/// These people play these games in the open channel, and nobody else. `bob=4_of_6_tries`: his
+/// game says so, with spaces for the lines.
 pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<(), String> {
     games::pretend_window(cx);
     let channel = shell.channel.ok_or("no channel is open")?;
@@ -99,7 +101,12 @@ pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<
     for Table { game: name, people } in tables {
         let game = game(shell, name)?;
         for who in people {
+            let (who, score) = match who.split_once('=') {
+                Some((who, score)) => (who, Some(score.replace('_', " "))),
+                None => (who.as_str(), None),
+            };
             let user = user(shell, who)?;
+            let score = score.map(|s| GameScore::parse(&s).map_err(|e| format!("{s}: {e}")));
             seats.push(GameSeatDto {
                 user_id: user,
                 channel_id: channel,
@@ -111,6 +118,7 @@ pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<
                 },
                 since: OffsetDateTime::now_utc() + time::Duration::seconds(seats.len() as i64),
                 table: None,
+                score: score.transpose()?,
             });
         }
     }

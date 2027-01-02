@@ -1,5 +1,6 @@
 //! A bot asks for a yes (`asks.v1`, ADR-0016's amendment of 2026-12-28; threats T181 to T188): what
-//! it may ask and where, that nothing of it changes, and what ends it.
+//! it may ask and where, that nothing of it changes, and what ends it. Answering is in
+//! `asks_answers.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "support/apps.rs"]
@@ -20,9 +21,34 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::error_code;
 use uuid::Uuid;
-use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::asks::{ASK_BODY, AskState};
-use yapp_protocol::http::CreateChannelResponse;
+use yapp_protocol::http::{CreateChannelResponse, HistoryResponse};
+use yapp_server::app::Config;
+
+/// Until an app can show the card. Installing an app that asks works all the same.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_is_off_until_we_turn_it_on(pool: PgPool) {
+    assert!(!Config::default().asks);
+    let s = Shop::on(pool, Config::default().asks).await;
+    assert!(!s.is_told().await);
+    let r = s.ask_in(s.channel, &Shop::words()).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let refusal: Value = r.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "unavailable");
+    let why = refusal["error"]["message"].as_str().unwrap();
+    assert!(why.contains("asks.v1"), "{why}");
+    let path = format!("/v1/channels/{}/messages", s.channel);
+    let page: HistoryResponse = s.c.get(&s.bob, &path).await.json().await.unwrap();
+    assert!(page.messages.iter().all(|m| m.ask.is_none()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn where_its_on_a_bot_is_told_and_asks(pool: PgPool) {
+    let s = Shop::on(pool, true).await;
+    assert!(s.is_told().await);
+    let r = s.ask_in(s.channel, &Shop::words()).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+}
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bot_asks_and_whoever_reads_the_channel_sees_it(pool: PgPool) {
@@ -45,27 +71,6 @@ async fn a_bot_asks_and_whoever_reads_the_channel_sees_it(pool: PgPool) {
     let path = format!("/v1/channels/{}/forwards", s.channel);
     let r = s.c.post_json(&s.bob, &path, &body).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-}
-
-/// That comes with the next step. Until then every ask ends by its time or by its bot.
-#[sqlx::test(migrations = "./migrations")]
-async fn nobody_can_answer_yet_and_no_bot_can_take_a_yes(pool: PgPool) {
-    let s = Shop::new(pool).await;
-    let ask = s.asks().await;
-    let body = json!({ "answer": "yes", "seen": ask.seen });
-    let r =
-        s.c.post_json(&s.alice, &format!("/v1/asks/{}/answer", ask.id), &body)
-            .await;
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    for (what, body) in [
-        ("take", json!({ "run": Uuid::new_v4() })),
-        ("result", json!({ "went": "done" })),
-    ] {
-        let path = format!("/v1/bot/asks/{}/{what}", ask.id);
-        let r = s.c.post_json(&s.app.token, &path, &body).await;
-        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{what}");
-    }
-    assert_eq!(s.state(&ask).await, AskState::Open);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -115,7 +120,8 @@ async fn the_card_names_the_action_as_it_was_approved(pool: PgPool) {
     let s = Shop::new(pool).await;
     let named = MORE.replace("Send an order", "Say hello");
     let named = manifest_for(APP, "1.0.1", &SCOPES, &named);
-    s.c.offers(s.app.installation.app_id, &named).await;
+    s.c.offers(&s.alice, s.app.installation.app_id, &named)
+        .await;
     let ask = s.asks().await;
     let card = ask.made.card.known().unwrap();
     assert_eq!(
@@ -398,7 +404,7 @@ async fn another_version_ends_the_asks_it_may_not_make(pool: PgPool) {
     let s = Shop::new(pool).await;
     let ask = s.asks().await;
     let offer = async |toml: String| {
-        s.c.offers(s.app.installation.app_id, &toml).await;
+        s.c.offers(&s.alice, s.app.installation.app_id, &toml).await;
         s.state(&ask).await
     };
     let same = manifest_for(APP, "1.0.1", &SCOPES, MORE);
@@ -465,8 +471,6 @@ async fn only_the_bot_that_asked_takes_it_back(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn only_a_bot_that_may_asks(pool: PgPool) {
     let s = Shop::new(pool).await;
-    let me: BotSelfDto = s.c.bot_me(&s.app.token).await.json().await.unwrap();
-    assert!(!me.features.iter().any(|f| f.starts_with("asks")));
     let quiet =
         s.c.bot_app(&s.alice, "com.example.quiet", &["messages:write"], "")
             .await;
@@ -533,7 +537,7 @@ async fn deleting_an_ask_never_keeps_its_app_from_a_new_version(pool: PgPool) {
     deleted_just_before(pool, async |s| {
         let scopes = ["asks", "commands", "messages:read", "messages:write"];
         let next = manifest_for(LISTENS, "1.0.1", &scopes, MORE).replace("\"Poll\"", "\"Shop\"");
-        s.c.offers(s.app.installation.app_id, &next).await;
+        s.c.offers(&s.alice, s.app.installation.app_id, &next).await;
     })
     .await;
 }

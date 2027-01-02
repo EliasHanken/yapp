@@ -299,7 +299,7 @@ impl RunPanel {
                             .child(
                                 person_row(
                                     &ban.user,
-                                    None,
+                                    self.client.is_agent(id),
                                     None,
                                     Some(self.client.status_of(id)),
                                     &self.images,
@@ -661,6 +661,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
                 entry.detail
             )
         }
+        AuditAction::AskAnswered => format!("{actor} answered {target}: {}", entry.detail),
         AuditAction::AppPaused => format!("{target} was paused by its developer"),
         AuditAction::AppResumed => format!("{target} was resumed by its developer"),
         AuditAction::ReportResolved => match entry.detail.as_str() {
@@ -947,6 +948,10 @@ mod tests {
             (
                 entry(AppVoiceStopped, Some("Poll"), "lounge"),
                 "Alice stopped letting Poll play sound in lounge",
+            ),
+            (
+                entry(AskAnswered, Some("Poll"), "yes: Send an order (0f1e)"),
+                "Alice answered Poll: yes: Send an order (0f1e)",
             ),
         ];
         for (e, want) in apps {

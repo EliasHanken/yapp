@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId};
-use yapp_protocol::apps::InstallAppResponse;
+use yapp_protocol::apps::{BotSelfDto, InstallAppResponse};
 use yapp_protocol::asks::{AskDto, AskMade, AskState};
 use yapp_protocol::http::{HistoryResponse, MessageDto};
 use yapp_server::app::Config;
 use yapp_server::apps::limits::Budget;
 
+use super::apps::{manifest_for, names_all};
 use super::support::Ctx;
 
 pub const APP: &str = "com.example.shop";
@@ -41,17 +42,14 @@ pub struct Asked {
 }
 
 impl Shop {
+    /// On a server where bots may ask.
     pub async fn new(pool: PgPool) -> Shop {
-        let bot_limits = Budget {
-            channel_writes_per_second: 1_000,
-            writes_per_minute: 1_000,
-            ..Budget::default()
-        };
-        let config = Config {
-            bot_limits,
-            ..Config::default()
-        };
-        let c = Ctx::with_config(pool, config).await;
+        Shop::on(pool, true).await
+    }
+
+    /// As [`Self::config`] says.
+    pub async fn on(pool: PgPool, asks: bool) -> Shop {
+        let c = Ctx::with_config(pool, Self::config(asks)).await;
         let (alice, bob) = (c.login("alice").await, c.login("bob").await);
         let (ada_id, ada) = c.joined("ada", c.s.ws_a, "admin").await;
         let app = c.bot_app(&alice, APP, &SCOPES, MORE).await;
@@ -66,6 +64,26 @@ impl Shop {
         };
         shop.since(ada_id, "2 days").await;
         shop
+    }
+
+    /// A server where bots may ask or not, and more often than anywhere else.
+    pub fn config(asks: bool) -> Config {
+        let bot_limits = Budget {
+            channel_writes_per_second: 1_000,
+            writes_per_minute: 1_000,
+            ..Budget::default()
+        };
+        Config {
+            bot_limits,
+            asks,
+            ..Config::default()
+        }
+    }
+
+    /// Whether the bot is told that it can ask.
+    pub async fn is_told(&self) -> bool {
+        let me: BotSelfDto = self.c.bot_me(&self.app.token).await.json().await.unwrap();
+        me.features.iter().any(|f| f == "asks.v1")
     }
 
     pub async fn sql(&self, sql: &'static str, id: Uuid) {
@@ -154,6 +172,15 @@ impl Shop {
         assert!(r.status().is_success());
         let made: Value = r.json().await.unwrap();
         self.app.token = made["token"].as_str().unwrap().to_owned();
+    }
+
+    /// The app again, after [`Self::uninstalls`].
+    pub async fn installs_again(&mut self) {
+        let (ws, app) = (self.c.s.ws_a, self.app.installation.app_id);
+        let seen = names_all(&manifest_for(APP, "1.0.0", &SCOPES, MORE));
+        let r = self.c.install_as(&self.alice, ws, app, seen).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        self.app = r.json().await.unwrap();
     }
 
     pub async fn uninstalls(&self) {
