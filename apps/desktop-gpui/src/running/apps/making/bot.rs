@@ -185,9 +185,10 @@ impl Making {
         let Step::Say(say) = &mut self.step else {
             return;
         };
-        if say.kind == kind {
+        if say.kind == kind && say.game.is_none() {
             return;
         }
+        say.game = None;
         say.kind = kind;
         self.problem = None;
         let example = say.example();
@@ -407,6 +408,7 @@ impl super::Say {
     /// In the empty field for its name.
     pub(super) fn example(&self) -> &'static str {
         match self.kind {
+            _ if self.game.is_some() => "Snow fight, Who said it…",
             Kind::Panel => "Thursday, Scores…",
             Kind::Bot => "Plants, Lunch…",
         }

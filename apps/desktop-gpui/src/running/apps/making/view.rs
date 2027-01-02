@@ -66,6 +66,9 @@ impl Making {
 
     fn render_say(&self, say: &Say, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme;
+        if let Some(game) = &say.game {
+            return self.render_game(say, game, window, cx);
+        }
         let place = say.place();
         let private = place
             .filter(|place| place.private)
@@ -112,7 +115,7 @@ impl Making {
             (Kind::Panel, false) => "what it should show",
             (Kind::Panel | Kind::Bot, _) => "what it should do",
         };
-        let kinds = (say.bots)
+        let kinds = (say.bots || say.games)
             .then(|| in_view("making-kinds-part", self.render_kinds(say, cx)).into_any_element());
         let quiet = match say.kind {
             Kind::Panel => "the panel goes quiet",
@@ -304,13 +307,18 @@ impl Making {
             .child(helper_text(self.what_the_ai_gets(start.kind()), &t))
     }
 
-    /// What's in the text for the AI, all of it.
-    fn what_the_ai_gets(&self, kind: Kind) -> String {
+    /// That the text names a folder of this computer, if it does.
+    pub(super) fn says_folder(&self) -> String {
         let folder = self.helper_here().and_then(|h| h.says_folder.as_ref());
         let folder = folder.map(|folder| {
             let folder = folder.display();
             format!(" To check it, the folder of YAPP's helper is in it too: {folder}.")
         });
+        folder.unwrap_or_default()
+    }
+
+    /// What's in the text for the AI, all of it.
+    fn what_the_ai_gets(&self, kind: Kind) -> String {
         let (how, this) = match kind {
             Kind::Panel => ("how panels work", "where it goes"),
             Kind::Bot => ("how such bots work", "what people write to it"),
@@ -318,7 +326,7 @@ impl Making {
         format!(
             "It says {how}, what this one is called, {this}, which kind of computer runs it and \
              how to check it.{} Nothing else from here is in it.",
-            folder.unwrap_or_default()
+            self.says_folder()
         )
     }
 
@@ -418,17 +426,18 @@ impl Making {
     }
 
     /// Why there's no line yet, and what to do. The panel itself is fine.
-    fn render_no_helper(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let what = match &self.step {
-            Step::Start(start) => start.kind().noun(),
-            Step::Say(_) => return None,
+    pub(super) fn render_no_helper(&self, cx: &mut Context<Self>) -> Option<Div> {
+        // What was made is fine without it.
+        let fine = match &self.step {
+            Step::Start(start) => format!("Your {} is there. ", start.kind().noun()),
+            Step::Say(_) => String::new(),
         };
         let (line, does) = match &self.helper {
             Helper::There(_) => return None,
             Helper::Coming { .. } => ("Getting YAPP's helper ready…".to_owned(), None),
             Helper::Missing => {
                 let line = format!(
-                    "Your {what} is there. What starts it is a small helper that didn't come with \
+                    "{fine}What starts it is a small helper that didn't come with \
                      this YAPP. {}",
                     updates::HOW_TO_GET_IT
                 );
@@ -438,7 +447,7 @@ impl Making {
             }
             Helper::Failed(why) => {
                 let line = format!(
-                    "Your {what} is there. YAPP's helper, which starts it, couldn't be put on this \
+                    "{fine}YAPP's helper, which starts it, couldn't be put on this \
                      computer: {why}."
                 );
                 (line, Some(("Try again", Making::get_helper as Does)))
@@ -500,7 +509,7 @@ impl Making {
 
 /// A step: its number, or a tick once it's done, what it is, and what to do. Where they aren't
 /// gone through in turn they aren't `numbered`, and have only what it is and what to do.
-fn step(
+pub(super) fn step(
     n: usize,
     numbered: bool,
     title: String,
@@ -559,12 +568,12 @@ fn step(
 
 /// What to do in a step, in the colour of the text around it.
 #[track_caller]
-fn to_do(words: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+pub(super) fn to_do(words: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     note(words, t).text_color(t.colors.text)
 }
 
 /// A line to paste into a terminal, all of it to be seen.
-fn line_box(id: &'static str, line: String, t: &Theme) -> Stateful<Div> {
+pub(super) fn line_box(id: &'static str, line: String, t: &Theme) -> Stateful<Div> {
     let c = t.colors;
     let line = SharedString::from(line);
     div()
