@@ -293,8 +293,9 @@ fn a_channel_whose_messages_are_coming_shows_their_shape(cx: &mut TestAppContext
     let send = o.cx.debug_bounds("send").expect("drawn");
 
     // They take its place: the field stays where it is, and the words are where the bars were.
-    let (channel, mira) = (o.shell(|s, _, _| s.channel.expect("open")), person("Mira"));
-    let said = (1..=40).map(|n| message(channel, n, &mira, "hello"));
+    let channel = o.shell(|s, _, _| s.channel.expect("open"));
+    let people = [person("Mira"), person("Noor")];
+    let said = (1..=40).map(|n| message(channel, n, &people[n as usize % 2], "hello"));
     o.rt.block_on(o.cache.apply_messages(said.collect()))
         .expect("kept");
     o.shell(|s, _, cx| {

@@ -101,7 +101,8 @@ const SAID: [(f32, &[f32]); 12] = [
 pub(crate) fn messages(t: &Theme) -> AnyElement {
     let said = (0..SAID.len()).rev().map(|nth| message(nth, t));
     let end = div().size_full().flex().flex_col().justify_end();
-    let end = end.pb(Theme::space(2)).children(said);
+    // As much as the chat leaves under its newest message.
+    let end = end.pb(Theme::space(4)).children(said);
     end.into_any_element()
 }
 
