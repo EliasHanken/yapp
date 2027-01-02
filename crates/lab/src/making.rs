@@ -43,7 +43,8 @@ pub async fn make_panel(
 }
 
 /// Once its program sent a page, show the panel `name` in `channel` to everyone, and have those
-/// of the story press what they pressed on it. Returns how often that was.
+/// of the story press what they pressed on it. Returns how often that was: one that's shown
+/// already was pressed then, and its buttons may have gone with that.
 pub async fn show_panel(server: &str, story: &Story, channel: &str, name: &str) -> Result<usize> {
     let (owner, _) = at_home(server, story).await?;
     let id = channel_named(&owner, story, channel).await?;
@@ -73,6 +74,9 @@ pub async fn show_panel(server: &str, story: &Story, channel: &str, name: &str) 
     };
     let page = tokio::time::timeout(PATIENCE, page).await;
     let panel = page.with_context(|| format!("{name} never sent a page"))??;
+    if panel.state == PanelState::Shown {
+        return Ok(0);
+    }
     let app = panel.installation_id.to_string();
     let path = [
         "v1",

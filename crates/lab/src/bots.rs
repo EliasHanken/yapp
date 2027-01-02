@@ -27,9 +27,9 @@ use crate::story::Story;
 /// How long the bots' process has to say it's there.
 const PATIENCE: u32 = 40;
 
-/// Add every official bot this server carries, unless one is there already. Returns their
-/// names.
-pub async fn add_official(server: &str, story: &Story) -> Result<Vec<String>> {
+/// Add every official bot this server carries, or those whose ids are in `only` if it names
+/// any, unless one is there already. Returns their names.
+pub async fn add_official(server: &str, story: &Story, only: &[String]) -> Result<Vec<String>> {
     let (owner, community) = at_home(server, story).await?;
     let mut official: OfficialAppsResponse = owner.get(&["v1", "apps", "official"]).await?;
     for _ in 0..PATIENCE {
@@ -41,7 +41,9 @@ pub async fn add_official(server: &str, story: &Story) -> Result<Vec<String>> {
     }
     anyhow::ensure!(official.running, "the official bots' process isn't running");
     let mut names = Vec::new();
-    for app in &official.apps {
+    let wanted =
+        |app: &&AppDto| only.is_empty() || only.iter().any(|id| app.manifest["id"] == **id);
+    for app in official.apps.iter().filter(wanted) {
         let path = ["v1", "workspaces", &community, "apps"];
         let _: InstallAppResponse = (owner
             .post(&path, &as_asked(app, &story.owner().name)?)
@@ -49,6 +51,7 @@ pub async fn add_official(server: &str, story: &Story) -> Result<Vec<String>> {
             .with_context(|| format!("adding {}", app.manifest["name"]))?;
         names.push(app.manifest["name"].as_str().unwrap_or_default().to_owned());
     }
+    anyhow::ensure!(!names.is_empty(), "the server carries none of {only:?}");
     Ok(names)
 }
 
@@ -184,27 +187,82 @@ async fn live_sheets(reader: &Session, path: &[&str]) -> Result<Vec<Sheet>> {
 
 /// The day before Lantern's first word (examples/lantern/rules.js).
 const LANTERN_STARTS: Date = date!(2026 - 12 - 24);
-/// How it went for some of the club today, best last.
-const RESULTS: [(&str, &str); 3] = [("pavel", "5/6"), ("kofi", "4/6"), ("rosa", "3/6")];
-/// Who asked for a duel, who took it, and the columns they played, two duels at a time.
-/// Whoever takes it begins, and wins each of these.
-const DUELS: [[(&str, &str, &[usize]); 2]; 2] = [
-    [
-        ("pavel", "rosa", &[2, 3, 2, 3, 2, 4, 2]),
-        ("wren", "tamsin", &[4, 1, 4, 1, 4, 2, 4]),
-    ],
-    [
-        ("silas", "kofi", &[0, 1, 0, 1, 0, 3, 0]),
-        ("kofi", "rosa", &[3, 3, 2, 2, 1, 1, 0]),
-    ],
+/// Who asked for a duel, who took it, and the columns they played. Whoever takes it begins, and
+/// wins each of these.
+type Duel = (&'static str, &'static str, &'static [usize]);
+
+/// What some people of a place play before anybody looks.
+#[derive(Debug)]
+pub struct Evening {
+    /// The name of their story.
+    story: &'static str,
+    /// Where, which is also where Scores is.
+    pub channel: &'static str,
+    /// Two at a time.
+    duels: &'static [[Duel; 2]],
+    /// How today's Lantern went, best last.
+    results: &'static [(&'static str, &'static str)],
+}
+
+static EVENINGS: [Evening; 2] = [
+    Evening {
+        story: "club",
+        channel: "mossgate",
+        duels: &[
+            [
+                ("pavel", "rosa", &[2, 3, 2, 3, 2, 4, 2]),
+                ("wren", "tamsin", &[4, 1, 4, 1, 4, 2, 4]),
+            ],
+            [
+                ("silas", "kofi", &[0, 1, 0, 1, 0, 3, 0]),
+                ("kofi", "rosa", &[3, 3, 2, 2, 1, 1, 0]),
+            ],
+        ],
+        results: &[("pavel", "5/6"), ("kofi", "4/6"), ("rosa", "3/6")],
+    },
+    Evening {
+        story: "arcade",
+        channel: "games",
+        duels: &[
+            [
+                ("nell", "yuki", &[3, 0, 3, 0, 3, 1, 3]),
+                ("imran", "dario", &[2, 4, 2, 4, 2, 0, 2]),
+            ],
+            [
+                ("otis", "nell", &[0, 2, 0, 2, 0, 3, 0]),
+                ("dario", "yuki", &[1, 1, 2, 2, 3, 3, 4]),
+            ],
+        ],
+        results: &[
+            ("imran", "X/6"),
+            ("otis", "5/6"),
+            ("yuki", "4/6"),
+            ("dario", "2/6"),
+        ],
+    },
 ];
 
-/// Have some of the club play in #mossgate, so Scores has a ladder at the first look: a few
-/// duels, and today's Lantern. Returns how many games that was.
-pub async fn play_games(server: &str, story: &Story, today: Date) -> Result<usize> {
+impl Evening {
+    /// The one in the story of this name.
+    pub fn of(story: &str) -> Result<&'static Evening> {
+        let evening = EVENINGS.iter().find(|evening| evening.story == story);
+        evening.with_context(|| format!("nobody plays in {story}"))
+    }
+}
+
+/// Have some of the place's people play in `evening`'s channel, so Scores has a ladder at the
+/// first look: a few duels, and today's Lantern. Returns how many games that was.
+pub async fn play_games(
+    server: &str,
+    story: &Story,
+    evening: &Evening,
+    today: Date,
+) -> Result<usize> {
     let (owner, community) = at_home(server, story).await?;
     let night = installation(&owner, &community, "yapp.game-night").await?;
-    let channel = channel_named(&owner, story, "mossgate").await?.to_string();
+    let channel = channel_named(&owner, story, evening.channel)
+        .await?
+        .to_string();
     // What a bot doesn't hear is lost: once Scores has a page, it listens.
     let app = night.id.to_string();
     let scores = ["v1", "channels", &channel, "panels", &app, "scores"];
@@ -221,17 +279,18 @@ pub async fn play_games(server: &str, story: &Story, today: Date) -> Result<usiz
 
     let api = Api::new(server)?;
     let mut players = HashMap::new();
-    let names = DUELS
+    let names = evening
+        .duels
         .iter()
         .flatten()
         .flat_map(|(host, winner, _)| [*host, *winner]);
-    for name in names.chain(RESULTS.iter().map(|(who, _)| *who)) {
+    for name in names.chain(evening.results.iter().map(|(who, _)| *who)) {
         if !players.contains_key(name) {
             players.insert(name, api.login(name, &password(name)).await?);
         }
     }
     let table = Table { night, channel };
-    for [one, two] in DUELS {
+    for [one, two] in evening.duels {
         let first = table.open(&players[one.0], None).await?;
         let second = table.open(&players[two.0], Some(first)).await?;
         tokio::try_join!(
@@ -240,13 +299,13 @@ pub async fn play_games(server: &str, story: &Story, today: Date) -> Result<usiz
         )?;
     }
     let number = (today - LANTERN_STARTS).whole_days();
-    for (who, score) in RESULTS {
+    for (who, score) in evening.results {
         let line = format!("Lantern {number} {score}");
         command(&players[who], &table.night, &table.channel, "daily", &line).await?;
         // One post a second is a bot's limit in a channel.
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    Ok(DUELS.as_flattened().len() + RESULTS.len())
+    Ok(evening.duels.as_flattened().len() + evening.results.len())
 }
 
 /// Where duels are played.
@@ -405,4 +464,27 @@ pub fn as_asked(app: &AppDto, who: &str) -> Result<InstallAppRequest> {
         },
         proof: Some(proof(who)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_plays_lives_there() {
+        for evening in &EVENINGS {
+            let story = Story::called(evening.story).unwrap();
+            let channel = story.channel(evening.channel).unwrap();
+            let lives = |who: &str| {
+                let there = story.people.iter().any(|p| p.name == who);
+                assert!(there && story.reads(who, channel), "{who}");
+                assert_ne!(who, story.owner().name, "that's who looks");
+            };
+            for [one, two] in evening.duels {
+                [one.0, one.1, two.0, two.1].into_iter().for_each(lives);
+            }
+            evening.results.iter().for_each(|(who, _)| lives(who));
+        }
+        assert!(Evening::of("workplace").is_err());
+    }
 }
