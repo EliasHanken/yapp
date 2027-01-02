@@ -11,9 +11,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
-    Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{CallState, NoiseSuppression};
@@ -192,6 +192,9 @@ impl MicCheck {
     }
 }
 
+/// The least room for the words beside the button: with less, they go under it.
+const HINT: f32 = 160.0;
+
 impl Render for MicCheck {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -210,8 +213,10 @@ impl Render for MicCheck {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(Theme::space(3))
+                    .gap_x(Theme::space(3))
+                    .gap_y(Theme::space(2))
                     .child(
                         button::secondary_button_if(shown.can_press, "mic-check", shown.label, &t)
                             .flex_none()
@@ -222,7 +227,12 @@ impl Render for MicCheck {
                             }),
                     )
                     // Takes the rest of the row and wraps there, rather than run off it.
-                    .child(caption(shown.hint.clone().into()).flex_1().min_w_0()),
+                    .child(
+                        caption(shown.hint.clone().into())
+                            .debug_selector(|| "mic-check-hint".to_owned())
+                            .flex_1()
+                            .min_w(px(HINT)),
+                    ),
             )
             // It comes of pressing the button.
             .children(
@@ -459,6 +469,15 @@ mod tests {
                  under its name."
             )
         );
+    }
+
+    #[gpui::test]
+    fn in_the_smallest_window_the_hint_has_room_for_its_words(cx: &mut TestAppContext) {
+        let (_, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
+        cx.simulate_resize(gpui::size(px(crate::NARROWEST_WINDOW), px(400.0)));
+        cx.run_until_parked();
+        let hint = cx.debug_bounds("mic-check-hint").expect("the hint");
+        assert!(hint.size.width >= px(HINT), "{hint:?}");
     }
 
     /// The system went from light to dark, say, with the page open.
