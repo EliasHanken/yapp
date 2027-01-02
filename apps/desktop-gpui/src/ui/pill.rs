@@ -86,6 +86,14 @@ pub fn spoken(official: bool) -> String {
     }
 }
 
+/// The same of an agent: "Atlas (agent)".
+pub fn spoken_agent(official: bool) -> String {
+    match official {
+        true => spoken(true),
+        false => "(agent)".to_owned(),
+    }
+}
+
 /// What [`OFFICIAL`] promises, on `server`: no more than that server is worth.
 pub fn official_meaning(server: &str) -> String {
     format!("{OFFICIAL}: comes with YAPP and runs on this server, {server}.")

@@ -740,8 +740,8 @@ fn row_label(
     collapsed: bool,
     (official, agent): (bool, bool),
 ) -> String {
-    let name = match (row.author.bot, agent && !official) {
-        (true, true) => format!("{name} (agent)"),
+    let name = match (row.author.bot, agent) {
+        (true, true) => format!("{name} {}", pill::spoken_agent(official)),
         (true, false) => format!("{name} {}", pill::spoken(official)),
         (false, _) => name.to_owned(),
     };
