@@ -3817,6 +3817,7 @@ impl Render for Shell {
         self.settle_aside(window, cx);
         self.settle_ask(window, cx);
         self.settle_ai_field(window, cx);
+        self.settle_at_work(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);

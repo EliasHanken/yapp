@@ -205,6 +205,11 @@ impl Work {
         self.take(says);
     }
 
+    /// The picture of what's made, as it was said last.
+    pub(crate) fn picture(&self) -> Option<super::Picture> {
+        self.says.made.as_ref()?.picture.clone()
+    }
+
     fn take(&mut self, says: Says) {
         let at = self.at;
         let (count, words) = &says.head;

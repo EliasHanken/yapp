@@ -29,6 +29,10 @@ pub(super) enum Stands {
 /// What the server calls a job that waits. One that isn't finished has the same tone.
 const WAITS: &str = "Waits for its owner";
 
+/// What the agent's program begins its last word with, of a job that isn't finished
+/// (`apps/agent/src/job/shown.rs`).
+const NOT_ALL: [&str; 2] = ["Needs you:", "Not all of it is done."];
+
 impl Stands {
     pub(super) fn is_over(self) -> bool {
         !matches!(self, Stands::Working | Stands::Waits)
@@ -124,6 +128,13 @@ impl Work {
             rest: Vec::new(),
         };
         work.take(content);
+        // Where the agent had no last word, the page keeps what was to come of it. Nothing did.
+        let has_last_word = |words: &String| match top.tone {
+            Some(RowTone::Off | RowTone::Bad) => false,
+            Some(RowTone::Warning) if over => NOT_ALL.iter().any(|known| words.starts_with(known)),
+            _ => true,
+        };
+        work.sentence = work.sentence.filter(has_last_word);
         Some(work)
     }
 

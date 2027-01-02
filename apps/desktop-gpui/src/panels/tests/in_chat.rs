@@ -1008,7 +1008,7 @@ fn only_the_picture_that_is_shown_is_kept(cx: &mut TestAppContext) {
     arrives(&mut o, order.clone());
     arrives(&mut o, answer(&order, 2, &agent, PROMISE));
     let doc = DocId::new();
-    let shows = |o: &mut Opened<'_>, picture| {
+    let shown = |o: &mut Opened<'_>, picture| {
         let mut page = held(WORKING, plan());
         page.job.as_mut().unwrap().made.pages = vec![MadePageDto {
             doc,
@@ -1017,6 +1017,9 @@ fn only_the_picture_that_is_shown_is_kept(cx: &mut TestAppContext) {
             says: None,
         }];
         has_page(o, &tab, page);
+    };
+    let shows = |o: &mut Opened<'_>, picture| {
+        shown(o, picture);
         o.run_jobs();
     };
     let kept = |o: &mut Opened<'_>| {
@@ -1034,14 +1037,102 @@ fn only_the_picture_that_is_shown_is_kept(cx: &mut TestAppContext) {
     };
     shows(&mut o, one);
     assert_eq!(kept(&mut o), [one]);
-    shows(&mut o, two);
+    let drawn = |o: &mut Opened<'_>| {
+        let job = (order.id, agent.id);
+        let id = o.shell(|s, _, _| s.panels.in_chat.works[&job].as_ref()?.borrow().picture());
+        id.map(|picture| DocPictureId::from_uuid(uuid::Uuid::from_u128(picture.id)))
+    };
+    o.shell(|_, _, cx| cx.notify());
+    o.cx.run_until_parked();
+    assert_eq!(drawn(&mut o), Some(one));
+    // As it's asked for, before any answer: the one before it stands, and doesn't blink.
+    shown(&mut o, two);
+    o.cx.run_until_parked();
+    assert_eq!(drawn(&mut o), Some(one));
+    o.run_jobs();
     passes(&mut o, 2);
+    passes(&mut o, 2);
+    assert_eq!(drawn(&mut o), Some(two));
     assert_eq!(kept(&mut o), [two]);
     shows(&mut o, late);
     passes(&mut o, 2);
     passes(&mut o, 2);
     assert_eq!(asked.load(Ordering::SeqCst), 1, "not in a loop");
+    assert_eq!(drawn(&mut o), Some(two), "nothing better is there");
+    assert_eq!(kept(&mut o), [two]);
     passes(&mut o, 61);
+    passes(&mut o, 2);
+    passes(&mut o, 2);
+    assert_eq!(drawn(&mut o), Some(late));
     assert_eq!(kept(&mut o), [late]);
     assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
+/// While its work is in sight that says what an agent does, and the line under the field doesn't say it
+/// too. It does once one scrolled away from it.
+#[gpui::test]
+fn the_line_under_the_field_doesnt_repeat_the_work(cx: &mut TestAppContext) {
+    let (mut o, channel, atlas) = asks_atlas(cx);
+    o.shell(|s, window, cx| s.turn_to_ai(false, window, cx));
+    let me = o.shell(|s, _, _| s.client.user());
+    let kim = person("Kim");
+    let order = message(channel, 1, &me, "@atlas add a dark theme");
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &atlas, PROMISE));
+    let tab = tab_of(&atlas, order.id, false);
+    does(&mut o, &order, &atlas, Some(AgentDoingKind::Reading));
+    has_page(&mut o, &tab, held(WORKING, plan()));
+    crate::motion::frames::a_second(o.cx);
+    let line = |o: &mut Opened<'_>| o.shell(|s, _, _| s.render_agents_at_work().len());
+    assert!(is_seen(&mut o, "work-head"));
+    assert_eq!(line(&mut o), 0);
+    let more = (3..103).map(|n| message(channel, n, &kim, "And what else?"));
+    o.rt.block_on(o.cache.apply_messages(more.collect()))
+        .expect("kept");
+    o.shell(|s, _, cx| {
+        let channel_id = channel;
+        s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx)
+    });
+    let scrolls = |o: &mut Opened<'_>, item_ix: usize| {
+        o.shell(|s, _, cx| {
+            let list = &s.list.as_ref().unwrap().state;
+            let offset_in_item = px(0.0);
+            list.scroll_to(gpui::ListOffset {
+                item_ix,
+                offset_in_item,
+            });
+            cx.notify();
+        });
+        crate::motion::frames::a_second(o.cx);
+    };
+    scrolls(&mut o, 90);
+    assert_eq!(line(&mut o), 1, "nothing else says it");
+    scrolls(&mut o, 0);
+    assert_eq!(line(&mut o), 0);
+    does(&mut o, &order, &atlas, None);
+    scrolls(&mut o, 90);
+    assert_eq!(line(&mut o), 0, "it does nothing");
+}
+
+/// Of a job whose program ended in the middle the page still has what was to come of it.
+#[test]
+fn a_job_that_was_cut_off_doesnt_say_what_was_to_come() {
+    let sentence = |(says, tone): (&str, RowTone), over, words: &str| {
+        let mut page = held((says, tone), plan());
+        page.content.push(WidgetNode::text(words));
+        of(Some(&page), None, over).expect("a job").sentence
+    };
+    let promise = "You can choose a dark look.";
+    for ended in [
+        ("Cut off", RowTone::Bad),
+        ("Stopped", RowTone::Off),
+        ("Not finished", RowTone::Warning),
+    ] {
+        assert_eq!(sentence(ended, true, promise), None, "{ended:?}");
+    }
+    let says = |ended, words: &str| sentence(ended, true, words).as_deref() == Some(words);
+    assert!(says(("Done", RowTone::Good), promise));
+    let open = ("Not finished", RowTone::Warning);
+    assert!(says(open, "Needs you: which blue it is"));
+    assert!(says(open, "Not all of it is done. Not done: the menus"));
 }
