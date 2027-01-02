@@ -23,6 +23,7 @@ impl Shell {
                 sent_at: now,
                 quiet_since: None,
                 ahead: time::Duration::ZERO,
+                job: None,
             };
             (self.panels.held).insert(PanelKey::from(tab), PanelShows::Page(page));
         }
