@@ -114,6 +114,7 @@ fn device(id: &str, name: &str) -> AudioDevice {
 
 /// Everything there is for the whole app, changed from how it is at first.
 async fn change_all_of_the_app(client: &ClientHandle) {
+    client.set_shares_on_chip(false);
     let (mic, ears) = (device("mic-1", "Desk mic"), device("ears-1", "Headphones"));
     let lists = AudioDeviceLists {
         inputs: vec![mic.clone()],
@@ -253,6 +254,7 @@ async fn nothing_else_gets_into_the_file() {
         "notifications": r#"{"on":false,"previews":false,"calls":false,"say_messages":"never"}"#,
         "pop_out": r#"{"corner":"top_left","width":400,"share_width":800,"display":"Desk display"}"#,
         "quick_capture": r#"{"asked":true,"shortcut":true,"keys":"ctrl-f16","offered":true}"#,
+        "share.chip": "off",
         "sounds": r#"{"on":false,"volume":10,"calls":false,"people":false,"yours":false,"messages":false}"#,
         "stage.chat_place": "beside",
         "stage.share_of_window": "0.25",
