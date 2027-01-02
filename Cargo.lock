@@ -13652,6 +13652,7 @@ dependencies = [
  "yapp-domain",
  "yapp-game-package",
  "yapp-protocol",
+ "yapp-quiet-start",
  "yapp-web-game",
 ]
 

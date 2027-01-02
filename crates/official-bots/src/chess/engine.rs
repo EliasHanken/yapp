@@ -213,7 +213,7 @@ impl Engine {
     }
 
     async fn start(program: &Path, computer: Computer) -> std::io::Result<Engine> {
-        let mut child = Command::new(program)
+        let mut child = Command::from(yapp_quiet_start::command(program))
             // Nothing of the bot's surroundings is its business.
             .env_clear()
             .stdin(Stdio::piped())

@@ -16,6 +16,7 @@ probe = []
 yapp-bot = { path = "../yapp-bot" }
 yapp-domain = { path = "../domain" }
 yapp-protocol = { path = "../protocol" }
+yapp-quiet-start = { path = "../quiet-start" }
 anyhow = "1"
 cozy-chess = "=0.3.4"
 fastrand = "2"
