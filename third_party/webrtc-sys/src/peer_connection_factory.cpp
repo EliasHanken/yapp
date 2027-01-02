@@ -262,6 +262,7 @@ PeerConnectionFactory::PeerConnectionFactory(
   auto audio_processing = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
   audio_processing->SetCapturePostProcessing(
       std::make_unique<CaptureProcessorForwarder>(capture_processor_));
+  cancel_echo_of_two_sides(*audio_processing);
   dependencies.audio_processing_builder = std::move(audio_processing);
   // YAPP patch: runs tracks' playout processors; without one, a track plays as
   // it would through libwebrtc's own mixer. The slot adds the application's own
