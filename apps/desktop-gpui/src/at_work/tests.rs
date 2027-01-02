@@ -467,3 +467,43 @@ fn a_card_without_steps_or_a_picture_is_low(cx: &mut TestAppContext) {
     assert!(s.is_drawn("work-picture"));
     assert!(words(&mut s) > low + 150.0);
 }
+
+/// Helpers at several steps at once, one of which is put back and one tried again, as an agent's
+/// program tells it: each row goes on from where it is, also while it's still on its way out.
+#[gpui::test]
+fn a_step_can_go_back_and_be_tried_again(cx: &mut TestAppContext) {
+    let by = |n, helper, is| Step {
+        by: Some(helper),
+        ..step(n, is)
+    };
+    let both = vec![step(1, Is::Done), by(2, 1, Is::Going), by(3, 2, Is::Going)];
+    let mut one_back = both.clone();
+    one_back.pop();
+    let mut fails = both.clone();
+    fails[1].is = Is::Failed;
+    let mut s = shown(cx, 1000.0);
+    s.say(says(Stands::Going, both.clone()));
+    s.frames(60);
+    for (now, is) in [
+        (&one_back, "going on"),
+        (&both, "going on"),
+        (&fails, "didn't work"),
+        (&both, "going on"),
+    ] {
+        s.say(says(Stands::Going, now.clone()));
+        for two in s.frames(8).windows(2) {
+            for (what, now) in &two[1] {
+                let far = two[0].get(what).map_or(0.0, |was| apart(*was, *now));
+                assert!(far < 45.0, "{what} jumped {far} points");
+            }
+        }
+        assert!(s.has(&format!("Do 2, {is}, Helper 1")) || s.has(&format!("Do 2, {is}")));
+    }
+    s.frames(60);
+    assert!(s.has("Do 2, going on, Helper 1") && s.has("Do 3, going on, Helper 2"));
+    assert!(
+        s.has("1 of 9 steps done. Liftbook. Open its page"),
+        "{:?}",
+        s.labels()
+    );
+}
