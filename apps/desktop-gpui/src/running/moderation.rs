@@ -299,7 +299,7 @@ impl RunPanel {
                             .child(
                                 person_row(
                                     &ban.user,
-                                    None,
+                                    self.client.is_agent(id),
                                     None,
                                     Some(self.client.status_of(id)),
                                     &self.images,

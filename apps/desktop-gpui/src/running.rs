@@ -19,9 +19,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::RememberedPeople;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{
-    ChannelId, Level, Power, ProfileColour, Role, Standing, Status, UserId, WorkspaceId,
-};
+use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 use yapp_protocol::reports::ReportGroupDto;
 use yapp_protocol::roles::RoleDto;
@@ -991,7 +989,7 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 /// known, with their roles if shown and their status, which bots have none of; actions are added as further children.
 pub(crate) fn person_row(
     user: &UserDto,
-    colour: Option<ProfileColour>,
+    agent: bool,
     roles: Option<gpui::AnyElement>,
     shown: Option<Status>,
     images: &ProfileImages,
@@ -1003,7 +1001,10 @@ pub(crate) fn person_row(
     let picture = user
         .avatar
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));
-    let picture = avatar::avatar_in(user, picture, ROW_AVATAR, colour);
+    let picture = match user.avatar {
+        None if agent => avatar::agents_ball(user.id, ROW_AVATAR, &c),
+        _ => avatar::avatar(user, picture, ROW_AVATAR),
+    };
     div().flex().items_center().gap(Theme::space(3)).child(
         // As wide as what's left beside the buttons after it: long names are cut, not those.
         div()

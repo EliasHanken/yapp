@@ -201,6 +201,8 @@ pub(crate) struct Shared {
     pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
     /// Whether it has agents (`agents.v1`).
     pub(crate) server_agents: std::sync::atomic::AtomicBool,
+    /// Who is known to be an agent, in any workspace.
+    pub(crate) agents: std::sync::Mutex<std::collections::HashSet<yapp_domain::UserId>>,
     /// Whether they may change pages (`agents.write.v1`).
     pub(crate) server_agents_write: std::sync::atomic::AtomicBool,
     /// It asks for your password before it makes what works without signing in.

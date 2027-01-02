@@ -13,11 +13,12 @@ use gpui::{
 
 use super::card::{CARD, Card};
 use super::sheet::{BODY, HEAD, LABEL, LABEL_BOLD, Line, Out, R, SMALL, mix, part, r, tall, wide};
-use super::springs::{Moment, Roll, Sp, Swap, all};
+use super::springs::{Moment, Roll, Sp, all};
 use super::{Ball, Is, OnPress, Press, Question, Says, Stands, Step};
 use crate::ball::{State, ball};
 use crate::icons::Icon;
 use crate::motion::{lively, mix as blend, plain};
+use crate::small_moves::turning::Turns;
 use crate::ui::focus::reachable;
 
 /// How high the head of the helpers' lane is.
@@ -57,7 +58,7 @@ struct Row {
     by: Option<u32>,
     /// The failed row that it goes past.
     round: Option<String>,
-    name: Swap,
+    name: Turns,
     title: String,
     count: Option<(Roll, Option<u32>)>,
     /// From the ball to its place.
@@ -128,6 +129,8 @@ pub(crate) struct Work {
     moves: bool,
     /// How much of it is there, where it comes as one looks.
     came: Sp,
+    /// And then its name and its words are seen.
+    named: Sp,
     /// It was laid out once.
     laid: bool,
 }
@@ -146,7 +149,10 @@ impl Work {
         let mut work = Work::empty(says.clone(), at);
         work.laid = true;
         work.came = Sp::part(0.0, at);
-        work.came.go(1.0, plain(360.0), at);
+        work.came.go(1.0, plain(400.0), at);
+        // Its ball gets there first.
+        work.named = Sp::part(0.0, at);
+        work.named.go_later(1.0, plain(240.0), 300, at);
         work.take(says);
         work
     }
@@ -158,10 +164,12 @@ impl Work {
         self.came.go(to, plain(300.0), at);
     }
 
-    /// How much of it is there now, from 0 to 1.
-    pub(crate) fn came(&mut self, now: Instant, less: bool) -> f32 {
-        self.came.tick(Moment { now, less });
-        part(self.came.v)
+    /// How much room it has made for itself, and how much is seen of its name and its words,
+    /// each from 0 to 1.
+    pub(crate) fn came(&mut self, now: Instant, less: bool) -> [f32; 2] {
+        let at = Moment { now, less };
+        all([&mut self.came, &mut self.named], at);
+        [part(self.came.v), part(self.named.v)]
     }
 
     fn empty(says: Says, at: Moment) -> Work {
@@ -184,6 +192,7 @@ impl Work {
             at,
             moves: true,
             came: Sp::part(1.0, at),
+            named: Sp::part(1.0, at),
             laid: false,
             says,
         }
@@ -304,7 +313,7 @@ impl Work {
             row.after = from;
         }
         row.title.clone_from(&step.name);
-        row.name.set(&step.name, 8.0, at);
+        row.name.say(&step.name, at.now);
         match (step.count, &mut row.count) {
             (Some((n, of)), Some((roll, all))) => {
                 roll.set(n, at);
@@ -335,7 +344,7 @@ impl Work {
         }
         if let Some(row) = self.rows.iter_mut().find(|row| row.kind == Kind::Asking) {
             row.title.clone_from(&question.asks);
-            row.name.set(&question.asks, 8.0, at);
+            row.name.say(&question.asks, at.now);
         }
     }
 
@@ -346,7 +355,7 @@ impl Work {
             kind,
             by,
             round: None,
-            name: Swap::default(),
+            name: Turns::default(),
             title: String::new(),
             count: None,
             born: Sp::part(0.0, at),
@@ -402,7 +411,8 @@ impl Work {
         };
         self.arrange(window);
         // The last bit of its coming is drawn too.
-        self.moves = self.tick() | (self.came.v != self.came.to);
+        let comes = self.came.v != self.came.to || self.named.v != self.named.to;
+        self.moves = self.tick() | comes;
         self.at.less = at.less;
     }
 
@@ -515,7 +525,10 @@ impl Work {
                 &mut row.check,
                 &mut row.bad,
             ];
-            moves |= all(springs, at) | row.name.tick(at);
+            if at.less {
+                row.name.stand(at.now);
+            }
+            moves |= all(springs, at) | row.name.goes_on(at.now);
             if let Some((roll, _)) = &mut row.count {
                 moves |= roll.tick(at);
             }
@@ -647,6 +660,7 @@ impl Work {
         // Only as it stands otherwise is it read out by itself, and not with each kind of work.
         let stands = match says.stands {
             Stands::Going => format!("{} is at work", says.agent),
+            Stands::Sent => head.clone(),
             _ => format!("{}: {head}", says.agent),
         };
         let status = Out::named(r(0.0, 0.0, 1.0, 1.0), "work-stands");
@@ -811,7 +825,10 @@ impl Work {
             out.text([end, top + 1.0], 58.0, who, SMALL, dim);
         }
         let most = end - 12.0 - left;
-        out.swap([left, top], most, &row.name, BODY, color.opacity(words));
+        for (name, seen, down) in row.name.seen(self.at.now) {
+            let color = color.opacity(words * seen);
+            out.text([left, top + down], most, name, BODY, color);
+        }
         let place = self
             .says
             .question

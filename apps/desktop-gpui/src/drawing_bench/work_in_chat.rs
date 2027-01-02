@@ -11,10 +11,14 @@ use yapp_protocol::widgets::WidgetNode;
 
 use super::ball::{save, with_pictures};
 use super::work::{World, goes_on, world};
+use crate::ai_field::made_up::agent;
 use crate::appearance::choose;
 
 /// The times after a change at which there are pictures of it on its way.
 const ON_THE_WAY: [u64; 6] = [32, 112, 208, 320, 480, 896];
+
+/// How many trips of the ball are timed.
+const TRIPS: usize = 10;
 
 /// The plan.
 const PLAN: [&str; 10] = [
@@ -159,6 +163,15 @@ fn job(
         shell.tabs_for_bench(channel, tabs.clone(), cx);
         shell.only_the_page_for_bench(channel, people.clone());
     })?;
+    if !answered {
+        // You asked it in the field, where its ball is.
+        let mut atlas = agent("Atlas", client.user_id(), true);
+        atlas.bot = tab.bot.clone();
+        chat.frames(1, move |_, shell, window, cx| {
+            shell.pretend_agents(vec![atlas.clone()], cx);
+            shell.turn_to_ai(true, window, cx);
+        })?;
+    }
     let says = |does: Option<AgentDoingKind>| {
         client.pretend_agent_doing(AgentDoing {
             channel_id: channel,
@@ -175,7 +188,7 @@ fn job(
         let to = folder.join(format!("{name}-{named}.png"));
         save(&mut chat.cx, window.into(), &to)
     };
-    let moves = wide > 1000.0 && how == Appearance::Dark;
+    let moves = wide > 1000.0 && (how == Appearance::Dark || !answered);
     let on_the_way = |chat: &mut super::Chat, name: &str| {
         let mut before = 0;
         for ms in ON_THE_WAY.into_iter().filter(|_| moves) {
@@ -187,10 +200,23 @@ fn job(
         picture(chat, name)
     };
     goes_on(&mut chat, 800)?;
-    says(Some(AgentDoingKind::Thinking));
     if !answered {
-        return on_the_way(&mut chat, "0-took-it-up");
+        let asks = |chat: &mut super::Chat| {
+            let agent = tab.bot.id;
+            let drawn = chat.frames(1, move |_, shell, _, cx| {
+                shell.pretend_asked(order, agent, cx);
+            });
+            drawn.map(drop)
+        };
+        // Its entry begins a little after that.
+        asks(&mut chat)?;
+        goes_on(&mut chat, 200)?;
+        on_the_way(&mut chat, "0-sent")?;
+        says(Some(AgentDoingKind::Thinking));
+        on_the_way(&mut chat, "0-took-it-up")?;
+        return trips(&mut chat, asks, says, named);
     }
+    says(Some(AgentDoingKind::Thinking));
     goes_on(&mut chat, 1500)?;
     for scene in scenes() {
         says(scene.does);
@@ -204,5 +230,27 @@ fn job(
         })?;
         on_the_way(&mut chat, scene.name)?;
     }
+    Ok(())
+}
+
+/// What the frames cost in which the ball goes from the field to its entry.
+fn trips(
+    chat: &mut super::Chat,
+    asks: impl Fn(&mut super::Chat) -> Result<(), String>,
+    says: impl Fn(Option<AgentDoingKind>),
+    named: &str,
+) -> Result<(), String> {
+    let mut took = Vec::new();
+    for _ in 0..TRIPS {
+        // It had taken that up, so its entry goes.
+        says(None);
+        super::ai::goes_on(chat, 1500)?;
+        asks(chat)?;
+        super::ai::goes_on(chat, 200)?;
+        took.extend(super::ai::goes_on(chat, 640)?);
+        says(Some(AgentDoingKind::Thinking));
+        super::ai::goes_on(chat, 200)?;
+    }
+    super::print(&format!("{named}, its ball sets out"), &took);
     Ok(())
 }
