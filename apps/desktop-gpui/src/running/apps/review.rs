@@ -385,6 +385,7 @@ mod tests {
             made_by: None,
             needs_token: false,
             sends_to: None,
+            games: Vec::new(),
         }
     }
 

@@ -9,10 +9,10 @@ use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::keys::ProofRequest;
 use yapp_protocol::making::{
     AppLinkDto, LinkCodeDto, MadeBotDto, MadeBotResponse, MadePanelResponse, MakeBotRequest,
-    MakePanelRequest, TradeCodeRequest, TradeCodeResponse,
+    MakePanelRequest, RunGamesRequest, TradeCodeRequest, TradeCodeResponse,
 };
 
-use super::bots;
+use super::{Lets, bots};
 use crate::account::{Proven, proof_in};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
@@ -110,7 +110,24 @@ pub async fn let_write(
 ) -> Result<Json<InstallationDto>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
     state.limit_change(session.user.id)?;
-    super::let_write(&state, session.user.id, installation)
+    super::let_it(&state, session.user.id, installation, Lets::Write)
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/installations/{id}/games`: the app may be the program of the games that name it,
+/// if they're the ones that were shown.
+pub async fn let_run_its_games(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+    body: Result<Json<RunGamesRequest>, JsonRejection>,
+) -> Result<Json<InstallationDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    state.limit_change(session.user.id)?;
+    let Json(shown) = body.map_err(json_error)?;
+    let lets = Lets::RunItsGames(shown.games);
+    super::let_it(&state, session.user.id, installation, lets)
         .await
         .map(Json)
 }

@@ -14,6 +14,7 @@ mod audio_source;
 mod bot_speaks;
 mod calls;
 mod camera;
+mod echo_of_two_sides;
 mod meter_cost;
 mod multi_user;
 mod mute_cost;

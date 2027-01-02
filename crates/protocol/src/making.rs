@@ -4,7 +4,8 @@
 //!
 //! For people: `POST /v1/channels/{id}/panels/make` ([`MakePanelRequest`]), `GET` and `POST
 //! /v1/installations/{id}/link` ([`AppLinkDto`], [`LinkCodeDto`]), and `POST
-//! /v1/installations/{id}/writes`.
+//! /v1/installations/{id}/writes` and `/games`: its bot may write in the chat, or be the program of
+//! the games that name it ([`RunGamesRequest`], [`InstallationDto::games`](crate::apps::InstallationDto::games)).
 //! For people who want a bot that answers ([`APPS_ANSWER`](crate::version::APPS_ANSWER)): `POST
 //! /v1/channels/{id}/bots/make` ([`MakeBotRequest`]), `GET /v1/installations/{id}/bot`
 //! ([`MadeBotDto`]) and `POST /v1/installations/{id}/open`.
@@ -13,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, InstallationId, UserId};
+use yapp_domain::{ChannelId, GameId, InstallationId, UserId};
 
 use crate::http::Redacted;
 use crate::keys::Proof;
@@ -45,6 +46,15 @@ pub struct MadePanelResponse {
     pub installation_id: InstallationId,
     pub panel_id: String,
     pub link: LinkCodeDto,
+}
+
+/// `POST /v1/installations/{id}/games`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunGamesRequest {
+    /// The games that whoever says yes was shown. If others name the app by now, they're to look
+    /// again (`409`).
+    pub games: Vec<GameId>,
 }
 
 /// `POST /v1/channels/{id}/bots/make`: a bot with one command. It reads nothing that's written in

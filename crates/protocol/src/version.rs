@@ -293,6 +293,11 @@ pub const GAMES_TABLE: &str = "games.table.v1";
 /// and gets no seat at one: their programs would know its guests again.
 pub const GAMES_PROGRAM: &str = "games.program.v1";
 
+/// Before a yes to a game's program ([`GAMES_PROGRAM`]) the app says that a panel of it may show
+/// somebody's name, which the server fills in for their number. Whoever said yes in an app
+/// without this is named on none.
+pub const GAMES_NAMES: &str = "games.names.v1";
+
 /// Asking people in a channel to a game ([`crate::play_cards`]): the routes there, `play` on
 /// messages, and the `play_card.changed` frame. A server without it has no such routes; an app
 /// without it is answered as on an unknown route, and shows such a message as its text.
@@ -650,6 +655,7 @@ pub const FEATURES: &[&str] = &[
     ACCOUNT_COMMENTS,
     GAMES_SCORE,
     AGENTS_WAYS,
+    GAMES_NAMES,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

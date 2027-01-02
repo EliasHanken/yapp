@@ -526,7 +526,8 @@ The contract between the server, the page and the helper (`yapp-panel run`), agr
 box adds `messages:write`, "**Write messages in the chat**", on the page or later on the app's page, for whoever may
 approve apps. A `say` needs no more than `widgets`; a `post` without the box is refused with `missing_scope`, and the
 helper says it in a sentence that names the box by those words. If other workspaces have the app too, only its maker may
-tick the box, and each of them approves for itself.
+tick the box, and each of them approves for itself. A second box comes once a game names the app as its program
+([networked games](2026-12-25-networked-games.md), section 6).
 
 **Uninstalled.** An app made here goes with the last workspace that has it, so its maker has room for another.
 
