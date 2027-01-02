@@ -1,14 +1,5 @@
-# A Windows build of a branch to try on a PC, so the PC doesn't have to compile it (#495):
-# the app, the server and the CLI, which is what scripts/sandbox.sh needs. How to use the
-# download: docs/testing-on-screen.md, "On Windows, without building".
-#
-# Started by hand only (Actions → windows-test-build → Run workflow, or `gh workflow run`),
-# which takes write access and a branch of this repository: a fork's pull request can't
-# start it. The branch needs this file, so an older one merges main first. It builds the
-# branch as it is, not merged with main as ci.yml does.
-#
-# These are debug builds, unsigned, and not releases: anyone signed in to GitHub can
-# download them for as long as they're kept, so nothing private may go in.
+# For trying the newest main, with PRs 1379 and 1380, as an optimised app on one PC. On this branch only, not for
+# main. It makes no release: a download that GitHub deletes after three days.
 name: windows-test-build
 
 on:
@@ -17,25 +8,19 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: windows-test-build-${{ github.ref }}
-  cancel-in-progress: true
-
-# Every CARGO_ setting is ci.yml's: they're part of the cache's key, and with another key
-# all dependencies would be compiled again.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  # Keep equal to TAG in scripts/libwebrtc.sh (as in ci.yml).
   LIBWEBRTC_TAG: webrtc-a6e4448
   YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
+  # Settings → About shows it.
+  YAPP_BUILD_COMMIT: ${{ github.sha }}
 
 jobs:
   windows:
-    name: Windows test build
+    name: Windows, optimised
     runs-on: windows-2025
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,27 +33,48 @@ jobs:
       - name: libwebrtc, checked against its SHA-256
         shell: bash
         run: scripts/libwebrtc.sh
-      - name: Rust toolchain, and what earlier runs compiled
-        uses: ./.github/actions/cargo-setup
-        with:
-          cache: windows # what ci.yml's Windows tests save
-          save: false # this compiles less, and a key is never saved twice
-      # Naming an integration test makes cargo resolve features as ci.yml's test build did,
-      # so the cached dependencies fit (as in ci.yml, "Build the desktop app").
-      - name: Build the app, the server and the CLI
-        shell: bash
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Build
+        # Public values the app checks for updates with (ADR-0018, docs/ops/releasing.md),
+        # from the repository's variables. Empty until the update host exists (a warning:
+        # the app then doesn't check for updates); malformed fails the build.
         env:
-          # Settings → About then says which commit this is.
-          YAPP_BUILD_COMMIT: ${{ github.sha }}
-        run: >-
-          cargo build --locked --workspace --bin yapp-gpui --bin yapp-server --bin yapp-cli
-          --test hand_over
+          YAPP_UPDATE_SOURCE: ${{ vars.YAPP_UPDATE_SOURCE }}
+          YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}
+          YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
+        shell: bash
+        run: |
+          scripts/check-update-env.sh
+          cargo build --profile dist --locked -p yapp-desktop -p yapp-term
+          # By itself: built together, the app would get parts of crates only the web view needs.
+          cargo build --profile dist-game --locked -p yapp-game
+          cargo build --profile dist-panel --locked -p yapp-panel --bin yapp-panel
+      - name: Name it YAPP.exe, with yapp-term.exe, yapp-game.exe and yapp-panel.exe beside it
+        shell: bash
+        run: |
+          mkdir -p dist/windows
+          cp target/dist/yapp-desktop.exe dist/windows/YAPP.exe
+          cp target/dist/yapp-term.exe dist/windows/yapp-term.exe
+          cp target/dist-game/yapp-game.exe dist/windows/yapp-game.exe
+          cp target/dist-panel/yapp-panel.exe dist/windows/yapp-panel.exe
+      - name: The version
+        shell: bash
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)" >> "$GITHUB_ENV"
+      - name: Installer (Inno Setup, preinstalled on the runner)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) {
+            Write-Output "::error::Inno Setup's ISCC.exe isn't on this runner image: the installer can't be built (docs/ops/releasing.md)"
+            exit 1
+          }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\dist\windows\YAPP.exe" "/DTermExe=$PWD\dist\windows\yapp-term.exe" "/DGameExe=$PWD\dist\windows\yapp-game.exe" "/DPanelExe=$PWD\dist\windows\yapp-panel.exe" "/O$PWD\dist\out" "/FYAPP-newest-main-setup" packaging\windows\yapp.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yapp-windows-${{ github.sha }}
-          path: |
-            target/debug/yapp-gpui.exe
-            target/debug/yapp-server.exe
-            target/debug/yapp-cli.exe
+          name: YAPP-newest-main-setup
+          path: dist/out/YAPP-newest-main-setup.exe
           if-no-files-found: error
           retention-days: 3
