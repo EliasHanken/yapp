@@ -12,7 +12,8 @@ use crate::ai_field::made_up::agent;
 use crate::attachments::LocalFile;
 use crate::gallery::testing::image;
 use crate::moving_picture::testing::gif_file;
-use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+use crate::ui::waiting::SLOW;
 
 /// #general of Home with a few messages, in a window with room for everything.
 fn chat(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId) {
@@ -48,6 +49,19 @@ fn the_chat(cx: &mut TestAppContext) {
     is_still(o.cx, "the chat after a new message", &[]);
     o.cx.simulate_keystrokes("h e l l o");
     is_still(o.cx, "the chat with something written", &[]);
+}
+
+/// However long they take, the bars in their place stand still.
+#[gpui::test]
+fn a_chat_whose_messages_are_coming(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", Role::Owner, &["general"]);
+    home.channels[0].latest_seq = seq(40);
+    let mut o = open(cx, vec![home], Vec::new());
+    watch(&o.shell, o.cx);
+    o.cx.executor().advance_clock(SLOW);
+    o.cx.run_until_parked();
+    assert!(o.cx.debug_bounds("coming-0").is_some());
+    is_still(o.cx, "a chat whose messages are coming", &[]);
 }
 
 #[gpui::test]
