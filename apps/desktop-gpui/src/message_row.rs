@@ -8,7 +8,7 @@
 
 mod cursor;
 #[cfg(test)]
-mod file_tests;
+pub(crate) mod file_tests;
 mod keyboard;
 mod model;
 #[cfg(test)]

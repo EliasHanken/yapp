@@ -3,9 +3,7 @@
 //! that was reported. And its name.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use reqwest::{Method, StatusCode};

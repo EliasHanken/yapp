@@ -4,9 +4,7 @@
 //! the limits), and a bot's message going the way a person's does.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::collections::BTreeMap;

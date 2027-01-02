@@ -700,3 +700,14 @@ fn whats_unsent_is_only_its_own_accounts(cx: &mut TestAppContext) {
         assert!(!left(&other, f.o.cx), "the same ids, not theirs");
     }
 }
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn the_comments_can_be_walked(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let mut f = with_comments(cx, true, vec![about_kind(&mira, "To whom?")]);
+    f.sees("Button", "Show the comments, 1 open");
+    f.click("docs-comments");
+    f.sees("Article", "Mira, just now: To whom?");
+    f.can_be_walked("the comments");
+}

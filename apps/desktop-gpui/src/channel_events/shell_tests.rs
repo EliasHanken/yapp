@@ -965,3 +965,19 @@ fn your_answer_cant_be_changed_while_its_on_its_way(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn the_events_and_an_open_one_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.comes("Board games", 48, true);
+    f.o.bring_to_front();
+    f.click("open-events".into());
+    let wrong = crate::reach_tests::pages::wrongs(f.o.cx);
+    assert!(wrong.is_empty(), "the list: {wrong:#?}");
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    let wrong = crate::reach_tests::pages::wrongs(f.o.cx);
+    assert!(wrong.is_empty(), "one: {wrong:#?}");
+}

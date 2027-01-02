@@ -4,10 +4,8 @@
 //! stand-in on this machine.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/github.rs"]
-mod github;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::github;
+use crate::shared::support;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

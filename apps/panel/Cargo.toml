@@ -27,6 +27,8 @@ yapp-helper-program = { path = "../../crates/helper-program" }
 yapp-protocol = { path = "../../crates/protocol" }
 yapp-quiet-start = { path = "../../crates/quiet-start" }
 yapp-server-address = { path = "../../crates/server-address" }
+# What a game's page says and hears, and its limits: the stand-in table has the same.
+yapp-web-game = { path = "../../crates/web-game" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "7"
@@ -38,7 +40,9 @@ serde_json = { version = "1", features = ["raw_value"] }
 time = { version = "0.3", features = ["formatting"] }
 # `panel.toml`.
 toml = "1"
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+# The stand-in table's end of a page's line. yapp-bot brings it.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 url = { version = "2", features = ["serde"] }
 # The number the helper gives this computer.
 uuid = { version = "1", features = ["serde", "v4"] }
@@ -61,7 +65,7 @@ yapp-server = { path = "../server", features = ["testing"] }
 axum = "0.8"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 # A server's end of a game's line.
 tokio-tungstenite = "0.30"
 

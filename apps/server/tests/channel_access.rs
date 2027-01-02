@@ -3,22 +3,11 @@
 //! running the workspace is no way in; and what only some may do there holds for the rest.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/doors.rs"]
-mod doors;
-#[path = "support/media.rs"]
-mod media;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod role_support;
-#[path = "support/mod.rs"]
+use crate::shared::bot_gateway as bot_ws;
+use crate::shared::doors;
+use crate::shared::media;
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::Duration;
 
@@ -414,7 +403,7 @@ async fn an_open_app_and_a_call_lose_it_at_once(pool: PgPool) {
             _ => assert_eq!(c.give(alice, bob_id, role).await, DONE),
         }
         told_to_look(&mut app).await;
-        let with_him = c.says(alice, lounge, json!({ "body": "hi" })).await;
+        let with_him = c.sends(alice, lounge, json!({ "body": "hi" })).await;
         assert_eq!(hears(&mut app).await, Some(with_him.id), "{way}: gained");
         let pass = c.sit(bob, lounge).await.media.expect("a pass");
         assert!(media.enter(&pass));
@@ -460,9 +449,9 @@ async fn an_open_app_and_a_call_lose_it_at_once(pool: PgPool) {
         };
         assert!(eventually(out).await, "{way}: and from the sound of it");
         assert!(!c.reads(bob, lounge).await, "{way}");
-        c.says(alice, lounge, json!({ "body": "without bob" }))
+        c.sends(alice, lounge, json!({ "body": "without bob" }))
             .await;
-        let with_him = c.says(alice, nearby, json!({ "body": "with bob" })).await;
+        let with_him = c.sends(alice, nearby, json!({ "body": "with bob" })).await;
         let heard = hears(&mut app).await;
         assert_eq!(heard, Some(with_him.id), "{way}: the first he hears");
     }
@@ -482,7 +471,8 @@ async fn a_ban_beats_a_role(pool: PgPool) {
     assert_eq!(r.status(), DONE);
     crew.bob_gets(crew.raids).await;
     assert!(!c.reads(bob, plans).await && c.mine(bob, plans).await.is_none());
-    c.says(alice, plans, json!({ "body": "without bob" })).await;
+    c.sends(alice, plans, json!({ "body": "without bob" }))
+        .await;
     assert_eq!(hears(&mut app).await, None);
     // Being added while the channel changes is no way in either.
     let again = json!({ "everyone": false, "roles": [crew.raids], "add": [crew.bob_id] });
@@ -560,11 +550,11 @@ async fn only_those_listed_post_and_everyone_reads(pool: PgPool) {
     let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
     let (_, ann) = c.joined("ann", c.s.ws_a, "admin").await;
     let other = insert_channel(&c.pool, c.s.ws_a, "random", "public").await;
-    let nearby = c.says(bob, other, json!({ "body": "nearby" })).await;
-    let mine = c.says(bob, here, json!({ "body": "mine" })).await;
+    let nearby = c.sends(bob, other, json!({ "body": "nearby" })).await;
+    let mine = c.sends(bob, here, json!({ "body": "mine" })).await;
     let poll = json!({ "question": "Which?", "options": ["this", "that"] });
     let poll = c
-        .says(alice, here, json!({ "body": "", "poll": poll }))
+        .sends(alice, here, json!({ "body": "", "poll": poll }))
         .await;
     let option = poll.poll.as_ref().unwrap().options[0].id;
     let mut app = c.gateway_with(alice, OLDER).await;
@@ -916,12 +906,12 @@ async fn bots_go_by_the_same_and_a_webhook_stays(pool: PgPool) {
     // Closed, it hears nothing more unless a role lets it in.
     c.bot_heard(&app.token).await;
     c.set_access(alice, here, closed_to(&[])).await;
-    c.says(alice, here, json!({ "body": "without it" })).await;
+    c.sends(alice, here, json!({ "body": "without it" })).await;
     assert_eq!(c.bot_says(&app.token, here).await, GONE);
     assert!(deploys().await, "it was made to post there");
     assert_eq!(c.bot_heard(&app.token).await, []);
     c.set_access(alice, here, closed_to(&[crew.raids])).await;
-    let with_it = c.says(alice, here, json!({ "body": "with it" })).await;
+    let with_it = c.sends(alice, here, json!({ "body": "with it" })).await;
     assert_eq!(c.bot_heard(&app.token).await, [with_it.id]);
 }
 
@@ -936,7 +926,7 @@ async fn a_report_stays_with_a_moderator_a_role_let_in(pool: PgPool) {
     let (mira_id, mira) = c.joined("mira", ws, "moderator").await;
     crew.bob_gets(crew.raids).await;
     assert_eq!(c.give(alice, mira_id, crew.raids).await, DONE);
-    let said = c.says(&crew.bob, plans, json!({ "body": "rude" })).await;
+    let said = c.sends(&crew.bob, plans, json!({ "body": "rude" })).await;
     let report = json!({ "message": { "channel_id": plans, "message_id": said.id },
                          "reason": "spam" });
     let r = c.ask(alice, Method::POST, "/v1/reports", &report).await;
@@ -957,7 +947,7 @@ async fn a_forward_names_its_channel_only_where_a_role_lets_nobody_new_in(pool: 
     let crew = Crew::new(pool).await;
     let (c, alice, here) = (&crew.c, &crew.alice, crew.c.s.a_general);
     let (plans, notes) = (crew.plans().await, crew.c.s.a_private);
-    let said = c.says(alice, plans, json!({ "body": "secret" })).await;
+    let said = c.sends(alice, plans, json!({ "body": "secret" })).await;
     let forwarded = async |to: ChannelId| {
         let body = json!({ "client_message_id": ClientMessageId::new(),
                            "channel_id": plans, "message_id": said.id });
@@ -981,7 +971,7 @@ async fn a_forward_names_its_channel_only_where_a_role_lets_nobody_new_in(pool: 
 async fn a_channel_opens_again_only_if_nothing_was_said_behind_the_door(pool: PgPool) {
     let crew = Crew::new(pool).await;
     let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
-    c.says(alice, here, json!({ "body": "before" })).await;
+    c.sends(alice, here, json!({ "body": "before" })).await;
     let everyone = || json!({ "everyone": true });
     assert!(c.set_access(alice, here, closed_to(&[])).await.may_open);
     let mut app = c.gateway_with(bob, OLDER).await;
@@ -989,7 +979,7 @@ async fn a_channel_opens_again_only_if_nothing_was_said_behind_the_door(pool: Pg
     assert!(open.everyone && open.people.is_empty());
     assert!(c.reads(bob, here).await);
     told_to_look(&mut app).await;
-    let back = c.says(alice, here, json!({ "body": "hello again" })).await;
+    let back = c.sends(alice, here, json!({ "body": "hello again" })).await;
     assert_eq!(hears(&mut app).await, Some(back.id));
 
     // Whatever was done behind the door is enough: a message moves the channel on in one way,
@@ -997,7 +987,7 @@ async fn a_channel_opens_again_only_if_nothing_was_said_behind_the_door(pool: Pg
     let at = |ch: ChannelId, m: MessageId| format!("/v1/channels/{ch}/messages/{m}");
     for what in ["a message", "a reply", "an edit", "a reaction"] {
         let room = insert_channel(&c.pool, c.s.ws_a, &what.replace(' ', "-"), "public").await;
-        let root = c.says(alice, room, json!({ "body": "before" })).await.id;
+        let root = c.sends(alice, room, json!({ "body": "before" })).await.id;
         assert!(c.set_access(alice, room, closed_to(&[])).await.may_open);
         let r = match what {
             "a message" => c.say(alice, room, "between us").await,

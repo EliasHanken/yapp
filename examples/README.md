@@ -19,6 +19,7 @@ you want, and tell your AI what to change. They use only what everyone has: the 
 | [`demo-bot`](demo-bot) | Dice, reminders and a daily standup | Commands ([the guide](../docs/guides/first-bot.md)) |
 | [`bots`](bots) | Bots that answer, each one small Python file: whose plants need water | A question people ask often. Made in the app: Apps, Make your own |
 | [`lantern`](lantern) | A word game with a new word every day | A web game |
+| [`lamp-factory`](lamp-factory) | A game that remembers what you did, and a list of the ten best | A web game with a program of its own, and its panel |
 
 See them all at work, with people in them:
 

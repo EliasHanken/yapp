@@ -1407,3 +1407,31 @@ fn at_the_top_everyone_changes_a_page_unless_its_said(cx: &mut TestAppContext) {
     let changers = kept.lock().unwrap().access.as_ref().unwrap().changers;
     assert_eq!(changers, DocChangers::Managers);
 }
+
+impl Fx<'_> {
+    /// Everything that can be pressed in the window now, which shows `what`, is reached by key.
+    fn can_be_walked(&mut self, what: &str) {
+        self.o.cx.update(|window, _| window.activate_window());
+        self.o.cx.run_until_parked();
+        let wrong = crate::reach_tests::pages::wrongs(self.o.cx);
+        assert!(wrong.is_empty(), "{what}: {wrong:#?}");
+    }
+}
+
+#[gpui::test]
+fn docs_and_a_page_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.can_be_walked("the list");
+    f.click("doc-House rules");
+    f.sees("Heading", "Be kind");
+    f.can_be_walked("a page");
+}
+
+#[gpui::test]
+fn a_page_you_write_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.makes("Page");
+    f.can_be_walked("a new page");
+}

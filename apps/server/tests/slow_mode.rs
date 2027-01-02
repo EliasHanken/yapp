@@ -3,10 +3,7 @@
 //! may set it are exempt.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};

@@ -1,0 +1,7 @@
+# The list of the ten best, started anew each minute.
+run = ["python3", "panel.py"]
+every = "1m"
+
+# The game's own program, which stays.
+[game]
+run = ["python3", "game.py"]

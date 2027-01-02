@@ -5,12 +5,9 @@
 //! more than GitHub's hourly count and each person's share allow.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/github.rs"]
-mod github;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::app_support as apps;
+use crate::shared::github;
+use crate::shared::support;
 
 use std::sync::Arc;
 use std::time::Duration;
