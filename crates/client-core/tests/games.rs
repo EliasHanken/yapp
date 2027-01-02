@@ -845,6 +845,106 @@ async fn two_pages_talk_to_each_other(pool: PgPool) {
     hers.hears(&here(3, 3, &[(3, "Alice")])).await;
 }
 
+/// What stands on `of`'s line at `place`, by `client`.
+fn stands(client: &ClientHandle, place: GamePlace, of: UserId) -> Option<String> {
+    let games = client.games_played_in(place.channel).into_iter();
+    let mut here = games.filter(|g| g.game.id == place.game);
+    let score = here.next()?.scores.remove(&of)?;
+    Some(score.as_str().to_owned())
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn how_it_goes_stands_on_a_friends_line(pool: PgPool) {
+    let mut env = Here::new(pool, WINDOW).await;
+    let ([alice, bob], [hers, _], place) = two_play(&env).await;
+    let a = alice.user_id();
+    let reads = async |wanted: Option<&str>| {
+        let now = || stands(&bob, place, a);
+        let there = eventually(T, || async { now().as_deref() == wanted }).await;
+        assert!(there, "{:?}, not {wanted:?}", now());
+    };
+    hers.says(r#"{"score":{"text":"4 of 6 tries"}}"#);
+    reads(Some("4 of 6 tries")).await;
+    assert_eq!(env.env.state.tables.count(), (0, 0), "it takes no table");
+
+    // Of many only the last has to come.
+    for n in 0..20 {
+        hers.says(&format!(r#"{{"score":{{"text":"{n} points"}}}}"#));
+    }
+    reads(Some("19 points")).await;
+    // What no line may say gets nowhere, and the one before stays.
+    let long = format!(r#"{{"score":{{"text":"{}"}}}}"#, "9".repeat(41));
+    for odd in [
+        &long,
+        r#"{"score":{"text":"9\u202e9"}}"#,
+        r#"{"score":"9"}"#,
+    ] {
+        hers.says(odd);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    reads(Some("19 points")).await;
+
+    // The server keeps none of it: after it was away, it's told again.
+    env.env.stop_server().await;
+    gone_offline(&[&alice, &bob]).await;
+    env.env.start_server().await;
+    back_online(&[&alice, &bob]).await;
+    reads(Some("19 points")).await;
+
+    hers.says(r#"{"score":{"text":""}}"#);
+    reads(None).await;
+}
+
+/// The page isn't told where it's seen, and says nothing anew there by itself.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn how_it_went_in_a_private_channel_is_never_read_in_the_next(pool: PgPool) {
+    let env = Here::new(pool, WINDOW).await;
+    let ([alice, bob], [hers, _], general) = two_play(&env).await;
+    let (a, game) = (alice.user_id(), general.game);
+    let den = GamePlace {
+        channel: env.env.s.a_private,
+        ..general
+    };
+    let moves_to = async |to: Option<GamePlace>| {
+        match to {
+            Some(place) => (alice.play_game_in(place, hers.window.clone()).await).unwrap(),
+            None => (alice.play_game(game, hers.window.clone()).await).unwrap(),
+        }
+        for place in [den, general] {
+            let sits = || {
+                let games = alice.games_played_in(place.channel).into_iter();
+                let here = games.filter(|g| g.game.id == game);
+                here.flat_map(|g| g.players).any(|player| player == a)
+            };
+            let there = eventually(T, || async { sits() == (to == Some(place)) }).await;
+            assert!(there, "{to:?}");
+        }
+    };
+    let stays_unread = async || {
+        for _ in 0..30 {
+            assert_eq!(stands(&bob, general, a), None);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    moves_to(Some(den)).await;
+    hers.says(r#"{"score":{"text":"private 3:1 over Mira"}}"#);
+    let said = || async { stands(&alice, den, a).as_deref() == Some("private 3:1 over Mira") };
+    assert!(eventually(T, said).await);
+    moves_to(Some(general)).await;
+    stays_unread().await;
+
+    // And what it says while nobody sees you play.
+    moves_to(None).await;
+    hers.says(r#"{"score":{"text":"alone"}}"#);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    moves_to(Some(general)).await;
+    stays_unread().await;
+
+    hers.says(r#"{"score":{"text":"1:0"}}"#);
+    let now = || async { stands(&bob, general, a).as_deref() == Some("1:0") };
+    assert!(eventually(T, now).await, "what it says there is read there");
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn after_the_server_was_away_the_pages_talk_again(pool: PgPool) {
     let mut env = Here::new(pool, WINDOW).await;

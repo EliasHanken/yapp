@@ -383,7 +383,7 @@ key escape
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
 | `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter. On a row of a list, as in `press Restart, shop`, it takes the arrows there |
-| `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
+| `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody. `bob=4_of_6_tries`: his game says that of how it goes |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `call-over` | You leave the made-up call, as after some minutes. The app asks how it was, once in a data folder: delete `call-question.json` there to be asked again |
 | `cards waits bob; plays bob you; over; late` | How it stands with the messages in the open channel that ask people to a game, the first first, and who sits there. The messages have to be there: sent with `/play` |

@@ -217,6 +217,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_panels = features.iter().any(|f| f == version::PANELS);
     let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
     let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
+    let wants_games_score = features.iter().any(|f| f == version::GAMES_SCORE);
     let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
     let wants_doing = features.iter().any(|f| f == version::DOING);
     let wants_agent_doing = features.iter().any(|f| f == version::AGENTS_DOING);
@@ -274,6 +275,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_panels,
         wants_later,
         wants_games_together,
+        wants_games_score,
         wants_live_lines,
     });
     if speaks_docs {
