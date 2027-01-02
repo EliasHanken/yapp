@@ -1830,19 +1830,27 @@ impl Cache {
     }
 
     /// Delete every row of every table in [`DEVICE_TABLES`] of the closed cache at `path`,
-    /// in one transaction: for when its file can't be deleted.
+    /// in one transaction: for when its file can't be deleted. One from an older YAPP may not have
+    /// them all.
     pub fn empty(path: &Path) -> Result<()> {
         let mut conn = Connection::open(path)?;
-        overwrite_deleted(&conn)?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         let tx = conn.transaction()?;
-        overwrite_words(&tx, false)?;
-        for table in DEVICE_TABLES {
-            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        let has_words = tx.table_exists(None, "messages_fts")?;
+        if has_words {
+            overwrite_words(&tx, false)?;
         }
-        tx.execute(
-            "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
-            [],
-        )?;
+        for table in DEVICE_TABLES {
+            if tx.table_exists(None, *table)? {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+        }
+        if has_words {
+            tx.execute(
+                "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
+                [],
+            )?;
+        }
         Ok(tx.commit()?)
     }
 
@@ -3059,6 +3067,23 @@ mod forget_tests {
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 0, "{table} kept rows");
+        }
+    }
+
+    /// One from an older YAPP doesn't have them all: what's there goes all the same.
+    #[tokio::test]
+    async fn a_cache_without_some_of_the_tables_is_emptied_too() {
+        for lacks in ["DROP TABLE doc_pages;", "DROP TABLE messages_fts;"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("c.sqlite3");
+            Cache::open(&path).unwrap().close().await;
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let has = "INSERT INTO prefs (key, value) VALUES ('recent_emoji', '[]');";
+            conn.execute_batch(&format!("{lacks} {has}")).unwrap();
+            Cache::empty(&path).unwrap();
+            let left = "SELECT count(*) FROM prefs";
+            let left: i64 = conn.query_row(left, [], |r| r.get(0)).unwrap();
+            assert_eq!(left, 0, "after {lacks}");
         }
     }
 }
