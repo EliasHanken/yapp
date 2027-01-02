@@ -169,7 +169,8 @@ impl Opponent {
         Err(Silent)
     }
 
-    #[cfg(test)]
+    /// For the tests, which are there on Unix alone.
+    #[cfg(all(test, unix))]
     pub(super) fn process(&self) -> Option<u32> {
         self.running.as_ref()?.child.id()
     }
@@ -178,7 +179,10 @@ impl Opponent {
 /// One running program. Dropped, it's ended.
 #[derive(Debug)]
 struct Engine {
-    #[cfg_attr(not(test), expect(dead_code, reason = "ends the program as it goes"))]
+    #[cfg_attr(
+        not(all(test, unix)),
+        expect(dead_code, reason = "ends the program as it goes")
+    )]
     child: Child,
     tells: ChildStdin,
     says: BufReader<ChildStdout>,
