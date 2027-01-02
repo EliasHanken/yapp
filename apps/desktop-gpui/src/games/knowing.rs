@@ -76,7 +76,8 @@ impl Whose {
                 "{game} comes with YAPP and its program runs on this server. If you say yes, it \
                  gets a number that stands for you in this community, what it keeps for you is \
                  there again on your other computers, and its panel may show your name, such as in \
-                 a list of the best. Its program never gets your name, picture or address."
+                 a list of the best. From the game its program never gets your name, picture or \
+                 address. If you press a button on that panel, the program is told who you are."
             );
         }
         let runs = match &self.added_by {
@@ -89,8 +90,9 @@ impl Whose {
              could work out who you are if they see you play, or read your name on its panel. If \
              you say yes, it gets a number that stands for you in this community. What it keeps \
              for you is there again on your other computers, and its panel may show your name, \
-             such as in a list of the best: YAPP puts it there. Either way the program gets what \
-             you do in the game, and never your name, picture or address."
+             such as in a list of the best: YAPP puts it there. From the game the program gets \
+             what you do in it, and never your name, picture or address. If you press a button on \
+             that panel, the program is told who you are."
         )
     }
 

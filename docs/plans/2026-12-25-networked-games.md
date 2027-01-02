@@ -304,7 +304,8 @@ name the program can learn. So Ada sits at the table only after the question, an
   the program never gets a name back. It does that for the numbers of that app in that community, and only for somebody who
   can read that channel, and who said yes in an app whose question says that a panel may name them (`games.names.v1`). Anybody
   else, and whoever took it back, reads as "Someone else" in a row, and as somebody not in the channel among people. As
-  somebody takes it back, whoever has such a page open is told to read it anew. Not in messages yet.
+  somebody takes it back, whoever has such a page open is told to read it anew. Not in messages yet. **A press on a panel tells the program who
+  pressed,** as on every panel: beside their own row, that's the number and the name together. The question says so.
 - **But for a page that comes with the server** (chess): there page, program and server are one party, so the page shows
   who sits there, as in a game without a program. The program still hears seats and numbers alone. The app says
   which package the open window plays, and the server compares it with the page in its own program each time it would
@@ -599,14 +600,15 @@ The question, word for word, as built (#699). It asks for less than was planned:
 > Small Blocks is made by Bo. Tove added its program here, and YAPP doesn't run it. It can keep what it's told, and whoever
 > runs it could work out who you are if they see you play, or read your name on its panel. If you say yes, it gets a number
 > that stands for you in this community. What it keeps for you is there again on your other computers, and its panel may show
-> your name, such as in a list of the best: YAPP puts it there. Either way the program gets what you do in the game, and
-> never your name, picture or address.
+> your name, such as in a list of the best: YAPP puts it there. From the game the program gets what you do in
+> it, and never your name, picture or address. If you press a button on that panel, the program is told who you are.
 > **[ Yes, know me ]  [ Play as a guest ]**  Not now
 > *As a guest you're somebody new each time.*
 
 - **For a game that comes with YAPP:** "Chess comes with YAPP and its program runs on this server. If you say yes, it gets a
   number that stands for you in this community, what it keeps for you is there again on your other computers, and its panel may
-  show your name, such as in a list of the best. Its program never gets your name, picture or address."
+  show your name, such as in a list of the best. From the game its program never gets your name, picture or address. If
+  you press a button on that panel, the program is told who you are."
 - **Where its bot may read messages,** one more line: "Its bot can also read messages in the channels it's in."
 - **It comes as you press Play in a channel,** once for a program in a community, and nothing runs before the answer. *Just
   me* asks nothing, and in a conversation everybody is a guest.

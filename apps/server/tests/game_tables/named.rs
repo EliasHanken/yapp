@@ -182,3 +182,33 @@ async fn another_apps_number_names_nobody(pool: PgPool) {
         .unwrap();
     assert!(!b.names(&b.bob, b.e.general).await);
 }
+
+/// Or whoever has the page open would keep the name, as the next try finds no number any more.
+#[sqlx::test]
+async fn it_isnt_taken_back_unless_open_pages_are_read_anew(pool: PgPool) {
+    let b = Best::new(pool).await;
+    let number = b.yes(&b.bob, TOLD).await;
+    let sent = b.sends(b.e.general, number).await;
+    let (pool, ws) = (&b.e.c.pool, b.e.c.s.ws_a);
+    let app = b.app.installation.app_id;
+    let fails = "CREATE FUNCTION fails() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE EXCEPTION 'made up'; END $$; \
+         CREATE TRIGGER fails BEFORE UPDATE ON app_panels EXECUTE FUNCTION fails()";
+    sqlx::raw_sql(fails).execute(pool).await.unwrap();
+    let path = format!("/v1/workspaces/{ws}/apps/{app}/player");
+    let asks =
+        b.e.c
+            .http
+            .delete(b.e.c.url(&path))
+            .bearer_auth(&b.bob.token);
+    let r = asks.header("Yapp-Features", TOLD).send().await.unwrap();
+    assert!(r.status().is_server_error());
+    assert_eq!(b.yes(&b.bob, TOLD).await, number, "it's still theirs");
+
+    let mended = "DROP TRIGGER fails ON app_panels";
+    sqlx::raw_sql(mended).execute(pool).await.unwrap();
+    b.e.takes_back(&b.bob, ws, app).await;
+    let again = b.reads(&b.alice, b.e.general, sent.rev).await;
+    assert!(!again.contains("unchanged"), "{again}");
+    assert!(!again.contains(&b.bob.user.to_string()), "{again}");
+}

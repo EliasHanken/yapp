@@ -13,7 +13,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection as _, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
@@ -165,18 +165,22 @@ pub async fn take_back(
         let numbers = state.tables.numbers.write().await;
         let mut conn = state.pool.acquire().await?;
         let which = Some((workspace, app));
-        let gone = forget(&mut conn, user, which).await?;
-        if !gone.is_empty() {
+        let mut tx = conn.begin().await?;
+        // With the number, or an open page could keep the name: a second try finds no number.
+        let named_on = match number(&mut tx, user, workspace, app).await? {
+            Some((installation, number)) => panels::unnamed(&mut tx, installation, number).await?,
+            None => Vec::new(),
+        };
+        let known = forget(&mut tx, user, which).await?;
+        tx.commit().await?;
+        panels::tell_unnamed(&state, named_on);
+        if known {
             get_up(&state, &mut conn, user, workspace, app).await?;
             drop((conn, numbers));
             programs::recheck(&state, |p| {
                 (p.served.app, p.served.workspace) == (app, workspace)
             })
             .await;
-            // Last, as it may wait for a page that's on its way.
-            for (installation, number) in gone {
-                panels::unnamed(&state, installation, number).await?;
-            }
         }
         Ok(StatusCode::NO_CONTENT)
     })
@@ -184,17 +188,17 @@ pub async fn take_back(
 }
 
 /// `user`'s number at `which` app is gone, or with `None` at all of them, as their account goes.
-/// Those that are, and where the app was added.
+/// Whether there was one.
 ///
 /// Each app of a deleted account is told at a moment of its own, within [`SPREAD_OVER_DAYS`].
 pub(crate) async fn forget(
     conn: &mut PgConnection,
     user: UserId,
     which: Option<(WorkspaceId, AppId)>,
-) -> Result<Vec<(InstallationId, GamePlayerId)>, AppError> {
+) -> Result<bool, AppError> {
     let (workspace, app) = which.unzip();
     // Whose it was isn't written down with it.
-    let gone: Vec<(Uuid, Uuid)> = sqlx::query_as(
+    let gone: i64 = sqlx::query_scalar(
         "WITH gone AS (DELETE FROM game_players p USING app_installations i \
              WHERE i.id = p.installation_id AND p.user_id = $1 \
              AND ($2::uuid IS NULL OR (i.workspace_id = $2 AND i.app_id = $3)) \
@@ -206,18 +210,34 @@ pub(crate) async fn forget(
                      + random() * (make_interval(days => $4) - make_interval(mins => 1)) \
                  ELSE now() END \
              FROM gone WHERE told) \
-         SELECT installation_id, id FROM gone",
+         SELECT count(*) FROM gone",
     )
     .bind(user.as_uuid())
     .bind(workspace.map(|id| id.as_uuid()))
     .bind(app.map(|id| id.as_uuid()))
     .bind(SPREAD_OVER_DAYS)
-    .fetch_all(conn)
+    .fetch_one(conn)
     .await?;
-    let gone = gone.into_iter();
-    Ok(gone
-        .map(|(at, id)| (InstallationId::from_uuid(at), GamePlayerId::from_uuid(id)))
-        .collect())
+    Ok(gone > 0)
+}
+
+/// The number `user` has at `app` in `workspace`, and where that's installed.
+async fn number(
+    conn: &mut PgConnection,
+    user: UserId,
+    workspace: WorkspaceId,
+    app: AppId,
+) -> Result<Option<(InstallationId, GamePlayerId)>, AppError> {
+    let number: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT i.id, p.id FROM game_players p JOIN app_installations i ON i.id = p.installation_id \
+         WHERE p.user_id = $1 AND i.workspace_id = $2 AND i.app_id = $3",
+    )
+    .bind(user.as_uuid())
+    .bind(workspace.as_uuid())
+    .bind(app.as_uuid())
+    .fetch_optional(conn)
+    .await?;
+    Ok(number.map(|(at, id)| (InstallationId::from_uuid(at), GamePlayerId::from_uuid(id))))
 }
 
 /// Who those of `numbers` are that players of `installation`'s games have, for its panel in

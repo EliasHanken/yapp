@@ -550,13 +550,23 @@ pub async fn page(
     })
 }
 
-/// A player took back `number`: whoever has a page of `installation`'s with it is to read it anew,
-/// where it's nobody's name any more ([`players::named`]).
+/// A player takes back `number`: a page of `installation`'s with it has another `rev` from then
+/// on, as it's nobody's name there any more ([`players::named`]). Which those are, for
+/// [`tell_unnamed`] once it's saved.
+///
+/// Before the number goes: uninstalling an app takes its panels and then its numbers, too.
 pub(crate) async fn unnamed(
-    state: &AppState,
+    tx: &mut PgConnection,
     installation: InstallationId,
     number: GamePlayerId,
-) -> Result<(), AppError> {
+) -> Result<Vec<Place>, AppError> {
+    // No page comes in between and names them until the number is gone.
+    sqlx::query(
+        "SELECT FROM app_panels WHERE installation_id = $1 ORDER BY channel_id, panel_id FOR UPDATE",
+    )
+    .bind(installation.as_uuid())
+    .execute(&mut *tx)
+    .await?;
     let changed: Vec<(Uuid, String)> = sqlx::query_as(concat!(
         "UPDATE app_panels SET rev = ",
         next_rev!(),
@@ -565,20 +575,23 @@ pub(crate) async fn unnamed(
     ))
     .bind(installation.as_uuid())
     .bind(number.to_string())
-    .fetch_all(&state.pool)
+    .fetch_all(tx)
     .await?;
-    for (channel, panel) in changed {
-        let channel = ChannelId::from_uuid(channel);
-        page_changed(
-            state,
-            Place {
-                channel,
-                installation,
-                panel,
-            },
-        );
+    let changed = changed.into_iter();
+    Ok(changed
+        .map(|(channel, panel)| Place {
+            channel: ChannelId::from_uuid(channel),
+            installation,
+            panel,
+        })
+        .collect())
+}
+
+/// Whoever looks at these pages is to read them anew. Returns at once.
+pub(crate) fn tell_unnamed(state: &AppState, places: Vec<Place>) {
+    for place in places {
+        page_changed(state, place);
     }
-    Ok(())
 }
 
 /// `GET /v1/channels/{id}/panels/available`: what `person` could add there.
