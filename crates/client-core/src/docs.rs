@@ -68,11 +68,17 @@ impl ClientHandle {
     /// `workspace`'s docs by title, without their texts, and whether you may write them.
     pub async fn docs(&self, workspace: WorkspaceId) -> Result<DocsResponse, ClientError> {
         let path = format!("/v1/workspaces/{workspace}/docs");
-        let docs: DocsResponse = self.shared.api.get_json(&path).await?;
-        if let Err(e) = kept::listed(&self.shared, workspace, &docs.docs).await {
+        let answer: Result<DocsResponse, _> = self.shared.api.get_json(&path).await;
+        let seen = match &answer {
+            Ok(answer) => Some(answer.docs.as_slice()),
+            Err(e) => kept::sees_none(e).then_some(&[][..]),
+        };
+        if let Some(seen) = seen
+            && let Err(e) = kept::listed(&self.shared, workspace, seen).await
+        {
             tracing::warn!("letting go of pages you don't see any more failed: {e}");
         }
-        Ok(docs)
+        Ok(answer?)
     }
 
     /// The pages of `workspace` that you see and whose text has every word of `query`

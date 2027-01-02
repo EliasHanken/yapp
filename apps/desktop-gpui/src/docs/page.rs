@@ -163,6 +163,8 @@ struct Place {
     open: DocsOpenNow,
     /// What's said while they may be old: they couldn't be loaded again.
     old: Option<String>,
+    /// They're only those this device kept: the list wasn't here since the start.
+    is_kept: bool,
     asked: Asked,
     changed: Changed,
     _load: Option<Task<()>>,
@@ -610,6 +612,7 @@ impl DocsPage {
                     watching: None,
                     open: DocsOpenNow::default(),
                     old: None,
+                    is_kept: false,
                     asked: Asked::Answered,
                     changed: Changed::Nothing,
                     _load: None,
@@ -904,10 +907,23 @@ impl DocsPage {
             self.overview.forget_left(id);
         }
         let said = place.old.take();
+        let has_list = place.docs.loaded().is_some() && !place.is_kept;
+        if matches!(docs, Remote::Failed(_)) && !has_list {
+            // Anew each time: some of them may be gone from this computer since.
+            let kept = self.client.kept_docs(id);
+            place.is_kept = !kept.docs.is_empty();
+            place.docs = match place.is_kept {
+                true => Remote::Loaded(kept),
+                false => Remote::Loading,
+            };
+        }
         match docs {
             // What was there stays.
             Remote::Failed(why) if place.docs.loaded().is_some() => {
-                let says = format!("This list may be old. {why}");
+                let says = match place.is_kept {
+                    true => format!("These are only the pages kept on this computer. {why}"),
+                    false => format!("This list may be old. {why}"),
+                };
                 place.old = Some(says.clone());
                 let is_free = self.went_wrong.is_none() || self.went_wrong == said;
                 if is_free && self.bin.is_none() {
@@ -915,7 +931,7 @@ impl DocsPage {
                 }
                 return cx.notify();
             }
-            docs => place.docs = docs,
+            docs => (place.docs, place.is_kept) = (docs, false),
         }
         if said.is_some() && self.went_wrong == said {
             self.went_wrong = None;

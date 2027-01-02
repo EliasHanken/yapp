@@ -21,7 +21,9 @@ use yapp_protocol::http::ErrorCode;
 
 use super::{Going, LiveDocs};
 use crate::api::ApiError;
+use crate::cache::Cache;
 use crate::cache::doc_pages::KeptPage;
+use crate::client::ClientHandle;
 use crate::engine::{Shared, now_ms};
 use crate::fetching::fetch_until_held;
 use crate::panels::a_moment;
@@ -134,8 +136,28 @@ impl Going {
     }
 }
 
+impl ClientHandle {
+    /// The pages of `workspace` that can be read without a connection, as a list of docs: what to
+    /// show when the server's can't be had. By it you may change nothing: what you may is the
+    /// server's to say, and it may say something else by now.
+    pub fn kept_docs(&self, workspace: WorkspaceId) -> DocsResponse {
+        let docs = self.shared.cache.kept_docs(workspace);
+        let mut docs = docs.unwrap_or_else(|e| {
+            tracing::warn!("reading which pages are kept failed: {e}");
+            Vec::new()
+        });
+        for doc in &mut docs {
+            (doc.may_change, doc.may_delete) = (Some(false), Some(false));
+        }
+        DocsResponse {
+            docs,
+            ..DocsResponse::default()
+        }
+    }
+}
+
 #[cfg(feature = "testing")]
-impl crate::client::ClientHandle {
+impl ClientHandle {
     /// Pretend that the page `doc` was opened here before, and said `text` then, for an app's
     /// tests with an offline client.
     pub async fn pretend_doc_kept(&self, doc: DocSummaryDto, text: &str, seen_ms: i64) {
@@ -147,6 +169,16 @@ impl crate::client::ClientHandle {
     pub fn keeps_doc_page(&self, doc: DocId) -> Option<String> {
         Some(read(&self.shared, doc)?.text)
     }
+}
+
+/// Whether a page is kept here. Then the server had docs when it was last asked, and people typed
+/// in them together: right after a start that's all there is to know it by.
+pub(crate) fn any(cache: &Cache) -> bool {
+    let kept = cache.workspaces_of_doc_pages().unwrap_or_else(|e| {
+        tracing::warn!("reading whether pages are kept failed: {e}");
+        Vec::new()
+    });
+    !kept.is_empty()
 }
 
 /// What's kept of the page `id`.
@@ -192,6 +224,15 @@ pub(crate) async fn listed(
     sh.cache.keep_only_docs(workspace, seen).await
 }
 
+/// The server says that the workspace isn't there for you.
+pub(crate) fn sees_none(error: &ApiError) -> bool {
+    let code = match error {
+        ApiError::Status { code, .. } => code,
+        _ => return false,
+    };
+    matches!(code, ErrorCode::NotFound | ErrorCode::Forbidden)
+}
+
 /// There's a new connection: the server is asked which of the kept pages you still see, until it
 /// has answered. Without docs there you see none.
 pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
@@ -206,15 +247,11 @@ pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
         }
         for workspace in workspaces {
             let path = format!("/v1/workspaces/{workspace}/docs");
-            let docs = match sh.api.get_json::<DocsResponse>(&path).await {
-                Ok(answer) => answer.docs,
-                Err(ApiError::Status {
-                    code: ErrorCode::NotFound | ErrorCode::Forbidden,
-                    ..
-                }) => Vec::new(),
+            match sh.api.get_json::<DocsResponse>(&path).await {
+                Ok(answer) => listed(&sh, workspace, &answer.docs).await?,
+                Err(e) if sees_none(&e) => listed(&sh, workspace, &[]).await?,
                 Err(e) => return Err(e.into()),
-            };
-            listed(&sh, workspace, &docs).await?;
+            }
         }
         Ok(())
     });

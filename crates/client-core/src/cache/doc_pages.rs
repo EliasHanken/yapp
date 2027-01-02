@@ -88,6 +88,22 @@ impl Cache {
         }))
     }
 
+    /// The pages kept of `workspace`, by title. None that can't be read.
+    pub(crate) fn kept_docs(&self, workspace: WorkspaceId) -> Result<Vec<DocSummaryDto>> {
+        let found: Vec<String> = self.inner.reads.with(|conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT doc FROM doc_pages WHERE workspace_id = ?1")?;
+            let docs = stmt.query_map([blob(workspace.as_uuid())], |r| r.get(0))?;
+            Ok(docs.collect::<rusqlite::Result<_>>()?)
+        })?;
+        let docs = found
+            .iter()
+            .filter_map(|doc| serde_json::from_str(doc).ok());
+        let mut docs: Vec<DocSummaryDto> = docs.collect();
+        docs.sort_by_cached_key(|doc| (doc.title.to_lowercase(), doc.id));
+        Ok(docs)
+    }
+
     /// The workspaces that kept pages are of.
     pub(crate) fn workspaces_of_doc_pages(&self) -> Result<Vec<WorkspaceId>> {
         self.inner.reads.with(|conn| {
@@ -258,6 +274,8 @@ mod tests {
         for page in [&stays, &lost, &other] {
             cache.keep_doc_page(page.clone(), true).await.unwrap();
         }
+        let listed = cache.kept_docs(there).unwrap();
+        assert_eq!(listed, [other.doc.clone()], "each workspace has its own");
         let mut of = cache.workspaces_of_doc_pages().unwrap();
         of.sort();
         let mut both = vec![here, there];

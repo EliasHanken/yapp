@@ -100,7 +100,7 @@ impl Fx<'_> {
         }));
     }
 
-    fn client(&mut self) -> ClientHandle {
+    pub(super) fn client(&mut self) -> ClientHandle {
         self.shell(|s, _, _| s.client.clone())
     }
 
