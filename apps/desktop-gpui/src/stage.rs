@@ -541,7 +541,7 @@ impl Shell {
             .p(Theme::space(4))
             .children(tiles)
             .child(div().absolute().inset_0().occlude())
-            .child(over.child(strip.opacity(shown_in_strip(open))))
+            .child(over.child(strip.w_full().opacity(shown_in_strip(open))))
     }
 
     /// `stage`, as high as it's to be: all the room there is, or, `over` the chat, its share

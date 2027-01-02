@@ -116,13 +116,13 @@ fn your_tile_reaches_its_place_without_a_jump(cx: &mut TestAppContext) {
 #[gpui::test]
 fn leaving_goes_the_same_way_back_and_quicker(cx: &mut TestAppContext) {
     let (mut o, [lounge, _], you) = before_the_lounge(cx);
-    let strip = high(&mut o);
+    let (strip, button) = (high(&mut o), bounds(&mut o, "stage-join"));
     join(&mut o, lounge, you);
     let coming = heights(&mut o);
     leave(&mut o);
     assert!((high(&mut o) - coming[coming.len() - 1]).abs() < 1.0);
-    // Join is there from the first frame.
-    bounds(&mut o, "stage-join");
+    // Join is there from the first frame, where it stays.
+    assert!(near(bounds(&mut o, "stage-join"), button, 0.5));
     bounds(&mut o, &format!("tile-{you}"));
     let going = heights(&mut o);
     assert!(going.iter().rev().is_sorted(), "{going:?}");
