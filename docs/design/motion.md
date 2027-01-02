@@ -27,7 +27,7 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 | Long trips | spring on a low arc, longer the further | up to 600 ms |
 | Leaving | fast start, soft end, no bounce | 150 ms, always quicker than coming |
 | Groups | one after the other, 18 to 40 ms apart | under 300 ms in all |
-| Tooltips | first after 450 ms, the next at once | no movement |
+| Tooltips | by pointer and by keyboard: first after 450 ms, the next at once | no movement |
 | Numbers | digits roll, only those that change | 300 ms |
 
 **An agent at work**
