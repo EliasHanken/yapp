@@ -123,7 +123,7 @@ impl Element for Flight {
         });
         let offset = window.element_offset() + (at - bounds.origin);
         window.defer_draw(words, offset, 0, Some(mask));
-        window.request_animation_frame();
+        crate::wake::again(window);
     }
 
     fn paint(

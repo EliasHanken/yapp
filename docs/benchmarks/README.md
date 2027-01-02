@@ -160,6 +160,21 @@ cache side of each switch per channel without a window, where frames can't run
 (`notes/switch-general.md`). `--example thread_probe` does the same for opening a
 thread (fixture v2), and `-p yapp-fixtures --example search_probe` times local search.
 
+### A real window that moves, and at rest
+
+```sh
+cargo build --profile dist -p yapp-gpui --bin yapp-gpui --features drawing-bench
+YAPP_FIXTURE=<fixture copy> YAPP_BENCH_OUT=<file.json> target/dist/yapp-gpui --bench-moves
+```
+
+It opens the chat and takes about 75 seconds: at rest, with the AI field open, with a made-up agent
+at work (the ball turns and the light goes round the field), and while the field grows and shrinks
+without a stop, 10 seconds each. For each part it says how many pictures the window drew, how many
+that is a second, and the longest time between two. For the last, where every refresh of the screen
+has something new, also how many refreshes were `missed`. At rest 0 is right. Leave the window in
+front and the computer alone: `in_front` says 0 if it wasn't, and then a ball and a light stand
+still (`apps/desktop-gpui/src/bench/moves.rs`).
+
 ### Drawing without a window
 
 `--mode scroll` and `switch` need the front of an unlocked screen, and there a frame waits

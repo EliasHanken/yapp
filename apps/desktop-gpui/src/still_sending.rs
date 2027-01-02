@@ -134,7 +134,7 @@ impl Shell {
         let (now, still) = (cx.background_executor().now(), cx.reduce_motion());
         let (look, says_in) = self.still_sending.look(row, now_ms(), now, still);
         if look.moves {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         if let Some(wait) = says_in {
             cx.spawn(async move |this, cx| {

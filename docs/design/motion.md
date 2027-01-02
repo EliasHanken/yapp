@@ -26,6 +26,7 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 | The light round a field | runs round its edge both ways from the agent that's asked, then breathes | 900 ms, gone in 150 |
 | The light, from one thing the agent does to the next | spring, never past it; nothing of it is cut | about 1 s |
 | An agent's ball, from the field to its entry, as you ask it | spring; grows on the way, and the name and words come as it gets there | 500 ms |
+| A picture you send | in pieces where its message will be, each once that much has gone up. The message takes their place, and its name and words open above them | 160 ms a piece, all that come at once within 300 |
 | A message that comes | the chat makes room and it shows there, those above slide up. Not for what was only caught up on | 340 ms, a high one up to 600 |
 | Long trips | spring on a low arc, longer the further | up to 600 ms |
 | Leaving | fast start, soft end, no bounce | 150 ms, always quicker than coming |
@@ -42,7 +43,7 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 - [ ] Trouble is calm amber, and the way round it is shown.
 
 **At rest and for everyone**
-- [ ] Nothing moves, and nothing is drawn, when nothing happens. Only an agent really at work may loop.
+- [ ] Nothing moves, and nothing is drawn, when nothing happens. Only an agent really at work may loop. A test goes over the app's places for that (`apps/desktop-gpui/src/at_rest.rs`): a new place gets its line there, and what draws on purpose its reason and how often.
 - [ ] **One exception: the light round the field that asks an agent is alive at rest.** A breath takes 7 s. It has a limit: 15 pictures a second at the most, none once nobody did anything for 30 seconds, none while the window isn't in front or something lies over the field, and none with less motion asked for. Nothing else gets this. Its tests are `ai_field/light/tests.rs` and `ai_field/tests/lives.rs`.
 - [ ] What the light does is what the agent does, as the server told it: it thinks, it builds, it has helpers, it waits for you, it's done. Never by a clock that only looks like work.
 - [ ] That it waits for you, and that it's done, is also said in words with a sign. Never by the light's colour alone.
