@@ -71,6 +71,7 @@ pub mod ffi {
 
     unsafe extern "C++" {
         include!("livekit/own_h264.h");
+        fn say_own_h264(what: &str);
     }
 }
 
@@ -126,6 +127,11 @@ impl H264EncoderWrapper {
     fn is_open(&self) -> bool {
         self.encoder.is_some()
     }
+/// A line in the log from C++, where a refusal would else be silent.
+fn say_own_h264(what: &str) {
+    log::info!("{what}");
+}
+
 
     fn set_rates(&mut self, bps: u32, fps: f64) {
         if let Some(encoder) = &mut self.encoder {

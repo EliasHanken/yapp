@@ -603,6 +603,9 @@ std::unique_ptr<webrtc::VideoEncoder>
 VideoEncoderFactory::InternalFactory::Create(
     const webrtc::Environment& env,
     const webrtc::SdpVideoFormat& format) {
+#if defined(_WIN32)
+  SayAskedFor(format);  // YAPP
+#endif
   auto requested_backend = BackendFromFormat(format);
   auto stripped_format = StripBackendParameter(format);
   bool requested_backend_unavailable = false;
@@ -613,6 +616,11 @@ VideoEncoderFactory::InternalFactory::Create(
                                          stripped_format);
     if (original_format) {
       auto encoder = Factory().Create(env, *original_format);
+#if defined(_WIN32)
+      // YAPP: should libwebrtc take this one of the two H.264 that
+      // GetImplementations() lists, a shared screen has the own one too.
+      encoder = WithOwnH264(env, *original_format, std::move(encoder));
+#endif
       if (encoder) {
         return encoder;
       }

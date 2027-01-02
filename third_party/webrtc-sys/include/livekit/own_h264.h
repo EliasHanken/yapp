@@ -37,4 +37,7 @@ std::unique_ptr<webrtc::VideoEncoder> WithOwnH264(
     const webrtc::SdpVideoFormat& format,
     std::unique_ptr<webrtc::VideoEncoder> software);
 
+// A line in the log: which encoder libwebrtc asks for.
+void SayAskedFor(const webrtc::SdpVideoFormat& format);
+
 }  // namespace livekit_ffi

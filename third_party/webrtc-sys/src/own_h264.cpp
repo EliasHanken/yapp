@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -34,6 +35,10 @@
 namespace livekit_ffi {
 namespace {
 
+void Say(const std::string& what) {
+  say_own_h264(rust::Str(what.data(), what.size()));
+}
+
 class OwnH264Encoder final : public webrtc::VideoEncoder {
  public:
   int InitEncode(const webrtc::VideoCodec* codec, const Settings&) override {
@@ -42,6 +47,13 @@ class OwnH264Encoder final : public webrtc::VideoEncoder {
         codec->mode != webrtc::VideoCodecMode::kScreensharing ||
         codec->numberOfSimulcastStreams > 1 || codec->width % 2 ||
         codec->height % 2) {
+      Say(codec ? "own H.264: not for type " +
+                      std::to_string(static_cast<int>(codec->codecType)) +
+                      ", mode " + std::to_string(static_cast<int>(codec->mode)) +
+                      ", " + std::to_string(codec->numberOfSimulcastStreams) +
+                      " streams, " + std::to_string(codec->width) + "x" +
+                      std::to_string(codec->height)
+                : "own H.264: no codec given");
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
     }
     width_ = codec->width;
@@ -192,9 +204,16 @@ std::unique_ptr<webrtc::VideoEncoder> WithOwnH264(
     std::unique_ptr<webrtc::VideoEncoder> software) {
   // A whole picture goes in one unit, which only this mode may cut up.
   const auto mode = format.parameters.find("packetization-mode");
-  if (!software || !absl::EqualsIgnoreCase(format.name, "H264") ||
-      mode == format.parameters.end() || mode->second != "1") {
+  if (!software || !absl::EqualsIgnoreCase(format.name, "H264")) {
     return software;
+  }
+  if (mode == format.parameters.end() || mode->second != "1") {
+    Say("own H.264: not without packetization-mode=1");
+    return software;
+void SayAskedFor(const webrtc::SdpVideoFormat& format) {
+  Say("an encoder is asked for: " + format.ToString());
+}
+
   }
   return webrtc::CreateVideoEncoderSoftwareFallbackWrapper(
       env, std::move(software), std::make_unique<OwnH264Encoder>(),

@@ -160,7 +160,8 @@ so to all received audio.
   at which it's lost, OpenH264 does the work; a camera goes to OpenH264 as before. In
   `src/video_encoder_factory.cpp`, `Create` puts it in, and `GetImplementations` names H.264
   first without a backend: libwebrtc would ask for the software one by name else, and never for
-  ours. The encoder itself is ours, in `crates/media-livekit/src/share/chip/`.
+  ours. The software one has ours before it too, should it be asked for all the same. The encoder
+  itself is ours, in `crates/media-livekit/src/share/chip/`.
 
 Left out for the app's size:
 - AV1 and VP9, in `src/video_encoder_factory.cpp` and `src/video_decoder_factory.cpp`.
