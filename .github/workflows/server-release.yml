@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           engine() {
             .github/actions/apt.sh update && .github/actions/apt.sh install clang \
-              && scripts/build-chess-engine.sh target/chess
+              && timeout 600 scripts/build-chess-engine.sh target/chess
           }
           engine || { rm -rf target/chess; echo "::warning::no chess engine in this release"; }
       - name: Package and upload
@@ -115,6 +115,9 @@ jobs:
             echo "| Asset | SHA-256 |"
             echo "|---|---|"
             echo "| \`$asset\` | \`$sha\` |"
+            echo
+            if [ -d "$stage/chess" ]; then echo "With the chess engine in it, for the five computers."
+            else echo "**Without the chess engine:** it couldn't be built, so nobody can play the computers."; fi
             echo
             echo "Deploy: \`sudo /opt/yapp/current/deployment/hetzner/box/deploy.sh server-v$VERSION $sha\`"
           } >> "$GITHUB_STEP_SUMMARY"

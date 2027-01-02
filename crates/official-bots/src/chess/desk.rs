@@ -663,6 +663,18 @@ impl Desk {
         for id in &up {
             self.people.guest_left(id);
         }
+        // A guest who comes back is another one. So nobody goes on with this game, and the computer
+        // has somebody else to play.
+        for going in self.games.iter_mut().flatten() {
+            let guest = up.iter().filter(|id| id.is_guest());
+            let mut guest = guest.filter_map(|id| going.side_in(channel, id));
+            if going.computer().is_some()
+                && let Some(side) = guest.next()
+            {
+                // One that's over stays as it was.
+                let _ = going.game.leave(side, now);
+            }
+        }
         if !people.is_empty() {
             let new = Table {
                 channel,

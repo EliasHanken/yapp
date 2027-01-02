@@ -56,9 +56,15 @@ impl Room {
     }
 
     fn sit(&mut self, seats: &[u8]) {
+        self.sit_as(seats, |seat| {
+            PlayerId::try_from(format!("player-{seat}")).unwrap()
+        });
+    }
+
+    fn sit_as(&mut self, seats: &[u8], who: impl Fn(u8) -> PlayerId) {
         let someone = |seat: &u8| Someone {
             seat: *seat,
-            player: PlayerId::try_from(format!("player-{seat}")).unwrap(),
+            player: who(*seat),
             name: format!("Guest {seat}"),
         };
         self.happens(Event::Here {
@@ -179,9 +185,12 @@ fn its_thinking_costs_it_no_time_and_nobody_is_told_that_its_away() {
     if room.game()["turn"] == room.game()["you"] {
         room.says(ADA, json!({"move": {"typed": "g1f3", "ply": 2}}));
     }
+    room.says(ADA, json!("hi"));
     let before = room.game();
     assert_ne!(before["turn"], before["you"]);
-    room.wait(5 * 60);
+    // Longer than it has for the whole game. Asked again, all of it is told anew.
+    room.wait(11 * 60);
+    room.says(ADA, json!("hi"));
     assert_eq!(room.game(), before);
     for no in ["waits", "awaited", "gone", "over"] {
         assert_eq!(before[no], false, "{no}");
@@ -280,6 +289,43 @@ fn whoever_plays_gets_no_second_game_and_a_ninth_hears_that_all_are_busy() {
         .map_while(|_| engines.sit(super::super::engine::Computer::Pip).ok())
         .collect();
     assert_eq!(left.len(), MOST - 1);
+}
+
+/// Whoever closes the game and opens it again as a guest is a new one. Eight times over, nobody else
+/// would find a computer that's free.
+#[test]
+fn a_guest_who_gets_up_leaves_the_computer_to_others() {
+    let engines = engines("well");
+    let mut room = Room::new(engines.clone());
+    let table = room.table;
+    let free = || {
+        let all = (0..MOST).map_while(|_| engines.sit(super::super::engine::Computer::Pip).ok());
+        all.collect::<Vec<_>>().len()
+    };
+    for seat in 1..=MOST as u8 + 1 {
+        room.sit_as(&[seat], |seat| PlayerId::guest(table, seat));
+        room.says(seat, json!({"computer": "pip"}));
+        assert_eq!(room.last(seat, "game")["computer"], "pip", "{seat}");
+        assert_eq!(free(), MOST - 1);
+    }
+    room.sit(&[]);
+    assert_eq!(free(), MOST);
+
+    // Whoever has a number comes back to it, and a line that's lost for everybody is nobody's leaving.
+    room.sit(&[ADA]);
+    room.says(ADA, json!({"computer": "moss"}));
+    room.sit(&[]);
+    assert_eq!(free(), MOST - 1);
+    room.sit(&[ADA]);
+    assert_eq!(room.game()["over"], false);
+    room.says(ADA, json!("give_up"));
+    room.sit_as(&[BO], |seat| PlayerId::guest(table, seat));
+    room.says(BO, json!({"computer": "pip"}));
+    room.happens(Event::Away);
+    room.happens(Event::There);
+    room.sit_as(&[BO], |seat| PlayerId::guest(table, seat));
+    assert_eq!(room.last(BO, "game")["over"], false);
+    assert_eq!(free(), MOST - 1);
 }
 
 #[test]
