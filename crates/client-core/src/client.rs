@@ -1059,6 +1059,7 @@ impl ClientHandle {
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
         let extras = crate::profile_extras::Mine::restored(&cache, user.id);
+        let had_docs = crate::live_docs::kept::any(&cache);
         Arc::new(Shared {
             account: AccountKey::new(api.base(), user.id),
             open_here: Default::default(),
@@ -1132,7 +1133,7 @@ impl ClientHandle {
             server_profile_extras: Default::default(),
             extras,
             server_welcome: Default::default(),
-            server_docs: Default::default(),
+            server_docs: had_docs.into(),
             server_doc_trees: Default::default(),
             server_doc_access: Default::default(),
             server_doc_search: Default::default(),
@@ -1141,7 +1142,7 @@ impl ClientHandle {
             server_agents_write: Default::default(),
             server_agents_ways: Default::default(),
             server_keys: Default::default(),
-            server_live_docs: Default::default(),
+            server_live_docs: had_docs.into(),
             server_doc_comments: Default::default(),
             server_deletes_comments: Default::default(),
             server_two_factor: Default::default(),

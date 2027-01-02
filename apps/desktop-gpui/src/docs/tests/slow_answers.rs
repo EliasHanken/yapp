@@ -372,6 +372,42 @@ fn a_list_that_was_there_stays_when_it_cant_be_loaded_again(cx: &mut TestAppCont
     assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
 }
 
+/// Right after a start without a connection there's no list to stay.
+#[gpui::test]
+fn without_any_list_the_pages_on_this_computer_are_listed(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let ws = f.ws;
+    f.kept.lock().unwrap().add(ws, "Never opened", "text");
+    let (client, mut rules) = (f.client(), f.rules());
+    (rules.may_change, rules.may_delete) = (Some(true), Some(true));
+    let kept = client.pretend_doc_kept(rules, "Be kind.", 1);
+    f.o.rt.block_on(kept);
+    f.pretend_live();
+    f.kept.lock().unwrap().broken = true;
+    f.click("open-docs");
+    f.is_told("These are only the pages kept on this computer.");
+    assert!(
+        f.has("TreeItem", "House rules. Ada, just now"),
+        "{:#?}",
+        f.named()
+    );
+    assert!(!f.o.says("Never opened"));
+    assert!(!f.has("Button", "New"), "nothing can be made");
+    assert!(!f.has("Button", "Menu for House rules"), "nor changed");
+    f.click("doc-House rules");
+    f.sees("Paragraph", "Be kind.");
+    f.click("docs-back");
+
+    f.kept.lock().unwrap().broken = false;
+    f.shell(|s, _, cx| s.docs_changed(cx));
+    f.sees("TreeItem", "Never opened. Ada, just now");
+    assert!(
+        !f.o.says("These are only the pages kept"),
+        "{:#?}",
+        f.named()
+    );
+}
+
 /// What was asked before the connection came back may fail after it.
 #[gpui::test]
 fn a_list_that_fails_once_the_connection_is_back_is_asked_for_again(cx: &mut TestAppContext) {

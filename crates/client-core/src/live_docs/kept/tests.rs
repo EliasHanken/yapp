@@ -14,7 +14,6 @@ use yapp_protocol::http::WorkspaceDto;
 use super::super::tests::about;
 use super::super::{CantWrite, LiveDoc, LiveState, run};
 use super::*;
-use crate::client::ClientHandle;
 use crate::inbox::testing::{Asked, FakeServer};
 
 /// The pages the server has, as far as you see them.
@@ -284,6 +283,32 @@ async fn a_community_you_left_and_a_server_without_docs_leave_no_page_here() {
     let id = f.opened_lately("b").await;
     connected(&f.client.shared, false);
     assert!(eventually(|| f.kept(id).is_none()).await);
+}
+
+/// Right after a start the server hasn't said yet what it has.
+#[tokio::test]
+async fn docs_are_there_from_the_start_while_a_page_is_kept() {
+    let f = fixture().await;
+    let again = || {
+        let origin = f.server.origin.clone();
+        let client = ClientHandle::without_tasks(&f.path, UserId::new(), origin).unwrap();
+        let has = (client.server_has_docs(), client.server_has_live_docs());
+        (has, client.kept_docs(f.workspace).docs)
+    };
+    assert_eq!(again(), ((false, false), Vec::new()));
+    let id = f.opened_lately("a").await;
+    let (has, docs) = again();
+    assert_eq!(has, (true, true));
+    let docs: Vec<_> = docs.iter().map(|d| (d.id, d.title.as_str())).collect();
+    assert_eq!(docs, [(id, "Plan")]);
+    let all = f.client.kept_docs(f.workspace);
+    let may = (all.docs[0].may_change, all.docs[0].may_delete);
+    assert_eq!((all.may_write, may), (false, (Some(false), Some(false))));
+
+    // You're not in that community any more, as the server says when its list is asked for.
+    f.pages.is_left.store(true, Ordering::SeqCst);
+    f.client.docs(f.workspace).await.unwrap_err();
+    assert_eq!(again(), ((false, false), Vec::new()));
 }
 
 #[tokio::test]
