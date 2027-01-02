@@ -6,7 +6,7 @@ use crate::at_rest::{May, is_still, watch};
 use crate::panels::ASK_EVERY;
 
 const LOOKS: May = May {
-    who: "keep_looking",
+    who: "src/panels/in_chat.rs",
     a_second: 1.0 / 60.0,
     why: "once a minute it's asked how the job stands, as nobody tells that an agent is gone",
 };

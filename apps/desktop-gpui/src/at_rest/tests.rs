@@ -4,7 +4,7 @@ use gpui::{AnimationExt as _, InteractiveElement as _, TestAppContext};
 
 use super::*;
 use crate::motion::SMALL;
-use crate::wake::{Wake, again};
+use crate::wake::{Wake, again, rings};
 
 const A_SECOND: Duration = Duration::from_secs(1);
 
@@ -19,6 +19,8 @@ enum Fault {
     /// A spring that's a new one in each frame.
     Springs,
     Clock,
+    /// A clock that says so.
+    Rings,
 }
 
 struct Faulty {
@@ -30,7 +32,7 @@ struct Faulty {
 
 impl Faulty {
     fn new(is: Fault, cx: &mut Context<Self>) -> Self {
-        let clock = (is == Fault::Clock).then(|| ticks(cx));
+        let clock = matches!(is, Fault::Clock | Fault::Rings).then(|| ticks(is, cx));
         Faulty {
             is,
             wake: Wake::default(),
@@ -40,10 +42,13 @@ impl Faulty {
     }
 }
 
-fn ticks(cx: &mut Context<Faulty>) -> gpui::Task<()> {
+fn ticks(is: Fault, cx: &mut Context<Faulty>) -> gpui::Task<()> {
     cx.spawn(async move |this, cx| {
         loop {
             cx.background_executor().timer(A_SECOND).await;
+            if is == Fault::Rings {
+                rings();
+            }
             if this.update(cx, |_, cx| cx.notify()).is_err() {
                 return;
             }
@@ -61,7 +66,7 @@ impl Render for Faulty {
                 let due = cx.background_executor().now() + A_SECOND;
                 self.wake.at(due, window, cx);
             }
-            Fault::None | Fault::Springs | Fault::Clock => {}
+            Fault::None | Fault::Springs | Fault::Clock | Fault::Rings => {}
         }
         let id = match self.is {
             Fault::Springs => self.nth,
@@ -92,12 +97,47 @@ fn what_keeps_drawing_is_named(cx: &mut TestAppContext) {
         (Fault::Untold, "isn't told", "300 times in 5"),
         (Fault::Wakes, "src/at_rest/tests.rs:", "60 times in 60"),
         (Fault::Springs, "a spring of ", "300 times in 5"),
-        (Fault::Clock, "at_rest::tests::ticks", "60 times in 60"),
+        (Fault::Rings, "src/at_rest/tests.rs:", "60 times in 60"),
+        // By its function or its file, whichever this system's stack says.
+        (Fault::Clock, "at_rest", "60 times in 60"),
     ] {
         let wrong = faults(cx, is, &[]).join("\n");
         assert!(wrong.starts_with("a page: at rest"), "{wrong}");
         assert!(wrong.contains(name) && wrong.contains(often), "{wrong}");
+        assert!(!wrong.contains("none of the app's code"), "{wrong}");
     }
+}
+
+/// A clock nobody knows, as the stacks of a Mac and of Linux have it, and one of GPUI's own.
+#[test]
+fn a_clock_is_found_in_each_systems_stack() {
+    let above = "  26: <gpui::app::App>::flush_effects
+  29: update_entity<yapp_gpui::page::Page, (), yapp_gpui::page::ticks::{closure#0}>
+             at /cargo/registry/src/gpui-0.3.0/src/app.rs:3675:14
+";
+    let under = "  38: <gpui_scheduler::test_scheduler::TestScheduler>::step
+  42: yapp_gpui::page::tests::it_ticks
+             at ./src/page/tests.rs:9:1
+";
+    for (frame, name) in [
+        (
+            "  32: yapp_gpui::page::ticks::{closure#0}\n",
+            "yapp_gpui::page::ticks",
+        ),
+        (
+            "  32: {async_closure#0}\n             at ./src/page.rs:47:21\n",
+            "./src/page.rs:47:21",
+        ),
+        (
+            "  32: async_block$0\n             at .\\src\\page.rs:47\n",
+            "./src/page.rs:47",
+        ),
+    ] {
+        assert_eq!(drawn_by(&format!("{above}{frame}{under}")), name);
+    }
+    let nobody = drawn_by(&format!("{above}{under}"));
+    assert!(nobody.contains("none of the app's code"), "{nobody}");
+    assert!(nobody.contains("app.rs:3675:14"), "the top of it: {nobody}");
 }
 
 #[gpui::test]

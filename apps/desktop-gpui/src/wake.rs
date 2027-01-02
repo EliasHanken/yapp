@@ -16,6 +16,14 @@ pub(crate) fn again(window: &Window) {
     window.request_animation_frame();
 }
 
+/// A clock of the app's own rings and has something drawn. One that does so at rest, on purpose,
+/// says it with this, and the test that looks for those (`at_rest.rs`) knows it by this line.
+#[track_caller]
+pub(crate) fn rings() {
+    #[cfg(test)]
+    crate::at_rest::is_due(Location::caller());
+}
+
 /// The next moment after `now` that's a whole number of `every`, so that all that moves by itself
 /// is drawn in the same frames, and not each in its own.
 pub(crate) fn in_step(now: Instant, every: Duration) -> Instant {

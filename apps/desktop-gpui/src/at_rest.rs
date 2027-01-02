@@ -10,7 +10,9 @@
 //! - a frame asked for with [`wake::again`](crate::wake::again), or a moment with
 //!   [`Wake`](crate::wake::Wake): the line that asked;
 //! - one of our springs (`motion::Movement`) on its way: the line it's made at;
-//! - any other clock: the function that drew, from the stack at that moment.
+//! - a clock that says so with [`wake::rings`](crate::wake::rings): that line;
+//! - any other clock: the function that drew or its file, from the stack at that moment. Each
+//!   system writes those its own way, so what's on a list never goes by this.
 
 use std::backtrace::Backtrace;
 use std::cell::RefCell;
@@ -41,8 +43,7 @@ const LAST: usize = 300;
 /// Something that draws on purpose while nothing else happens.
 #[derive(Clone, Copy)]
 pub(crate) struct May {
-    /// A part of its name, as it's said when it isn't allowed: its file, or the function with the
-    /// clock.
+    /// Its file. A clock says it with [`wake::rings`](crate::wake::rings).
     pub who: &'static str,
     /// How often a second at the most.
     pub a_second: f64,
@@ -51,14 +52,14 @@ pub(crate) struct May {
 
 /// In each place while you're in a call.
 pub(crate) const TIME_IN_CALL: May = May {
-    who: "follow_time_in_call",
+    who: "src/call_faces/lasted.rs",
     a_second: 1.0,
     why: "the time in your call counts the seconds",
 };
 
 /// Where Docs shows its list.
 pub(crate) const SINCE_WHEN: May = May {
-    who: "keep_time",
+    who: "src/docs/page/overview.rs",
     a_second: 1.0 / 30.0,
     why: "\"3 min\" doesn't stay right",
 };
@@ -134,31 +135,58 @@ pub(crate) fn springs(at: &Location<'_>, value: f32, target: f32) {
     }
 }
 
-/// Out of a stack, the app's own function that had the window drawn, and where that is.
+/// Out of a stack, where the app had the window drawn: its function, its file, or both. On Linux a
+/// closure's frame is called `{async_closure#0}` and no more, and only its file says whose it is.
 fn drawn_by(stack: &str) -> String {
-    let lines: Vec<&str> = stack.lines().map(str::trim).collect();
-    // GPUI draws in a test as it's done with what changed: under it is who did.
-    let under = lines.iter().rposition(|l| l.contains("flush_effects"));
-    let under = &lines[under.map_or(0, |ix| ix + 1)..];
-    // Under the clock itself is only the test.
-    let clock = under.iter().position(|l| l.contains("TestScheduler"));
-    let under = &under[..clock.unwrap_or(under.len())];
-    let ours = under.iter().enumerate().find_map(|(ix, line)| {
-        let (_, function) = line.split_once(": ")?;
-        let of_the_app = function.trim_start_matches('<').starts_with("yapp_gpui::");
-        of_the_app.then_some((ix, function))
-    });
-    let Some((ix, function)) = ours else {
-        return "a clock of GPUI's own: none of the app's code is in its stack".into();
-    };
-    // A task is a closure in the function that started it, and each system writes that its own way.
-    let closure = ["::{closure", "::{{closure", "::async_block$", "::closure$"];
-    let ends = closure.iter().filter_map(|c| function.find(c)).min();
-    let function = &function[..ends.unwrap_or(function.len())];
-    match under.get(ix + 1).and_then(|l| l.strip_prefix("at ")) {
-        Some(at) => format!("{function} ({at})"),
-        None => function.into(),
+    let stack = stack.replace('\\', "/");
+    let mut frames = Vec::<(&str, Option<&str>)>::new();
+    for line in stack.lines().map(str::trim) {
+        if let Some(place) = line.strip_prefix("at ") {
+            if let Some(frame) = frames.last_mut() {
+                frame.1 = Some(place);
+            }
+        } else if let Some((_, function)) = line.split_once(": ") {
+            frames.push((function, None));
+        }
     }
+    // GPUI draws in a test as it's done with what changed: under it is who did.
+    let under = (frames.iter()).rposition(|(function, _)| function.contains("flush_effects"));
+    let under = &frames[under.map_or(0, |ix| ix + 1)..];
+    // Under the clock itself is only the test.
+    let clock = (under.iter()).position(|(function, _)| function.contains("TestScheduler"));
+    let under = &under[..clock.unwrap_or(under.len())];
+    // A task is a closure in the function that started it, and each system writes that its own way.
+    let of_the_app = |function: &str| {
+        let ours = function.trim_start_matches('<').starts_with("yapp_gpui::");
+        let closure = ["::{closure", "::{{closure", "::async_block$", "::closure$"];
+        let ends = closure.iter().filter_map(|c| function.find(c)).min();
+        ours.then(|| function[..ends.unwrap_or(function.len())].to_owned())
+    };
+    let in_the_app = |place: &str| {
+        let ours = place.starts_with("./src/") || place.contains("apps/desktop-gpui/src/");
+        ours.then(|| place.to_owned())
+    };
+    let ours = under.iter().find_map(|(function, place)| {
+        let place = place.and_then(in_the_app);
+        // What watches isn't who drew.
+        if function.contains("yapp_gpui::at_rest::Watched")
+            || place.as_ref().is_some_and(|p| p.contains("src/at_rest.rs"))
+        {
+            return None;
+        }
+        match (of_the_app(function), place) {
+            (Some(function), Some(place)) => Some(format!("{function} ({place})")),
+            (function, place) => function.or(place),
+        }
+    });
+    ours.unwrap_or_else(|| {
+        let top = under.iter().take(12).map(|(function, place)| {
+            let place = place.map_or(String::new(), |place| format!(" ({place})"));
+            format!("\n    {function}{place}")
+        });
+        let top: String = top.collect();
+        format!("a clock with none of the app's code in its stack, which begins with{top}")
+    })
 }
 
 /// The view that's watched, under a root of its own: that one is drawn whenever anything in
