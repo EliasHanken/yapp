@@ -300,6 +300,12 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
 - **And** there: `LocalVideoTrack::limit_to` changes the most bits and pictures a second a track
   has while it's sent; upstream sets them only as it's published. Our shares change their size on
   the way (`crates/media-livekit/src/share/sizing.rs`). Not offered yet.
+- **And** in `src/room/participant/remote_participant.rs` (`asks_in_turn`): what's asked of
+  someone's track (its size, its layer, paused or not, repairs) goes out in the order it was
+  asked. Upstream sends each in a task of its own, so of two close together the older could
+  arrive last: a small tile that had just asked for a key frame was left with the largest
+  picture. `a_small_camera_ends_small_after_…` in
+  `crates/media-livekit/src/call/camera_layer_tests.rs`. Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

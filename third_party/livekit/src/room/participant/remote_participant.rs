@@ -22,7 +22,7 @@ use std::{
 use libwebrtc::prelude::*;
 use livekit_protocol as proto;
 use parking_lot::Mutex;
-use tokio::time::timeout;
+use tokio::{sync::mpsc, time::timeout};
 
 use super::{
     ClientCapability, ConnectionQuality, ParticipantInner, ParticipantKind, ParticipantKindDetail,
@@ -39,6 +39,25 @@ type TrackSubscribedHandler =
 type TrackUnsubscribedHandler =
     Box<dyn Fn(RemoteParticipant, RemoteTrackPublication, RemoteTrack) + Send>;
 type TrackSubscriptionFailedHandler = Box<dyn Fn(RemoteParticipant, TrackSid, TrackError) + Send>;
+
+/// YAPP: how a track is wanted, put together as it's sent.
+type Ask = Box<dyn FnOnce() -> proto::UpdateTrackSettings + Send>;
+
+/// YAPP: sends what it's given one after the other, until nothing can come any more. Upstream
+/// sends each in a task of its own, so of two close together the older could arrive last, and
+/// the SFU went on with that.
+fn asks_in_turn(rtc_engine: Arc<RtcEngine>) -> mpsc::UnboundedSender<Ask> {
+    let (asks, mut asked) = mpsc::unbounded_channel::<Ask>();
+    tokio::spawn(async move {
+        while let Some(ask) = asked.recv().await {
+            let settings = ask();
+            rtc_engine
+                .send_request(proto::signal_request::Message::TrackSetting(settings))
+                .await;
+        }
+    });
+    asks
+}
 
 #[derive(Default)]
 struct RemoteEvents {
@@ -468,11 +487,13 @@ impl RemoteParticipant {
             }
         });
 
+        // YAPP: what's asked of the track goes out in the order it was asked.
+        let asks = asks_in_turn(self.inner.rtc_engine.clone());
+
         publication.on_enabled_status_changed({
-            let rtc_engine = self.inner.rtc_engine.clone();
+            let asks = asks.clone();
             move |publication, enabled| {
-                let rtc_engine = rtc_engine.clone();
-                tokio::spawn(async move {
+                let _ = asks.send(Box::new(move || {
                     let tsid: String = publication.sid().into();
                     let TrackDimension(width, height) = publication.dimension();
                     let update_track_settings = proto::UpdateTrackSettings {
@@ -483,20 +504,15 @@ impl RemoteParticipant {
                         ..Default::default()
                     };
 
-                    rtc_engine
-                        .send_request(proto::signal_request::Message::TrackSetting(
-                            update_track_settings,
-                        ))
-                        .await
-                });
+                    update_track_settings
+                }));
             }
         });
 
         publication.on_video_dimensions_changed({
-            let rtc_engine = self.inner.rtc_engine.clone();
+            let asks = asks.clone();
             move |publication, dimension| {
-                let rtc_engine = rtc_engine.clone();
-                tokio::spawn(async move {
+                let _ = asks.send(Box::new(move || {
                     let tsid: String = publication.sid().into();
                     let TrackDimension(width, height) = dimension;
                     let enabled = publication.is_enabled();
@@ -508,20 +524,15 @@ impl RemoteParticipant {
                         ..Default::default()
                     };
 
-                    rtc_engine
-                        .send_request(proto::signal_request::Message::TrackSetting(
-                            update_track_settings,
-                        ))
-                        .await
-                });
+                    update_track_settings
+                }));
             }
         });
 
         publication.on_video_quality_changed({
-            let rtc_engine = self.inner.rtc_engine.clone();
+            let asks = asks.clone();
             move |publication, quality| {
-                let rtc_engine = rtc_engine.clone();
-                tokio::spawn(async move {
+                let _ = asks.send(Box::new(move || {
                     let tsid: String = publication.sid().into();
                     let quality: i32 = proto::VideoQuality::from(quality).into();
                     let update_track_settings = proto::UpdateTrackSettings {
@@ -535,20 +546,15 @@ impl RemoteParticipant {
                         tsid,
                         proto::VideoQuality::try_from(quality),
                     );
-                    rtc_engine
-                        .send_request(proto::signal_request::Message::TrackSetting(
-                            update_track_settings,
-                        ))
-                        .await
-                });
+                    update_track_settings
+                }));
             }
         });
 
         publication.on_fec_protection_changed({
-            let rtc_engine = self.inner.rtc_engine.clone();
+            let asks = asks.clone();
             move |publication, protection| {
-                let rtc_engine = rtc_engine.clone();
-                tokio::spawn(async move {
+                let _ = asks.send(Box::new(move || {
                     // The SFU replaces every setting but FEC on each update, so
                     // repeat the current state alongside the new protection: the
                     // requested quality if the app set one, else the dimensions.
@@ -566,12 +572,8 @@ impl RemoteParticipant {
                         update_track_settings.height = height;
                     }
 
-                    rtc_engine
-                        .send_request(proto::signal_request::Message::TrackSetting(
-                            update_track_settings,
-                        ))
-                        .await
-                });
+                    update_track_settings
+                }));
             }
         });
     }
