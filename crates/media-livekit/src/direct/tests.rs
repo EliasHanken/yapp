@@ -551,6 +551,28 @@ async fn works(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
     }
 }
 
+/// What was said of a connection and not read yet.
+fn waiting(of: &mut mpsc::UnboundedReceiver<CallEvent>) -> Vec<DirectNews> {
+    let came = std::iter::from_fn(|| of.try_recv().ok());
+    came.map(|event| match event {
+        CallEvent::Direct(TRY, news) => news,
+        other => panic!("{other:?}"),
+    })
+    .collect()
+}
+
+/// Holds the only thread of `app`, until what comes back is dropped.
+async fn stands_still(app: &tokio::runtime::Runtime) -> std::sync::mpsc::Sender<()> {
+    let (stands, still) = tokio::sync::oneshot::channel();
+    let (goes_on, waits) = std::sync::mpsc::channel();
+    app.spawn(async move {
+        stands.send(()).unwrap();
+        let _ = waits.recv();
+    });
+    still.await.unwrap();
+    goes_on
+}
+
 /// Waits for the end of a connection, whatever came before it.
 async fn over(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
     while news(of).await != DirectNews::Over {}
@@ -667,23 +689,39 @@ async fn a_cut_is_bridged_as_fast_while_the_app_stands_still() {
     call.connect_on(his.handle()).await;
     call.bob.listen(TRY, true);
     call.plays(Way::Direct).await;
-    let (stands, still) = tokio::sync::oneshot::channel();
-    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
-    his.spawn(async move {
-        stands.send(()).unwrap();
-        // Its only thread, until the test is done with it.
-        let _ = waits.recv();
-    });
-    still.await.unwrap();
+    // The beats stop for a moment, as they may on a busy computer: what's said of it waits.
+    call.wire.cut(true);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    call.wire.cut(false);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut before = Vec::new();
+    let goes_on = loop {
+        call.bob.listen(TRY, true);
+        call.plays(Way::Direct).await;
+        let goes_on = stands_still(&his).await;
+        // Once it's been quiet, the relay may play until the app asks again. So it's only cut
+        // when no news came since the last look, and it played directly.
+        let waited = waiting(&mut call.bob_news);
+        if waited.is_empty() {
+            break goes_on;
+        }
+        drop(goes_on);
+        if waited.last() != Some(&DirectNews::Works) {
+            works(&mut call.bob_news).await;
+        }
+        before.push(waited);
+    };
     call.since();
     call.wire.cut(true);
     call.plays(Way::Relay).await;
     let since = call.since();
+    let knows = waiting(&mut call.bob_news);
+    let rounds = format!("{} rounds lost: {}", since.lost(), shown(&since.0));
+    eprintln!("cut: {rounds}; news before it: {before:?}");
     assert!(
-        call.bob_news.try_recv().is_err(),
-        "the app knows nothing of it"
+        knows.is_empty(),
+        "the app stands still and knows of it: {knows:?}; before it: {before:?}; {rounds}"
     );
-    eprintln!("cut: {} rounds lost: {}", since.lost(), shown(&since.0));
     since.assert_lost_at_most(10);
     // It hears of it once it goes on.
     drop(goes_on);
