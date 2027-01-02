@@ -77,39 +77,54 @@ pub(crate) async fn keep_going(
     times: Times,
     over: Arc<watch::Sender<bool>>,
 ) -> Error {
+    let (there, hint) = tell_if_not_there(&client, &out, times.not_there);
+    let options = games::Options::default();
+    let (client, options) = (&client, &options);
+    let line = |to, from| async move {
+        match games::run(client, options, to, from).await {
+            Err(e) => e,
+            // The program doesn't listen any more: its end says why.
+            Ok(()) => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        e = keep_started(&program, &out, times, &over, &there, line) => e,
+        never = hint => match never {},
+    }
+}
+
+/// Keep `program` started for as long as its `line` to the tables works, which is a new one each
+/// time. It gets what happens there and says what the program says.
+pub(crate) async fn keep_started<L: Future<Output = Error>>(
+    program: &Program,
+    out: &Output,
+    times: Times,
+    over: &watch::Sender<bool>,
+    there: &watch::Sender<bool>,
+    mut line: impl FnMut(mpsc::Sender<Happens>, mpsc::Receiver<Says>) -> L,
+) -> Error {
     let mut wait = times.again.0;
-    let hint = tell_if_not_there(&client, &out, times.not_there);
-    let (there, mut hint) = (hint.0, pin!(hint.1));
     loop {
         let started = Instant::now();
         let (to, happens) = mpsc::channel(WAIT);
         let (says, from) = mpsc::channel(WAIT);
-        let line = async {
-            let options = games::Options::default();
-            match games::run(&client, &options, to, from).await {
-                Err(e) => e,
-                // The program doesn't listen any more: its end says why.
-                Ok(()) => std::future::pending().await,
-            }
-        };
         let gone = watch::Sender::new(false);
         let stops = async {
             tokio::select! {
                 () = program.stop().asked() => {}
-                () = is_over(&over) => {}
+                () = is_over(over) => {}
                 () = is_over(&gone) => {}
             }
         };
-        let mut lives = pin!(live(&program, happens, says, &out, &there, stops));
+        let mut lives = pin!(live(program, happens, says, out, there, stops));
         let ended = tokio::select! {
-            e = line => {
+            e = line(to, from) => {
                 // It may be in the middle of its notes.
                 gone.send_replace(true);
                 let _ = lives.await;
                 return e;
             }
             ended = &mut lives => ended,
-            never = &mut hint => match never {},
         };
         if program.stop().is_asked() {
             // Nothing more is done here.
@@ -134,7 +149,7 @@ pub(crate) async fn keep_going(
         }
         tokio::select! {
             () = sleep(wait) => {}
-            () = is_over(&over) => return connection_ended(),
+            () = is_over(over) => return connection_ended(),
         }
         wait = (wait * 2).min(times.again.1);
     }

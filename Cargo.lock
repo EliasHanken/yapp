@@ -13694,6 +13694,7 @@ dependencies = [
  "yapp-quiet-start",
  "yapp-server",
  "yapp-server-address",
+ "yapp-web-game",
 ]
 
 [[package]]

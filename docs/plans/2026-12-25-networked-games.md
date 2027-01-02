@@ -755,6 +755,13 @@ Bo has an idea and an AI, and has never written code. **It goes like panels, wit
 | **7. An update** | The same button. The page needs a new look; the program changes whenever Bo wants. "3 people play the old version" | A program that doesn't fit the page: Bo's program is told the page's version and should say so |
 | **8. Errors** | The game's page: running or not, who plays now (a number, not names), the last errors of the page and the program for a day, each with **Copy for your AI** | **Tell the maker** from a player sends the page's last error, never what was typed |
 
+**As built** (#702, step 3): `yapp-panel play` in the game's folder says an address on this computer. Its page opens
+players, shows who is at the table and how it goes for them, and has the buttons: a line that's 50 or 150 ms late, one in
+five of `now` lost, and *Drop the line*, which plays what happens when somebody's Wi-Fi goes for a moment. The game gets
+the same `yapp`, limits and rules for what it may load as in YAPP, and its program runs beside it if the folder's note has
+one. The folder is read anew each time a player is opened or loaded again, so a change is there at once. What's wrong is
+said on that page and in the terminal. It isn't a wall: the page runs in Bo's own browser, as any page does.
+
 **Keeping it on.** Bo's game has a program, so its page in YAPP asks one thing more: **Where should it run?** Three cards,
 each with the signs of its systems (in the drawings from our own set, not these).
 *The same page as a panel's*, once "always on" is there.
