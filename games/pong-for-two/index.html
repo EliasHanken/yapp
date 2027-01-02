@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Pong</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <span class="name"></span><b class="points"></b>
+      <b class="points"></b><span class="name"></span>
+    </header>
+    <svg viewBox="0 0 640 360" role="img" aria-label="The field. The up and down arrows, or W and S, move your paddle.">
+      <path d="M320 12V360" />
+      <rect class="paddle" x="24" width="10" height="72" rx="4" />
+      <rect class="paddle" x="606" width="10" height="72" rx="4" />
+      <circle r="6" />
+    </svg>
+    <footer>
+      <p role="status"></p>
+      <div id="buttons"></div>
+    </footer>
+    <script src="rules.js"></script>
+    <script src="table.js"></script>
+    <script src="words.js"></script>
+    <script src="page.js"></script>
+  </body>
+</html>

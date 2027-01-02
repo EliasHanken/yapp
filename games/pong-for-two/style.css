@@ -1,0 +1,59 @@
+/* YAPP's own colours (apps/desktop-gpui/src/theme), light and dark. Nothing moves but the game. */
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f8;
+  --raised: #ffffff;
+  --line: #e6e6e9;
+  --hover: #efeff1;
+  --text: #1b1c1f;
+  --muted: #61656d;
+  --strong: #5266dc;
+  --yours: #5266dc;
+  --focus: #5266dc;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d0e10;
+    --raised: #111214;
+    --line: #24262b;
+    --hover: #1e2024;
+    --text: #e7e8ea;
+    --muted: #8b9099;
+    --yours: #6d83f2;
+    --focus: #6d83f2;
+  }
+}
+* { box-sizing: border-box; min-width: 0; }
+html, body { height: 100%; margin: 0; }
+/* It takes the room it's given: a window of its own, or the place beside the chat. */
+body {
+  --wide: min(100vw - 28px, (100vh - 130px) * 16 / 9);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  background: var(--bg); color: var(--text);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  overflow: hidden; user-select: none; -webkit-user-select: none;
+}
+header { width: var(--wide); display: flex; align-items: center; gap: 16px; height: 36px; flex: none; }
+.name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name:last-child { text-align: right; }
+.name.yours { color: var(--yours); }
+.points { font-size: 26px; line-height: 1; font-variant-numeric: tabular-nums; }
+svg {
+  width: var(--wide); aspect-ratio: 16 / 9; flex: none; touch-action: none;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 12px;
+}
+svg path { stroke: var(--line); stroke-width: 2; stroke-dasharray: 10 14; }
+svg rect, svg circle { fill: var(--text); }
+svg rect.yours { fill: var(--yours); }
+svg .off { opacity: 0.3; }
+footer { width: max(var(--wide), min(100vw - 28px, 420px)); display: flex; align-items: center; gap: 12px; height: 54px; flex: none; }
+footer p { flex: 1; margin: 0; color: var(--muted); }
+#buttons { display: flex; gap: 8px; flex: none; }
+button {
+  min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: none; color: var(--text); font: inherit; cursor: pointer;
+}
+button:hover { background: var(--hover); }
+button.main { background: var(--strong); border-color: var(--strong); color: #fff; }
+button.main:hover { opacity: 0.9; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
