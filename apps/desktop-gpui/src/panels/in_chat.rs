@@ -29,7 +29,7 @@ use super::doing::doing;
 use super::work::{self, StepIs};
 use super::{ASK_EVERY, closed};
 use crate::agent_word::{self, Whose, needs_a_yes};
-use crate::ai_field::Trip;
+use crate::ai_field::{JobEnd, Trip};
 use crate::at_work::{AtWork, Ball, Is, OnPress, Press, Question, Says, Stands, Step, Work};
 use crate::ball::{Pattern, State, ball};
 use crate::shell::Shell;
@@ -343,6 +343,23 @@ impl Shell {
         self.panels_here().iter().find(|panel| {
             panel.bot.id == agent && panel.job.as_ref().is_some_and(|job| job.order == order)
         })
+    }
+
+    /// How the job that `agent` did for `order` in the open channel ended, by its page.
+    pub(crate) fn job_ended(&self, order: MessageId, agent: UserId) -> JobEnd {
+        let Some(tab) = self.tab_of_job((order, agent)) else {
+            return JobEnd::NoPage;
+        };
+        let held = self.panels.held.get(&PanelKey::from(tab));
+        let page = held
+            .and_then(PanelShows::page)
+            .filter(|_| is_over(tab))
+            .and_then(|page| work::Work::read(&page.content, true));
+        match page.map(|work| work.stands) {
+            Some(work::Stands::Done) => JobEnd::Done,
+            Some(stands) if stands.is_over() => JobEnd::Otherwise,
+            _ => JobEnd::NotKnown,
+        }
     }
 
     /// Whether `user` is known to be an agent, in this channel or anywhere.

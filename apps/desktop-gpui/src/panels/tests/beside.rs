@@ -36,6 +36,7 @@ fn with_a_result<'a>(cx: &'a mut TestAppContext) -> Opened<'a> {
 
 /// Draws until nothing is on its way, and says how many frames that were. Then nothing is drawn:
 /// the shell asks for frames at rest too, to know how long they take, but draws nothing for them.
+/// Only the light round a field that asks an agent may breathe in them, once.
 fn until_still(o: &mut Opened<'_>) -> usize {
     let moves = |o: &mut Opened<'_>| o.shell(|s, _, _| s.beside.moves());
     let drawn = |o: &mut Opened<'_>| {
@@ -53,7 +54,10 @@ fn until_still(o: &mut Opened<'_>) -> usize {
     frame(o.cx);
     let before = drawn(o);
     (0..5).for_each(|_| _ = frame(o.cx));
-    assert_eq!(drawn(o), before, "nothing is drawn at rest");
+    let breath = u64::from(o.shell(|s, _, _| s.asks_agent().is_some()));
+    for (now, before) in drawn(o).into_iter().zip(before) {
+        assert!(now - before <= breath as _, "nothing is drawn at rest");
+    }
     frames
 }
 

@@ -924,6 +924,13 @@ impl TextInput {
         Some(bounds.origin + in_view(at - self.scroll, bounds.size))
     }
 
+    /// Where the caret is on screen, from the window's left, as of the last frame.
+    pub(crate) fn caret_at(&self) -> Option<Pixels> {
+        let (layout, bounds) = (self.last_layout.as_ref()?, self.last_bounds?);
+        let at = layout.position_for(self.shown(self.cursor_offset()));
+        Some(bounds.origin.x + in_view(at - self.scroll, bounds.size).x)
+    }
+
     /// Where its text is on screen, as of the last frame.
     pub(crate) fn drawn_at(&self) -> Option<Bounds<Pixels>> {
         self.last_bounds

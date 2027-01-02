@@ -699,6 +699,8 @@ impl Shell {
             cx.observe_global::<crate::text_input::YouWrote>(|this, _| {
                 this.game_inside.you_did_something()
             }),
+            // A key that's a command never comes to the listeners of the page.
+            cx.observe_keystrokes(|this, _, _, cx| this.you_are_here(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
@@ -3830,6 +3832,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| {
                 this.game_inside.you_did_something();
+                this.you_are_here(cx);
                 this.talk_key_down(ev, cx);
             }))
             .capture_key_up(cx.listener(|this, ev, _, cx| {
