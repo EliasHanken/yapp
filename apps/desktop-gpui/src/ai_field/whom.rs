@@ -96,6 +96,7 @@ impl Shell {
             return;
         };
         let says = format!("Asking {}", shown_name(&agent));
+        self.ai_field.told = None;
         self.ai_field.whom.set(channel, agent, &self.client);
         self.say(says, gpui::accesskit::Live::Polite, cx);
     }

@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, prelude::FluentBuilder as _,
 };
 use yapp_client_core::{AgentChoice, ChosenFor, Speed};
-use yapp_domain::{ChannelId, UserId, mentions_bot};
+use yapp_domain::{ChannelId, MessageId, UserId, mentions_bot};
 use yapp_protocol::agent_offer::AgentWay;
 use yapp_protocol::agents::AgentDto;
 use yapp_protocol::http::UserDto;
@@ -66,9 +66,19 @@ pub(super) fn choice_of(agent: &AgentDto, chosen: &ChosenFor) -> AgentChoice {
     }
 }
 
-/// It may change something, or nobody said that it may not.
-fn narrows(chosen: &ChosenFor) -> bool {
-    !matches!(chosen.way, None | Some(AgentWay::Build))
+/// With this way nothing is changed.
+fn narrows(way: Option<AgentWay>) -> bool {
+    !matches!(way, None | Some(AgentWay::Build))
+}
+
+/// The order of which it was said that it goes as more than was chosen: sent again, it does. What was
+/// chosen stays, and any change makes it another order.
+#[derive(PartialEq)]
+pub(super) struct Told {
+    agent: UserId,
+    channel: Option<ChannelId>,
+    answers: Option<MessageId>,
+    text: String,
 }
 
 /// What goes out of the field.
@@ -110,6 +120,17 @@ impl Shell {
             let chosen = self.client.chosen_for(agent);
             self.ai_field.chosen.insert(agent, chosen);
         }
+        // It can go as it was meant again.
+        if self.ai_field.told.is_some() && self.can_narrow(agent) {
+            self.ai_field.told = None;
+        }
+    }
+
+    /// Whether `agent` offers to do no more than was chosen.
+    fn can_narrow(&self, agent: UserId) -> bool {
+        let chosen = self.chosen_for(agent);
+        let offer = self.offer_of(agent);
+        offer.is_some_and(|offer| narrows(choice_of(offer, &chosen).way))
     }
 
     /// Something else is chosen for the agent that the field asks.
@@ -119,6 +140,7 @@ impl Shell {
         };
         let mut chosen = self.chosen_for(agent);
         change(&mut chosen);
+        self.ai_field.told = None;
         self.client.set_chosen_for(agent, &chosen);
         self.ai_field.chosen.insert(agent, chosen);
         // You're at the next one: the line says what this does, and no longer how the last one ended.
@@ -133,45 +155,53 @@ impl Shell {
         }
     }
 
-    /// `text` as an order to the agent that the field asks, with what's lit, or why it isn't sent.
+    /// `text` as an order to the agent that the field asks, with what's lit, or why it isn't sent. One
+    /// that was to be an Ask or a Plan goes as more only once that was said for this very order.
     pub(super) fn ordered(&mut self, text: String) -> Result<Sends, String> {
         let Some(agent) = self.asks_agent().cloned() else {
             return Ok(text.into());
         };
-        let chosen = self.chosen_for(agent.id);
+        let told = self.ai_field.told.take();
         if let Some(why) = self.why_not_so(&text) {
             return Err(why);
         }
-        let text = super::order(&agent.username, &text);
-        if let Some(offer) = self.offer_of(agent.id) {
-            let choice = choice_of(offer, &chosen);
-            return Ok(Sends { text, choice });
+        let chosen = self.chosen_for(agent.id);
+        let offer = self.offer_of(agent.id);
+        let choice = offer.map_or_else(AgentChoice::default, |offer| choice_of(offer, &chosen));
+        let sends = Sends {
+            text: super::order(&agent.username, &text),
+            choice,
+        };
+        let goes_as_more = narrows(chosen.way) && !narrows(sends.choice.way);
+        let now = Told {
+            agent: agent.id,
+            channel: self.channel,
+            answers: self.composer.replying_to().map(|to| to.message.id),
+            text,
+        };
+        if !goes_as_more || told.as_ref() == Some(&now) {
+            return Ok(sends);
         }
         let name = shown_name(&agent);
-        match self.asked_here() {
-            _ if !narrows(&chosen) => Ok(text.into()),
-            // Nobody knows yet what there is to choose.
-            None => Err(format!(
+        // Nobody knows yet what there is to choose.
+        let Some(here) = self.asked_here() else {
+            return Err(format!(
                 "what {name} offers isn't known yet. Try again in a moment"
-            )),
-            // It takes no orders here, so it's for nothing but to be read.
-            Some(here) if here.channel.is_some() && here.channel != self.channel => Ok(text.into()),
-            // It offered more when this was chosen. Once it's been said, it's yours to send.
-            Some(_) => {
+            ));
+        };
+        let why = match here.channel.is_some() && here.channel != self.channel {
+            true => format!(
+                "{name} takes no orders in {}, as far as YAPP knows. If it does, it may change things",
+                self.channel_as_said()
+            ),
+            false => {
                 let way = WAYS.iter().find(|way| Some(way.0) == chosen.way);
                 let way = way.map_or("this", |way| way.1);
-                let says = format!(
-                    "{name} doesn't offer {way} now, so it may change things. Send it again if that's fine"
-                );
-                let chosen = ChosenFor {
-                    way: None,
-                    ..chosen
-                };
-                self.client.set_chosen_for(agent.id, &chosen);
-                self.ai_field.chosen.insert(agent.id, chosen);
-                Err(says)
+                format!("{name} doesn't offer {way} now, so it may change things")
             }
-        }
+        };
+        self.ai_field.told = Some(now);
+        Err(format!("{why}. Send it again if that's fine"))
     }
 
     /// The one that the order `text` in `channel` is to, and its words as you wrote them.

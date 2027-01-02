@@ -198,6 +198,7 @@ impl Shell {
         if self.asks_agent().is_some() {
             self.ai_field.typed = Some(cx.background_executor().now());
             self.ai_field.followed.goes_on();
+            self.ai_field.told = None;
         }
     }
 

@@ -209,6 +209,99 @@ fn an_ask_never_quietly_becomes_more(cx: &mut TestAppContext) {
     assert_eq!(text(&mut o), "and green?");
 }
 
+/// What's offered no longer, and back again.
+#[derive(Clone, Copy, Debug)]
+enum Gone {
+    /// Its program says nothing of it any more.
+    All,
+    /// It takes its orders in another channel, as far as the app heard.
+    Elsewhere,
+    /// Only Build is left.
+    ButBuild,
+}
+
+const GONE: [Gone; 3] = [Gone::All, Gone::Elsewhere, Gone::ButBuild];
+
+fn goes(o: &mut Opened<'_>, [general, plans]: [ChannelId; 2], gone: Gone) {
+    offers(o, general, |atlas| match gone {
+        Gone::All => {
+            atlas.ways.clear();
+            atlas.channel = None;
+        }
+        Gone::Elsewhere => atlas.channel = Some(plans),
+        Gone::ButBuild => atlas.ways.retain(|way| *way == AgentWay::Build),
+    });
+}
+
+/// Whether `text` goes out, in a field that's empty.
+fn goes_out(o: &mut Opened<'_>, text: &str) -> bool {
+    let rows = |o: &mut Opened<'_>| {
+        o.run_jobs();
+        o.shell(|s, _, _| s.list_of(ComposeTarget::Channel).map(|list| list.len()))
+    };
+    let before = rows(o);
+    o.cx.simulate_input(text);
+    o.press("enter");
+    rows(o) > before
+}
+
+/// The yes is for that order alone. What was chosen stays, and holds once it's offered again.
+#[gpui::test]
+fn a_yes_to_more_is_for_one_order(cx: &mut TestAppContext) {
+    let (mut o, channels) = with_offer(cx, |_| {});
+    click(&mut o, "way-ask");
+    for gone in GONE {
+        goes(&mut o, channels, gone);
+        assert!(!goes_out(&mut o, "is it blue?"), "{gone:?}: said first");
+        assert!(goes_out(&mut o, ""), "{gone:?}: the same one again");
+        assert!(!goes_out(&mut o, "is it blue?"), "{gone:?}: a new order");
+        offers(&mut o, channels[0], |_| {});
+        assert!(goes_out(&mut o, ""), "{gone:?}: it can be an Ask again");
+        let chosen = o.shell(|s, _, _| s.client.last_choice());
+        assert_eq!(chosen.and_then(|c| c.way), Some(AgentWay::Ask), "{gone:?}");
+    }
+}
+
+/// It's another order once anything of it changed, also if it was changed back.
+#[gpui::test]
+fn a_changed_order_is_said_anew(cx: &mut TestAppContext) {
+    let (mut o, channels) = with_offer(cx, |_| {});
+    click(&mut o, "way-ask");
+    for gone in GONE {
+        goes(&mut o, channels, gone);
+        assert!(!goes_out(&mut o, "is it blue?"), "{gone:?}");
+        assert!(!goes_out(&mut o, "?"), "{gone:?}: more words");
+        o.cx.simulate_input("!");
+        o.press("backspace");
+        assert!(!goes_out(&mut o, ""), "{gone:?}: changed back");
+
+        // To another channel and back.
+        for channel in [channels[1], channels[0]] {
+            o.shell(|s, _, cx| s.select_channel(channel, cx));
+            settles(&mut o);
+        }
+        o.shell(|s, window, cx| s.focus_composer_of(ComposeTarget::Channel, window, cx));
+        assert!(!goes_out(&mut o, ""), "{gone:?}: from elsewhere");
+
+        // To another agent and back.
+        for name in ["Forge", "Atlas"] {
+            o.shell(|s, _, cx| {
+                let all = s.agents_to_ask();
+                let one = all.iter().find(|one| one.bot.display_name == name);
+                let one = one.expect("here").bot.clone();
+                s.ask_this_one(one, cx);
+            });
+        }
+        assert!(!goes_out(&mut o, ""), "{gone:?}: another agent between");
+
+        // Offered for a moment, and gone again.
+        offers(&mut o, channels[0], |_| {});
+        goes(&mut o, channels, gone);
+        assert!(!goes_out(&mut o, ""), "{gone:?}: it was back");
+        assert!(goes_out(&mut o, ""), "{gone:?}: and now it's said");
+    }
+}
+
 /// Each agent has its own, also after a restart.
 #[gpui::test]
 fn its_kept_for_each_agent(cx: &mut TestAppContext) {

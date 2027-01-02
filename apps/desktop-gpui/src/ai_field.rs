@@ -81,6 +81,8 @@ pub(crate) struct AiField {
     speeds: ContextMenu<()>,
     /// What you chose for each of your agents.
     chosen: HashMap<UserId, ChosenFor>,
+    /// What you may send again though it goes as more than you chose.
+    told: Option<ways::Told>,
     /// Plans you said yes to just now.
     building: HashSet<MessageId>,
     /// Where the ball of whoever is asked is.
@@ -114,6 +116,7 @@ impl AiField {
             out_of_sight: HashSet::new(),
             speeds: ContextMenu::new(cx),
             chosen: HashMap::new(),
+            told: None,
             building: HashSet::new(),
             seat: trip::Seat::default(),
             sent: Default::default(),
@@ -262,6 +265,7 @@ impl Shell {
             if self.asks_agent().is_some() {
                 self.say("Writing to people", gpui::accesskit::Live::Polite, cx);
             }
+            self.ai_field.told = None;
             self.ai_field.whom.back_to_chat(channel, &self.client);
             self.close_ai_menus();
         }
@@ -297,6 +301,7 @@ impl Shell {
     /// Another channel is open: its field is as it was left, at once.
     pub(crate) fn ai_field_elsewhere(&mut self, cx: &mut Context<Self>) {
         self.ai_field.turned = None;
+        self.ai_field.told = None;
         self.ai_field.sent.forget();
         self.close_ai_menus();
         if let Some(channel) = self.channel {
