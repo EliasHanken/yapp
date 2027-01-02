@@ -52,7 +52,10 @@ assert not re.search(r"--password|--apple-id|--key-id|--issuer|APPLE_PASSWORD", 
     "no Apple credential ever passes through the script"
 assert "--options runtime" in code and "--timestamp" in code and '--entitlements "$entitlements"' in code
 assert "codesign --verify --deep --strict" in code and "stapler validate" in code and "spctl --assess -vv" in code
-assert "--profile dist" in code and "--profile dist" in workflow
+# A `dist` build is also what refuses a libwebrtc somebody built (crates/media-livekit/build/checked.rs).
+for name, text in (("release-macos.sh", release), ("desktop-release.yml", workflow)):
+    builds = [l.strip() for l in text.splitlines() if "cargo build" in l and not l.lstrip().startswith("#")]
+    assert builds and all("cargo build --profile dist" in l for l in builds), f"{name}: a release is built with --profile dist: {builds}"
 
 cargo = open("Cargo.toml").read()
 dist = re.search(r"^\[profile\.dist\]\n(.*?)(?:\n\n|\Z)", cargo, re.S | re.M).group(1)
@@ -106,6 +109,11 @@ assert len(ups) == 3 and "downloads/" in ups[0] and ups[1].endswith('.json.sig"'
     f"upload order: download, signature, manifest: {ups}"
 assert "--max-redirs 0" in pcode and "--proto =https" in pcode, "what was published is fetched as the app fetches it"
 import subprocess
+# "I built libwebrtc myself" is for a person to set by hand: only these speak of it.
+own = subprocess.run(["git", "grep", "-l", "YAPP_OWN_WEBRTC"], capture_output=True, text=True).stdout.split()
+assert set(own) <= {"crates/licences/built-in.txt", "crates/licences/by-hand.toml", "crates/media-livekit/build/checked.rs",
+                    "crates/media-livekit/tests/own_webrtc.rs", "docs/development.md", "docs/ops/releasing.md",
+                    "packaging/check.sh"}, f"YAPP_OWN_WEBRTC is never set for anybody: {own}"
 tracked = subprocess.run(["git", "grep", "-l", "-e", "YAPP update signing key", "-e", "BEGIN PRIVATE KEY"],
                          capture_output=True, text=True).stdout.split()
 assert set(tracked) <= {"crates/update-tool/src/main.rs", "packaging/check.sh"}, \

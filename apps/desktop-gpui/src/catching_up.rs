@@ -31,10 +31,12 @@ use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::message_list::{now_ms, past_label};
 use crate::popover::pressed_at;
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::ghost_button;
 use crate::ui::focus::reachable;
+use crate::ui::tooltip::Tips as _;
 use crate::unread::badge;
 
 actions!(
@@ -265,7 +267,7 @@ impl Shell {
                     )
                     .child(
                         ghost_button("mark-new-read", "Mark as read", &t)
-                            .tooltip(crate::ui::tooltip::Tooltip::with_keys(
+                            .tip(crate::ui::tooltip::Tooltip::with_keys(
                                 "Mark as read",
                                 Some(crate::keys::MARK_READ.shown()),
                                 t,
@@ -322,7 +324,8 @@ impl Shell {
                         cx.notify();
                     }))
                     .child(format!("{n} new"))
-                    .child(icon(Icon::Unfold, 14.0, c.on_strong)),
+                    .child(icon(Icon::Unfold, 14.0, c.on_strong))
+                    .child(self.toast_room.keeps_off(Part::Messages)),
             )
             .into_any_element()
     }

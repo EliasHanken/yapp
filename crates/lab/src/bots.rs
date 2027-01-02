@@ -21,7 +21,7 @@ use yapp_protocol::panels::{AddPanelRequest, PanelAnswer, PanelDto, PanelState, 
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::api::{Api, Session};
-use crate::seed::{channel_named, community, password};
+use crate::seed::{channel_named, community, password, proof};
 use crate::story::Story;
 
 /// How long the bots' process has to say it's there.
@@ -43,7 +43,9 @@ pub async fn add_official(server: &str, story: &Story) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for app in &official.apps {
         let path = ["v1", "workspaces", &community, "apps"];
-        let _: InstallAppResponse = (owner.post(&path, &as_asked(app)?).await)
+        let _: InstallAppResponse = (owner
+            .post(&path, &as_asked(app, &story.owner().name)?)
+            .await)
             .with_context(|| format!("adding {}", app.manifest["name"]))?;
         names.push(app.manifest["name"].as_str().unwrap_or_default().to_owned());
     }
@@ -385,8 +387,8 @@ pub async fn installation(owner: &Session, community: &str, app: &str) -> Result
     installed.with_context(|| format!("{app} isn't installed"))
 }
 
-/// Install `app` with what its latest version asks for.
-pub fn as_asked(app: &AppDto) -> Result<InstallAppRequest> {
+/// Install `app` with what its latest version asks for, as `who`.
+pub fn as_asked(app: &AppDto, who: &str) -> Result<InstallAppRequest> {
     let version = app.manifest["version"].as_str();
     let scopes = app.manifest["scopes"].as_array();
     Ok(InstallAppRequest {
@@ -401,5 +403,6 @@ pub fn as_asked(app: &AppDto) -> Result<InstallAppRequest> {
                 actions => serde_json::from_value(actions.clone())?,
             },
         },
+        proof: Some(proof(who)),
     })
 }

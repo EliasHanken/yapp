@@ -395,6 +395,7 @@ impl Focusable for ChannelEditor {
 
 impl Render for ChannelEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         if let Some((page, _)) = &self.access_page {
             return page.clone().into_any_element();
         }
@@ -438,11 +439,10 @@ impl Render for ChannelEditor {
                 d.child(form::field("Topic", &self.topic, &t, window, cx))
             })
             .when_some(hint, |d, (text, over)| {
-                d.child(
-                    div()
-                        .text_color(if over { c.danger } else { c.muted })
-                        .child(text),
-                )
+                d.child(match over {
+                    true => crate::ui::problem::too_long(text, &t),
+                    false => note(text, &t),
+                })
             })
             .children(self.render_slow_mode(cx))
             .children(self.render_access(cx))

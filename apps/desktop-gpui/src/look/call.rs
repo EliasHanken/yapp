@@ -126,6 +126,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 sharing: (call.theirs && nth == 1).then_some(ShareDto {
                     kind: Some(ShareKind::Screen),
                     since: OffsetDateTime::UNIX_EPOCH,
+                    sound: true,
                 }),
                 camera: call.cameras && nth % 2 == 1,
                 muted_by_staff: false,
@@ -137,6 +138,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 second_share: (call.theirs && call.second && nth == 1).then_some(ShareDto {
                     kind: Some(ShareKind::Window),
                     since: OffsetDateTime::UNIX_EPOCH,
+                    sound: false,
                 }),
                 asking: (call.agent && nth == 1).then_some(agent),
             })
@@ -244,6 +246,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             let shares = vec![WatchedShareDto {
                 user_id,
                 watchers: watchers.take(2).collect(),
+                up_to: None,
             }];
             let channel = shell.channel?;
             // Who watches is only known once the server spoke of the seats, yours too.

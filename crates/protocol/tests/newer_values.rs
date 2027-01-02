@@ -171,6 +171,23 @@ fn what_a_friend_does_in_a_newer_way_is_unknown() {
     }
 }
 
+/// No `Unknown` of its own: whatever else an agent does, it's working.
+#[test]
+fn a_kind_of_work_from_a_newer_server_is_work() {
+    use yapp_protocol::agent_doing::AgentDoingKind;
+    for newer in ["reviewing", "unknown", ""] {
+        let ServerFrame::AgentDoing(now) = frame(golden_with(
+            "frame_agent_doing",
+            "/d/doing/kind",
+            newer.into(),
+        )) else {
+            panic!("agent.doing");
+        };
+        let doing = now.doing.unwrap();
+        assert_eq!(doing.kind, AgentDoingKind::Working, "{newer}");
+    }
+}
+
 #[test]
 fn a_poll_choice_from_a_newer_server_is_unknown() {
     let m: MessageDto = decode(golden_with(

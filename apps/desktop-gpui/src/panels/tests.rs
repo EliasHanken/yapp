@@ -3,7 +3,10 @@
 //! are made up here; nothing connects.
 
 mod adding;
+mod beside;
 mod chart;
+mod ended;
+mod in_chat;
 mod jobs;
 mod lines;
 mod live_lines;
@@ -330,7 +333,9 @@ fn an_old_page_stays_and_says_what_it_is(cx: &mut TestAppContext) {
     });
     assert!(says(&mut o, "You're offline"));
     assert!(says(&mut o, "Ada leads"));
-    assert!(says(&mut o, "Press again, not while you're offline"));
+    let tree = a11y_tree::tree(o.cx);
+    let button = tree.labelled("Press again, not while you're offline");
+    assert!(button.disabled);
 }
 
 /// The frames of `panels.v1`, made up.
@@ -653,6 +658,27 @@ fn it_fits_a_narrow_window_and_a_wide_one_light_and_dark(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn tabs_that_fit_dont_scroll_and_of_many_the_open_one_is_in_sight(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..14).map(|n| format!("Scores of week {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut o, _) = games(cx, &names[..2]);
+    resize(&mut o, WIDE);
+    let most = o.shell(|s, _, _| s.panels.tabs_scroll.max_offset().x);
+    assert_eq!(most, px(0.0));
+    let (mut o, _) = games(cx, &names);
+    resize(&mut o, (900.0, 600.0));
+    for n in [13, 3, 9] {
+        open_nth(&mut o, n);
+        o.cx.run_until_parked();
+        let row = o.cx.debug_bounds("panel-tabs").expect("the row");
+        let name: &'static str = format!("panel-tab-{}", n + 1).leak();
+        let tab = o.cx.debug_bounds(name).expect("a tab");
+        let whole = row.left() <= tab.left() && tab.right() <= row.right();
+        assert!(whole, "{n}: {tab:?} in {row:?}");
+    }
+}
+
+#[gpui::test]
 fn the_search_finds_the_open_channels_panels(cx: &mut TestAppContext) {
     let (mut o, _) = games(cx, &["Scores"]);
     o.cx.simulate_keystrokes("cmd-k");
@@ -970,7 +996,7 @@ fn no_enter_sends_what_came_under_a_panel(cx: &mut TestAppContext) {
     assert_eq!(box_has(&mut o), ("Firstly".to_owned(), true));
 }
 
-/// ⌘J's list is drawn over the message box, which isn't there under a panel.
+/// ⇧⌘J's list is drawn over the message box, which isn't there under a panel.
 #[gpui::test]
 fn the_actions_neither_open_nor_stay_open_under_a_panel(cx: &mut TestAppContext) {
     let (mut o, _) = games(cx, &["Scores"]);
@@ -979,12 +1005,12 @@ fn the_actions_neither_open_nor_stay_open_under_a_panel(cx: &mut TestAppContext)
         |o: &mut Opened<'_>| o.shell(|s, window, _| s.panels.page.is_focused(window));
     open_nth(&mut o, 0);
     answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
-    o.cx.simulate_keystrokes("cmd-j");
+    o.cx.simulate_keystrokes("cmd-shift-j");
     assert!(!actions(&mut o));
     assert!(page_has_them(&mut o));
     assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
     // It's open over the chat when you go to the panel.
-    o.cx.simulate_keystrokes("ctrl-pageup cmd-j");
+    o.cx.simulate_keystrokes("ctrl-pageup cmd-shift-j");
     assert!(actions(&mut o));
     o.cx.simulate_keystrokes("ctrl-pagedown");
     o.cx.run_until_parked();
@@ -1173,7 +1199,7 @@ fn long_answers_leave_room_for_the_page(cx: &mut TestAppContext) {
     }
     let page = o.cx.debug_bounds("panel-page").expect("a page");
     // The lowest window the app has, and the longest answer a card shows.
-    assert!(page.size.height > px(90.0), "{page:?}");
+    assert!(page.size.height > px(70.0), "{page:?}");
 }
 
 #[gpui::test]
@@ -1193,16 +1219,19 @@ fn an_older_list_doesnt_win(cx: &mut TestAppContext) {
 fn a_told_list_is_asked_for_after_a_moment_unless_you_did_it(cx: &mut TestAppContext) {
     let (mut o, channel_id) = games(cx, &["Scores"]);
     let panel = open_nth(&mut o, 0);
-    let told = |o: &mut Opened<'_>| {
+    // Within one update: the moment may be none at all, and is over by the next.
+    let told = |o: &mut Opened<'_>, times: usize| {
         o.shell(|s, _, cx| {
             let before = s.panels.lists_asked;
-            let went = Vec::new();
-            s.on_event(Some(ClientEvent::PanelsChanged { channel_id, went }), cx);
+            for _ in 0..times {
+                let went = Vec::new();
+                s.on_event(Some(ClientEvent::PanelsChanged { channel_id, went }), cx);
+            }
             s.panels.lists_asked - before
         })
     };
     let before = o.shell(|s, _, _| s.panels.lists_asked);
-    assert_eq!((told(&mut o), told(&mut o)), (0, 0));
+    assert_eq!(told(&mut o, 2), 0);
     o.cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     o.cx.run_until_parked();
@@ -1218,7 +1247,7 @@ fn a_told_list_is_asked_for_after_a_moment_unless_you_did_it(cx: &mut TestAppCon
         };
         s.press_bot_button(press(button), cx);
     });
-    assert_eq!(told(&mut o), 1, "at once after your own press");
+    assert_eq!(told(&mut o, 1), 1, "at once after your own press");
 }
 
 /// Run alone with `YAPP_MEASURE_PANELS=1` and `--nocapture`.

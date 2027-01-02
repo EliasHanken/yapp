@@ -21,7 +21,7 @@ use crate::selectable_text::SelectableText;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
-use crate::ui::button::{ghost_button, not_yet, primary_button};
+use crate::ui::button::{ghost_button, ghost_button_if, not_yet, primary_button};
 use crate::ui::card_parts::framed;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -448,15 +448,18 @@ impl Comments {
             let who = name_of(thread.done_by.as_ref());
             format!("Done · {who}, {}", ago(ms(at), now, &self.tz))
         });
-        let label = match thread.words.trim() {
-            "" => "About this page".to_owned(),
-            words => format!("About {}", quoted(words)),
+        let about = match thread.words.trim() {
+            "" => "this page".to_owned(),
+            words => quoted(words),
         };
+        // Each thread has both buttons: they say which one they're for.
+        let spoken = |does: &str| SharedString::from(format!("{does}: about {about}"));
+        let (answer, close) = (spoken("Answer"), spoken(done.1));
         div()
             .id(id("doc-thread", of))
             .debug_selector(|| "doc-thread".to_owned())
             .role(Role::ListItem)
-            .aria_label(SharedString::from(label))
+            .aria_label(SharedString::from(format!("About {about}")))
             .flex_none()
             .p(Theme::space(3))
             .flex()
@@ -494,13 +497,15 @@ impl Comments {
                         .gap(Theme::space(1))
                         .child(
                             ghost_button(id("doc-thread-answer", of), "Answer", &t)
+                                .aria_label(answer)
                                 .debug_selector(|| "doc-thread-answer".to_owned())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.answer_in(of, window, cx)
                                 })),
                         )
                         .child(
-                            ghost_button(id(done.0, of), done.1, &t)
+                            ghost_button_if(!self.waits(of), id(done.0, of), done.1, &t)
+                                .aria_label(close)
                                 .debug_selector(move || done.0.to_owned())
                                 .when(self.waits(of), |d| not_yet(d, WAITS))
                                 .on_click(cx.listener(move |this, _, _, cx| {

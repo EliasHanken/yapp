@@ -35,7 +35,7 @@ use windows::core::{HSTRING, w};
 use super::picture::Drawn;
 use super::{Item, Press, Shows, Taskbar, Told};
 
-mod dark;
+pub(crate) mod dark;
 
 /// The taskbar tells of the icon with it.
 const FROM_ICON: u32 = WM_APP;

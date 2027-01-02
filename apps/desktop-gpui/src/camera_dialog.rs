@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 use crate::ui::over_buttons;
 use crate::ui::scrollbar::Scrolls as _;
 
@@ -261,6 +262,7 @@ impl CameraDialog {
 
 impl Render for CameraDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let high = over_buttons::room(window);
@@ -284,11 +286,7 @@ impl Render for CameraDialog {
             .text_size(px(t.size.caption))
             .text_color(c.muted)
             .child(icon(Icon::PrivateChannel, 13.0, c.muted))
-            .child(
-                div()
-                    .min_w_0()
-                    .child("Backgrounds are made on this computer."),
-            );
+            .child(note("Backgrounds are made on this computer.", &t).min_w_0());
         let choices = div()
             .id("camera-dialog-choices")
             .min_h_0()

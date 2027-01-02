@@ -10,7 +10,7 @@
 #[cfg(any(windows, test))]
 mod picture;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 pub(crate) use windows::handle;
 
@@ -27,7 +27,6 @@ use yapp_domain::ChannelId;
 
 use crate::call_button::{MicrophonePress, press_microphone};
 use crate::lifecycle::{self, PutAway};
-use crate::notifications::deliver;
 use crate::notifications::rules::{Notice, Post, Tag};
 use crate::shell::Shell;
 
@@ -547,7 +546,7 @@ impl Shell {
         if prefs.said {
             return;
         }
-        deliver(vec![Post::Show(still_here(self.your_call()))], &mut **cx);
+        self.deliver(vec![Post::Show(still_here(self.your_call()))], cx);
         let client = self.client.clone();
         self.rt.spawn(async move {
             let said = StayPrefs {

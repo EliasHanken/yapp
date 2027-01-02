@@ -145,18 +145,18 @@ fn the_theme_changes_from_either_list(cx: &mut TestAppContext) {
     o.cx.simulate_input("theme dark");
     o.cx.simulate_keystrokes("enter");
     assert_eq!(chosen(&mut o), Appearance::Dark);
-    o.cx.simulate_keystrokes("cmd-j");
+    o.cx.simulate_keystrokes("cmd-shift-j");
     o.cx.simulate_input("light");
     assert!(at(&rows(&mut o), "Theme: light").is_some());
     o.cx.simulate_keystrokes("enter");
     assert_eq!(chosen(&mut o), Appearance::Light);
 }
 
-/// ⌘J is the same list, starting at the composer's part.
+/// ⇧⌘J is the same list, starting at the composer's part.
 #[gpui::test]
 fn the_composers_list_goes_on_with_the_rest_of_the_app(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx);
-    o.cx.simulate_keystrokes("cmd-j");
+    o.cx.simulate_keystrokes("cmd-shift-j");
     let shown = rows(&mut o);
     let (own, rest) = (at(&shown, "Create poll"), at(&shown, "Open settings"));
     assert!(own.is_some() && rest.is_some(), "{shown:?}");
@@ -306,4 +306,45 @@ fn enter_never_runs_what_took_the_place_of_your_choice(cx: &mut TestAppContext) 
     // Chosen anew, it does what it says: shows you to yourself first.
     o.cx.simulate_keystrokes("down enter");
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
+}
+
+/// It may fail after each pause in your typing.
+#[gpui::test]
+fn that_the_server_couldnt_search_is_said_when_theres_time(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx);
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("dark");
+    o.shell(|s, _, cx| {
+        let overlay = s.search_overlay().expect("open");
+        overlay.update(cx, |search, cx| {
+            search.server = super::ServerSearch::Failed("too slow".into());
+            cx.notify();
+        });
+    });
+    let tree = a11y_tree::tree(o.cx);
+    let why = "Server search failed: too slow";
+    assert!(tree.said().contains(&("Polite", why)), "{:?}", tree.said());
+}
+
+/// The menu of a community's name had rows of their own for these. Who types what stood there
+/// still finds them.
+#[gpui::test]
+fn what_the_menu_of_its_name_had_is_found_by_its_old_name(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx);
+    o.shell(|s, _, _| {
+        let home = &s.workspaces[0];
+        s.client.pretend_all_to_run(home.id, home.standing);
+    });
+    for (typed, found) in [
+        ("Members", "Show members"),
+        ("Change the look", "Look"),
+        (
+            "Welcome page and rules",
+            "Show the welcome page: help to begin, and the rules",
+        ),
+        ("New channel", "New channel"),
+    ] {
+        let rows = find(&mut o, typed);
+        assert!(at(&rows, found).is_some(), "{typed}: {rows:?}");
+    }
 }

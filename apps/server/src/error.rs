@@ -38,6 +38,13 @@ pub enum AppError {
     GamesOff,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
+    /// It has as many accounts as it takes (`--max-accounts`). `conflict`, whose message apps
+    /// since 0.0.8 show as it stands: a code of its own would read "Server error" in them.
+    #[error(
+        "this server is full and takes no new accounts right now. Your invite isn't used up. \
+         Ask whoever runs the server to make room, then try again"
+    )]
+    ServerFull,
     /// One answer for an unknown user, a wrong code and a used one.
     #[error("that username and recovery code don't work")]
     InvalidRecovery,
@@ -115,6 +122,13 @@ pub enum AppError {
     /// Somebody else has the task an agent wanted: the sentence says who.
     #[error("{0}")]
     TaskTaken(String),
+    /// Why a bot can't play in a voice room now (`bots.voice.v1`): each has a code of its own.
+    #[error("nobody is in that room")]
+    RoomEmpty,
+    #[error("as many bots play in that room as may")]
+    BotsFull,
+    #[error("it plays in as many rooms as it may")]
+    TooManyRooms,
     /// Closing a channel this way would take it from these people, who stand above whoever
     /// asks (`channel.access.v1`). All of them read it, as whoever asks does.
     #[error(
@@ -272,9 +286,14 @@ impl AppError {
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
-            AppError::Conflict(_) | AppError::ShutsOut(_) => ErrorCode::Conflict,
+            AppError::Conflict(_) | AppError::ShutsOut(_) | AppError::ServerFull => {
+                ErrorCode::Conflict
+            }
             AppError::WordsChanged { .. } => ErrorCode::WordsChanged,
             AppError::TaskTaken(_) => ErrorCode::TaskTaken,
+            AppError::RoomEmpty => ErrorCode::RoomEmpty,
+            AppError::BotsFull => ErrorCode::BotsFull,
+            AppError::TooManyRooms => ErrorCode::TooManyRooms,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
             AppError::VoiceMuted(_) => ErrorCode::VoiceMuted,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
@@ -327,9 +346,10 @@ impl AppError {
             AppError::InvalidTwoFactor { signing_in: false }
             | AppError::PasskeyRefused { signing_in: false } => StatusCode::BAD_REQUEST,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
-            AppError::UsernameTaken | AppError::NameTaken | AppError::RoleNameTaken => {
-                StatusCode::CONFLICT
-            }
+            AppError::UsernameTaken
+            | AppError::NameTaken
+            | AppError::RoleNameTaken
+            | AppError::ServerFull => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::InvalidManifest(_) | AppError::InvalidPage(_) => StatusCode::BAD_REQUEST,
@@ -348,6 +368,9 @@ impl AppError {
             | AppError::Conflict(_)
             | AppError::WordsChanged { .. }
             | AppError::TaskTaken(_)
+            | AppError::RoomEmpty
+            | AppError::BotsFull
+            | AppError::TooManyRooms
             | AppError::ShutsOut(_)
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut

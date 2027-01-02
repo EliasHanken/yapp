@@ -10,6 +10,9 @@
 
 mod support;
 
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::panic::Location;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,12 +33,57 @@ struct Heard {
     last: Option<Instant>,
     /// The last half second.
     recent: Vec<i16>,
+    /// All that came in the last [`KEPT`], silence too, and when.
+    lately: VecDeque<(Instant, Vec<i16>)>,
+}
+
+/// What is kept to say what was heard, and in which pieces that's said.
+const KEPT: Duration = Duration::from_secs(4);
+const PIECE: Duration = Duration::from_millis(200);
+
+impl Heard {
+    fn keep(&mut self, samples: &[i16]) {
+        let now = Instant::now();
+        self.lately.push_back((now, samples.to_vec()));
+        while (self.lately.front()).is_some_and(|(at, _)| now.duration_since(*at) > KEPT) {
+            self.lately.pop_front();
+        }
+    }
+
+    /// What came lately, oldest first: how much, how loud, and how much of it was the tone.
+    fn said(&self, hz: f64) -> String {
+        let now = Instant::now();
+        let silent = self.last.map(|at| now.duration_since(at));
+        let share = tone_share(&self.recent, hz);
+        let mut said = format!("last sound {silent:?} ago; the last half second {share:.2} tone");
+        for n in (1..=KEPT.as_millis() / PIECE.as_millis()).rev() {
+            let from = PIECE * u32::try_from(n).unwrap();
+            let there = self.lately.iter().filter(|(at, _)| {
+                let ago = now.duration_since(*at);
+                ago <= from && ago > from.saturating_sub(PIECE)
+            });
+            let piece: Vec<i16> = there.flat_map(|(_, samples)| samples).copied().collect();
+            let loudest = piece.iter().map(|sample| sample.unsigned_abs()).max();
+            let quiet = piece.iter().filter(|sample| sample.unsigned_abs() < 2);
+            write!(
+                said,
+                "\n  {from:?} ago: {} ms, loudest {}, {} ms of it nothing, {:.2} tone",
+                piece.len() / (SAMPLE_RATE as usize / 1000),
+                loudest.unwrap_or(0),
+                quiet.count() / (SAMPLE_RATE as usize / 1000),
+                tone_share(&piece, hz),
+            )
+            .unwrap();
+        }
+        said
+    }
 }
 
 fn ear() -> (Arc<Mutex<Heard>>, Hear) {
     let ear = Arc::new(Mutex::new(Heard::default()));
     let heard = ear.clone();
     let hear: Hear = Arc::new(move |_, samples| {
+        heard.lock().unwrap().keep(samples);
         if samples.iter().all(|sample| sample.unsigned_abs() < 100) {
             return;
         }
@@ -48,7 +96,19 @@ fn ear() -> (Arc<Mutex<Heard>>, Hear) {
     (ear, hear)
 }
 
-async fn hears(ear: &Mutex<Heard>, hz: f64) -> bool {
+/// Waits until a clean tone is heard, and says what was heard instead if it isn't.
+#[track_caller]
+fn hears(ear: &Mutex<Heard>, hz: f64) -> impl Future<Output = ()> {
+    let asked = Location::caller().line();
+    async move {
+        if !hears_it(ear, hz).await {
+            let said = ear.lock().unwrap().said(hz);
+            panic!("line {asked}, no clean tone at {hz} Hz: {said}");
+        }
+    }
+}
+
+async fn hears_it(ear: &Mutex<Heard>, hz: f64) -> bool {
     let from = Instant::now();
     eventually(|| async {
         let heard = ear.lock().unwrap();
@@ -109,23 +169,23 @@ async fn a_programs_sound_is_heard_by_those_who_listen_and_nobody_else(pool: PgP
 
     bob.set_share_volume(a.id, ShareVolume::FULL);
     bob.listen(a.id);
-    assert!(hears(&bob_hears, PLAYER.1).await);
+    hears(&bob_hears, PLAYER.1).await;
     assert!(all_see(&[b.id]).await);
     // The server looks after what is in the room: it leaves this there.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(hears(&bob_hears, PLAYER.1).await);
+    hears(&bob_hears, PLAYER.1).await;
 
     stack.stop_server().await;
     stack.start_server().await;
-    assert!(hears(&bob_hears, PLAYER.1).await);
+    hears(&bob_hears, PLAYER.1).await;
     assert!(all_see(&[b.id]).await, "after a restart");
-    assert!(hears(&bob_hears, PLAYER.1).await);
+    hears(&bob_hears, PLAYER.1).await;
 
     let shared = alice
         .share_only_sound(program(BROWSER, "Browser"), here)
         .await;
     assert_eq!(shared, Ok(()));
-    assert!(hears(&bob_hears, BROWSER.1).await);
+    hears(&bob_hears, BROWSER.1).await;
 
     alice.stop_only_sound();
     assert!(goes_quiet(&bob_hears).await);

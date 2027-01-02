@@ -49,13 +49,15 @@ impl Shell {
         }));
     }
 
-    /// The line saying who else is typing in the open channel, if anyone.
+    /// The line saying who else is typing in the open channel, if anyone. An agent of yours is
+    /// at work instead (`ai_field.rs`).
     pub(crate) fn typing_line(&self) -> Option<SharedString> {
         let channel = self.channel?;
         let names: Vec<String> = self
             .client
             .typing_in(channel)
             .into_iter()
+            .filter(|user| !self.is_your_agent(*user))
             .map(|user| self.name_of(channel, user))
             .collect();
         typing_line(&names).map(Into::into)

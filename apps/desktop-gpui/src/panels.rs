@@ -6,7 +6,11 @@
 mod adding;
 mod buttons;
 mod chart;
+mod doing;
 mod drawing;
+#[cfg(feature = "drawing-bench")]
+mod for_bench;
+mod in_chat;
 mod jobs;
 pub(crate) mod lines;
 mod looks;
@@ -16,6 +20,7 @@ mod presses;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod work;
 
 pub(crate) use drawing::{gives_way, soft_ends};
 use std::cell::Cell;
@@ -23,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
+use gpui::{AnyElement, Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
 use time::OffsetDateTime;
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
@@ -31,8 +36,8 @@ use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
-use self::chart::ChartStop;
 pub(crate) use self::chart::KEY_CONTEXT as CHART_CONTEXT;
+pub(crate) use self::chart::{ChartAt, ChartOn, ChartStop, settle_stops};
 pub(crate) use self::chart::{FirstStep, LastStep, StepAfter, StepBefore};
 use self::lines::LinesOn;
 use self::looks::Look;
@@ -41,6 +46,7 @@ use self::moving::Tick;
 use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
 use self::rows::RowList;
+use crate::beside_chat::Card;
 use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::search::PanelEntry;
@@ -78,6 +84,8 @@ pub(crate) struct Panels {
     held: HashMap<PanelKey, PanelShows>,
     /// The open channel's panel that's in its chat's place.
     open: Option<OpenPanel>,
+    /// The one that was beside the chat, until it's back in its card.
+    leaves: Option<OpenPanel>,
     /// Counts the times a page was asked for, so only the newest answer counts.
     asked: u64,
     tabs: Tabs,
@@ -93,10 +101,14 @@ pub(crate) struct Panels {
     agents: jobs::TabAgents,
     /// Whether you watch live lines on this device, once it's been read.
     watches: Cell<Option<bool>>,
+    /// The work of agents that's drawn in the chat.
+    in_chat: in_chat::InChat,
 }
 
 struct OpenPanel {
     key: PanelKey,
+    /// Opened from a card in the chat, in this row, it's beside the chat and not in its place.
+    beside: Option<i64>,
     scroll: ScrollHandle,
     kept_in_view: KeptInView,
     /// Its lists of rows, first to last.
@@ -113,6 +125,9 @@ struct OpenPanel {
     slow: bool,
     /// Why its page couldn't be fetched the last time.
     failed: Option<String>,
+    /// The page it shows is from before it was opened, the connection was lost or asking failed:
+    /// it may not be so any more.
+    old: bool,
     /// It was on screen in an active window at the last draw.
     in_sight: bool,
     /// Asks every [`ASK_EVERY`], and first says when it takes long.
@@ -125,6 +140,8 @@ struct OpenPanel {
     pressing: Option<Pressing>,
     pressed: Option<Press>,
     going: Option<Going>,
+    /// What's unfolded of an agent's job, and what changed on it.
+    work: work::Kept,
     /// How it's looked at while you try it.
     look: Look,
     /// When it's drawn again for what moves by itself.
@@ -144,6 +161,7 @@ impl Panels {
             show: cx.focus_handle(),
             held: HashMap::new(),
             open: None,
+            leaves: None,
             asked: 0,
             tabs: Tabs::new(cx),
             tabs_scroll: ScrollHandle::new(),
@@ -153,6 +171,7 @@ impl Panels {
             menu: ContextMenu::new(cx),
             agents: jobs::TabAgents::default(),
             watches: Cell::default(),
+            in_chat: in_chat::InChat::default(),
         }
     }
 
@@ -192,6 +211,12 @@ fn went(panel: &PanelDto, why: PanelGone) -> String {
     }
 }
 
+impl OpenPanel {
+    fn card(&self) -> Option<Card> {
+        Some(Card::Job(self.key.clone(), self.beside?))
+    }
+}
+
 impl Shell {
     /// The open channel's panels, in the order of their tabs.
     pub(crate) fn panels_here(&self) -> &[PanelDto] {
@@ -221,15 +246,67 @@ impl Shell {
         here.find(|panel| PanelKey::from(*panel) == *key)
     }
 
-    /// The panel that's open, in the chat's place.
+    /// The panel that's open, in the chat's place or beside it.
     pub(crate) fn open_panel(&self) -> Option<&PanelDto> {
         self.panel_here(&self.panels.open.as_ref()?.key)
+    }
+
+    /// Whether a panel is in the chat's place, by its tab.
+    pub(crate) fn panel_over_the_chat(&self) -> bool {
+        self.open_panel().is_some() && self.panel_beside_the_chat().is_none()
+    }
+
+    /// The panel that's open beside the chat.
+    pub(crate) fn panel_beside_the_chat(&self) -> Option<&PanelDto> {
+        let is_beside = self
+            .panels
+            .open
+            .as_ref()
+            .is_some_and(|open| open.beside.is_some());
+        self.open_panel().filter(|_| is_beside)
+    }
+
+    /// Draws the panel that was beside the chat and goes back into its card, as it was.
+    pub(crate) fn render_leaving_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.panels.open.is_some() {
+            return None;
+        }
+        self.panels.open = Some(self.panels.leaves.take()?);
+        let drawn = self.render_panel(window, cx);
+        self.panels.leaves = self.panels.open.take();
+        drawn
+    }
+
+    /// The panel that goes back into its card.
+    pub(crate) fn panel_that_leaves(&self) -> Option<Card> {
+        self.panels.leaves.as_ref()?.card()
+    }
+
+    /// What the panel beside the chat was opened from.
+    pub(crate) fn panel_card(&self) -> Option<Card> {
+        self.panel_beside_the_chat()?;
+        self.panels.open.as_ref()?.card()
+    }
+
+    pub(crate) fn forget_leaving_panel(&mut self) {
+        self.panels.leaves = None;
+    }
+
+    /// The panel beside the chat goes to where its tab opens it.
+    pub(crate) fn panel_takes_the_chats_place(&mut self) {
+        if let Some(open) = &mut self.panels.open {
+            open.beside = None;
+        }
     }
 
     /// Whether something is where the chat would be, a page or a panel, or you want only the
     /// call.
     pub(crate) fn chat_put_away(&self) -> bool {
-        self.page_open() || self.open_panel().is_some() || self.only_the_call()
+        self.page_open() || self.panel_over_the_chat() || self.only_the_call()
     }
 
     /// Fetch which panels `channel` has. The last fetched show meanwhile.
@@ -283,7 +360,12 @@ impl Shell {
     }
 
     /// `channel` has these `panels` now. The open one may have gone, or stopped.
-    fn panels_listed(&mut self, channel: ChannelId, panels: Vec<PanelDto>, cx: &mut Context<Self>) {
+    pub(crate) fn panels_listed(
+        &mut self,
+        channel: ChannelId,
+        panels: Vec<PanelDto>,
+        cx: &mut Context<Self>,
+    ) {
         if self.channel == Some(channel)
             && let Some(open) = self.open_panel()
         {
@@ -366,6 +448,9 @@ impl Shell {
         if self.channel != Some(channel) || held.is_some_and(|page| page.rev == rev) {
             return;
         }
+        if self.panels.open.is_none() {
+            return self.job_changed(panel, cx);
+        }
         // Out of sight it's asked for once it's back.
         let open = self.panels.open.as_mut();
         let Some(open) = open.filter(|open| open.key == *panel && open.in_sight) else {
@@ -391,12 +476,34 @@ impl Shell {
 
     /// Have panel `key` of the open channel in its chat's place.
     pub(crate) fn show_panel(&mut self, key: PanelKey, cx: &mut Context<Self>) {
+        self.put_panel(key, None, cx);
+    }
+
+    /// Have panel `key` of the open channel beside its chat, from its card in `row`, with the keys on its page. With a
+    /// call in view there's no room for that, and it's in the chat's place.
+    pub(crate) fn open_panel_beside(
+        &mut self,
+        key: PanelKey,
+        row: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let beside = self.chat_is().is_none().then_some(row);
+        self.put_panel(key, beside, cx);
+        self.focus_panel(window, cx);
+    }
+
+    fn put_panel(&mut self, key: PanelKey, beside: Option<i64>, cx: &mut Context<Self>) {
         self.close_pages(cx);
+        if let Some(open) = self.panels.open.as_mut().filter(|open| open.key == key) {
+            open.beside = beside;
+        }
         let open_now = self.panels.open.as_ref().map(|open| &open.key);
         if self.panel_here(&key).is_none() || open_now == Some(&key) {
             return cx.notify();
         }
         self.leave_thread(cx);
+        self.doc_beside_leaves(cx);
         self.let_boxes_rest();
         self.close_menus();
         self.panels.menu.dismiss();
@@ -425,6 +532,7 @@ impl Shell {
         });
         self.panels.open = Some(OpenPanel {
             key,
+            beside,
             scroll: ScrollHandle::new(),
             kept_in_view: KeptInView::default(),
             rows: Vec::new(),
@@ -434,6 +542,7 @@ impl Shell {
             again: false,
             slow: false,
             failed: None,
+            old: true,
             in_sight: self.window_active,
             _clock: clock,
             told: None,
@@ -441,6 +550,7 @@ impl Shell {
             pressing: None,
             pressed: None,
             going: None,
+            work: work::Kept::default(),
             look: Look::default(),
             tick: None,
         });
@@ -451,8 +561,9 @@ impl Shell {
     /// Back to the chat, if a panel is over it.
     pub(crate) fn leave_panel(&mut self, cx: &mut Context<Self>) {
         let was_open = self.open_panel().is_some();
-        self.panels.open = None;
+        self.panels.leaves = self.panels.open.take().filter(|open| open.beside.is_some());
         self.panels.menu.dismiss();
+        self.panels.in_chat.may_be_old();
         if was_open {
             self.show_what_came_meanwhile(cx);
         }
@@ -531,7 +642,8 @@ impl Shell {
 
     /// Which tab is chosen: 0 is Chat.
     fn tab_at(&self) -> usize {
-        let open = self.open_panel().map(PanelKey::from);
+        let over = self.open_panel().filter(|_| self.panel_over_the_chat());
+        let open = over.map(PanelKey::from);
         let mut here = self.panels_here().iter();
         let at = open.and_then(|open| here.position(|panel| PanelKey::from(panel) == open));
         at.map_or(0, |at| at + 1)
@@ -601,8 +713,12 @@ impl Shell {
     /// The connection is back: what was missed meanwhile isn't told of again.
     pub(crate) fn panels_after_reconnect(&mut self, cx: &mut Context<Self>) {
         self.panels.keep_only(self.channel);
+        self.panels.in_chat.may_be_old();
         if let Some(channel) = self.channel {
             self.load_panels(channel, cx);
+        }
+        if let Some(open) = &mut self.panels.open {
+            open.old = true;
         }
         self.ask_for_page(true, cx);
     }
@@ -650,6 +766,7 @@ impl Shell {
         };
         open.asking = None;
         let mut again = std::mem::take(&mut open.again);
+        open.old = answer.is_err();
         match answer {
             Ok(answer) => {
                 open.failed = None;

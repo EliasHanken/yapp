@@ -38,7 +38,9 @@ fn started<'a>(cx: &'a mut TestAppContext, hosts: &[&str]) -> App_<'a> {
     let waiting: Vec<AppInvite> = hosts.iter().map(|host| invite(host)).collect();
     let (root, cx) = cx.add_window_view(|window, cx| {
         let (_, links) = tokio::sync::mpsc::unbounded_channel();
-        let source = Source::Live { servers };
+        let source = Source::Live {
+            servers: Box::new(servers),
+        };
         let mut root = Root::new(handle.clone(), source, None, links, window, cx);
         root.pending.extend(waiting);
         let shell = cx.new(|cx| {

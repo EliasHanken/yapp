@@ -142,6 +142,7 @@ fn it_lands_on_the_share_it_was_thrown_at_of_someones_two(cx: &mut TestAppContex
         let share = ShareDto {
             kind: Some(ShareKind::Window),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         };
         for seat in seats.iter_mut().filter(|seat| seat.user_id == ada) {
             (seat.sharing, seat.second_share) = (Some(share), Some(share));

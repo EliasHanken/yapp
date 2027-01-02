@@ -95,12 +95,6 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| this.join_lost_call_again(channel, cx)))
         });
         let why = lost.not_joined.clone();
-        Some(notice::render(
-            &self.theme,
-            "call-lost",
-            LINE.into(),
-            why,
-            again,
-        ))
+        Some(notice::render(self, "call-lost", LINE.into(), why, again))
     }
 }

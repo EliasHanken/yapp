@@ -18,14 +18,15 @@ use gpui::{
 use jiff::tz::TimeZone;
 use yapp_client_core::panels::PanelKey;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, InstallationId, UserId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::official::OfficialAppsResponse;
 
-use crate::confirm::{Ask, Confirmation, asks};
+use crate::confirm::{Ask, Confirmation, asks, first_prove};
 use crate::errors;
 use crate::file_dialog;
 use crate::going_here;
+use crate::password_sheet::Given;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::keys_to::{self, KeysTo};
@@ -92,6 +93,8 @@ pub struct AppsPage {
     behind: Option<ChannelId>,
     /// The app waiting for the admin's yes.
     review: Option<Review>,
+    /// Counts the reviews shown, so a password given for one never does another.
+    reviews: u64,
     /// Secrets just made, to copy.
     handover: Option<Handover>,
     /// The outcome of the last action: a confirmation or what went wrong.
@@ -140,6 +143,7 @@ impl AppsPage {
             installations: Remote::Loading,
             from_yapp,
             review: None,
+            reviews: 0,
             handover: None,
             notice: None,
             busy: false,
@@ -499,7 +503,7 @@ impl AppsPage {
                     Err(e) => Err(e.to_string()),
                 };
                 match review {
-                    Ok(r) => this.review = Some(r),
+                    Ok(r) => this.show_review(Some(r)),
                     Err(why) => this.notice = Some(Err(why)),
                 }
                 cx.notify();
@@ -511,9 +515,14 @@ impl AppsPage {
     // ---- approving -----------------------------------------------------------------
 
     fn review_upgrade(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
-        self.review = Review::upgrade(installation);
+        self.show_review(Review::upgrade(installation));
         self.notice = None;
         cx.notify();
+    }
+
+    fn show_review(&mut self, review: Option<Review>) {
+        self.reviews += 1;
+        self.review = review;
     }
 
     fn cancel_review(&mut self, cx: &mut Context<Self>) {
@@ -521,34 +530,67 @@ impl AppsPage {
         cx.notify();
     }
 
-    /// Do what the review was for, approving exactly what it showed.
+    /// Do what the review was for. Installing makes a token, so it may take your password.
     fn approve(&mut self, cx: &mut Context<Self>) {
-        let Some(review) = self.review.clone().filter(|_| !self.busy) else {
+        let Some(review) = self.review.as_ref().filter(|_| !self.busy) else {
             return;
         };
+        if matches!(review.target, Target::Upgrade(_)) {
+            return self.approved(self.reviews, &review.name.clone(), Given::nothing(), cx);
+        }
+        let ask = asks::install_app(&review.name, &self.workspace_name);
+        let (shown, name) = (self.reviews, review.name.clone());
+        let client = self.client.clone();
+        let asks = first_prove(ask, &client, self, cx, move |this: &mut Self, given, cx| {
+            this.approved(shown, &name, given, cx)
+        });
+        if let Some(asks) = asks {
+            self.notice = None;
+            cx.emit(AppsEvent::Confirm(asks));
+            cx.notify();
+        }
+    }
+
+    /// Do it, approving exactly what the review of `name` showed, the page's `shown`th. A file
+    /// picked before may bring another one while the password is asked for.
+    fn approved(&mut self, shown: u64, name: &str, mut given: Given, cx: &mut Context<Self>) {
+        let still = !self.busy && self.reviews == shown;
+        let Some(review) = self.review.clone().filter(|_| still) else {
+            given.over(cx);
+            return self.fail(asks::not_installed(name), cx);
+        };
+        let proof = given.proof();
         let (client, workspace) = (self.client.clone(), self.workspace);
         let approval = review.approval();
         let panels = review::where_panels_go(&review.panels, self.manages_channels);
         let job = self.rt.spawn(async move {
             match review.target {
                 Target::Install(app) => {
-                    let done = client.install_app(workspace, app, approval).await?;
-                    Ok(Approved::Installed(done.installation, done.token, None))
+                    let done = client.install_app(workspace, app, approval, proof).await?;
+                    Ok(Approved::Installed {
+                        installation: done.installation,
+                        token: done.token,
+                        app,
+                        secret: None,
+                    })
                 }
                 Target::Register { manifest } => {
                     let registered = client.register_app(&manifest).await?;
-                    let secret = registered.webhook_secret;
+                    let (app, secret) = (registered.app.id, registered.webhook_secret);
                     // Registered either way: its secret is shown now or never.
-                    match client
-                        .install_app(workspace, registered.app.id, approval)
-                        .await
-                    {
-                        Ok(done) => Ok(Approved::Installed(
-                            done.installation,
-                            done.token,
-                            Some(secret),
-                        )),
-                        Err(e) => Ok(Approved::OnlyRegistered(review.name, secret, e)),
+                    match client.install_app(workspace, app, approval, proof).await {
+                        Ok(done) => Ok(Approved::Installed {
+                            installation: done.installation,
+                            token: done.token,
+                            app,
+                            secret: Some(secret),
+                        }),
+                        Err(why) => Ok(Approved::OnlyRegistered {
+                            name: review.name,
+                            app,
+                            secret,
+                            why,
+                        }),
                     }
                 }
                 Target::Upgrade(id) => client
@@ -563,8 +605,20 @@ impl AppsPage {
             let done: Result<Result<Approved, ClientError>, _> = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                let why = match &done {
+                    Ok(Ok(Approved::OnlyRegistered { why, .. }) | Err(why)) => Some(why),
+                    _ => None,
+                };
+                let again = given.asks_again_for(why, cx);
                 match done {
-                    Ok(Ok(Approved::Installed(i, token, secret))) => {
+                    Ok(Ok(Approved::Installed {
+                        installation: i,
+                        token,
+                        app,
+                        secret,
+                    })) => {
+                        let before = this.handover.take();
+                        let secret = secret.or_else(|| before?.secret_of(app));
                         this.review = None;
                         let token_line = format!(
                             "{} is installed. Copy its token below for whoever runs it.",
@@ -577,7 +631,27 @@ impl AppsPage {
                         this.handover =
                             Some(Handover::new(i.bot.display_name, Some(token), secret));
                     }
-                    Ok(Ok(Approved::OnlyRegistered(name, secret, e))) => {
+                    Ok(Ok(Approved::OnlyRegistered {
+                        name, app, secret, ..
+                    })) if again => {
+                        // What's left to do is to install it.
+                        if let Some(review) = &mut this.review {
+                            review.target = Target::Install(app);
+                        }
+                        this.notice = Some(Ok(format!(
+                            "{name} is registered, and not installed yet. Copy its webhook \
+                             secret below, or install it to have both."
+                        )));
+                        this.handover = Some(Handover::registered(name, app, secret));
+                        return cx.notify();
+                    }
+                    Ok(Err(_)) if again => return cx.notify(),
+                    Ok(Ok(Approved::OnlyRegistered {
+                        name,
+                        secret,
+                        why: e,
+                        ..
+                    })) => {
                         this.review = None;
                         this.notice = Some(Err(format!(
                             "{name} is registered but not installed: {} Copy its webhook \
@@ -709,33 +783,51 @@ impl AppsPage {
     fn ask_for_new_token(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
         let name = installation.bot.display_name.clone();
         let id = installation.id;
-        let confirmation = Confirmation::new(
-            asks::new_bot_token(&name),
-            cx,
-            move |this: &mut Self, _, cx| this.new_token(id, name.clone(), cx),
-        );
+        let ask = match installation.needs_token {
+            true => asks::token_it_lacks(
+                &name,
+                &self.workspace_name,
+                installation.sends_to.as_deref(),
+            ),
+            false => asks::new_bot_token(&name, &self.workspace_name),
+        };
+        let confirmation =
+            Confirmation::for_a_key(ask, &self.client, cx, move |this: &mut Self, given, cx| {
+                this.new_token(id, name.clone(), given, cx)
+            });
         cx.emit(AppsEvent::Confirm(confirmation));
     }
 
-    fn new_token(&mut self, id: InstallationId, name: String, cx: &mut Context<Self>) {
+    fn new_token(
+        &mut self,
+        id: InstallationId,
+        name: String,
+        mut given: Given,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
-            return;
+            return given.over(cx);
         }
         self.busy = true;
-        if self.voice_rooms.is_some() {
-            // The token is handed over on this page.
-            self.go_back(cx);
-        }
-        let client = self.client.clone();
+        let (client, proof) = (self.client.clone(), given.proof());
         let job = self
             .rt
-            .spawn(async move { client.rotate_bot_token(id).await });
+            .spawn(async move { client.rotate_bot_token(id, proof).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if given.asks_again(&done, cx) {
+                    return cx.notify();
+                }
+                if this.voice_rooms.is_some() {
+                    // The token is handed over on this page, or it says why there is none.
+                    this.go_back(cx);
+                }
                 match done {
                     Ok(Ok(t)) => {
+                        // Its card says how it is now.
+                        this.reload(cx);
                         this.notice = Some(Ok(format!(
                             "{name} has a new token; the old one no longer works."
                         )));
@@ -848,9 +940,19 @@ impl super::RunPanel {
 /// What approving a review did.
 enum Approved {
     /// Installed, with its bot's token and, if just registered, its webhook secret.
-    Installed(InstallationDto, String, Option<String>),
+    Installed {
+        installation: InstallationDto,
+        token: String,
+        app: AppId,
+        secret: Option<String>,
+    },
     /// Registered (its name and webhook secret), but installing it then failed.
-    OnlyRegistered(String, String, ClientError),
+    OnlyRegistered {
+        name: String,
+        app: AppId,
+        secret: String,
+        why: ClientError,
+    },
     Upgraded(InstallationDto),
 }
 

@@ -260,7 +260,7 @@ fn the_people_seen_before(cx: &mut TestAppContext) {
         close: Box::new(|s, window, cx| s.close_modal(window, cx)),
         waits: &["Actions for"],
         not_after_a_start: &[],
-        asks: 8,
+        asks: 7,
     });
 }
 

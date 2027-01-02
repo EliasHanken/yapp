@@ -292,7 +292,7 @@ fn drawing(part: Part, drawn: &[f32], t: &Theme) -> AnyElement {
             .flex_1()
             .h(relative(loud.max(0.04)))
             .rounded_full()
-            .bg(if heard { c.accent } else { c.soft })
+            .bg(if heard { c.text } else { c.soft })
             .when(!heard, |d| d.opacity(0.6))
     });
     let behind = div()
@@ -338,7 +338,7 @@ fn line(part: Part, t: &Theme) -> AnyElement {
         .mr(px(KNOB / 2.0))
         .h(px(LINE_HEIGHT))
         .child(line().w_full().bg(c.line))
-        .child(line().w(relative(along)).bg(c.accent))
+        .child(line().w(relative(along)).bg(c.text))
         .child(
             div()
                 .absolute()

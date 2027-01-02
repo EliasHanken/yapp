@@ -459,6 +459,22 @@ The same through Strong alone, offline, with a held vowel: the gate changes noth
 meant to on a device, Strong starts afresh, and the first 200 ms come out about 15 dB softer than
 where it goes on. That was so before the gate.
 
+## Alone in a call, with Strong (2027-01-01, #547)
+
+Nobody else is there to hear it, so Strong's large model rests and RNNoise stands in until
+somebody comes. The whole test process, as a share of one core, three rounds of 6 s each:
+
+| | Processor |
+|---|---|
+| Off: no suppression at all | 4.8 to 5.0 % |
+| Strong with its large model, as before | 47.8 to 51.2 % |
+| Strong with the large model at rest | 6.5 to 6.8 % |
+
+A headless call with a steady tone (`Pace::Live`) through LiveKit 1.14.0 on the same machine: a
+Linux container with 4 cores of a 2.1 GHz Xeon, a release build without link-time optimisation.
+So neither libwebrtc's echo cancellation nor the devices are in it, and a faster processor
+takes less for the model. Not measured in the app on a Mac or on Windows.
+
 ## For the plan's latency budget
 
 These rows can replace estimates in the plan's "Latency budget" table. All were

@@ -25,7 +25,7 @@ fn windows() -> impl Iterator<Item = [f32; 2]> {
 }
 
 /// One seat in `lounge`.
-pub(super) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
+pub(crate) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
     VoiceStateDto {
         user_id: user,
         channel_id: lounge,
@@ -84,6 +84,7 @@ fn in_the_lounge(
             sharing: (i == 0).then_some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since,
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -307,6 +308,7 @@ fn what_comes_stands_last_and_the_gap_of_who_went_closes(cx: &mut TestAppContext
     seats[1].sharing = Some(ShareDto {
         kind: Some(ShareKind::Screen),
         since: OffsetDateTime::UNIX_EPOCH,
+        sound: false,
     });
     o.shell(|s, _, cx| {
         s.client.pretend_in_voice(lounge, seats.clone());
@@ -326,7 +328,7 @@ fn what_comes_stands_last_and_the_gap_of_who_went_closes(cx: &mut TestAppContext
         cx.notify();
     });
     // Once they've glided there.
-    let glide = std::time::Duration::from_millis(400);
+    let glide = std::time::Duration::from_millis(900);
     o.cx.executor().advance_clock(glide);
     o.cx.run_until_parked();
     assert_eq!(standing(&mut o, &people[1..]), people[1..]);

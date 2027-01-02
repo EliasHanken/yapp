@@ -240,8 +240,6 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(9.0))
-            .border_b_1()
-            .border_color(c.line)
             .bg(c.bg)
             .child(icon(Icon::Game, t.layout.icon, c.accent_text))
             .child(

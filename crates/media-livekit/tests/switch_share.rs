@@ -3,7 +3,7 @@
 //! windows are made up: nothing on screen is read.
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,8 @@ use yapp_protocol::share::ShareSlot;
 
 /// Small and dark.
 const DARK: ShareTarget = ShareTarget::Window(1);
+/// Another like it.
+const DARK_TOO: ShareTarget = ShareTarget::Window(5);
 /// A whole screen, light.
 const LIGHT: ShareTarget = ShareTarget::Screen(2);
 /// Open, and never a picture of it: as one that is minimized.
@@ -110,7 +112,7 @@ impl OpenSource for Window {
             captured: self.captured.clone(),
         };
         let brightness = match self.target {
-            DARK => Some(40),
+            DARK | DARK_TOO => Some(40),
             LIGHT => Some(220),
             _ => None,
         };
@@ -216,6 +218,7 @@ impl Drop for Seen {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn who_watches_goes_on_watching_and_sees_nothing_old_after_the_new(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let windows = Windows::default();
     let a = stack
@@ -224,8 +227,8 @@ async fn who_watches_goes_on_watching_and_sees_nothing_old_after_the_new(pool: P
     let b = stack.sign_in("bob", 660.0).await;
     let lounge = stack.everyone_joins(&a, &[&a, &b]).await;
     let (alice, bob) = (&a.client, &b.client);
-    for slot in ShareSlot::BOTH {
-        alice.start_share(slot, DARK).await.unwrap();
+    for (slot, window) in ShareSlot::BOTH.into_iter().zip([DARK, DARK_TOO]) {
+        alice.start_share(slot, window).await.unwrap();
     }
     let shares = ShareId::both(a.id);
     let on = || shares.iter().all(|of| shows(bob, lounge, *of));
@@ -262,6 +265,7 @@ async fn who_watches_goes_on_watching_and_sees_nothing_old_after_the_new(pool: P
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn what_cant_be_shown_leaves_the_share_and_stopping_ends_it_at_once(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let windows = Windows::default();
     let a = stack

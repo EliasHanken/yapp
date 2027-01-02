@@ -20,6 +20,7 @@ async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) 
         });
         assert!(up.await);
         assert!(c.server_has_docs() && c.server_has_doc_trees() && c.server_has_doc_access());
+        assert!(c.server_deletes_comments());
     }
     let ws = env.s.ws_a;
     let raids = alice.new_doc_folder(ws, None, "Raids").await.unwrap();

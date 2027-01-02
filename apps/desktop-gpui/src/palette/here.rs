@@ -44,6 +44,8 @@ pub struct Here {
     pub listening: bool,
     /// The server has a game, and this app a window for it.
     pub games: bool,
+    /// The open channel's field can ask an agent of yours.
+    pub agents: bool,
     /// You may add a bot's panel to the open channel.
     pub panels: bool,
     /// Someone's share or camera is large (`watch_and_talk.rs`).
@@ -114,6 +116,7 @@ impl Shell {
             more_to_hear: self.sharers().iter().any(|sharer| !sharer.heard),
             listening: self.sharers().iter().any(|sharer| sharer.heard),
             games: crate::games::offered(client, community, cx),
+            agents: self.offers_ai(),
             panels: self.channel.is_some_and(|ch| self.manages_panels(ch)),
             watching: self.watching_large(),
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),

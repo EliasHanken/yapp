@@ -56,16 +56,12 @@ impl Shell {
             return;
         }
         let read = store.clone();
-        // The runtime waits for the thread that reads, and wakes what waits here itself:
-        // in a test that's the test's own thread, as GPUI insists.
-        let job = self.rt.spawn(async move {
-            let read = move || (read.consent(), read.pending(SystemTime::now()));
-            tokio::task::spawn_blocking(read).await
-        });
+        let read = move || (read.consent(), read.pending(SystemTime::now()));
+        let job = self.rt.spawn_blocking(read);
         let client = self.client.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok((consent, reports))) = job.await else {
+            let Ok((consent, reports)) = job.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {

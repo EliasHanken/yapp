@@ -143,6 +143,7 @@ impl Ctx {
         mut approval: Value,
     ) -> reqwest::Response {
         approval["app_id"] = json!(app);
+        approval["proof"] = json!({ "password": super::support::PW });
         self.post_json(token, &format!("/v1/workspaces/{ws}/apps"), &approval)
             .await
     }
@@ -168,7 +169,11 @@ impl Ctx {
     }
 
     pub async fn act(&self, token: &str, id: InstallationId, what: &str) -> reqwest::Response {
-        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &json!({}))
+        let body = match what {
+            "token" | "link" => json!({ "proof": { "password": super::support::PW } }),
+            _ => json!({}),
+        };
+        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &body)
             .await
     }
 

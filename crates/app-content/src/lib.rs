@@ -25,5 +25,6 @@ pub mod page;
 pub mod program;
 pub mod runs;
 pub mod schema;
+pub mod stand_in;
 pub mod text;
 pub mod tree;

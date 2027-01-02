@@ -56,7 +56,7 @@ pub(crate) mod test_screens;
 pub(crate) mod turns;
 // Its plain-data parts are tested on every platform.
 #[cfg(target_os = "windows")]
-mod win_build;
+pub(crate) mod win_build;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod win_camera;
 #[cfg(target_os = "windows")]
@@ -66,8 +66,8 @@ pub(crate) mod win_com;
 mod win_sound;
 
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
@@ -83,7 +83,7 @@ pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
 pub use sound::{ShareSound, SoundOut, SoundSource};
 pub use test_screens::TestScreens;
-pub(crate) use turns::{Came, Told, Turn, Turns};
+pub(crate) use turns::{Again, Came, STANDS_AFTER, Told, Turn, Turns};
 
 /// Whether this app may use the camera or the microphone, as the OS says without asking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,15 +255,23 @@ const MOST_FPS: u32 = 60;
 #[derive(Clone)]
 pub struct FrameOut {
     source: NativeVideoSource,
-    size: FrameSize,
-    fps: u32,
+    sized: Arc<Sized>,
     ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
     own_windows: Option<Arc<OwnWindows>>,
     preview: Preview,
     /// When this capture's frames go out, where another may take its place.
     turn: Option<Turn>,
+    rests: Arc<AtomicBool>,
 }
+
+/// How large and how often a capture's frames go out, and who hears when that changes.
+struct Sized {
+    now: Mutex<(FrameSize, u32)>,
+    changed: Mutex<Option<Changed>>,
+}
+
+type Changed = Box<dyn Fn(FrameSize, u32) + Send + Sync>;
 
 /// Whether a share shows this app's own windows, and who hears when that changes.
 struct OwnWindows {
@@ -281,13 +289,16 @@ impl FrameOut {
     ) -> Self {
         FrameOut {
             source,
-            size,
-            fps: MOST_FPS,
+            sized: Arc::new(Sized {
+                now: Mutex::new((size, MOST_FPS)),
+                changed: Mutex::default(),
+            }),
             ended: Arc::new(ended),
             said_ended: Arc::new(AtomicBool::new(false)),
             own_windows: None,
             preview: Preview::default(),
             turn: None,
+            rests: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -299,7 +310,43 @@ impl FrameOut {
 
     /// No more than `fps` frames a second are of use, so no more need be captured.
     pub(crate) fn at_most(self, fps: u32) -> Self {
-        FrameOut { fps, ..self }
+        self.resize(self.size(), fps);
+        self
+    }
+
+    /// From now on the largest picture to send is `size`, `fps` times a second.
+    pub fn resize(&self, size: FrameSize, fps: u32) {
+        let lock = |p: PoisonError<_>| p.into_inner();
+        let before = std::mem::replace(
+            &mut *self.sized.now.lock().unwrap_or_else(lock),
+            (size, fps),
+        );
+        let changed = self.sized.changed.lock();
+        let changed = changed.unwrap_or_else(PoisonError::into_inner);
+        if let Some(changed) = changed.as_ref().filter(|_| before != (size, fps)) {
+            changed(size, fps);
+        }
+    }
+
+    /// `changed` hears of a new size and rate, for a capture that doesn't look at them with
+    /// each frame, and at once if they aren't `asked` any more. In place of whoever heard
+    /// before. It mustn't hold on to this.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn on_resize(
+        &self,
+        asked: (FrameSize, u32),
+        changed: impl Fn(FrameSize, u32) + Send + Sync + 'static,
+    ) {
+        let mut hears = (self.sized.changed.lock()).unwrap_or_else(PoisonError::into_inner);
+        let now = self.sized();
+        if now != asked {
+            changed(now.0, now.1);
+        }
+        *hears = Some(Box::new(changed));
+    }
+
+    fn sized(&self) -> (FrameSize, u32) {
+        *(self.sized.now.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Frames are offered to `preview` too, to draw your own share in the app.
@@ -339,18 +386,19 @@ impl FrameOut {
         (self.own_windows.as_ref()).is_some_and(|own| own.shown.load(Ordering::SeqCst))
     }
 
-    /// The largest picture to send; a capture scales its frames to fit.
+    /// The largest picture to send; a capture scales its frames to fit. It may change on the
+    /// way.
     pub fn size(&self) -> FrameSize {
-        self.size
+        self.sized().0
     }
 
-    /// The most frames a second to capture.
+    /// The most frames a second to capture. It may change on the way.
     pub fn fps(&self) -> u32 {
-        self.fps
+        self.sized().1
     }
 
     /// Send one frame, captured now.
-    pub fn frame<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
+    pub fn frame<T: AsRef<dyn VideoBuffer> + Send + 'static>(&self, buffer: T) {
         let frame = VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             // Zero: libwebrtc stamps it with the time it arrives.
@@ -358,15 +406,38 @@ impl FrameOut {
             frame_metadata: None,
             buffer,
         };
-        let send = || {
-            self.source.capture_frame(&frame);
+        let send = || -> (bool, Option<Again>) {
+            let went = self.source.capture_frame(&frame);
             // After it is on its way to the encoder, so drawing it here never delays that.
             self.preview.offer(frame.buffer.as_ref());
+            let source = self.source.clone();
+            let again = self.rests().then(|| -> Again {
+                Box::new(move || {
+                    source.capture_frame(&frame);
+                })
+            });
+            (went, again)
         };
         match &self.turn {
             Some(turn) => turn.picture(send),
-            None => send(),
+            None => drop(send()),
         }
+    }
+
+    /// Whether the last frame `may` be sent again while nothing new comes: only for a capture
+    /// that knows that what it shows is still in sight, or who starts to watch would see what
+    /// was put away. Not until this is said; once it isn't so any more, the last one is let go.
+    pub fn may_rest(&self, may: bool) {
+        // Asked while sending, which `let_go` waits for: no frame slips in between.
+        self.rests.store(may, Ordering::SeqCst);
+        if let (false, Some(turn)) = (may, &self.turn) {
+            turn.let_go();
+        }
+    }
+
+    /// Whether it may, as last said.
+    pub fn rests(&self) -> bool {
+        self.rests.load(Ordering::SeqCst)
     }
 
     /// Capture stopped by itself. Said once, however often called.
@@ -380,7 +451,7 @@ impl FrameOut {
 impl fmt::Debug for FrameOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FrameOut")
-            .field("size", &self.size)
+            .field("size", &self.size())
             .finish()
     }
 }
@@ -486,6 +557,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
 
+    use livekit::webrtc::prelude::I420Buffer;
     use livekit::webrtc::video_source::VideoResolution;
 
     use super::*;
@@ -521,6 +593,58 @@ mod tests {
     fn sound_can_go_with_what_the_app_shares_on_macos_and_windows_and_not_on_linux_yet() {
         let possible = cfg!(any(target_os = "macos", target_os = "windows"));
         assert_eq!(platform().support().system_audio, possible);
+    }
+
+    /// A stream that was asked for its pictures once, and has to be asked again.
+    #[tokio::test]
+    async fn a_running_capture_hears_of_another_size_once_also_from_while_it_started() {
+        let size = |width, height| FrameSize { width, height };
+        let (small, large) = (size(64, 36), size(128, 72));
+        let resolution = VideoResolution {
+            width: 64,
+            height: 36,
+        };
+        let out = FrameOut::new(NativeVideoSource::new(resolution, true), small, |_| {});
+        let (tx, heard) = mpsc::channel();
+        let asked = (out.size(), out.fps());
+        out.resize(large, 30);
+        out.on_resize(asked, move |size, fps| tx.send((size, fps)).unwrap());
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [(large, 30)]);
+        out.resize(large, 30);
+        assert!(heard.try_recv().is_err(), "the same");
+        out.clone().resize(small, 60);
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [(small, 60)]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_is_kept_to_be_sent_again_only_while_what_it_shows_is_in_sight() {
+        let size = FrameSize {
+            width: 64,
+            height: 36,
+        };
+        let resolution = VideoResolution {
+            width: size.width,
+            height: size.height,
+        };
+        let turns = Turns::default();
+        let turn = turns.first(|| true);
+        let source = NativeVideoSource::new(resolution, true);
+        let out = FrameOut::new(source, size, |_| {}).in_turn(turn);
+        let frame = || out.frame(I420Buffer::new(size.width, size.height));
+        frame();
+        assert!(!turns.keeps_one(), "nobody said that it's in sight");
+        out.may_rest(true);
+        assert!(!turns.keeps_one(), "nor is one from before kept then");
+        frame();
+        assert!(turns.keeps_one());
+        // As its window is minimised, and while that still moves.
+        out.may_rest(false);
+        assert!(!turns.keeps_one());
+        frame();
+        assert!(!turns.keeps_one());
+        out.may_rest(true);
+        frame();
+        assert!(turns.keeps_one(), "back again");
     }
 
     /// A video source needs a runtime.

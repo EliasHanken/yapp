@@ -11,7 +11,7 @@
 //! gets it. Two programs have a tone too, to share without a picture.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _};
@@ -159,7 +159,16 @@ impl SoundSource for Tone {
                     out.sound(quieter.flat_map(|left| [left, left / 2]).collect());
                 };
                 (0..AHEAD).for_each(&mut say);
-                at_pace(Duration::from_millis(10), &until, |n| say(n + AHEAD));
+                // As a system gives it: what a busy machine holds up comes late, not never.
+                let began = Instant::now();
+                for n in 0u32.. {
+                    if until.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    say(u64::from(n) + AHEAD);
+                    let next = began + Duration::from_millis(10) * (n + 1);
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
             })
             .map_err(|e| CaptureError::Failed(e.to_string()))?;
         Ok(Capture::new(StopOnDrop(stop)))

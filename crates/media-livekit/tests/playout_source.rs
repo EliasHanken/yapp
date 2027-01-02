@@ -190,6 +190,38 @@ fn a_sound_may_use_the_slot_as_it_goes() {
     is_done.recv_timeout(T).expect("not stuck");
 }
 
+/// Two channels, one for each side; panics once it's told to.
+struct LeftOnly(Arc<AtomicBool>);
+
+impl PlayoutProcessor for LeftOnly {
+    fn process(&mut self, _: i32, _: usize, _: &mut [i16]) {}
+
+    fn spread(&mut self, _: i32, samples: &mut [i16]) -> bool {
+        for i in (0..SAMPLES_PER_FRAME).rev() {
+            samples[2 * i] = samples[i];
+            samples[2 * i + 1] = 0;
+        }
+        assert!(!self.0.load(Ordering::SeqCst), "on purpose");
+        true
+    }
+}
+
+#[test]
+fn a_voice_made_into_two_channels_is_so_in_the_mix() {
+    let mix = PlayoutMix::default();
+    let panics = Arc::<AtomicBool>::default();
+    let (tone, _) = Tone::new(440.0, usize::MAX);
+    mix.add_voice(tone, Box::new(LeftOnly(panics.clone())));
+    let both = mix.mix(2);
+    let of = |ear: usize| -> Vec<i16> { both[ear..].iter().step_by(2).copied().collect() };
+    assert!(!silent(&of(0)) && silent(&of(1)));
+    assert!(!silent(&mix.mix(1)), "one channel is never made into two");
+
+    panics.store(true, Ordering::SeqCst);
+    assert!(silent(&mix.mix(2)), "nothing half made is heard");
+    assert!(!silent(&mixed(&mix, 5)), "then as it comes, on both sides");
+}
+
 /// Counts the frames of a track that are played.
 struct Counts(Arc<AtomicUsize>);
 

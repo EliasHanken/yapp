@@ -18,15 +18,24 @@
 //! ([`is_voice`]): a shared screen's sound has a volume of its own
 //! ([`crate::share::sound`]), and the app's own sounds play as they are.
 //!
-//! What it hears of a voice also turns shares down while someone talks
-//! ([`crate::quieter`]), evened out or not.
+//! What it hears of a voice also turns shares down while someone talks, and the room while
+//! they say it aside to you ([`crate::quieter`]), evened out or not.
 //!
 //! Your own volume for one person ([`own`]) comes right after, on or off: before it,
 //! this would even it out again. Whom you hear at all is [`crate::own_volumes`]'s.
+//!
+//! Last of all, a voice to everyone may come from a [`place`] of its own ([`side`]): off, and
+//! only tests turn it on so far (#1160).
 
 mod leveller;
 mod limiter;
 mod own;
+mod place;
+mod side;
+#[cfg(test)]
+mod side_cost;
+#[cfg(test)]
+mod side_tests;
 mod speech;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -35,6 +44,7 @@ mod turn;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use livekit::prelude::TrackSource;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
@@ -42,10 +52,13 @@ use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 #[cfg(test)]
 use crate::arriving::witness::Witness;
 
-use crate::quieter::{Quieter, Talk};
+use crate::quieter::{MakeRoom, Quieter, Talk};
 
 use leveller::Leveller;
 use own::Own;
+use place::{Place, Places};
+use side::Side;
+use speech::Hearing;
 
 /// Whether audio from `source` is someone's voice: heard by everyone, and evened out.
 pub(crate) fn is_voice(source: TrackSource) -> bool {
@@ -61,6 +74,7 @@ pub(crate) struct EvenVoices {
     heard: Mutex<Heard>,
     /// Hears from each voice that they talk.
     quieter: Arc<Quieter>,
+    places: Places,
     #[cfg(test)]
     witness: Mutex<Option<Witness>>,
 }
@@ -92,6 +106,7 @@ impl EvenVoices {
                 room: room.to_owned(),
                 people: HashMap::new(),
             };
+            self.places.forget();
         }
     }
 
@@ -112,19 +127,38 @@ impl EvenVoices {
 
     /// Evens out the voice of `identity`, going on from what was learned of it, and then
     /// plays it at `own` percent, as that changes: for the track that carries it
-    /// ([`crate::direct::Direct`] puts it there).
+    /// ([`crate::direct::Direct`] puts it there). It makes room for what's said aside to you.
     pub(crate) fn voice(&self, identity: &str, own: Arc<AtomicU8>) -> Voice {
+        let to = To::Room(self.quieter.make_room());
+        self.track(identity, own, to)
+    }
+
+    /// The same, for the track in which they talk aside to you.
+    pub(crate) fn aside(&self, identity: &str, own: Arc<AtomicU8>) -> Voice {
+        self.track(identity, own, To::You(Box::default()))
+    }
+
+    fn track(&self, identity: &str, own: Arc<AtomicU8>, to: To) -> Voice {
         let leveller = self
             .lock()
             .people
             .entry(identity.to_owned())
             .or_default()
             .clone();
+        let side = match &to {
+            To::Room(_) => {
+                let place = self.places.of(identity);
+                Some((Side::new(place.now()), place))
+            }
+            To::You(_) => None,
+        };
         Voice {
             on: self.on.clone(),
             leveller,
-            talk: self.quieter.talk(identity),
+            talk: self.quieter.talk(identity, matches!(to, To::You(_))),
+            to,
             own: Own::new(own),
+            side,
         }
     }
 
@@ -140,25 +174,65 @@ pub(crate) struct Voice {
     /// the playout thread ever locks it, so it never waits.
     leveller: Arc<Mutex<Leveller>>,
     talk: Talk,
+    to: To,
     own: Own,
+    /// Talking aside is heard in the middle.
+    side: Option<(Side, Place)>,
+}
+
+/// Whom a track speaks to.
+enum To {
+    /// Everyone: it steps back while someone talks aside to you.
+    Room(MakeRoom),
+    /// You and perhaps a few more, and nothing turns it down. It's listened to by itself: their
+    /// track to the room is silent meanwhile, and a voice with that in between is none.
+    You(Box<Hearing>),
 }
 
 impl PlayoutProcessor for Voice {
     fn process(&mut self, sample_rate_hz: i32, num_channels: usize, samples: &mut [i16]) {
+        self.play(Instant::now(), sample_rate_hz, num_channels, samples);
+    }
+
+    fn spread(&mut self, sample_rate_hz: i32, samples: &mut [i16]) -> bool {
+        let (Some((side, place)), Ok(rate)) = (&mut self.side, u32::try_from(sample_rate_hz))
+        else {
+            return false;
+        };
+        side.spread(place.now(), rate, samples)
+    }
+}
+
+impl Voice {
+    /// The frame played `now`.
+    pub(crate) fn play(
+        &mut self,
+        now: Instant,
+        sample_rate_hz: i32,
+        num_channels: usize,
+        samples: &mut [i16],
+    ) {
         let Ok(rate) = u32::try_from(sample_rate_hz) else {
             return;
         };
         let on = self.on.load(Ordering::Relaxed);
         // Whoever is silent for you doesn't talk, as far as you're concerned.
         let listen = self.talk.is_wanted() && !self.own.is_silent();
+        let (part, aside) = match &mut self.to {
+            To::Room(room) => (room.next(now), None),
+            To::You(hearing) if listen && num_channels > 0 => {
+                (1.0, Some(hearing.hear(rate, num_channels, samples)))
+            }
+            To::You(_) => (1.0, None),
+        };
         let voice = self
             .leveller
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .process(on, listen, rate, num_channels, samples);
+            .process(on, listen && aside.is_none(), rate, num_channels, samples);
         if listen {
-            self.talk.hear(voice);
+            self.talk.hear(aside.unwrap_or(voice));
         }
-        self.own.process(num_channels, samples);
+        self.own.process(part, num_channels, samples);
     }
 }

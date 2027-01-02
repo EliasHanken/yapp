@@ -22,6 +22,9 @@ pub struct Found {
     /// The program and what it's started with.
     pub run: Vec<String>,
     pub link: Option<FoundLink>,
+    /// This computer's name, as the server gets it with a link. Empty from an older helper.
+    #[serde(default)]
+    pub computer: String,
 }
 
 /// What a folder says it's linked to.
@@ -68,4 +71,18 @@ pub enum Over {
     Busy,
     /// The last lines say why.
     Said,
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn an_older_helper_doesnt_say_which_computer_it_is() {
+        let said = r#"{"Ok":{"is_bot":true,"run":["python3","bot.py"],"link":null}}"#;
+        let looked: Looked = serde_json::from_str(said).unwrap();
+        assert_eq!(looked.unwrap().computer, "");
+    }
 }

@@ -275,7 +275,7 @@ impl RunPanel {
         let (t, id) = (self.theme, m.user.id);
         let is_here = self.members.loaded().is_some();
         let person = Person::new(&m.user)
-            .status(self.client.status_of(id))
+            .status(self.client.status_of(id), t.colors.bg)
             .official(self.apps.official(id))
             .roles(self.looks_of(id));
         let list = self.lists.of(which);
@@ -326,7 +326,7 @@ impl RunPanel {
         button: impl FnOnce(&mut Context<Self>) -> Option<Stateful<Div>>,
     ) -> AnyElement {
         let (t, id) = (self.theme, user.id);
-        let person = Person::new(user).status(self.client.status_of(id));
+        let person = Person::new(user).status(self.client.status_of(id), t.colors.bg);
         let part = match which {
             Which::ToAdd => "channel-add-part",
             _ => "channel-part",

@@ -6,18 +6,21 @@
 //! everything personal goes, it leaves every workspace, and its username is held for
 //! [`HOLD_USERNAME_DAYS`] so nobody can pose as the person who left. With "delete my
 //! messages", the job then deletes their messages, [`MESSAGES_PER_ROUND`] at a time, the
-//! normal way (others see tombstones), and forgets the deletion when none are left.
+//! normal way (others see tombstones), and forgets the deletion when none are left. If the
+//! box they ticked said that their comments in docs go too, those go the same way, a page at a
+//! time ([`docs::comments::take_out_departed`]).
 
 use std::time::Duration;
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 
 use crate::app::AppState;
 use crate::apps::panels::Whose;
+use crate::docs;
 use crate::error::AppError;
 use crate::messaging;
 use crate::profiles::user_dto;
@@ -36,6 +39,9 @@ pub const EVERY: Duration = Duration::from_secs(60);
 
 /// A deleted account's messages deleted per round, when it asked for that.
 const MESSAGES_PER_ROUND: i64 = 500;
+
+/// Pages their comments are taken from per round.
+const PAGES_PER_ROUND: i64 = 100;
 
 /// Accounts emptied per round; the rest wait for the next.
 const ACCOUNTS_PER_ROUND: i64 = 20;
@@ -107,7 +113,13 @@ pub async fn request(
     password: &str,
     typed: &str,
     delete_messages: bool,
+    delete_comments: bool,
 ) -> Result<(OffsetDateTime, Vec<Uuid>), AppError> {
+    if delete_comments && !delete_messages {
+        return Err(AppError::InvalidRequest(
+            "comments are only deleted along with the messages".into(),
+        ));
+    }
     let checked = super::check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
     // Asked for before: whoever empties the account ([`purge`]) holds that, and then takes the
@@ -130,15 +142,18 @@ pub async fn request(
     if let Some(why) = blocked(&mut tx, user).await? {
         return Err(AppError::InvalidRequest(why.into()));
     }
-    // Asking again starts the wait again, with the latest choice about messages.
+    // Asking again starts the wait again, with the latest choice about messages and comments.
     let delete_at: OffsetDateTime = sqlx::query_scalar(
-        "INSERT INTO account_deletions (user_id, delete_messages) VALUES ($1, $2) \
+        "INSERT INTO account_deletions (user_id, delete_messages, delete_comments) \
+         VALUES ($1, $2, $3) \
          ON CONFLICT (user_id) DO UPDATE SET requested_at = now(), \
-             delete_messages = EXCLUDED.delete_messages \
-         RETURNING requested_at + make_interval(days => $3)",
+             delete_messages = EXCLUDED.delete_messages, \
+             delete_comments = EXCLUDED.delete_comments \
+         RETURNING requested_at + make_interval(days => $4)",
     )
     .bind(user.as_uuid())
     .bind(delete_messages)
+    .bind(delete_comments)
     .bind(GRACE_DAYS)
     .fetch_one(&mut *tx)
     .await?;
@@ -152,7 +167,7 @@ pub async fn request(
     crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
     crate::apps::agents::unlink_all_of(&mut tx, user).await?;
     tx.commit().await?;
-    tracing::info!(%user, delete_messages, "account deletion asked for");
+    tracing::info!(%user, delete_messages, delete_comments, "account deletion asked for");
     Ok((delete_at, ended))
 }
 
@@ -188,7 +203,7 @@ pub(crate) async fn username_held(
     .await?)
 }
 
-/// Empty waiting accounts and delete departed authors' messages until shutdown.
+/// Empty waiting accounts and delete departed authors' messages and comments until shutdown.
 pub fn spawn_job(state: AppState) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(state.config.account_every);
@@ -205,8 +220,8 @@ pub fn spawn_job(state: AppState) {
     });
 }
 
-/// One round: every account due is emptied, then messages are deleted for those that
-/// asked.
+/// One round: every account due is emptied, then messages and comments are deleted for those
+/// that asked.
 pub async fn round(state: &AppState) -> Result<(), AppError> {
     let due: Vec<Uuid> = sqlx::query_scalar(
         "SELECT user_id FROM account_deletions WHERE purged_at IS NULL \
@@ -223,7 +238,9 @@ pub async fn round(state: &AppState) -> Result<(), AppError> {
             tracing::warn!(error = %e, %user, "emptying a deleted account failed");
         }
     }
-    delete_messages(state).await
+    delete_messages(state).await?;
+    delete_comments(state).await?;
+    forget_done(&state.pool).await
 }
 
 /// What was removed with an account, for after its transaction commits.
@@ -450,8 +467,7 @@ fn tombstone_username(user: UserId) -> String {
     format!("{TOMBSTONE_PREFIX}{}", &hex[hex.len() - 24..])
 }
 
-/// Delete a round of messages of accounts emptied with "delete my messages"; an account
-/// with none left is forgotten.
+/// Delete a round of messages of accounts emptied with "delete my messages".
 async fn delete_messages(state: &AppState) -> Result<(), AppError> {
     let mine: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT m.author_id, m.channel_id, m.id FROM account_deletions d \
@@ -474,15 +490,44 @@ async fn delete_messages(state: &AppState) -> Result<(), AppError> {
             }
         }
     }
+    Ok(())
+}
+
+/// Delete the comments on a round of pages of accounts emptied with "delete my messages and
+/// comments". What's done has their name no more, so what's left is found again after a stop.
+async fn delete_comments(state: &AppState) -> Result<(), AppError> {
+    let pages: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT c.author_id, c.doc_id FROM account_deletions d \
+         JOIN doc_comments c ON c.author_id = d.user_id \
+         WHERE d.purged_at IS NOT NULL AND d.delete_comments \
+         ORDER BY c.doc_id, c.author_id LIMIT $1",
+    )
+    .bind(PAGES_PER_ROUND)
+    .fetch_all(&state.pool)
+    .await?;
+    for (author, doc) in pages {
+        let (author, doc) = (UserId::from_uuid(author), DocId::from_uuid(doc));
+        // One failing doesn't hold up the rest; it's tried again next round.
+        if let Err(e) = docs::comments::take_out_departed(state, author, doc).await {
+            tracing::warn!(error = %e, %doc, "deleting a deleted account's comments failed");
+        }
+    }
+    Ok(())
+}
+
+/// Forget the deletions with nothing left to delete.
+async fn forget_done(pool: &PgPool) -> Result<(), AppError> {
     let done: Vec<Uuid> = sqlx::query_scalar(
         "DELETE FROM account_deletions d WHERE d.purged_at IS NOT NULL AND NOT EXISTS \
          (SELECT 1 FROM messages m WHERE m.author_id = d.user_id \
-          AND m.deleted_at IS NULL AND m.call IS NULL) RETURNING user_id",
+          AND m.deleted_at IS NULL AND m.call IS NULL) \
+         AND NOT (d.delete_comments AND EXISTS \
+         (SELECT 1 FROM doc_comments c WHERE c.author_id = d.user_id)) RETURNING user_id",
     )
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await?;
     for user in done {
-        tracing::info!(%user, "a deleted account's messages are all deleted");
+        tracing::info!(%user, "all that a deleted account asked for is deleted");
     }
     Ok(())
 }

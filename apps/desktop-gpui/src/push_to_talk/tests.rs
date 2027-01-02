@@ -91,7 +91,7 @@ fn it_stops_as_the_key_is_repeated_with_command(cx: &mut TestAppContext) {
     let mut o = in_a_call(cx, "j");
     o.cx.simulate_keystrokes("j");
     assert!(talks(&mut o));
-    o.goes_on("cmd-j", 1);
+    o.goes_on("cmd-shift-j", 1);
     assert!(!talks(&mut o));
 }
 

@@ -21,11 +21,12 @@ use yapp_protocol::making::{
 
 use self::bot::{Bot, News, Others, news};
 use self::line::System;
-use crate::confirm::Confirmation;
+use crate::confirm::{Confirmation, asks, first_prove};
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
 use crate::job::{Job, Jobs};
 use crate::panel_helper::PanelHelper;
+use crate::password_sheet::Given;
 use crate::running::webhooks::channel_choices;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
@@ -338,15 +339,17 @@ impl Making {
         self.asking.is_some()
     }
 
-    /// Have the server do `job`, one at a time, and `then` with what came of it.
+    /// Have the server do `job` with what was `given` for it, one at a time, and `then` with what
+    /// came of it.
     fn ask<T: Send + 'static>(
         &mut self,
+        given: Given,
         job: impl Future<Output = Result<T, ClientError>> + Send + 'static,
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.is_asking() {
-            return;
+            return given.over(cx);
         }
         self.problem = None;
         let job = self.rt.spawn(job);
@@ -355,13 +358,15 @@ impl Making {
             let came = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.asking = None;
-                match came {
-                    Ok(Ok(came)) => then(this, came, cx),
-                    Ok(Err(e)) => {
-                        let why = errors::user_message(&e, "the server");
-                        this.problem = Some(errors::sentence(&why));
+                if !given.asks_again(&came, cx) {
+                    match came {
+                        Ok(Ok(came)) => then(this, came, cx),
+                        Ok(Err(e)) => {
+                            let why = errors::user_message(&e, "the server");
+                            this.problem = Some(errors::sentence(&why));
+                        }
+                        Err(e) => this.problem = Some(e.to_string()),
                     }
-                    Err(e) => this.problem = Some(e.to_string()),
                 }
                 if std::mem::take(&mut this.yes_waits) {
                     // What went wrong before is still to be read.
@@ -383,6 +388,9 @@ impl Making {
         let Step::Say(say) = &self.step else {
             return;
         };
+        if self.is_asking() {
+            return;
+        }
         if say.kind == Kind::Bot {
             return self.make_bot(cx);
         }
@@ -398,13 +406,42 @@ impl Making {
         if let Some(why) = line::refused(&self.client.address_for_others()) {
             return self.fail(why, cx);
         }
+        let ask = asks::make_your_own(&name, &self.workspace_name);
+        let client = self.client.clone();
+        let asks = first_prove(ask, &client, self, cx, move |this: &mut Self, given, cx| {
+            this.make_it(name.clone(), channel, given, cx)
+        });
+        self.first(asks, cx);
+    }
+
+    /// Ask `question`, if there's one, before going on.
+    fn first(&mut self, question: Option<Confirmation>, cx: &mut Context<Self>) {
+        if let Some(question) = question {
+            self.problem = None;
+            cx.emit(MakingEvent::Confirm(question));
+            cx.notify();
+        }
+    }
+
+    fn make_it(
+        &mut self,
+        name: String,
+        channel: ChannelId,
+        mut given: Given,
+        cx: &mut Context<Self>,
+    ) {
+        let Step::Say(say) = &self.step else {
+            return given.over(cx);
+        };
         let req = MakePanelRequest {
             name: name.clone(),
             bot: None,
             writes: say.writes,
+            proof: given.proof(),
         };
         let client = self.client.clone();
         self.ask(
+            given,
             async move { client.make_panel(channel, &req).await },
             move |this, made, cx| {
                 let panel = MadeWhereDto {
@@ -446,29 +483,34 @@ impl Making {
     }
 
     fn new_code(&mut self, cx: &mut Context<Self>) {
-        self.new_code_then(|_, _, _| {}, cx);
-    }
-
-    /// Get a new code, and `then` do something with it.
-    fn new_code_then(
-        &mut self,
-        then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(installation) = self.installation() else {
+        let Step::Start(start) = &self.step else {
             return;
         };
+        if self.is_asking() {
+            return;
+        }
+        let ask = asks::new_link_code(&start.name, &self.workspace_name);
         let client = self.client.clone();
+        let asks = first_prove(ask, &client, self, cx, |this: &mut Self, given, cx| {
+            this.make_code(given, cx)
+        });
+        self.first(asks, cx);
+    }
+
+    fn make_code(&mut self, mut given: Given, cx: &mut Context<Self>) {
+        let Some(installation) = self.installation() else {
+            return given.over(cx);
+        };
+        let (client, proof) = (self.client.clone(), given.proof());
         self.ask(
-            async move { client.new_link_code(installation).await },
+            given,
+            async move { client.new_link_code(installation, proof).await },
             |this, code, cx| {
-                let word = code.code.clone();
                 if let Step::Start(start) = &mut this.step {
                     start.waits_for(code);
                 }
                 // An answer on its way knows only the code before.
                 this.watch(cx);
-                then(this, word, cx);
             },
             cx,
         );

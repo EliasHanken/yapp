@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    KeyDownEvent, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
@@ -36,6 +36,7 @@ use crate::settings::find::{
     ASK_HOW_IT_WAS, Findable as _, KEEP_CALL_IN_VIEW, LEAVE_WHEN_ALONE, available,
 };
 use crate::theme::Theme;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use devices::device_rows;
@@ -200,11 +201,9 @@ fn labelled(label: &'static str, control: impl IntoElement, t: &Theme) -> Div {
 /// How wide the labels on the left are.
 const LABEL_WIDTH: gpui::Pixels = px(88.0);
 
-fn caption(text: impl Into<SharedString>, t: &Theme) -> Div {
-    div()
-        .text_size(px(t.size.caption))
-        .text_color(t.colors.muted)
-        .child(text.into())
+#[track_caller]
+fn caption(text: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    note(text, t).text_size(px(t.size.caption))
 }
 
 impl SettingsPanel {
@@ -407,11 +406,9 @@ impl SettingsPanel {
             .gap(px(4.0))
             .child(labelled(label, dropdown.clone(), &t))
             .children(note.map(|n| {
-                div()
+                caption(n, &t)
                     .pl(LABEL_WIDTH + Theme::space(3))
-                    .text_size(px(t.size.caption))
                     .text_color(t.colors.warning)
-                    .child(n)
             }))
             .children(failed.into_iter().flatten().map(|why| {
                 problem(why, &t)
@@ -456,12 +453,7 @@ impl SettingsPanel {
             .flex_col()
             .items_start()
             .gap(px(4.0))
-            .child(
-                caption(note.clone(), &t)
-                    .id("voice-dulled-headset")
-                    .role(Role::Label)
-                    .aria_value(note),
-            )
+            .child(caption(note, &t).id("voice-dulled-headset"))
             .children(dulled.instead.map(|microphone| {
                 let id = microphone.id.clone();
                 form::link(

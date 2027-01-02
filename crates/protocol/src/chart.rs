@@ -1,4 +1,5 @@
-//! Numbers over time on a panel ([`WidgetNode::Chart`](crate::widgets::WidgetNode::Chart)):
+//! Numbers over time on a panel or in a message's card
+//! ([`WidgetNode::Chart`](crate::widgets::WidgetNode::Chart)):
 //! one to three series with the same steps, drawn by the app as lines or bars, in its own
 //! colours. The numbers go as they are, so nothing is rounded on the way.
 
@@ -65,4 +66,23 @@ pub struct Series {
     pub name: String,
     /// The oldest first; `None` where there was no number, which isn't zero.
     pub values: Vec<Option<Number>>,
+}
+
+/// `number` with so many decimals at most, and commas from five digits on.
+pub fn digits(number: f64, decimals: usize) -> String {
+    let mut text = format!("{:.*}", decimals, number.abs());
+    if text.contains('.') {
+        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    let whole = text.find('.').unwrap_or(text.len());
+    // Four digits read well as they are.
+    if whole > 4 {
+        for at in (1..whole).rev().filter(|at| (whole - at) % 3 == 0) {
+            text.insert(at, ',');
+        }
+    }
+    if number < 0.0 && text != "0" {
+        text.insert(0, '−');
+    }
+    text
 }

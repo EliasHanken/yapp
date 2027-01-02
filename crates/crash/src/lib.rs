@@ -11,3 +11,4 @@ pub mod paths;
 pub mod report;
 pub mod scrub;
 pub mod store;
+mod thread;

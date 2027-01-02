@@ -24,6 +24,8 @@ use crate::only_sound::{self, SoundPickerDialog, SoundPickerEvent};
 use crate::share_sound::{SECOND_IS_SILENT, no_sound_here, sound_before};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::says_disabled;
+use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
@@ -35,42 +37,42 @@ use crate::ui::tabs::Tabs;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choices {
     sources: Vec<ShareSource>,
-    /// Into `sources`.
+    /// Into `sources`, and never one that's shared now.
     picked: Option<usize>,
-    /// What's shared now, which another is to take the place of.
-    now: Option<ShareTarget>,
+    /// What you share now, which can't be shared once more.
+    shared: Vec<ShareTarget>,
 }
 
 impl Choices {
-    /// `sources` as the engine lists them, the first one picked.
-    pub(crate) fn new(sources: Vec<ShareSource>) -> Self {
-        Choices {
-            picked: (!sources.is_empty()).then_some(0),
+    /// `sources` as the engine lists them, the first one that isn't `shared` yet picked.
+    pub(crate) fn new(sources: Vec<ShareSource>, shared: Vec<ShareTarget>) -> Self {
+        let mut choices = Choices {
+            picked: None,
             sources,
-            now: None,
-        }
+            shared,
+        };
+        choices.picked = choices.first_free();
+        choices
     }
 
-    /// The same to show one instead of what's shared `now`. Nothing is picked: Enter pressed
-    /// too early would show it to everyone who watches.
-    pub(crate) fn instead_of(now: ShareTarget, sources: Vec<ShareSource>) -> Self {
+    /// The same to show one instead of what a share shows now. Nothing is picked: Enter
+    /// pressed too early would show it to everyone who watches.
+    pub(crate) fn to_switch(sources: Vec<ShareSource>, shared: Vec<ShareTarget>) -> Self {
         Choices {
             picked: None,
-            now: Some(now),
-            ..Choices::new(sources)
+            ..Choices::new(sources, shared)
         }
     }
 
-    /// Whether others see this one now.
+    /// Whether you share this one now.
     fn is_shared_now(&self, ix: usize) -> bool {
         let source = self.sources.get(ix);
-        source.is_some_and(|source| Some(source.target) == self.now)
+        source.is_some_and(|source| self.shared.contains(&source.target))
     }
 
-    /// What's picked, if it can be shared: not again what is.
-    pub(crate) fn to_share(&self) -> Option<&ShareSource> {
-        self.picked()
-            .filter(|source| Some(source.target) != self.now)
+    /// The first that can be picked.
+    fn first_free(&self) -> Option<usize> {
+        (0..self.sources.len()).find(|ix| !self.is_shared_now(*ix))
     }
 
     pub(crate) fn picked(&self) -> Option<&ShareSource> {
@@ -82,7 +84,7 @@ impl Choices {
     }
 
     pub(crate) fn pick(&mut self, ix: usize) {
-        if ix < self.sources.len() {
+        if ix < self.sources.len() && !self.is_shared_now(ix) {
             self.picked = Some(ix);
         }
     }
@@ -128,13 +130,14 @@ enum Listing {
 }
 
 impl Listing {
-    /// `instead` of what's shared now, if it's to show something else.
-    fn listed(sources: Vec<ShareSource>, instead: Option<ShareTarget>) -> Self {
+    /// `shared` is what you share now, and `switching` whether one of those is to show
+    /// something else.
+    fn listed(sources: Vec<ShareSource>, shared: &[ShareTarget], switching: bool) -> Self {
         let (screens, windows): (Vec<_>, Vec<_>) =
             sources.into_iter().partition(|s| is_screen(s.target));
-        Listing::Listed([screens, windows].map(|of_kind| match instead {
-            Some(now) => Choices::instead_of(now, of_kind),
-            None => Choices::new(of_kind),
+        Listing::Listed([screens, windows].map(|of_kind| match switching {
+            true => Choices::to_switch(of_kind, shared.to_vec()),
+            false => Choices::new(of_kind, shared.to_vec()),
         }))
     }
 
@@ -223,21 +226,40 @@ impl SharePickerDialog {
     /// List the windows and screens (again).
     fn load(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let instead = self.instead;
         let job = self.rt.spawn(async move { client.share_sources().await });
         self.listing = Listing::Loading;
         self._load = Some(cx.spawn(async move |this, cx| {
-            let listing = match job.await {
-                Ok(Ok(sources)) => Listing::listed(sources, instead),
-                Ok(Err(e)) => Listing::Failed(e.to_string()),
-                Err(e) => Listing::Failed(e.to_string()),
+            let sources = match job.await {
+                Ok(Ok(sources)) => Ok(sources),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(e) => Err(e.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
-                this.listing = listing;
+                match sources {
+                    Ok(sources) => this.list(sources),
+                    Err(why) => this.listing = Listing::Failed(why),
+                }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// These are there to share, but for what either of your shares shows.
+    fn list(&mut self, sources: Vec<ShareSource>) {
+        let yours = |slot| self.client.your_share(slot).target();
+        let shared: Vec<_> = ShareSlot::BOTH.into_iter().filter_map(yours).collect();
+        self.listing = Listing::listed(sources, &shared, self.instead.is_some());
+        self.keys_begin();
+    }
+
+    /// The keys begin at the pick on the tab that's open, or at the first that can be one.
+    fn keys_begin(&mut self) {
+        if let Some(choices) = self.listing.of(self.tab) {
+            let at = choices.picked.or(choices.first_free());
+            self.grid.holds(choices.sources.len());
+            self.grid.light(at.unwrap_or(0));
+        }
     }
 
     /// The tabs there are: only sound where your role may share that, and not for a second share,
@@ -256,10 +278,7 @@ impl SharePickerDialog {
     fn turn_to(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.scroll.set_offset(point(px(0.0), px(0.0)));
-        if let Some(choices) = self.listing.of(tab) {
-            self.grid.holds(choices.sources.len());
-            self.grid.light(choices.picked.unwrap_or(0));
-        }
+        self.keys_begin();
         if tab == Tab::OnlySound && self.sound.is_none() {
             let (rt, client, room) = (self.rt.clone(), self.client.clone(), self.room.clone());
             let (within, theme) = (Some(self.focus.clone()), self.theme);
@@ -289,8 +308,7 @@ impl SharePickerDialog {
     }
 
     fn share(&mut self, cx: &mut Context<Self>) {
-        let choices = self.listing.of(self.tab);
-        if let Some(source) = choices.and_then(Choices::to_share) {
+        if let Some(source) = self.picked() {
             cx.emit(SharePickerEvent::Picked {
                 source: source.clone(),
                 with_sound: self.with_sound,
@@ -357,14 +375,35 @@ impl SharePickerDialog {
         if self.grid.enter(window, cx) {
             // The first arrow picks where the keys are, if nothing was yet.
             let to = match (self.picked(), self.grid.lit()) {
-                (None, Some(lit)) => Went::To(lit),
-                _ => self.grid.step(step),
+                (None, Some(lit)) => Some(lit),
+                _ => self.step_to_free(step),
             };
-            if let Went::To(ix) = to {
+            if let Some(ix) = to {
                 self.listing.pick(self.tab, ix);
             }
         }
         cx.notify();
+    }
+
+    /// Move the keys by `step`, and on past what you share now. They stay where they are if
+    /// there's nothing to pick that way.
+    fn step_to_free(&mut self, mut step: Step) -> Option<usize> {
+        let from = self.grid.lit()?;
+        loop {
+            match self.grid.step(step) {
+                Went::To(ix) if self.listing.of(self.tab)?.is_shared_now(ix) => {
+                    step = match step {
+                        Step::First | Step::Down | Step::Right | Step::PageDown => Step::Down,
+                        Step::Last | Step::Up | Step::Left | Step::PageUp => Step::Up,
+                    };
+                }
+                Went::To(ix) => return Some(ix),
+                Went::Above | Went::Below | Went::Nowhere => {
+                    self.grid.light(from);
+                    return None;
+                }
+            }
+        }
     }
 
     /// A row was clicked: pick it, and share it at once on a double click.
@@ -395,10 +434,10 @@ impl SharePickerDialog {
                     .rounded(px(t.radius.sm))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if chosen { c.accent_text } else { c.muted })
-                    .when(chosen, |d| d.bg(c.accent_pill))
+                    .when(chosen, |d| d.child(here()))
                     .when(!chosen, |d| d.hover(|s| s.bg(c.hover)))
                     .cursor_pointer()
-                    .child(tab.name())
+                    .child(words(tab.name(), chosen, [c.muted, c.accent_text]))
                     .on_click(cx.listener(move |this, _, _, cx| this.turn_to(tab, cx)))
             })
             .collect();
@@ -409,6 +448,7 @@ impl SharePickerDialog {
                 let _ = this.update(cx, |this, cx| this.turn_to(offered[i], cx));
             })
             .aria_label("What to share")
+            .child(pill(Look::new(c.accent_pill, t.radius.sm)))
             .flex()
             .flex_wrap()
             .gap(px(2.0))
@@ -416,7 +456,8 @@ impl SharePickerDialog {
     }
 }
 
-/// Each of `choices` as a row to pick. A click on one calls `clicked` with its place and
+/// Each of `choices` as a row to pick, but for what you share now: that one is dimmed and says
+/// so. A click on one calls `clicked` with its place and
 /// whether it was a double click. Apart from the dialog so it can be drawn on its own in tests.
 fn source_rows<V: 'static>(
     choices: &Choices,
@@ -440,6 +481,7 @@ fn source_rows<V: 'static>(
         };
         let row = div()
             .id(("share-source", ix))
+            .debug_selector(move || format!("share-source-{ix}"))
             .role(Role::RadioButton)
             .aria_label(SharedString::from(name))
             .aria_toggled(picked.into())
@@ -450,19 +492,23 @@ fn source_rows<V: 'static>(
             .py(px(6.0))
             .rounded(px(t.radius.sm))
             .border_1()
-            .border_color(if picked { c.accent } else { c.bg })
+            .border_color(if picked { c.text } else { c.bg })
             .when(picked, |d| d.bg(c.selected))
-            .hover(|s| s.bg(c.hover))
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
-                clicked(view, ix, click.click_count() >= 2, cx)
-            }))
-            .child(icon(glyph, 15.0, if picked { c.accent } else { c.muted }))
+            .when(!shared_now, |d| {
+                d.hover(|s| s.bg(c.hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
+                        clicked(view, ix, click.click_count() >= 2, cx)
+                    }))
+            })
+            .when(shared_now, |d| says_disabled(d).cursor_default())
+            .child(icon(glyph, 15.0, if picked { c.text } else { c.muted }))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .when(shared_now, |d| d.text_color(c.muted))
                     .child(source.title.clone()),
             )
             .when(shared_now, |d| {
@@ -482,6 +528,7 @@ impl Focusable for SharePickerDialog {
 
 impl Render for SharePickerDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let choices = self.listing.of(self.tab);
@@ -510,7 +557,7 @@ impl Render for SharePickerDialog {
                         this.clicked(ix, double, cx)
                     };
                     let rows = source_rows(choices, &self.grid, window, &t, clicked, cx);
-                    (rows, choices.to_share().is_some())
+                    (rows, choices.picked().is_some())
                 }
                 _ => {
                     let none = match self.tab {
@@ -638,7 +685,7 @@ mod tests {
 
     #[test]
     fn screens_and_windows_have_a_tab_each_with_the_first_one_picked() {
-        let listing = Listing::listed(listed(), None);
+        let listing = Listing::listed(listed(), &[], false);
         let titles = |tab| {
             let choices = listing.of(tab).expect("listed");
             let picked = choices.picked().map(|s| s.title.as_str());
@@ -655,7 +702,7 @@ mod tests {
 
     #[test]
     fn a_pick_is_one_of_them() {
-        let mut choices = Choices::new(listed());
+        let mut choices = Choices::new(listed(), Vec::new());
         choices.pick(1);
         assert_eq!(choices.picked().map(|s| s.title.as_str()), Some("Budget"));
         choices.pick(9);
@@ -664,6 +711,45 @@ mod tests {
             Some("Budget"),
             "a place past the end picks nothing new"
         );
+    }
+
+    #[test]
+    fn what_you_share_now_is_never_the_pick() {
+        let shared = vec![ShareTarget::Window(11), ShareTarget::Screen(0)];
+        let mut choices = Choices::new(listed(), shared);
+        let title = |choices: &Choices| choices.picked().map(|s| s.title.clone());
+        assert_eq!(title(&choices).as_deref(), Some("Budget"), "the first free");
+        for ix in [0, 2] {
+            choices.pick(ix);
+            assert_eq!(title(&choices).as_deref(), Some("Budget"), "not {ix}");
+        }
+        let all = listed().iter().map(|source| source.target).collect();
+        assert_eq!(Choices::new(listed(), all).picked(), None);
+    }
+
+    #[gpui::test]
+    fn the_keys_pass_over_what_you_share_now(cx: &mut gpui::TestAppContext) {
+        let (dialog, _said, cx) = dialog(cx);
+        let screens = (1..=5).map(|n| source(ShareTarget::Screen(n), &format!("Screen {n}")));
+        let shared = [1, 3, 5].map(ShareTarget::Screen);
+        dialog.update(cx, |d, cx| {
+            d.listing = Listing::listed(screens.collect(), &shared, false);
+            d.keys_begin();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (key, title) in [
+            ("up", "Screen 2"),
+            ("down", "Screen 4"),
+            ("down", "Screen 4"),
+            ("up", "Screen 2"),
+            ("end", "Screen 4"),
+            ("home", "Screen 2"),
+        ] {
+            cx.simulate_keystrokes(key);
+            let picked = dialog.read_with(cx, |d, _| d.picked().map(|s| s.title.clone()));
+            assert_eq!(picked.as_deref(), Some(title), "after {key}");
+        }
     }
 
     /// The dialog with [`listed`] in it, and what it says.
@@ -689,7 +775,7 @@ mod tests {
                 cx,
             );
             dialog._load = None;
-            dialog.listing = Listing::listed(listed(), None);
+            dialog.listing = Listing::listed(listed(), &[], false);
             dialog
         });
         let said = Rc::<RefCell<Vec<String>>>::default();
@@ -771,7 +857,7 @@ mod tests {
         let now = ShareTarget::Screen(0);
         dialog.update(cx, |d, cx| {
             d.instead = Some(now);
-            d.listing = Listing::listed(listed(), Some(now));
+            d.listing = Listing::listed(listed(), &[now], true);
             cx.notify();
         });
         cx.run_until_parked();
@@ -780,7 +866,7 @@ mod tests {
         assert!(shown.has("RadioButton", "Screen 1, shared now"));
         cx.simulate_keystrokes("enter");
         assert!(said.borrow().is_empty(), "nothing is picked");
-        // The first arrow picks where the keys are: what's shared now.
+        // The only screen is what's shared now, so there's nothing for the arrow to pick.
         cx.simulate_keystrokes("down enter");
         assert!(said.borrow().is_empty(), "it's shown already");
         // Nor is anything picked on the tab beside it, until an arrow does.
@@ -856,7 +942,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (_, cx) = cx.add_window_view(|_, cx| List {
-            choices: Choices::new(listed()),
+            choices: Choices::new(listed(), Vec::new()),
             grid: Grid::new(ScrollHandle::new(), cx),
         });
         let tree = crate::a11y_tree::tree(cx);
@@ -873,7 +959,7 @@ mod tests {
 
     #[test]
     fn with_nothing_to_share_nothing_is_picked() {
-        let mut choices = Choices::new(Vec::new());
+        let mut choices = Choices::new(Vec::new(), Vec::new());
         assert_eq!(choices.picked(), None);
         choices.pick(0);
         assert_eq!(choices.picked(), None);

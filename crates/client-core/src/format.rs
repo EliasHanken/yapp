@@ -388,6 +388,14 @@ fn opened_by(written: &str) -> String {
     }
 }
 
+/// The address of a link as it was written: one that's a link by itself is its own `words`.
+pub fn as_written<'a>(words: &'a str, address: &'a str) -> &'a str {
+    match opened_by(words) == address {
+        true => words,
+        false => address,
+    }
+}
+
 /// Whether `address` may be opened: see [`destination`].
 pub fn opens(address: &str) -> bool {
     destination(address).is_some()
@@ -515,6 +523,62 @@ pub fn toggle(text: &str, selection: Range<usize>, format: Format) -> Option<Tog
     Some(Toggled {
         text: splice(text, selection, &wrapped),
         selection: start..end,
+    })
+}
+
+/// The `selection` (byte offsets) in `text` as a link to `pasted`, the caret behind it. Spaces
+/// at its ends stay outside, and the words of a link get the new address. `None`, to paste it
+/// as it is: `pasted` isn't one address that opens, or nothing but spaces, several lines, an
+/// address or code is selected, or words that can't be in a link's brackets.
+pub fn link_over(text: &str, selection: Range<usize>, pasted: &str) -> Option<Toggled> {
+    let chosen = trimmed(text, within(text, selection)?)?;
+    let words = &text[chosen.clone()];
+    let is_address = opens(words) || address_spans(words).next() == Some(0..words.len());
+    if !opens(pasted.trim()) || is_address || words.contains('\n') {
+        return None;
+    }
+    // These would end the address. One that needs them (`[::1]`) no longer opens, so it's no link.
+    let address = (pasted.trim())
+        .replace('(', "%28")
+        .replace(')', "%29")
+        .replace('[', "%5B");
+    let base = text[..chosen.start].rfind('\n').map_or(0, |at| at + 1);
+    let line = text[base..].split('\n').next()?;
+    let (start, end) = (chosen.start - base, chosen.end - base);
+    let apart = |r: &Range<usize>| end <= r.start || r.end <= start;
+    // In an address, also in one that isn't finished (`[words](https://)`).
+    let is_in_address = (line[..start].rsplit_once("]("))
+        .is_some_and(|(_, since)| !since.contains([')', ' ', '\t']));
+    // Or in the words of one that isn't.
+    let brackets = ['[', ']'];
+    let is_in_words = (line[..start].rfind(brackets)).is_some_and(|at| line[at..].starts_with('['))
+        && (line[end..].find(brackets)).is_some_and(|at| line[end + at..].starts_with("]("));
+    let cuts_address = address_spans(line).any(|a| !apart(&a) && (a.start < start || end < a.end));
+
+    let close = format!("]({address})");
+    let mut styles = vec![Style::default(); line.len()];
+    let pairs = mark_line(line, 0, &mut styles, In::Message);
+    let mut links = pairs.into_iter().filter(|p| p.kind == PairKind::Link);
+    let (made, shown, caret) = match links.find(|p| !apart(&(p.open.start..p.close.end))) {
+        Some(link) if link.open.end <= start && end <= link.close.start => {
+            let old = base + link.close.start..base + link.close.end;
+            let caret = old.start + close.len();
+            (splice(text, old, &close), chosen, caret)
+        }
+        None if !is_in_address && !is_in_words && !cuts_address => {
+            let made = splice(text, chosen.clone(), &format!("[{words}{close}"));
+            let caret = chosen.end + 1 + close.len();
+            (made, chosen.start + 1..chosen.end + 1, caret)
+        }
+        _ => return None,
+    };
+    // Code around the words or a bracket among them may keep it from being one.
+    let is_link = (segments(&made).iter())
+        .filter(|s| s.range.start < shown.end && shown.start < s.range.end)
+        .all(|s| s.style.link.as_deref() == Some(&*address));
+    is_link.then_some(Toggled {
+        text: made,
+        selection: caret..caret,
     })
 }
 
@@ -1186,6 +1250,33 @@ mod tests {
     }
 
     #[test]
+    fn two_low_lines_around_an_address_stay_and_are_not_its() {
+        let address = "https://a.example/x";
+        let text = format!("__{address}__");
+        assert_eq!(looks(&text), [(address, "l".into())]);
+        let linked = |s: Vec<Segment>| s.into_iter().find_map(|s| s.style.link);
+        assert_eq!(linked(segments(&text)).as_deref(), Some(address));
+        assert_eq!(linked(page_segments(&text)).as_deref(), Some(address));
+    }
+
+    #[test]
+    fn a_low_line_at_an_addresss_end_is_read_as_its_own_or_as_italics() {
+        let address = "https://youtu.be/dQw4w9WgXc_";
+        assert_eq!(looks(address), [(address, "l".into())]);
+        for text in [format!("_{address}_"), "_https://a.example/x_".to_owned()] {
+            let inside = &text[1..text.len() - 1];
+            assert_eq!(
+                looks(&text),
+                [
+                    ("_", "im".into()),
+                    (inside, "il".into()),
+                    ("_", "im".into())
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn an_address_in_code_or_in_a_link_is_no_link_of_its_own() {
         for text in [
             "`https://a.example`",
@@ -1404,6 +1495,9 @@ mod tests {
                     .collect();
                 for (a, &start) in bounds.iter().enumerate() {
                     for &end in &bounds[a..] {
+                        if let Some(t) = link_over(text, start..end, "https://a.b") {
+                            assert!(t.text.get(t.selection).is_some(), "{text:?}");
+                        }
                         for f in [Format::Bold, Format::Italic, Format::Code, Format::Link] {
                             if let Some(t) = toggle(text, start..end, f) {
                                 assert!(t.text.get(t.selection.clone()).is_some(), "{text:?}");
@@ -1689,6 +1783,143 @@ mod tests {
             Some(("read this now".into(), "this".into()))
         );
         assert_eq!(toggled("two\nlines", 0..9, Format::Link), None);
+    }
+
+    /// `text` after `pasted` went over its `words`, the caret as `|`; `None`: pasted as it is.
+    fn linked(text: &str, words: &str, pasted: &str) -> Option<String> {
+        let at = text.find(words).unwrap();
+        let mut done = link_over(text, at..at + words.len(), pasted)?;
+        assert!(done.selection.is_empty());
+        done.text.insert(done.selection.start, '|');
+        Some(done.text)
+    }
+
+    #[test]
+    fn an_address_over_words_makes_them_a_link() {
+        for (text, words, pasted, then) in [
+            (
+                "see this now",
+                "this",
+                "https://a.example/x",
+                "see [this](https://a.example/x)| now",
+            ),
+            (
+                "this",
+                "this",
+                " http://a.example\n",
+                "[this](http://a.example)|",
+            ),
+            (
+                "me",
+                "me",
+                "mailto:a@b.example",
+                "[me](mailto:a@b.example)|",
+            ),
+            // Spaces and line breaks at the ends stay outside.
+            (
+                "see this \nnow",
+                " this \n",
+                "https://a.example",
+                "see [this](https://a.example)| \nnow",
+            ),
+            // A bracket would end the address.
+            (
+                "a this",
+                "this",
+                "https://a.example/Rust_(language)[1]",
+                "a [this](https://a.example/Rust_%28language%29%5B1])|",
+            ),
+            // The words of a link, or some of them, get another address.
+            (
+                "[the docs](https://old.example) x",
+                "the docs",
+                "https://a.example",
+                "[the docs](https://a.example)| x",
+            ),
+            (
+                "[the docs](https://old.example)",
+                "docs",
+                "https://a.example",
+                "[the docs](https://a.example)|",
+            ),
+            // Other formatting stays.
+            (
+                "**big** deal",
+                "big",
+                "https://a.example",
+                "**[big](https://a.example)|** deal",
+            ),
+            (
+                "a **big** deal",
+                "**big** deal",
+                "https://a.example",
+                "a [**big** deal](https://a.example)|",
+            ),
+            (
+                "a [ b",
+                "b",
+                "https://a.example",
+                "a [ [b](https://a.example)|",
+            ),
+            (
+                "see www.b.example too",
+                "see www.b.example too",
+                "https://a.example",
+                "[see www.b.example too](https://a.example)|",
+            ),
+        ] {
+            assert_eq!(linked(text, words, pasted).as_deref(), Some(then), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_makes_no_link_is_pasted_as_it_is() {
+        let to = "https://a.example";
+        for (text, words, pasted) in [
+            // Not one address that opens.
+            ("see this", "this", "a.example"),
+            ("see this", "this", "https://"),
+            ("see this", "this", "javascript:alert(1)"),
+            ("see this", "this", "https://a.example and more"),
+            ("see this", "this", "https://a.example\nhttps://b.example"),
+            ("see this", "this", "https://good.example@evil.example"),
+            ("see this", "this", "https://[::1]/x"),
+            // Nothing there to press.
+            ("see this", "", to),
+            ("see this", " ", to),
+            ("one\ntwo", "one\ntwo", to),
+            // One address for another.
+            ("see https://old.example", "https://old.example", to),
+            ("see www.old.example", "www.old.example", to),
+            ("ask me@old.example", "me@old.example", to),
+            ("[a](https://old.example)", "https://old.example", to),
+            ("[a](https://)", "https://", to),
+            ("[a](https://) b", "a", to),
+            ("[see a b](https://) c", "a", to),
+            ("[a](https://old.example)", "old", to),
+            ("https://old.example/page", "page", to),
+            // Where a link can't be.
+            ("a ] b", "a ] b", to),
+            ("a [ b", "a [ b", to),
+            (
+                "[a](https://old.example) b",
+                "[a](https://old.example) b",
+                to,
+            ),
+            ("[a](https://old.example) b", "https://old.example) b", to),
+            ("run `ls -l` now", "ls", to),
+            ("run `ls -l` now", "`ls -l`", to),
+            ("```\nls\n```", "ls", to),
+            ("```\n[a](https://old.example)\n```", "a", to),
+            ("a\u{202e}b", "a\u{202e}b", to),
+        ] {
+            assert_eq!(
+                linked(text, words, pasted),
+                None,
+                "{pasted} over {words} in {text}"
+            );
+        }
+        assert_eq!(link_over("é", 1..2, to), None, "in a character");
     }
 
     #[test]

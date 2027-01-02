@@ -151,8 +151,8 @@ pub(crate) fn asked_size(size: Size<Pixels>, scale: f32) -> TileSize {
 }
 
 /// The people whose tiles are `out`, each with the size of its own window in pixels
-/// (`None`: its window can't be seen now, so nothing is asked for it). A share has one size
-/// and is not asked for here.
+/// (`None`: its window can't be seen now, so nothing is asked for it). Shares go another way:
+/// theirs is one picture for everybody.
 pub(crate) fn cameras_asked(
     out: impl IntoIterator<Item = (Target, Option<TileSize>)>,
 ) -> impl Iterator<Item = (UserId, Option<TileSize>)> {
@@ -178,6 +178,7 @@ mod tests {
             sharing: sharing.then_some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since: time::OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,

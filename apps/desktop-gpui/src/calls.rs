@@ -17,11 +17,11 @@ use yapp_protocol::http::{CallRecordDto, UserDto};
 use crate::blocking::shown_name;
 use crate::escape::Layer;
 use crate::icons::{Icon, icon};
+use crate::notice::UNDER_HEADER;
 use crate::people::conversation_name;
 use crate::shell::Shell;
 use crate::stage::RING_FOR;
 use crate::theme::Theme;
-use crate::toasting::UNDER_HEADER;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::steady::Steady;
@@ -357,7 +357,7 @@ impl Shell {
                 .gap(Theme::space(2))
                 .bg(c.panel)
                 .border_1()
-                .border_color(c.accent)
+                .border_color(c.edge_focus)
                 .rounded(px(t.radius.md))
                 .shadow_md()
                 // Presses stop at the card, not at the messages under it.
@@ -367,7 +367,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Call, 16.0, c.accent))
+                        .child(icon(Icon::Call, 16.0, c.success))
                         .child(
                             div()
                                 .min_w_0()

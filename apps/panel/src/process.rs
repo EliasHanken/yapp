@@ -125,7 +125,7 @@ impl BotProcess {
     #[cfg(windows)]
     fn kill_group(&mut self) {
         if let Some(id) = self.id.take() {
-            let _ = std::process::Command::new("taskkill")
+            let _ = yapp_quiet_start::command("taskkill")
                 .args(["/T", "/F", "/PID", &id.to_string()])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

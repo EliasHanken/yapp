@@ -407,24 +407,18 @@ impl Inner {
         let people_changed = std::mem::take(&mut doc.people_changed);
         let devices: Vec<Device> = doc.devices.keys().copied().collect();
         let here = people_changed.then(|| Here::new(doc));
+        let authors = edits.iter().filter_map(|e| e.user_id);
+        let left = gone.iter().map(|(_, user)| *user);
+        let users = devices.iter().map(|(user, _)| *user);
+        // Asked once for all: for each reader anew, it's every two of them, and the hub waits.
+        let blocked = (self.blocks).between(&users.chain(authors).chain(left).collect());
         // Nearly everyone is told the same, which is written once.
-        let blocked = |viewer: UserId| -> Vec<UserId> {
-            let users = devices.iter().map(|(user, _)| *user);
-            let authors = edits.iter().filter_map(|e| e.user_id);
-            let left = gone.iter().map(|(_, user)| *user);
-            let mut hidden: Vec<UserId> = (users.chain(authors).chain(left))
-                .filter(|u| self.blocks.hidden(viewer, *u))
-                .collect();
-            hidden.sort();
-            hidden.dedup();
-            hidden
-        };
         type Frames = (Option<EncodedFrame>, Vec<EncodedFrame>);
         let mut same: HashMap<(Vec<UserId>, usize), Frames> = HashMap::new();
         let keeps_free = |conn: &Conn| conn.tx.max_capacity() / 4;
         for device in &devices {
             let viewer = device.0;
-            let hidden = blocked(viewer);
+            let hidden = blocked.get(&viewer).cloned().unwrap_or_default();
             let mut news = None;
             if let Some(here) = &here {
                 let people = doc.people(here, viewer, &hidden);
@@ -493,16 +487,20 @@ impl Inner {
         let open = open.filter(|(_, doc)| doc.workspace == workspace);
         let mut open: Vec<(DocId, Here)> = open.map(|(id, doc)| (*id, Here::new(doc))).collect();
         open.sort_by_key(|(id, _)| *id);
+        let here = open.iter().flat_map(|(_, here)| here.places.keys());
+        let listing = lists.devices.keys().map(|(user, _)| user);
+        // Once for all, as in `tell_doc_now`.
+        let blocked = (self.blocks).between(&here.chain(listing).copied().collect());
         for (device, lister) in &mut lists.devices {
             let viewer = device.0;
+            let hidden = blocked.get(&viewer).map_or(&[][..], Vec::as_slice);
             let seen = open.iter().filter(|(id, _)| lister.sees.contains(id));
-            let seen = seen.map(|(id, here)| (id, here, self.hidden_in(here, viewer)));
             // Whoever hides is there only for themselves.
-            let seen = seen.filter(|(_, here, hidden)| !here.told(viewer, hidden, 1).0.is_empty());
+            let seen = seen.filter(|(_, here)| !here.told(viewer, hidden, 1).0.is_empty());
             let seen: Vec<_> = seen.take(MAX_LISTED).collect();
             let each = (NAMED_IN_LIST / seen.len().max(1)).clamp(1, NAMED);
-            let docs = seen.into_iter().map(|(id, here, hidden)| {
-                let (people, more) = here.told(viewer, &hidden, each);
+            let docs = seen.into_iter().map(|(id, here)| {
+                let (people, more) = here.told(viewer, hidden, each);
                 DocOpenDto {
                     doc_id: *id,
                     people: people.iter().map(|p| p.user_id).collect(),

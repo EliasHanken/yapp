@@ -126,15 +126,16 @@ impl AppsPage {
                     ),
             )
             .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(t.colors.muted)
-                    .child(if self.busy {
+                note(
+                    if self.busy {
                         "Looking it up…"
                     } else {
                         "Its yapp-app.toml, from whoever made it. You'll see what it may do \
                          before anything is installed."
-                    }),
+                    },
+                    &t,
+                )
+                .text_size(px(t.size.caption)),
             )
     }
 
@@ -239,11 +240,16 @@ impl AppsPage {
             .id(("apps-installation", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
-                "{} {}, version {}, {}",
+                "{} {}, version {}, {}{}",
                 i.bot.display_name,
                 pill::spoken(i.official),
                 i.version,
-                state.label()
+                state.label(),
+                match (i.needs_token, i.made_by) {
+                    (true, Some(_)) => ", no computer linked",
+                    (true, None) => ", needs a new token",
+                    _ => "",
+                }
             )))
             .child(
                 div()
@@ -278,17 +284,21 @@ impl AppsPage {
                     ),
             )
             .children(i.pending_upgrade.as_ref().map(|p| {
+                let waits = match p.needs_newer_server {
+                    true => format!("Version {} needs a newer server.", p.version),
+                    false => format!("Version {} is waiting for your approval.", p.version),
+                };
                 div()
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .text_color(c.warning)
-                    .child(match p.needs_newer_server {
-                        true => format!("Version {} needs a newer server.", p.version),
-                        false => format!("Version {} is waiting for your approval.", p.version),
-                    })
+                    .child(note(waits, &t).text_color(c.warning))
                     .child(
                         crate::form::link(("apps-upgrade", ix), "Review", c.accent_text, &t)
+                            .aria_label(format!(
+                                "Review version {} of {}",
+                                p.version, i.bot.display_name
+                            ))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     this.review_upgrade(&upgrade, cx)
@@ -296,9 +306,19 @@ impl AppsPage {
                             ),
                     )
             }))
+            .children(i.needs_token.then(|| {
+                let line = match i.made_by {
+                    Some(_) => "No computer is linked to it: its bot is offline until one is.",
+                    None => "Needs a new token: its bot is offline until it has one.",
+                };
+                div().text_color(c.warning).child(line)
+            }))
             .child(
                 property_list(&t)
                     .text_size(px(t.size.small))
+                    .children(
+                        (i.sends_to.clone()).map(|host| property_row("Sends events to", host, &t)),
+                    )
                     .child(property_row("May", scopes, &t))
                     .child(property_row(
                         "Events",
@@ -325,9 +345,12 @@ impl AppsPage {
                     .flex_wrap()
                     .gap(Theme::space(2))
                     .child(
-                        secondary_button(("apps-enable", ix), enable_label, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
-                        ),
+                        secondary_button(("apps-enable", ix), enable_label, &t)
+                            // Each card has these: they say whose they are.
+                            .aria_label(format!("{enable_label} {}", i.bot.display_name))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
+                            ),
                     )
                     .children(yours.then(|| {
                         let (name, kind) = (i.bot.display_name.clone(), kind_of(i));
@@ -355,17 +378,21 @@ impl AppsPage {
                     // The server gives YAPP's own bots theirs, and a code gives yours its own.
                     .when(!i.official && !yours, |d| {
                         d.child(
-                            secondary_button(("apps-token", ix), "New token", &t).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                            secondary_button(("apps-token", ix), "New token", &t)
+                                .aria_label(format!("New token for {}", i.bot.display_name))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.ask_for_new_token(&token, cx)
-                                }),
-                            ),
+                                })),
                         )
                     })
                     .child(div().flex_1())
-                    .child(danger_button(("apps-uninstall", ix), remove, &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.ask_to_uninstall(&uninstall, cx)),
-                    )),
+                    .child(
+                        danger_button(("apps-uninstall", ix), remove, &t)
+                            .aria_label(format!("{remove} {}", i.bot.display_name))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ask_to_uninstall(&uninstall, cx)
+                            })),
+                    ),
             )
     }
 }
@@ -384,7 +411,6 @@ pub(crate) fn review_card<V: 'static>(
     approve: fn(&mut V, &mut Context<V>),
     cancel: fn(&mut V, &mut Context<V>),
 ) -> Stateful<Div> {
-    let c = t.colors;
     let title = match review.target {
         Target::Upgrade(_) => format!("Upgrade {} to {}?", review.name, review.version),
         _ => format!("Install {} {}?", review.name, review.version),
@@ -400,10 +426,10 @@ pub(crate) fn review_card<V: 'static>(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .child(div().text_color(c.muted).child(match &review.description {
-            Some(d) => format!("{} · {d}", review.manifest_id),
-            None => review.manifest_id.clone(),
-        }))
+        .child(match &review.description {
+            Some(d) => note(format!("{} · {d}", review.manifest_id), t),
+            None => note(review.manifest_id.clone(), t),
+        })
         .child(section_label("It will be able to", t))
         .child(scope_list(&review.scopes, &review.new_scopes, t))
         .when(!review.asks.is_empty(), |d| {
@@ -417,12 +443,7 @@ pub(crate) fn review_card<V: 'static>(
         .when(review.needs_newer_server, |d| {
             d.child(problem(NEEDS_NEWER_SERVER, t))
         })
-        .children(
-            review
-                .note
-                .clone()
-                .map(|n| div().text_color(c.muted).child(n)),
-        )
+        .children(review.note.clone().map(|n| note(n, t)))
         .child(
             div()
                 .flex()
@@ -445,26 +466,32 @@ pub(crate) fn review_card<V: 'static>(
 
 /// What `scopes` let an app do, a line each in plain words, those in `new` marked New;
 /// a line saying so when there are none.
-pub(crate) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Div {
+pub(crate) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Stateful<Div> {
     let c = t.colors;
     div()
+        .id("scope-list")
+        .when(!scopes.is_empty(), |d| d.role(Role::List))
         .flex()
         .flex_col()
         .gap(Theme::space(1))
         .when(scopes.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_color(c.muted)
-                    .child("Nothing beyond being a member."),
-            )
+            d.child(note("Nothing beyond being a member.", t))
         })
         .children(scopes.iter().map(|scope| {
+            let may = scope_meaning(scope);
+            let said = match new.contains(scope) {
+                true => format!("{may}, new"),
+                false => may.to_owned(),
+            };
             div()
+                .id(SharedString::from(format!("scope-{scope}")))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(said))
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
                 .child(div().text_color(c.muted).child("•"))
-                .child(div().min_w_0().child(scope_meaning(scope).to_owned()))
+                .child(div().min_w_0().child(may.to_owned()))
                 .when(new.contains(scope), |d| d.child(pill::tag("New", t)))
         }))
 }
@@ -531,7 +558,6 @@ pub(crate) fn handover_box<V: 'static>(
     copy_secret: fn(&mut V, &mut Context<V>),
     done: fn(&mut V, &mut Context<V>),
 ) -> Stateful<Div> {
-    let c = t.colors;
     let secret = h.has_webhook_secret();
     let token = h.has_token();
     let title = match token {
@@ -544,15 +570,18 @@ pub(crate) fn handover_box<V: 'static>(
         .role(Role::Group)
         .aria_label(SharedString::from(title.clone()))
         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_color(c.muted).child(if !token {
-            "Give it to whoever runs the bot, for checking webhooks. It's shown only now."
-        } else if secret {
-            "Give these to whoever runs the bot: the token as YAPP_BOT_TOKEN, and the \
-             webhook secret if it takes events by webhook. They're shown only now."
-        } else {
-            "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as \
-             .yapp/bot-token. It's shown only now; New token makes another."
-        }))
+        .child(note(
+            if !token {
+                "Give it to whoever runs the bot, for checking webhooks. It's shown only now."
+            } else if secret {
+                "Give these to whoever runs the bot: the token as YAPP_BOT_TOKEN, and the \
+                 webhook secret if it takes events by webhook. They're shown only now."
+            } else {
+                "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as \
+                 .yapp/bot-token. It's shown only now; New token makes another."
+            },
+            t,
+        ))
         .child(
             div()
                 .flex()

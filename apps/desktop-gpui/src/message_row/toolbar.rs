@@ -18,6 +18,7 @@ use super::model::{self, MoreAction, RowActions, Tool, ToolKey};
 use crate::composer::ComposeTarget;
 use crate::file_menu;
 use crate::icons::Icon;
+use crate::links;
 use crate::reminders::menu::RemindAction;
 use crate::sections::Part;
 use crate::shell::Shell;
@@ -41,12 +42,18 @@ actions!(
 /// The message list's own context: the keys work while it has focus.
 pub(crate) const LIST_CONTEXT: &str = "MessageList";
 
-/// Whose More menu is open: which row's, in which pane, or of which file in it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Whose More menu is open: which row's, in which pane, or of which file or link in it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RowMenu {
     local_id: i64,
     pub pane: ComposeTarget,
     file: Option<AttachmentId>,
+    /// The words and the address of the link, or by key of each in the message.
+    links: Vec<(SharedString, SharedString)>,
+    /// Whether the links' rows come after the message's own.
+    links_last: bool,
+    /// The code of each block in the message, by key.
+    code: Vec<SharedString>,
 }
 
 impl RowMenu {
@@ -55,7 +62,77 @@ impl RowMenu {
             local_id,
             pane,
             file: None,
+            links: Vec::new(),
+            links_last: false,
+            code: Vec::new(),
         }
+    }
+
+    /// The same for a link in it, as its words and its address.
+    pub(crate) fn with_link(self, words: SharedString, address: SharedString) -> RowMenu {
+        let links = vec![(words, address)];
+        RowMenu { links, ..self }
+    }
+
+    /// The message's menu still, with the rows of its `links` after its own.
+    pub(crate) fn with_links_last(self, links: Vec<(SharedString, SharedString)>) -> RowMenu {
+        RowMenu {
+            links,
+            links_last: true,
+            ..self
+        }
+    }
+
+    /// The same with a row to copy each of these code blocks, last.
+    pub(crate) fn with_code(self, code: Vec<SharedString>) -> RowMenu {
+        RowMenu { code, ..self }
+    }
+
+    /// The row for its code blocks: of several, it opens a list of them.
+    fn code_rows(&self) -> &'static [MoreAction] {
+        match self.code.len() {
+            0 => &[],
+            1 => &[MoreAction::CopyCode(0)],
+            _ => &[MoreAction::CopyOneCode],
+        }
+    }
+
+    /// The list of its code blocks, each by its first line.
+    fn which_code(&self) -> Menu<MoreAction> {
+        let menu = Menu::new(format!("code-menu-{}", self.local_id), "Copy code");
+        let blocks = self.code.iter().enumerate();
+        blocks.fold(menu, |menu, (i, code)| {
+            let first = code.lines().map(str::trim).find(|line| !line.is_empty());
+            let first = first.unwrap_or("Nothing in it").to_owned();
+            menu.item(MenuItem::new(MoreAction::CopyCode(i), first))
+        })
+    }
+
+    /// The rows for its links: of several, each opens a list of them.
+    fn link_rows(&self) -> &'static [MoreAction] {
+        match self.links.len() {
+            0 => &[],
+            1 => &[MoreAction::OpenLink(0), MoreAction::CopyAddress(0)],
+            _ => &[MoreAction::OpenOneOf, MoreAction::CopyOneOf],
+        }
+    }
+
+    /// The list of its links, called `name`, each with what `action` says of its number.
+    fn which_link(&self, name: &'static str, action: fn(usize) -> MoreAction) -> Menu<MoreAction> {
+        let menu = Menu::new(format!("link-menu-{name}-{}", self.local_id), name);
+        let links = self.links.iter().enumerate();
+        links.fold(menu, |menu, (i, (words, address))| {
+            let item = MenuItem::new(action(i), words.clone());
+            menu.item(match links::goes_to(words, address) {
+                Some(host) => item.detail(host),
+                None => item,
+            })
+        })
+    }
+
+    /// Its row's own among the numbers of elements.
+    pub(crate) fn key(&self) -> usize {
+        self.local_id as u64 as usize
     }
 
     pub fn of_file(local_id: i64, pane: ComposeTarget, file: AttachmentId) -> RowMenu {
@@ -66,7 +143,7 @@ impl RowMenu {
     }
 
     /// The file it's for among those of `row`.
-    fn file_in(self, row: &MessageView) -> Option<&AttachmentDto> {
+    fn file_in<'a>(&self, row: &'a MessageView) -> Option<&'a AttachmentDto> {
         row.attachments.iter().find(|f| Some(f.id) == self.file)
     }
 }
@@ -203,19 +280,29 @@ impl Shell {
         }
     }
 
-    /// Do `action` from row `row`'s More menu, or from that of `file` in it.
+    /// Do `action` from row `row`'s More menu, or from that of what `menu` is for in it.
     fn run_more(
         &mut self,
         action: MoreAction,
-        pane: ComposeTarget,
+        menu: &RowMenu,
         row: &MessageView,
-        file: Option<&AttachmentDto>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pane = menu.pane;
         match action {
+            MoreAction::OpenLink(which) => {
+                if let Some((words, address)) = menu.links.get(which) {
+                    self.open_link(words, address, window, cx);
+                }
+            }
+            MoreAction::CopyAddress(which) => {
+                if let Some((words, address)) = menu.links.get(which) {
+                    self.copy_address(words, address, cx);
+                }
+            }
             MoreAction::File(action) => {
-                if let Some(file) = file {
+                if let Some(file) = menu.file_in(row) {
                     self.run_file(action, file, Some((pane, row)), window, cx);
                 }
             }
@@ -226,8 +313,16 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
             }
             MoreAction::Forward => self.open_forward(row, window, cx),
-            // It has a submenu, of these.
-            MoreAction::RemindMe => {}
+            // Each has a submenu, of these.
+            MoreAction::RemindMe
+            | MoreAction::OpenOneOf
+            | MoreAction::CopyOneOf
+            | MoreAction::CopyOneCode => {}
+            MoreAction::CopyCode(which) => {
+                if let Some(code) = menu.code.get(which) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()))
+                }
+            }
             MoreAction::Remind(action) => self.run_remind(action, pane, row, window, cx),
             MoreAction::Report => self.report_row(row, window, cx),
             MoreAction::CopyLink => {
@@ -306,7 +401,7 @@ impl Shell {
             .items_center()
             .gap(px(1.0))
             .p(px(2.0))
-            .rounded(px(t.radius.md))
+            .rounded_full()
             .border_1()
             .border_color(c.line)
             .bg(c.panel)
@@ -365,7 +460,7 @@ impl Shell {
     }
 
     /// The menu of `row` in `pane` while it's open: what `more` offers, under the rows of
-    /// the file in it that it was opened on, if it was.
+    /// the file or the link in it that it was opened on, if it was. By key, a link's come last.
     pub(crate) fn render_row_menu(
         &self,
         pane: ComposeTarget,
@@ -376,7 +471,7 @@ impl Shell {
         if !self.row_menu_open_on(pane, row.local_id) {
             return None;
         }
-        let target = *self.row_menu.target()?;
+        let target = self.row_menu.target()?.clone();
         let file = target.file_in(row);
         if target.file.is_some() && file.is_none() {
             // It was taken off the message meanwhile.
@@ -384,8 +479,20 @@ impl Shell {
         }
         let of_file = file.map(|f| file_menu::rows(self.file_thing(row, pane, f)));
         let of_file = of_file.into_iter().flatten().map(MoreAction::File);
-        let actions: Vec<_> = of_file.chain(more.iter().copied()).collect();
-        let name = file.map_or("Message".into(), file_menu::menu_name);
+        let of_link = target.link_rows().iter().copied();
+        let own = more.iter().copied();
+        let actions: Vec<_> = match target.links_last {
+            true => {
+                let of_code = target.code_rows().iter().copied();
+                own.chain(of_link).chain(of_code).collect()
+            }
+            false => of_link.chain(of_file).chain(own).collect(),
+        };
+        let name = match (file, target.links.first()) {
+            (Some(file), _) => file_menu::menu_name(file),
+            (None, Some((_, address))) if !target.links_last => links::menu_name(address),
+            (None, _) => "Message".into(),
+        };
         let reminder = row.id.and_then(|m| self.reminder_said(m));
         let mut menu = Menu::new(format!("msg-menu-{}", row.local_id), name);
         for (i, &action) in actions.iter().enumerate() {
@@ -395,10 +502,17 @@ impl Shell {
             let item = more_item(action, reminder.as_deref());
             menu = menu.item(match action {
                 MoreAction::RemindMe => item.submenu(self.remind_menu(row)),
+                MoreAction::CopyOneCode => item.submenu(target.which_code()),
+                MoreAction::OpenOneOf => {
+                    item.submenu(target.which_link("Open link", MoreAction::OpenLink))
+                }
+                MoreAction::CopyOneOf => {
+                    item.submenu(target.which_link("Copy address", MoreAction::CopyAddress))
+                }
                 _ => item,
             });
         }
-        let (row, file) = (row.clone(), file.cloned());
+        let row = row.clone();
         self.row_menu.render(
             menu,
             |this: &mut Self| &mut this.row_menu,
@@ -412,7 +526,7 @@ impl Shell {
                     }
                     MenuEvent::Chose(action) => {
                         this.row_menu.close(window, cx);
-                        this.run_more(action, pane, &row, file.as_ref(), window, cx)
+                        this.run_more(action, &target, &row, window, cx)
                     }
                     MenuEvent::Dismissed | MenuEvent::PressedOutside(_) => {
                         this.row_menu.close(window, cx);
@@ -429,6 +543,15 @@ impl Shell {
 fn more_item(action: MoreAction, reminder: Option<&str>) -> MenuItem<MoreAction> {
     match action {
         MoreAction::File(file) => file.item(action),
+        MoreAction::OpenLink(_) | MoreAction::OpenOneOf => {
+            MenuItem::new(action, "Open link").icon(Icon::OpenExternally)
+        }
+        MoreAction::CopyAddress(_) | MoreAction::CopyOneOf => {
+            MenuItem::new(action, "Copy address").icon(Icon::Copy)
+        }
+        MoreAction::CopyCode(_) | MoreAction::CopyOneCode => {
+            MenuItem::new(action, "Copy code").icon(Icon::Copy)
+        }
         MoreAction::Forward => MenuItem::new(action, "Forward…").icon(Icon::Forward),
         MoreAction::RemindMe => {
             let item = MenuItem::new(action, "Remind me…").icon(Icon::Bell);

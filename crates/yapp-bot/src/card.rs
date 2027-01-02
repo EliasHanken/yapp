@@ -22,15 +22,23 @@
 //! - **Say it in the text too.** The text always shows above the card, and it's all that
 //!   search, notifications and older apps have.
 //! - **Buttons go beside the card**, on the message, so every app shows them.
-//! - **An older server** knows no cards: the client leaves the card out and sends the
-//!   rest.
+//! - **Charts and rows** are a panel's ([`crate::panel`]), and look the same here. An older app
+//!   shows a sentence in their place, which the server writes from their numbers.
+//! - **An older server** knows no cards, or none with charts and rows: the client leaves out
+//!   what it doesn't know and sends the rest.
+
+mod results;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
-/// What a card shows, top to bottom. The server takes at most 32 nodes (rows and items
-/// included), 2,000 characters on 40 lines, and 50 people in a group, 100 in all.
+pub use self::results::TestRun;
+use crate::panel::{Chart, Point, Row};
+
+/// What a card shows, top to bottom. The server takes at most 40 nodes (rows and items
+/// included), 3,500 characters, 40 lines besides those of [`Self::rows`], 30 such rows, one
+/// chart, and 50 people in a group, 100 in all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Card {
     content: Vec<WidgetNode>,
@@ -106,6 +114,45 @@ impl Card {
     /// A way into a channel of the workspace, for readers who can see it.
     pub fn channel(self, id: ChannelId) -> Card {
         self.node(WidgetNode::Channel { id })
+    }
+
+    /// Numbers over time, one chart a message.
+    pub fn chart(self, chart: Chart) -> Card {
+        self.node(WidgetNode::Chart(chart.0))
+    }
+
+    /// Things one under another, in columns: up to 30 in a card. A long list folds, and whoever
+    /// wants the rest opens it in place. A row here has no button and runs no clock: buttons go
+    /// beside the card. None at all adds nothing.
+    pub fn rows(self, rows: impl IntoIterator<Item = Row>) -> Card {
+        let rows: Vec<_> = rows.into_iter().map(Row::into_row).collect();
+        match rows.is_empty() {
+            true => self,
+            false => self.node(WidgetNode::Rows { rows }),
+        }
+    }
+
+    /// How tests went: a row with a tick or a cross and the numbers, then one for each that
+    /// failed.
+    pub fn tests(self, run: TestRun) -> Card {
+        let key = self.key();
+        self.rows(run.rows(&key))
+    }
+
+    /// Things side by side, each with its number and a bar: versions, answers in a vote, disks.
+    /// For numbers over time take a [`chart`](Self::chart).
+    pub fn compared<P: Into<Point>>(
+        self,
+        unit: &str,
+        things: impl IntoIterator<Item = (impl Into<String>, P)>,
+    ) -> Card {
+        let key = self.key();
+        self.rows(results::compared(&key, unit, things))
+    }
+
+    /// For the ids of rows made here: another for each part.
+    fn key(&self) -> String {
+        format!("part-{}", self.content.len())
     }
 
     /// A line between parts.

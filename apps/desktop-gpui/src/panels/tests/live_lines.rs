@@ -363,9 +363,9 @@ fn who_manages_the_channel_says_who_may_watch(cx: &mut TestAppContext) {
     assert_eq!(w.menu().last().map(String::as_str), Some(last));
     w.o.cx.simulate_keystrokes("end enter");
     assert!(says(&mut w.o, "Let everyone in #games watch Game log?"));
-    let asked = w.o.shell(|s, _, cx| {
+    let asked = w.o.shell(|s, _, _| {
         let asked = s.confirming.as_ref().expect("a question");
-        asked.dialog.read(cx).asks().detail.clone()
+        asked.asks().detail.clone()
     });
     assert!(asked.contains("A log can hold passwords"), "{asked}");
     w.o.cx.simulate_keystrokes("escape");
@@ -387,4 +387,19 @@ fn more_on_a_panel_and_on_its_lines_closes_what_it_opened(cx: &mut TestAppContex
     for button in ["panel-more", "lines-more"] {
         crate::menu_button_tests::toggles(w.o.cx, button);
     }
+}
+
+#[gpui::test]
+fn of_many_sheets_the_open_ones_tab_is_in_sight(cx: &mut TestAppContext) {
+    let mut w = watching(cx, Role::Member);
+    resize(&mut w.o, (900.0, 600.0));
+    let many = (0..14).map(|n| live(&format!("log-{n}"), &format!("Log of week {n}")));
+    shows(&mut w.o, vec![sheets(many.collect())]);
+    w.o.tab_to("Sheets");
+    w.o.press("end");
+    w.o.cx.run_until_parked();
+    let row = w.o.cx.debug_bounds("lines-tabs").expect("the row");
+    let last = w.o.cx.debug_bounds("lines-tab-13").expect("a tab");
+    let whole = row.left() <= last.left() && last.right() <= row.right();
+    assert!(whole, "{last:?} in {row:?}");
 }

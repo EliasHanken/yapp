@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 use yapp_mcp_lines::{Line, next_line};
 
+use crate::in_answer;
 use crate::mcp::{
     REVISION, add_picture, answer, edit_page, error, make_page, read_page, take_task,
     the_hooks_tool, told,
@@ -202,7 +203,7 @@ fn why_files() -> Value {
         }, "required": ["file", "why"], "additionalProperties": false } })
 }
 
-fn tools() -> [Value; 11] {
+fn tools() -> [Value; 12] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let texts = |about: &str| {
         json!({ "type": "array", "items": { "type": "string" },
@@ -280,6 +281,7 @@ fn tools() -> [Value; 11] {
             }),
             &[],
         ),
+        in_answer::tool(),
         add_picture(),
         make_page(),
         read_page(),

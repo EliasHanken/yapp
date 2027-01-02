@@ -60,6 +60,11 @@ impl KnownServers {
         known(&written)
     }
 
+    /// Whether `server` is the last used, as far as that's known.
+    pub(crate) fn is_last_used(&self, server: &Url) -> bool {
+        self.list().first().is_none_or(|last| is(last, server))
+    }
+
     /// The list as it is on disk: empty before there's a file, and when the file is damaged.
     /// One that's kept another way, by a newer YAPP, is an error.
     fn read(&self) -> Result<Vec<Written>> {

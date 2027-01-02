@@ -1,11 +1,12 @@
 //! Stepping past the rows on screen, what the viewer says when something fails, and its
 //! zoom buttons.
 
+mod growing;
 mod menu;
 
 use std::path::Path;
 
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px};
 use yapp_domain::Role;
 use yapp_protocol::http::{AttachmentDto, MessageDto, UserDto, WorkspaceDto};
 
@@ -67,11 +68,15 @@ fn can_go_back(o: &mut Opened<'_>) -> bool {
     a11y_tree::tree(o.cx).has("Button", "Previous image")
 }
 
-/// What the viewer says failed, as a screen reader is told at once.
+/// What stands for an image that isn't here, as none is in these tests.
+const NOT_LOADED: &str = "Couldn't load this image";
+
+/// What else the viewer says failed, as a screen reader is told at once.
 fn failure(o: &mut Opened<'_>) -> Option<String> {
     let tree = a11y_tree::tree(o.cx);
     let dialog = tree.one("Dialog");
-    let alert = |n: &&&a11y_tree::A11yNode| n.role == "Alert";
+    let alert =
+        |n: &&&a11y_tree::A11yNode| n.role == "Alert" && n.label.as_deref() != Some(NOT_LOADED);
     let mut below = tree.children_of(dialog);
     let mut at = 0;
     while at < below.len() {
@@ -110,6 +115,24 @@ fn images_of_people_you_blocked_are_passed_over(cx: &mut TestAppContext) {
     view_newest(&mut o, &messages);
     step(&mut o, "left");
     assert!(shows(&mut o, "1.png"));
+}
+
+#[gpui::test]
+fn an_image_that_didnt_load_says_so_at_once(cx: &mut TestAppContext) {
+    let (home, messages) = general(1..=1, &[1], |_| person("Mira"));
+    let id = messages[0].attachments[0].id;
+    let mut o = open(cx, vec![home], messages.clone());
+    view_newest(&mut o, &messages);
+    o.shell(|s, _, cx| {
+        s.local_files.insert(id, LocalFile::Failed);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(o.cx);
+    assert!(
+        tree.said().contains(&("Assertive", NOT_LOADED)),
+        "{:?}",
+        tree.said()
+    );
 }
 
 /// The start of the channel isn't held, and the server can't be reached.
@@ -156,17 +179,15 @@ fn closing_the_viewer_stops_the_look_through_history(cx: &mut TestAppContext) {
     let (home, messages) = general(101..=300, &[300], |_| mira.clone());
     let mut o = open(cx, vec![home], messages.clone());
     view_newest(&mut o, &messages);
-    // What opening the channel began is over.
-    o.run_jobs();
-    let jobs = |o: &Opened<'_>| o.rt.metrics().num_alive_tasks();
-    let before = jobs(&o);
     o.cx.simulate_keystrokes("left");
-    assert_eq!(jobs(&o), before + 1, "it looks");
+    let look = o.shell(|s, _, _| s.image_viewer.as_ref().and_then(|v| v.beyond.look()));
+    let look = look.expect("it looks");
+    assert!(!look.is_finished());
     o.cx.simulate_keystrokes("escape");
     assert!(o.shell(|s, _, _| s.image_viewer.is_none()));
     // Enough for a stopped one to go, too little for an answer.
     o.rt.block_on(tokio::task::yield_now());
-    assert_eq!(jobs(&o), before);
+    assert!(look.is_finished());
 }
 
 /// Messages 6 to 100 aren't held, and the server can't be reached.

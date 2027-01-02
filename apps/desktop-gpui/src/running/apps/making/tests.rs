@@ -15,6 +15,7 @@ use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::{
     Asked as Request, ClosesWindow, client_served, run_jobs, run_jobs_until, step,
 };
+use crate::password_sheet::testing::give;
 use crate::shell_fixture::workspace;
 
 mod bots;
@@ -101,6 +102,10 @@ impl Server {
                 self.link.lock().unwrap().code_runs_out_at = Some(RUNS_OUT);
                 serde_json::to_string(&made)
             }
+            ("POST", Some("link")) if body.contains("wrong") => {
+                let said = r#"{"error":{"code":"wrong_password","message":"-"}}"#;
+                return (403, said.to_owned());
+            }
             ("POST", Some("link")) => serde_json::to_string(&a_code("QQQQ-2222")),
             ("GET", Some("link")) => serde_json::to_string(&*self.link.lock().unwrap()),
             _ => return (200, r#"{"text":"First run this command."}"#.into()),
@@ -121,7 +126,7 @@ impl Server {
 impl Making {
     /// The server takes its time over something.
     pub(in crate::running::apps) fn pretend_asking(&mut self, cx: &mut Context<Self>) {
-        self.ask(std::future::pending(), |_, (), _| {}, cx);
+        self.ask(Given::nothing(), std::future::pending(), |_, (), _| {}, cx);
     }
 }
 
@@ -219,13 +224,24 @@ impl Opened<'_> {
     }
 
     fn comes_to_say(&mut self, words: &str) {
+        self.comes_to(words, |label| label.contains(words));
+    }
+
+    /// Until something is called just that. "Start" is in other words on the page too, while its
+    /// button is still "Stop".
+    #[cfg(unix)]
+    fn comes_to_offer(&mut self, name: &str) {
+        self.comes_to(name, |label| label == name);
+    }
+
+    fn comes_to(&mut self, what: &str, is_it: impl Fn(&str) -> bool) {
         let there = run_jobs_until(&self.rt, self.cx, |cx| {
             cx.executor().advance_clock(ASK_EVERY);
             let tree = a11y_tree::tree(cx);
             let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
-            labels.any(|label| label.contains(words))
+            labels.any(&is_it)
         });
-        assert!(there, "{words}: {:?}", self.tree().nodes);
+        assert!(there, "{what}: {:?}", self.tree().nodes);
     }
 
     fn name_it(&mut self, name: &str) {
@@ -525,4 +541,66 @@ fn what_became_of_the_code() {
     is(start(mine, None, None), Code::Over);
     is(start(mine, None, Some(long_ago)), Code::Over);
     is(start(mine, Some(newer), None), Code::Over);
+}
+
+/// The questions that the page asks, and the last of them.
+type Questions = (
+    Arc<Mutex<Vec<String>>>,
+    std::rc::Rc<std::cell::RefCell<Option<Confirmation>>>,
+    Subscription,
+);
+
+/// On a server that takes your password for it.
+fn questions(o: &mut Opened<'_>) -> (ClientHandle, Questions) {
+    let client = o.page.read_with(o.cx, |page, _| page.client.clone());
+    client.pretend_server_has_keys(true);
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let question = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (log, last) = (asked.clone(), question.clone());
+    let sub = (o.cx).update(|_, cx| {
+        cx.subscribe(&o.page, move |_, event, _| {
+            if let MakingEvent::Confirm(question) = event {
+                log.lock().unwrap().push(question.ask.title.clone());
+                *last.borrow_mut() = Some(question.clone());
+            }
+        })
+    });
+    (client, (asked, question, sub))
+}
+
+/// Making one and a new code ask first, and what was filled in stays when nothing comes of it.
+#[gpui::test]
+fn making_one_and_a_new_code_take_your_password(cx: &mut TestAppContext) {
+    let mut o = to_make(cx, Server::default());
+    let (client, (asked, question, _sub)) = questions(&mut o);
+    o.name_it("Thursday");
+    o.press("Make it");
+    assert!(o.server.asked("POST", "/panels/make").is_empty());
+    assert!(o.what_it_gets().contains("called Thursday"));
+    let first = question.borrow_mut().take().expect("a question");
+    let _sheet = give(&first, "right", &o.rt, &client, o.cx);
+    o.comes_to_say("--link K7QM-4M2B");
+    let sent = o.server.asked("POST", "/panels/make");
+    assert_eq!(
+        sent,
+        [r#"{"name":"Thursday","proof":{"password":"right"}}"#]
+    );
+
+    o.press("New code");
+    let second = question.borrow_mut().take().expect("a question");
+    let _sheet = give(&second, "right", &o.rt, &client, o.cx);
+    let server = o.server.clone();
+    let sent = |_: &mut VisualTestContext| !server.asked("POST", "/link").is_empty();
+    assert!(run_jobs_until(&o.rt, o.cx, sent));
+    assert_eq!(
+        o.server.asked("POST", "/link"),
+        [r#"{"proof":{"password":"right"}}"#]
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "Make Thursday in Friends?",
+            "Make a code for Thursday in Friends?"
+        ]
+    );
 }

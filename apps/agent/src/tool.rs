@@ -15,6 +15,7 @@ use tokio::time::timeout;
 use crate::claude::{self, Version};
 use crate::empty::Empty;
 use crate::start;
+use crate::wants::{self, Wants};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 const SETTINGS_FOLDER: &str = "CLAUDE_CONFIG_DIR";
@@ -34,6 +35,8 @@ pub trait Tool: Sync {
     fn reads_signed_in(&self, said: &str) -> Option<Pays>;
     /// How its person signs in with a key.
     fn with_a_key(&self) -> &'static str;
+    /// What it asks about, by the name of its own tool and what that's called with.
+    fn wants(&self, tool: &str, with: &Value) -> Wants;
 }
 
 /// Who pays for what the AI does.
@@ -92,6 +95,10 @@ impl Tool for ClaudeCode {
 
     fn with_a_key(&self) -> &'static str {
         "claude auth login --console"
+    }
+
+    fn wants(&self, tool: &str, with: &Value) -> Wants {
+        wants::of_claude(tool, with)
     }
 }
 

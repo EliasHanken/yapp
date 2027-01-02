@@ -1135,6 +1135,104 @@ async fn a_device_that_connects_again_is_told_how_its_offer_stands(pool: PgPool)
     nothing_direct(&mut phone_ws, "it isn't in the call").await;
 }
 
+/// A device joins again as it connects again, and the offer is made as it connects, before the
+/// join gets to it. The other device starts anew, so this one has to as well: it may still have
+/// the connection from before.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_offer_made_on_connecting_starts_both_anew(pool: PgPool) {
+    let c = of_people_who_talk(pool, config()).await;
+    let (alice, bob, alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    c.join(&bob, dm).await;
+    assert_eq!(c.join(&alice, dm).await, Some(DirectOffer::Offered));
+    offered(&mut bob_ws, dm, "both are in it").await;
+
+    // Her seat is new, and the join stops at reading what she may do there.
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE voice_mutes IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let hub = &c.srv.state().hub;
+    let joining = c.join(&alice, dm);
+    let connecting = async {
+        let until = tokio::time::Instant::now() + WAIT;
+        while hub.offered_direct(c.s.alice).is_some() {
+            assert!(tokio::time::Instant::now() < until, "she has a new seat");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(alice_ws);
+        let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
+        offered(&mut bob_ws, dm, "she's back").await;
+        offered(&mut alice_ws, dm, "bob starts anew").await;
+        held.rollback().await.unwrap();
+        alice_ws
+    };
+    let (answer, mut alice_ws) = tokio::join!(joining, connecting);
+    assert_eq!(answer, Some(DirectOffer::StillOffered), "one offer");
+    nothing_direct(&mut alice_ws, "she knows").await;
+    nothing_direct(&mut bob_ws, "so does he").await;
+}
+
+/// The other took a new seat while a device had no connection, which ends the offer and makes
+/// none. So it's made as the device is back, once, to who may have it and within the limit.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_seat_taken_while_a_device_was_away_is_offered_as_its_back(pool: PgPool) {
+    const OFFERS: usize = 3;
+    let config = Config {
+        call_signals_per_user: (OFFERS, Duration::from_secs(600)),
+        ..config()
+    };
+    let c = of_people_who_talk(pool, config).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    c.join(&alice, dm).await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "both are in it").await;
+    let seat_taken_while_away = async |ws: Ws| {
+        drop(ws);
+        tokio::time::sleep(QUIET).await;
+        assert_eq!(c.join(&bob, dm).await, None, "she isn't there");
+    };
+
+    for _ in 0..OFFERS {
+        seat_taken_while_away(alice_ws).await;
+        alice_ws = c.gateway_with(&alice, FEATURES).await;
+        withdrawn(&mut alice_ws, dm, "it was with his seat before").await;
+        offered(&mut alice_ws, dm, "both may").await;
+        offered(&mut bob_ws, dm, "she's back").await;
+    }
+    drop(alice_ws);
+    tokio::time::sleep(QUIET).await;
+    let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
+    still_offered(&mut alice_ws, dm, "connecting again makes no new one").await;
+    nothing_direct(&mut bob_ws, "nor for bob").await;
+
+    // One more than she has.
+    seat_taken_while_away(alice_ws).await;
+    let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
+    withdrawn(&mut alice_ws, dm, "it was with his seat before").await;
+    nothing_direct(&mut alice_ws, "she's over the limit").await;
+    nothing_direct(&mut bob_ws, "so he's told nothing").await;
+}
+
+/// Coming back is no way around the other's choice.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_may_not_any_more_isnt_offered_it_on_coming_back(pool: PgPool) {
+    let c = of_people_who_talk(pool, config()).await;
+    let (alice, bob, alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    c.join(&alice, dm).await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    drop(alice_ws);
+    tokio::time::sleep(QUIET).await;
+    c.set_direct(&bob, "never").await;
+    withdrawn(&mut bob_ws, dm, "bob chose never").await;
+    for _ in 0..2 {
+        let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
+        withdrawn(&mut alice_ws, dm, "bob chose never").await;
+        nothing_direct(&mut alice_ws, "he still does").await;
+    }
+    nothing_direct(&mut bob_ws, "he hears nothing of it").await;
+}
+
 /// As one connects while the other joins, both ask for it: the second time changes nothing.
 /// Joining again is another seat, and does.
 #[sqlx::test(migrations = "./migrations")]
@@ -1151,7 +1249,11 @@ async fn an_offer_that_stands_isnt_made_again(pool: PgPool) {
             .await
             .unwrap();
         let session = yapp_domain::SessionId::from_uuid(session);
-        let again = c.srv.state().hub.offer_direct(user, session, dm, other);
+        let again = c
+            .srv
+            .state()
+            .hub
+            .offer_direct(user, session, dm, other, false);
         assert_eq!(again, Some(DirectOffer::StillOffered));
     }
     nothing_direct(&mut alice_ws, "she knows").await;

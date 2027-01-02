@@ -5,9 +5,18 @@
 //! there a frame waits for the display, so a slower one looks the same until it's late.
 //! This tells what they can't: `docs/benchmarks/README.md`, "Drawing without a window".
 
+pub mod ai;
+pub mod ball;
+pub mod beside;
+pub mod card;
+pub mod fields;
+pub mod gifs;
 pub mod lines;
 pub mod page;
+pub mod sends;
 mod wheel;
+pub mod work;
+mod work_in_chat;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -30,9 +39,15 @@ const WARM_UP: usize = 60;
 const SWITCHES: usize = 200;
 const PICTURES: usize = 50;
 
-/// Draws the chat over `fixture` and prints, for each thing done to it, the middle, the
-/// slow and the slowest frame.
-pub fn run(fixture: &Path) -> Result<(), String> {
+/// As wide as the window is here.
+const WIDE: f32 = 1200.0;
+
+/// The chat over `fixture`, offline, in a window so `wide`. Its jobs run as long as the runtime is kept.
+fn open(
+    fixture: &Path,
+    wide: f32,
+    with: impl FnOnce() -> HeadlessAppContext,
+) -> Result<(Chat, ClientHandle, tokio::runtime::Runtime), String> {
     let said = |e: &dyn std::fmt::Display| e.to_string();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -45,19 +60,28 @@ pub fn run(fixture: &Path) -> Result<(), String> {
             UserId::from_uuid(uuid::Uuid::nil()),
         ))
         .map_err(|e| said(&e))?;
-    let text = gpui_platform::current_platform(true).text_system();
-    let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(crate::icons::Assets));
+    let mut cx = with();
     cx.update(|cx| {
         crate::flags::register(cx);
         crate::keys::bind_keys(cx);
     });
     let (jobs, theirs) = (Jobs::on(rt.handle()), client.clone());
     let window = cx
-        .open_window(size(px(1200.0), px(800.0)), |window, cx| {
+        .open_window(size(px(wide), px(800.0)), |window, cx| {
             cx.new(|cx| Shell::new(jobs, theirs, true, None, Rc::default(), window, cx))
         })
         .map_err(|e| said(&e))?;
-    let mut chat = Chat { cx, window };
+    Ok((Chat { cx, window }, client, rt))
+}
+
+/// Draws the chat over `fixture` and prints, for each thing done to it, the middle, the
+/// slow and the slowest frame.
+pub fn run(fixture: &Path) -> Result<(), String> {
+    let said = |e: &dyn std::fmt::Display| e.to_string();
+    let (mut chat, client, _rt) = open(fixture, WIDE, || {
+        let text = gpui_platform::current_platform(true).text_system();
+        HeadlessAppContext::with_asset_source(text, Arc::new(crate::icons::Assets))
+    })?;
     chat.frames(WARM_UP, |_, shell, _, cx| shell.scroll_for_bench(STEP, cx))?;
     let scrolled = chat.frames(FRAMES, |_, shell, _, cx| shell.scroll_for_bench(STEP, cx))?;
     print("scroll", &scrolled);

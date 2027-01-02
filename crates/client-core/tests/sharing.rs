@@ -15,6 +15,7 @@ mod support;
 
 mod company;
 mod only_sound;
+mod sound;
 mod switching;
 mod two;
 
@@ -46,6 +47,8 @@ const T: Duration = support::PATIENCE;
 /// A device is online again after an outage.
 const BACK: Duration = Duration::from_secs(35);
 const WINDOW: ShareTarget = ShareTarget::Window(7);
+/// How long the next share waits for the server to take the last one back.
+const TAKE_BACK: Duration = Duration::from_secs(5);
 
 /// Remembers whom it gave a pass and hasn't taken out: they're in their rooms.
 #[derive(Debug, Default)]
@@ -146,6 +149,8 @@ struct Placed {
     programs: Vec<Option<u64>>,
     /// Where your own shares are drawn, and how big, while the app shows them.
     previews: [Option<(PreviewSize, ShareFrames)>; 2],
+    /// Each time how many lines of yours somebody can use.
+    up_to: Vec<u32>,
     hung_up: bool,
     /// The call was last told to send no sound.
     muted: bool,
@@ -294,6 +299,10 @@ impl FakeCall {
 }
 
 impl Call for FakeCall {
+    fn share_up_to(&self, lines: u32) {
+        self.with(|c| c.up_to.push(lines));
+    }
+
     fn apply(&self, controls: CallControls) {
         self.with(|c| {
             c.opened += u32::from(c.muted && controls.send);
@@ -562,6 +571,19 @@ async fn join(c: &ClientHandle, lounge: ChannelId) {
     assert!(eventually(T, joined).await, "joined");
     let up = || async { c.call_state() == CallState::Connected };
     assert!(eventually(T, up).await, "the call is up");
+}
+
+/// Lets everything that can run now run, with the clock stopped (`tokio::time::pause`), until
+/// `check` holds; false if it never does. This task stays ready, so the clock never moves on by
+/// itself.
+async fn settles(check: impl Fn() -> bool) -> bool {
+    for _ in 0..10_000 {
+        if check() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
 }
 
 /// What `c` shows `user` sharing in `lounge`.
@@ -1431,6 +1453,107 @@ async fn the_next_share_waits_until_the_last_is_over_for_everybody(pool: PgPool)
     assert!(!on_bob.watches(0, a));
     let heard = on_bob.with(0, |c| c.volumes.len());
     assert_eq!(heard, 1, "only the one he opened");
+}
+
+const STOP: &str = "DELETE /v1/voice/share";
+const START: &str = "PUT /v1/voice/share";
+
+/// `c` stops its share, which the server doesn't hear of, and shares a window once it has
+/// waited long enough for that. Nobody waits for the seconds: the clock moves only when told.
+async fn shares_next_with_a_stop_owed(c: &ClientHandle, proxy: &FaultProxy) {
+    let asked = proxy.asked_for(STOP);
+    proxy.hold_requests(Some(STOP));
+    let _stopping = c.stop_screen_share();
+    assert!(eventually(T, || async { proxy.asked_for(STOP) > asked }).await);
+    tokio::time::pause();
+    let over = || c.screen_share() == ScreenShare::Stopped(ShareStop::You);
+    tokio::time::advance(TAKE_BACK - Duration::from_secs(1)).await;
+    assert!(!settles(over).await, "it waits for the server");
+    assert_eq!(c.screen_share(), ScreenShare::Stopping);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(settles(over).await, "but not for ever");
+    tokio::time::resume();
+    c.share_screen(WINDOW).await.unwrap();
+}
+
+/// The same, but the server isn't reached in time, and the next one starts: it's told of that
+/// one only once it took the last back. Until then Bob can't tell the two apart.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_that_takes_too_long_is_told_before_the_next_share(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, via_proxy, "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    let first = since(&bob, lounge, a);
+    bob.watch_share(a);
+    assert!(on_bob.comes_to_play(a, 70).await);
+
+    shares_next_with_a_stop_owed(&alice, &proxy).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(since(&bob, lounge, a), first, "the server can't know yet");
+    assert_eq!(proxy.asked_for(START), 1, "nor is it told of the next");
+    // That stop never arrives.
+    assert!(proxy.cut_unanswered(STOP).await);
+    proxy.hold_requests(None);
+    let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(eventually(T, closed).await, "the one he opened is over");
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    assert!(since(&bob, lounge, a) > first, "another one");
+    assert!(!on_bob.watches(0, a), "which waits to be opened");
+    assert_eq!((proxy.asked_for(STOP), proxy.asked_for(START)), (2, 2));
+}
+
+/// The server restarts meanwhile. What went on through that comes back as the same share, and
+/// the next one isn't what it last showed.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_begun_with_a_stop_owed_doesnt_come_back_as_the_last_one(pool: PgPool) {
+    let media = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, via_proxy, "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    let first = since(&bob, lounge, a);
+    bob.watch_share(a);
+    assert!(on_bob.comes_to_play(a, 70).await);
+
+    shares_next_with_a_stop_owed(&alice, &proxy).await;
+    env.stop_server().await;
+    let away = || async { alice.connection() != ConnectionState::Online && !bob.voice_known() };
+    assert!(eventually(T, away).await);
+    assert!(on_bob.comes_to_play(a, 0).await, "no share on screen");
+    let heard = on_bob.with(0, |c| c.volumes.len());
+    proxy.cut_all().await;
+    proxy.hold_requests(None);
+    env.start_server_with(config(&media)).await;
+    let another = || async { bob.voice_known() && since(&bob, lounge, a) > first };
+    assert!(eventually(BACK, another).await, "another one");
+    let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(eventually(T, closed).await, "it waits to be opened");
+    let heard_since = on_bob.with(0, |c| c.volumes[heard..].to_vec());
+    assert_eq!(heard_since, [], "and was never heard");
+    env.stop_server().await;
 }
 
 /// The call can go on while YAPP's server is out of reach: what you close then closes then.
