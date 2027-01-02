@@ -21,7 +21,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Scope};
 use yapp_domain::{
-    AppId, ChannelId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
+    AppId, ChannelId, GameId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
 };
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::http::AuditAction;
@@ -32,6 +32,7 @@ use yapp_protocol::making::{
 use yapp_protocol::panels::{AddPanelRequest, PanelState};
 
 use self::code::Code;
+use crate::account::Proven;
 use crate::app::{AppState, Config};
 use crate::apps::developers::{self, Action, Developer};
 use crate::apps::installs::{self, Arrival, Given};
@@ -41,6 +42,7 @@ use crate::authz::{self, readable_predicate};
 use crate::channel_access::reach::Moved;
 use crate::channel_members;
 use crate::error::AppError;
+use crate::games::programs::games_of;
 use crate::standing;
 use crate::two_factor::Key;
 
@@ -53,15 +55,16 @@ const ID_ATTEMPTS: usize = 20;
 /// `channel`, and a code that links a computer to it. All of it, or nothing.
 async fn make(
     state: &AppState,
-    actor: UserId,
+    proven: &Proven,
     channel: ChannelId,
     req: &MakePanelRequest,
 ) -> Result<MadePanelResponse, AppError> {
+    let actor = proven.user();
     let config = &state.config;
     // The hub won't let what's gained below undo a loss of access after this.
     let as_of = Instant::now();
     let mut tx = state.pool.begin().await?;
-    let (workspace, maker) = turn(&mut tx, config, actor, channel).await?;
+    let (workspace, maker) = turn(&mut tx, config, proven, channel).await?;
     // People read both, so both follow the rules for an app's name.
     let read = |typed: &str| manifest::name(typed, &maker, &config.official_bots);
     let tab = read(&req.name)?;
@@ -96,16 +99,18 @@ async fn make(
     })
 }
 
-/// `actor` may have the server make an app and put it where `channel` is: whoever may do both.
-/// The workspace, and them, locked.
+/// Whoever is `proven` may have the server make an app and put it where `channel` is: they may do
+/// both. The workspace, and them, locked.
 async fn turn(
     tx: &mut PgConnection,
     config: &Config,
-    actor: UserId,
+    proven: &Proven,
     channel: ChannelId,
 ) -> Result<(WorkspaceId, Developer), AppError> {
+    let actor = proven.user();
     // The workspace before the person, as wherever someone is moderated.
     let workspace = panels::turn(tx, actor, channel).await?;
+    proven.lock(tx, &config.two_factor_key).await?;
     standing::ensure_may(tx, actor, workspace, Power::ManageApps).await?;
     let maker = Developer::lock(tx, actor).await?;
     match maker.may_register(config.app_registration) {
@@ -197,10 +202,12 @@ pub(super) async fn code_for(
 /// linked goes on until the code is used.
 async fn new_code(
     state: &AppState,
-    actor: UserId,
+    proven: &Proven,
     installation: InstallationId,
 ) -> Result<LinkCodeDto, AppError> {
+    let actor = proven.user();
     let mut tx = state.pool.begin().await?;
+    proven.lock(&mut tx, &state.config.two_factor_key).await?;
     if ensure_made_by(&mut tx, actor, installation).await? {
         return Err(AppError::Conflict(
             "a code for an agent asks for your password: make it with the agent",
@@ -378,13 +385,23 @@ async fn use_code(
     Ok((installation, maker, given))
 }
 
-/// `POST /v1/installations/{id}/writes`: a made app's bot may write messages in the chat from
-/// now on. `actor` manages the workspace's apps: it's for them to approve, not the maker alone,
+/// What a made app can be let do once it's there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lets {
+    /// Write messages in the chat.
+    Write,
+    /// Be the program of the games that name it, which whoever says so was shown.
+    RunItsGames(Vec<GameId>),
+}
+
+/// `POST /v1/installations/{id}/writes` and `/games`: a made app's bot may do that from now on.
+/// `actor` manages the workspace's apps: it's for them to approve, not the maker alone,
 /// as long as no other workspace has the app.
-async fn let_write(
+async fn let_it(
     state: &AppState,
     actor: UserId,
     installation: InstallationId,
+    lets: Lets,
 ) -> Result<InstallationDto, AppError> {
     let mut tx = state.pool.begin().await?;
     let app = registry::lock_app_of(&mut tx, installation).await?;
@@ -406,9 +423,28 @@ async fn let_write(
     if app.developer != Some(actor) && installed_elsewhere(&mut tx, app.id, installation).await? {
         return Err(AppError::Conflict(
             "other workspaces have this app too, so only whoever made it can have it ask to \
-             write messages",
+             do more",
         ));
     }
+    let scope = match lets {
+        Lets::Write => Scope::MessagesWrite,
+        Lets::RunItsGames(mut shown) => {
+            // None can name it meanwhile: that waits for the app, which is locked.
+            let games = games_of(&mut *tx, app.id).await?;
+            if games.is_empty() {
+                return Err(AppError::Conflict(
+                    "no game here names this app as its program",
+                ));
+            }
+            shown.sort_unstable();
+            if shown != games {
+                return Err(AppError::Conflict(
+                    "other games name this app as their program by now: look again at which",
+                ));
+            }
+            Scope::Games
+        }
+    };
     let latest = installs::latest_version(&mut tx, app.id).await?;
     if latest.id != row.version_id {
         return Err(AppError::Conflict(
@@ -416,7 +452,7 @@ async fn let_write(
         ));
     }
     let now = registry::stored(&row.manifest)?;
-    if let Some(next) = manifest::with_scope(&now, Scope::MessagesWrite)? {
+    if let Some(next) = manifest::with_scope(&now, scope)? {
         let ordinal = latest.ordinal + 1;
         let version = registry::insert_version(&mut tx, app.id, ordinal, &next).await?;
         installs::move_approved(&mut tx, actor, installation, &row, version, &next).await?;

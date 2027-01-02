@@ -4,13 +4,15 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use yapp_bot::types::AgentModelDto;
 use yapp_domain::{ChannelId, DocId, UserId};
 
 use crate::folder::is_there;
 use crate::keep::Place;
+use crate::level::Level;
 use crate::own::{Kind, Own};
 use crate::tool::Pays;
 
@@ -60,10 +62,37 @@ pub struct Ai {
     pub pays: Pays,
     /// Where the agent's token and key lie.
     pub secrets: Place,
+    /// How much it may do. Only its owner raises it, at this computer. Nothing is there for an agent
+    /// from before there were levels, until its next start told of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
     /// Pause the AI once the server wasn't heard for so many minutes, since no Stop could come
     /// through either.
     #[serde(default = "pause_without_server")]
     pub pause_without_server: u32,
+    /// What its owner calls this computer, for themselves. Only `yapp-agent computer` writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    /// The ids of the model for what's small and of the one for what's hard. Read them by
+    /// [`Picks::of`](crate::allows::Picks::of).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep_model: Option<String>,
+    /// Its owner was asked for the two, or told how to say them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_for_picks: bool,
+    /// The models that its owner may choose from with an order, the usual one first. None: its tool's
+    /// own, which is never touched then. Only `yapp-agent models` writes it, and
+    /// `yapp-agent effort` how hard each may think.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<AgentModelDto>,
+}
+
+impl Ai {
+    pub fn level(&self) -> Level {
+        self.level.unwrap_or_default()
+    }
 }
 
 /// Unless its owner said something else.
@@ -137,6 +166,9 @@ pub struct Before {
     pub tabs: bool,
     /// How long it goes on without its server, if it was one that we start.
     pub pause_without_server: Option<u32>,
+    /// The same one, with the rest that its owner said here: without its models it would take one
+    /// that they didn't allow.
+    pub ai: Option<Ai>,
     /// For the owner, before their yes: why there are no tabs.
     pub word: Option<String>,
 }
@@ -148,8 +180,11 @@ impl Before {
         let now = Before::of(own);
         let mut config = config.clone();
         config.tabs &= now.tabs;
-        if let (Some(ai), Some(pause)) = (&mut config.ai, now.pause_without_server) {
-            ai.pause_without_server = pause;
+        if let (Some(ai), Some(now)) = (&mut config.ai, now.ai) {
+            ai.pause_without_server = now.pause_without_server;
+            (ai.models, ai.computer) = (now.models, now.computer);
+            (ai.quick_model, ai.deep_model) = (now.quick_model, now.deep_model);
+            ai.asked_for_picks = now.asked_for_picks;
         }
         config
     }
@@ -179,7 +214,8 @@ impl Before {
         let ai = old.and_then(Result::ok).and_then(|old| old.ai);
         Before {
             tabs,
-            pause_without_server: ai.map(|ai| ai.pause_without_server),
+            pause_without_server: ai.as_ref().map(|ai| ai.pause_without_server),
+            ai,
             word,
         }
     }
@@ -215,6 +251,22 @@ pub fn all(agents: &Path) -> Result<Vec<(Own, PathBuf)>> {
         folders.push((own, folder));
     }
     Ok(folders)
+}
+
+/// Whether no other agent works in `folder`, or in one around it or below. Two would write over each other,
+/// and each could steer the other.
+pub fn has_its_folder_alone(own: &Own, folder: &Path) -> Result<()> {
+    let real = folder.canonicalize();
+    let mine = real.as_deref().unwrap_or(folder);
+    for (whose, theirs) in all(own.all())? {
+        if whose != *own && (mine.starts_with(&theirs) || theirs.starts_with(mine)) {
+            bail!(
+                "Another of your agents works in {}. Give this one a folder of its own.",
+                theirs.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The agent called `name`, or the only one that `connect` made here.
@@ -322,6 +374,16 @@ mod tests {
         let config = read(&format!("{ATLAS}{without}")).unwrap();
         assert_eq!(config.ai.unwrap().pause_without_server, 10);
         assert!(read(&format!("{ATLAS}{ai}may = \"all\"\n")).is_err());
+        // With what its owner said of the models and the computer.
+        let more = "computer = \"Mac mini\"\nquick_model = \"haiku\"\nasked_for_picks = true\n\n\
+            [[ai.models]]\nid = \"opus\"\nname = \"Opus\"\nusual_effort = \"low\"\n\n\
+            [[ai.models.efforts]]\nid = \"low\"\nname = \"Low\"\n\n\
+            [[ai.models]]\nid = \"haiku\"\nname = \"Haiku\"\n";
+        let config = read(&format!("{ATLAS}{ai}{more}")).unwrap();
+        assert_eq!(
+            toml::to_string(&config).unwrap(),
+            format!("{ATLAS}{ai}{more}")
+        );
     }
 
     #[test]

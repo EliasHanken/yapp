@@ -1,6 +1,6 @@
 //! Your call's controls (#169): the bar under the stage, and what its buttons do. What's
 //! in it, and what waits in More, is `call_bar.rs`'s; what each button says is
-//! `call_button.rs`'s. The same actions serve the voice bar, the ⌘J palette and the keys,
+//! `call_button.rs`'s. The same actions serve the voice bar, the ⇧⌘J palette and the keys,
 //! so they all do the same thing.
 //!
 //! By keyboard the bar is one Tab stop, with the arrows between its buttons. Leave is a stop
@@ -23,6 +23,7 @@ use crate::call_menu::{CallMenu, MenuFrom};
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
 use crate::only_sound;
+use crate::sections::Part;
 use crate::share::{ShareAction, on_the_button, share_action};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
@@ -32,7 +33,7 @@ use crate::ui::focus::{reachable, ring_around};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::toolbar::Toolbar;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::{mute_mark, no_microphone};
 
 actions!(
@@ -56,7 +57,7 @@ actions!(
 /// As high as the buttons with the frame around them.
 const BAR_HEIGHT: f32 = 38.0;
 /// The room the narrowest bar takes, in the narrowest window.
-const NARROWEST_BAR: f32 = 236.0;
+const NARROWEST_BAR: f32 = 248.0;
 
 /// Where the call's bar is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,17 +373,13 @@ impl Shell {
                 .relative()
                 .h(px(BAR_HEIGHT))
                 .child(container_query(bar).absolute().inset_0())
+                .child(self.toast_room.keeps_off(Part::Shell))
                 .into_any_element();
         }
         let mine = self.client.my_voice_channel();
         let label = join_label(channel, mine, voice_room);
         let may = self.client.may_use(channel, ChannelUse::Join);
-        let note = |says: &'static str| {
-            div()
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child(says)
-        };
+        let note = |says: &'static str| crate::settings::helper_text(says, &t);
         // In it on another device: say so, so "Join here" makes sense.
         let elsewhere =
             (mine == Some(channel)).then(|| note("You're in this call on another device"));
@@ -498,7 +495,7 @@ impl Shell {
                     .items_center()
                     .gap(px(close))
                     .p(px(frame))
-                    .rounded(px(t.radius.md))
+                    .rounded_full()
                     .border_1()
                     .border_color(c.line)
                     .bg(c.panel)
@@ -624,18 +621,18 @@ fn leave_button(room: Room, t: &Theme) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(t.radius.md))
+        .rounded_full()
         .bg(c.danger_strong)
         .text_size(px(t.size.small))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c.on_strong)
+        .text_color(c.on_danger)
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
         .focus_visible(|s| s.shadow(ring_around(&c)))
         .map(|d| match narrow {
             true => (d.w(px(BAR_HEIGHT)))
-                .tooltip(Tooltip::builder("Leave", *t))
-                .child(icon(Icon::LeaveVoice, t.layout.icon, c.on_strong)),
+                .tip(Tooltip::builder("Leave", *t))
+                .child(icon(Icon::LeaveVoice, t.layout.icon, c.on_danger)),
             false => d.px(px(13.0)).child("Leave"),
         })
 }

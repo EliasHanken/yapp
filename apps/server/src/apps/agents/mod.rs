@@ -15,11 +15,17 @@
 //!   Such a change notifies nobody, shows as one, and counts as a message does. It can't delete any.
 //! - **A tab for a job** it makes where whoever manages the channel allows it
 //!   ([`super::panels::jobs`]).
-//! - **While it works** it shows as typing, where it may write. No other bot does.
+//! - **While it works** it shows as typing, where it may write. No other bot does. And it says what
+//!   kind of work it does for a job ([`doing`]).
+//! - **With an order** its owner may choose what it does with it, and the model ([`offers`],
+//!   [`orders`]).
 //! - **On the bot API** it reaches what's meant for agents ([`super::bot::AgentOrBot`]) and nothing
 //!   else.
 
+pub mod doing;
 pub mod http;
+pub(in crate::apps) mod offers;
+pub(crate) mod orders;
 pub(crate) mod readers;
 
 use std::collections::BTreeSet;
@@ -190,16 +196,20 @@ async fn link(
     Ok(code)
 }
 
-/// `owner`'s password changed, or they lost it: whoever had it may have made an agent, or linked
-/// a computer to one. Or they asked for their account to be deleted. So no computer has any of them now, and no code links one. The agents stay,
-/// and where they were let in, and their owner links them anew. The caller has `owner`'s row
+/// `owner`'s password changed or was reset, or they asked for their account to be deleted: no
+/// computer has any of their agents now, and no code links one. The agents stay, and where they
+/// were let in, and their owner links them anew. The caller has `owner`'s row
 /// locked, which making a code and using one wait for, and has the connections looked at once it's
-/// committed ([`super::gateway::BotGateways::agents_look_again`]).
+/// committed ([`AppState::agents_look_again`]).
+///
+/// With them go the unused codes for the apps the server made for them, which nobody misses. What
+/// those have stays here ([`super::tokens`]).
 pub(crate) async fn unlink_all_of(tx: &mut PgConnection, owner: UserId) -> Result<u64, AppError> {
+    super::tokens::hold_all_of(&mut *tx, owner, None).await?;
     let mut tokens = 0;
     for gone in [
-        "DELETE FROM app_link_codes c USING agents g \
-         WHERE g.installation_id = c.installation_id AND g.owner_id = $1",
+        "DELETE FROM app_link_codes c USING app_installations i, apps a \
+         WHERE i.id = c.installation_id AND a.id = i.app_id AND a.made AND a.developer_id = $1",
         "DELETE FROM app_linked_computers l USING agents g \
          WHERE g.installation_id = l.installation_id AND g.owner_id = $1",
         "DELETE FROM bot_tokens t USING agents g \
@@ -322,7 +332,7 @@ async fn read(
     .bind(only.map(|bot| bot.as_uuid()))
     .fetch_all(&mut *conn)
     .await?;
-    let mut places = agents::places(conn, viewer, workspace).await?;
+    let mut places = agents::places(&mut *conn, viewer, workspace).await?;
     let agent = |r: AgentRow| AgentDto {
         installation_id: InstallationId::from_uuid(r.installation_id),
         bot: user_dto(r.bot_id, r.bot_username, r.bot_name, r.bot_avatar, true),
@@ -339,8 +349,17 @@ async fn read(
         computer_label: (r.computer_label).filter(|_| r.owner_id == viewer.as_uuid()),
         places: places.remove(&r.bot_id).unwrap_or_default(),
         scopes: r.scopes,
+        channel: None,
+        ways: Vec::new(),
+        models: Vec::new(),
+        usual_model: None,
+        quick_model: None,
+        deep_model: None,
+        computer: None,
     };
-    Ok(rows.into_iter().map(agent).collect())
+    let mut all: Vec<AgentDto> = rows.into_iter().map(agent).collect();
+    offers::on(conn, viewer, workspace, &mut all).await?;
+    Ok(all)
 }
 
 /// The agent `bot`, for `actor`. `NotFound` outside its workspace, where everyone knows of it.

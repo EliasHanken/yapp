@@ -51,7 +51,8 @@ details later slices build on, so they can be built in parallel without guessing
 4. **Approval is all or nothing, and of what the admin saw.** The install request carries
    the manifest version and the exact scope list the admin was shown; the server refuses
    it (`409 manifest_changed`) if either differs from the app's current version, so an
-   upgrade landing between review and approval can't be approved unseen. Partial approval
+   upgrade landing between review and approval can't be approved unseen. What the app asks
+   people a yes for counts the same (amendment of 2026-12-28). Partial approval
    (some scopes, not others) is not in M3.
 5. **The bot is a user row of kind `bot`** (`users.kind`, `person` by default), created
    by the install and owned by that one installation. Its display name is the manifest's
@@ -183,6 +184,9 @@ Six scopes in M3, `games` since 2026-12-27 `docs:read` and `docs:write` since 20
 `GET /v1/bot/me` tells an agent whose it is: `owner`, with an id, a username and a name. No other
 bot's answer has it.
 
+`DELETE /v1/bot/token` ends the token it's asked with, for a computer whose person said no to the
+bot after all. The bot is silent until somebody makes it a new one, and the audit log has it.
+
 An agent also hears how many people see a page or read a channel, and a digest that changes when
 they do, never who, and of a page the ones above it that the agent sees (`agents.readers.v1`):
 `GET /v1/bot/docs/{id}/readers` with `docs:read`, and `GET /v1/bot/channels/{id}/readers` with what
@@ -259,7 +263,8 @@ contract, and each has a golden JSON test.
   since the token is gone with the installation.
 - **The webhook address** is set by the developer with `PUT /v1/apps/{id}/webhook`
   (`{"url": "https://…"}`, or `null` for the gateway), checked as in section 6, and shown
-  only to the developer. Development webhooks (section 6) are the server's
+  only to the developer. Setting it takes the developer's password as `proof`, and their two-step
+  code if that's on (`keys.v1`); `null` doesn't. Development webhooks (section 6) are the server's
   `--dev-webhooks` flag.
 
 ### 5. Webhook signing
@@ -461,8 +466,8 @@ and answers it once, within 3 seconds, or within two minutes if it says so first
   removes them); leaving `components` out keeps them. Deleting a message removes them.
 - **A card** (`message_cards.v1`, 2026-12-22) is a component too:
   `{"type":"card","content":[…]}`, at most one a message, holding the nodes a widget has
-  (section 8) except buttons, which go beside it. It has less room than a widget: 32
-  nodes, 2,000 characters and 40 lines of text. It needs only `messages:write`, since
+  (section 8) except buttons, which go beside it. It has less room than a widget: 40
+  nodes, 3,500 characters and 40 lines of text. It needs only `messages:write`, since
   there is nothing in it to click. A message still needs text, and the text always shows
   above the card: it's what search, notifications and older apps have, and a report
   keeps the card's words and the ids on it beside it. An app that doesn't know cards skips it and shows
@@ -470,6 +475,15 @@ and answers it once, within 3 seconds, or within two minutes if it says so first
   that knows it. `GET /v1/bot/me` lists `message_cards.v1` in `features`; the
   SDK leaves the card out for a server that doesn't. Changing a card is an edit: the
   message keeps its place and marks nothing unread.
+- **Charts and rows in a card** (`message_cards.v2`, 2027-01-01) are the panels' own blocks,
+  with their checks: one chart and 30 rows a card, and no button and no running clock on a row.
+  Apps from before them skip both, which would leave a hole. So the server puts a `text` node
+  before each, marked `stands_in: true`, that says the numbers that matter: a chart's first,
+  last, lowest and highest, a list's first five rows and how many more. It's made in one place
+  (`yapp_app_content::stand_in`), never by a bot: what a bot sends with that mark is thrown
+  away. An app that draws the block leaves the sentence out. It's written once, with the
+  message, so nothing depends on who is connected with which version. The SDK leaves both
+  blocks out for a server that doesn't list the feature.
 - **Widget buttons** (M3 slice 6, section 8) are interactions too:
   `{"type":"widget_button","installation_id","widget_id","custom_id"}`, under the
   `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
@@ -799,9 +813,11 @@ let people follow a log as it's written, on a sheet of a panel's page.
 
 ## Amendment 2026-12-28: a bot asks, a person says yes
 
-**Decided. Built so far: the card's types and its fingerprint** (`yapp_protocol::asks`), which nothing uses yet. From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
-2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't write it before the code,
-with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
+**Decided. Built so far:** the card's types and its fingerprint (`yapp_protocol::asks`), the manifest's scope and actions, and
+the whole of the server's side. No app shows the card yet, so asking is switched off: the server refuses a new ask
+(`503`), and tells no bot that it can ask (`asks.v1`). From the [plan](../plans/2026-12-26-needs-your-yes.md)
+(approved by the founder, 2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't
+write it before the code, with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
 approved plan or changes it. The founder said yes to all of those on 2026-12-30.
 
 A bot shows one exact thing it wants to do. Someone who may says Yes or No. A Yes counts once, for exactly what was
@@ -812,6 +828,10 @@ that it did.
 
 - **A scope, `asks`** ("Ask people for a yes"), beside `messages:write`, since the card is a message. The host API
   goes from 1.1 to 1.2. An installed bot gets the scope only when an admin approves it (section 1.8).
+  A manifest whose `host_api` ends before 1.2, such as `~1.1` or `<1.2`, doesn't fit any more: it's refused. An app
+  that is installed with one loses its commands and panels until its developer uploads another version; its bot goes on
+  otherwise. With `^1` nothing changes.
+  The scope needs `messages:write` with it.
 - **An agent never gets `asks`** ([ADR-0022](0022-agents.md)), whoever would allow it. An agent's command runs on
   somebody's own computer, and here any admin may say yes, in front of the whole channel. So an agent has
   [a question of its own](../plans/2026-12-29-agents-server.md#endpoints): only its owner sees the command and can say
@@ -823,6 +843,11 @@ that it did.
   change unseen. **The action is on the card**, by its id and by its title as the admin approved it
   **(new, 2027-01-01)**: the bot picks what it does by the action, so whoever says yes has to see which one it is. The
   server puts both there, never the bot, and the app says the title in YAPP's own words.
+- **An approval names the actions**, each by its id and title, beside the version and the scopes, at installing as well
+  as for a version that waits **(new, 2027-01-01)**. What counts is what the admin saw. One that names others is
+  refused, by any letter. So is one that names none though the app has some: that's an app from before the actions, which
+  can't show them, and it's told to update. If the server itself can't read all of a version, which a newer one stored,
+  nobody can approve it, and the app says so for a waiting version too.
 - **Where the bot may post**, in a channel of its workspace, and not in a forum. If nobody who may answer reads that
   channel, the ask is refused and says so.
 - **At most** 3 open and 20 a day for each app and channel, and 10 open for each app in a workspace. They're counted
@@ -901,10 +926,14 @@ To someone who can't read the channel there is no such ask (`404`). Someone who 
 why.
 
 **Locks, then questions.** The answer holds the workspace (`FOR SHARE`, which a change of role, a removal, a ban and a
-time-out wait for), the channel, the app, the installation and the ask, always in that order, and asks only then. Being
-kept out of one channel doesn't wait for any of these today. An answer at that same moment counts as given just before,
-and the question at the take finds it. Time is `clock_timestamp()`. `now()` is when the transaction began, and one that
-waited for a lock would say yes after the end.
+time-out wait for), the channel, the app, the installation and the ask, always in that order, and asks only then.
+Being kept out of one channel doesn't wait for any of these today. An answer at that same moment counts as given just
+before, and the question at the take finds it. The session is looked at again too, and one that ended while the answer
+waited gives `401`. It isn't held: signing out never waits for an answer. Time is `clock_timestamp()`. `now()` is when
+the transaction began, and one that waited for a lock would say yes after the end.
+
+**Deleting an ask's message holds its app before the ask.** The bot may hear of the delete, and storing that event needs
+the app. Pausing, killing, uninstalling and a new version hold the app and then want its asks.
 
 ### Once
 
@@ -937,6 +966,7 @@ waited for a lock would say yes after the end.
 | Somebody makes a new token for the bot **(new)**: whoever held the old one may have asked | Stopped | Void |
 | The message is deleted: by a moderator, or by the bot while nobody has answered | Gone, with its text | Void |
 | A backup is restored: `scripts/restore.sh` does it before the server starts | Stopped | Void |
+| The channel turns private with the bot outside, the bot is put out or may no longer post, or the last who may answer leaves | Goes on. Nobody can answer while it's so, and then it runs out | Void, if the bot tries to take it while it's so |
 
 - **An uninstalled app's asks stay on their cards**, as its messages do. Installed again, it's a new bot and can't
   take a yes given to the old one.
@@ -970,8 +1000,13 @@ waited for a lock would say yes after the end.
 - `does` and `exactly` are types with one kind each, so that a machine's card, or something the server does itself,
   can come later. Each gets a look of its own.
 - An older server refuses a manifest with `asks` or `[[actions]]`. A bot looks in `features` of `GET /v1/bot/me`
-  first, and never does the thing without a yes. The server doesn't list `asks.v1` there before an app can show the
-  card.
+  first, and never does the thing without a yes.
+- **One switch for asking, off for now** (2027-01-01): `asks` in the server's `Config`. Off, `POST …/asks` is refused
+  and `asks.v1` isn't in that list. It's for us and not for who runs a server, so there's no flag: the card in the app
+  turns it on for every server. Only a new ask hangs on it: one sent again gets the ask it made. Installing and approving an app that asks, answering, taking
+  a yes and taking an ask back work either way, so nothing gets stuck if it's turned off again.
+- **Before the switch goes on,** the audit log has to name the actions an admin approved, when an app is installed and
+  when a waiting version is approved. Today it names the version and its scopes.
 - Agents are bots, so none can say yes here either.
 
 ## Amendment 2026-12-30: bots that play in a voice room

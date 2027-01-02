@@ -12,13 +12,16 @@ use tokio::io::{AsyncWriteExt as _, BufReader, copy};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
+use yapp_bot::types::MOST_HELPERS;
 use yapp_mcp_lines::{Line, next_line};
 
+use crate::in_answer;
 use crate::mcp::{
     REVISION, add_picture, answer, edit_page, error, make_page, read_page, take_task,
     the_hooks_tool, told,
 };
 use crate::own::Own;
+use crate::results::MOST;
 use crate::settings::{BEGIN, FINISH, NOW, READY, SERVER, SHOW};
 
 const LINE_BYTES: usize = 1024 * 1024;
@@ -202,7 +205,20 @@ fn why_files() -> Value {
         }, "required": ["file", "why"], "additionalProperties": false } })
 }
 
-fn tools() -> [Value; 11] {
+/// Which pages there are we see ourselves, too.
+fn made() -> Value {
+    let text = |about: &str| json!({ "type": "string", "description": about });
+    json!({ "type": "array", "maxItems": MOST,
+        "description": "Which pages and pictures people see as what came of it, the best first. Only \
+            those you made in this job. Without this they see the newest",
+        "items": { "type": "object", "properties": {
+            "page": text("Its id. Leave it out for the job's page"),
+            "picture": text("The id of a picture on it, if you mean another than the newest"),
+            "says": text("What one sees there, in a few plain words"),
+        }, "additionalProperties": false } })
+}
+
+fn tools() -> [Value; 12] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let texts = |about: &str| {
         json!({ "type": "array", "items": { "type": "string" },
@@ -232,10 +248,15 @@ fn tools() -> [Value; 11] {
         ),
         tool(
             NOW,
-            "Say which of your steps you're at, each time you come to the next.",
+            "Say which of your steps you're at, each time you come to the next, and which a helper of \
+             yours begins.",
             json!({
                 "step": { "type": "integer", "minimum": 1,
                     "description": "Its number, by the steps you gave with begin" },
+                "helper": { "type": "integer", "minimum": 1, "maximum": MOST_HELPERS,
+                    "description": "If a helper does it: which one, by a number you give it" },
+                "instead": text("Only if that step didn't work: what you do in its place, in a few \
+                    plain words, or “nothing”. It becomes the next step, and you hear the new numbers"),
                 "files": why_files(),
             }),
             &["step"],
@@ -262,6 +283,7 @@ fn tools() -> [Value; 11] {
                 "where": text("Where it is, such as a page's title"),
                 "decided_for_you": texts("What you decided without asking, each with why"),
                 "files": why_files(),
+                "made": made(),
                 "not_checked": text("What nobody tried or checked, honestly. If there's nothing: \
                     “nothing I know of”"),
             }),
@@ -280,6 +302,7 @@ fn tools() -> [Value; 11] {
             }),
             &[],
         ),
+        in_answer::tool(),
         add_picture(),
         make_page(),
         read_page(),

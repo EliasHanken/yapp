@@ -11,7 +11,7 @@ use gpui::{
 };
 use yapp_protocol::docs::DocSummaryDto;
 
-use super::{DocsAsk, DocsPage, ForYou};
+use super::{DocsAsk, DocsPage, LeadsTo};
 use crate::activity::FOR_YOU;
 use crate::docs::is_folder;
 use crate::icons::Icon;
@@ -24,6 +24,8 @@ use crate::ui::way_back::{Here, Place, back_button, dots, path};
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Way {
     ForYou,
+    /// To the chat the page is beside.
+    Chat,
     /// To the list.
     List,
     /// To what the page is in.
@@ -38,6 +40,7 @@ impl Way {
     fn glyph(&self) -> Icon {
         match self {
             Way::ForYou => Icon::Bell,
+            Way::Chat => Icon::Thread,
             Way::List => Icon::Book,
             Way::Over(doc) if is_folder(doc) => Icon::Folder,
             Way::Over(_) | Way::Page => Icon::File,
@@ -53,9 +56,10 @@ impl DocsPage {
     pub(super) fn way_over(&self, about: &DocSummaryDto) -> Vec<Named> {
         let over = self.way_to(about).into_iter();
         let over = over.map(|d| (d.title.clone().into(), Way::Over(Box::new(d.clone()))));
-        let first = match self.for_you {
-            ForYou::BehindPage => (FOR_YOU, Way::ForYou),
-            ForYou::No | ForYou::BehindList => ("Docs", Way::List),
+        let first = match self.leads_to() {
+            LeadsTo::ForYou => (FOR_YOU, Way::ForYou),
+            LeadsTo::Chat => ("Chat", Way::Chat),
+            LeadsTo::List => ("Docs", Way::List),
         };
         std::iter::once((first.0.into(), first.1))
             .chain(over)
@@ -163,6 +167,7 @@ impl DocsPage {
     fn go_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         match way {
             Way::ForYou => cx.emit(DocsAsk::BackToForYou),
+            Way::Chat => cx.emit(DocsAsk::BackToChat),
             Way::Back => {
                 self.go_back(window, cx);
             }

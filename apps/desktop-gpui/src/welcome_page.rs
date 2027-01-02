@@ -22,17 +22,19 @@ use yapp_protocol::welcome::WelcomeDto;
 
 use self::things::{Goes, Thing, heading_of, things};
 use crate::avatar::{LookBanners, ProfileImages};
+use crate::first_day::ways;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
-use crate::shell::{MODAL_TOP, ModalKind, Shell};
+use crate::shell::{ModalKind, Shell, modal_top};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::in_view::in_view;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{self, GoBack, back_button, out_of};
 use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
@@ -61,6 +63,10 @@ pub(crate) enum WelcomeEvent {
     OpenChannel(ChannelId),
     /// You agreed to the rules: the composer opens.
     Agreed,
+    /// Start a voice room in this community (the sheet closes).
+    StartRoom,
+    /// Open the search (the sheet closes).
+    Search,
 }
 
 /// Who opened the sheet.
@@ -78,6 +84,8 @@ pub(crate) struct WelcomeSheet {
     client: ClientHandle,
     workspace: WorkspaceId,
     workspace_name: String,
+    /// Its voice rooms, for how to talk there.
+    rooms: Vec<ways::Room>,
     page: Remote<WelcomeDto>,
     /// You agreed to the rules while this was open.
     agreed_now: bool,
@@ -117,6 +125,7 @@ impl WelcomeSheet {
             client,
             workspace,
             workspace_name,
+            rooms: Vec::new(),
             page: Remote::Loading,
             agreed_now: false,
             reading: false,
@@ -131,6 +140,11 @@ impl WelcomeSheet {
         cx.on_release(|sheet, cx| sheet.banners.let_go(cx)).detach();
         sheet.load(cx);
         sheet
+    }
+
+    fn with_rooms(mut self, rooms: Vec<ways::Room>) -> Self {
+        self.rooms = rooms;
+        self
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -292,10 +306,11 @@ fn paragraphs(id: &'static str, text: &str, t: &Theme) -> AnyElement {
         .flex_col()
         .gap(Theme::space(1))
         .text_color(t.colors.text)
-        .children(
-            text.lines()
-                .map(|line| div().min_h(px(t.size.small)).child(line.to_owned())),
-        )
+        .children(text.lines().enumerate().map(|(ix, line)| {
+            let says = (!line.trim().is_empty())
+                .then(|| (note(line.to_owned(), t).id((id, ix))).text_color(t.colors.text));
+            div().min_h(px(t.size.small)).children(says)
+        }))
         .into_any_element()
 }
 
@@ -310,12 +325,7 @@ fn render_rules(page: &WelcomeDto, reading: bool, t: &Theme) -> Div {
             d.child(heading("welcome-rules", "Rules", 2, t))
         })
         .child(paragraphs("welcome-rules-text", &page.rules, t))
-        .children(updated(page).map(|updated| {
-            div()
-                .text_size(px(t.size.caption))
-                .text_color(t.colors.muted)
-                .child(updated)
-        }))
+        .children(updated(page).map(|updated| note(updated, t).text_size(px(t.size.caption))))
 }
 
 impl WelcomeSheet {
@@ -403,6 +413,9 @@ impl WelcomeSheet {
         }
         if shows_rules(page, self.reading) {
             parts.push(render_rules(page, self.reading, &t).into_any_element());
+            if !page.must_accept && !self.reading {
+                parts.extend(self.render_new_to_yapp(cx));
+            }
             return parts;
         }
         let things = things(page, self.agreed_now);
@@ -423,15 +436,35 @@ impl WelcomeSheet {
                     .into_any_element(),
             );
         }
-        if parts.is_empty() {
-            parts.push(
-                div()
-                    .text_color(t.colors.muted)
-                    .child("There's no welcome page here yet.")
-                    .into_any_element(),
-            );
-        }
+        parts.extend(self.render_new_to_yapp(cx));
         parts
+    }
+
+    /// At the end: how to talk here, and how to find your way in YAPP.
+    fn render_new_to_yapp(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        const TITLE: &str = "New to YAPP?";
+        let t = self.theme;
+        let talk = ways::talk(&self.client, self.workspace, &self.rooms).map(|talk| {
+            let button = talk.button(&t).on_click(cx.listener({
+                let room = talk.room();
+                move |_, _, _, cx| {
+                    cx.emit(room.map_or(WelcomeEvent::StartRoom, WelcomeEvent::OpenChannel))
+                }
+            }));
+            talk.line(button, &t)
+        });
+        let search = ways::search_button(&t)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(WelcomeEvent::Search)));
+        let lines = div()
+            .id("welcome-new-to-yapp")
+            .role(Role::List)
+            .aria_label(TITLE)
+            .children(talk)
+            .child(ways::find_your_way(search, &t));
+        [
+            heading("welcome-new", TITLE, 2, &t),
+            lines.into_any_element(),
+        ]
     }
 
     /// One thing to do: whether you have, what and where, and the way there.
@@ -448,14 +481,15 @@ impl WelcomeSheet {
             .justify_center();
         let tick = match thing.done {
             true => tick
-                .bg(c.accent_strong)
-                .border_color(c.accent_strong)
-                .child(icon(Icon::Check, 11.0, c.on_strong)),
+                .bg(c.act)
+                .border_color(c.act)
+                .child(icon(Icon::Check, 11.0, c.on_act)),
             false => tick.border_color(c.muted),
         };
         let (words, goes) = (thing.goes.words(), thing.goes.clone());
         let go = button::secondary_button(("welcome-go", i), words, &t)
             .aria_label(goes.spoken())
+            .debug_selector(|| format!("welcome-go-{i}"))
             .flex_none()
             .on_click(cx.listener(move |this, _, window, cx| match &goes {
                 Goes::ToRules => this.read_rules(true, window, cx),
@@ -487,18 +521,14 @@ impl WelcomeSheet {
 
 impl Render for WelcomeSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let title = format!("Welcome to {}", self.workspace_name);
         let banner = self.banner(window, cx);
         let top = self.render_top(&title, cx);
         let body: Vec<AnyElement> = match &self.page {
-            Remote::Loading => vec![
-                div()
-                    .text_color(c.muted)
-                    .child("Loading…")
-                    .into_any_element(),
-            ],
+            Remote::Loading => vec![loading("Loading…", &t).into_any_element()],
             Remote::Failed(why) => vec![problem(why.clone(), &t).into_any_element()],
             Remote::Loaded(page) => self.render_page(page, cx),
         };
@@ -510,11 +540,12 @@ impl Render for WelcomeSheet {
         let over = banner
             .as_ref()
             .map_or(0.0, |_| workspace_banner::height(WIDE));
-        let room = window.viewport_size().height - px(MODAL_TOP + AROUND + over);
+        let room = window.viewport_size().height - modal_top(window) - px(AROUND + over);
         let sheet = form::trap_focus(div().id("welcome-page"), &self.focus);
         scroll_keys::scrolls(sheet, &self.scroll)
             .key_context(format!("{} {}", form::KEY_CONTEXT, scroll_keys::KEY_CONTEXT).as_str())
             .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
+            .debug_selector(|| "welcome-page".into())
             .role(Role::Dialog)
             .aria_label(SharedString::from(title))
             .w(px(WIDE))
@@ -532,7 +563,9 @@ impl Render for WelcomeSheet {
             .child(top)
             .child(
                 div()
+                    .on_children_prepainted(follow(&self.scroll))
                     .id("welcome-body")
+                    .debug_selector(|| "welcome-body".into())
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
@@ -548,12 +581,7 @@ impl Render for WelcomeSheet {
                     .justify_end()
                     .gap(Theme::space(2))
                     .when(agreed, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .text_color(c.muted)
-                                .child("You agreed to these rules."),
-                        )
+                        d.child(note("You agreed to these rules.", &t).flex_1())
                     })
                     .child(
                         button::secondary_button(
@@ -599,11 +627,7 @@ fn call_rules_note(
         .gap(Theme::space(2))
         .pt(px(2.0))
         .text_size(px(t.size.caption))
-        .child(
-            div()
-                .text_color(c.warning)
-                .child(rules_line(workspace, "speak")),
-        )
+        .child(note(rules_line(workspace, "speak"), t).text_color(c.warning))
         .child(form::link("call-read-the-rules", READ_THE_RULES, c.accent_text, t).on_click(read))
         .into_any_element()
 }
@@ -662,11 +686,26 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let sheet = cx.new(|cx| WelcomeSheet::new(rt, client, theme, (ws, name), opened_by, cx));
+        let its = self.workspaces.iter().find(|w| w.id == ws);
+        let rooms = its.map(ways::rooms_of).unwrap_or_default();
+        let sheet = cx.new(|cx| {
+            WelcomeSheet::new(rt, client, theme, (ws, name), opened_by, cx).with_rooms(rooms)
+        });
         let sub = cx.subscribe_in(
             &sheet,
             window,
-            |this, _, event: &WelcomeEvent, window, cx| match event {
+            move |this, _, event: &WelcomeEvent, window, cx| match event {
+                WelcomeEvent::StartRoom => {
+                    this.close_modal(window, cx);
+                    if let Some(ix) = this.workspaces.iter().position(|w| w.id == ws) {
+                        this.switch_workspace(ix, cx);
+                        this.start_room(false, window, cx);
+                    }
+                }
+                WelcomeEvent::Search => {
+                    this.close_modal(window, cx);
+                    this.toggle_search(window, cx);
+                }
                 WelcomeEvent::Close => this.close_modal(window, cx),
                 WelcomeEvent::Agreed => cx.notify(),
                 WelcomeEvent::OpenChannel(channel) => {

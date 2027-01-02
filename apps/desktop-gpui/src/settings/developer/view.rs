@@ -26,9 +26,11 @@ use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
+use crate::ui::waiting::loading;
 
 /// Wide enough for "All" and "Errors only" side by side, unclipped.
 const LOG_FILTER_WIDTH: f32 = 200.0;
@@ -117,7 +119,7 @@ impl DeveloperPage {
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         match &self.apps {
-            Remote::Loading => loading("developer-loading", "Loading your apps…", &t),
+            Remote::Loading => loading("Loading your apps…", &t).into_any_element(),
             Remote::Failed(why) => load_failed(
                 why.clone(),
                 retry_button("developer-retry", &t)
@@ -270,7 +272,11 @@ impl DeveloperPage {
                                     .child(format!("{} · version {}", s.manifest_id, s.version)),
                             ),
                     )
-                    .children(s.description.clone().map(|d| div().child(d))),
+                    .children(
+                        s.description
+                            .clone()
+                            .map(|d| note(d, &t).text_color(c.text)),
+                    ),
             )
             .children(self.render_notice(Said::Top))
             .child(self.render_status(app, state, cx))
@@ -331,10 +337,12 @@ impl DeveloperPage {
         );
         section(&t, "Status")
             .children((state == AppState::SwitchedOff).then(|| {
-                div().text_color(t.colors.danger).child(
+                note(
                     "This server's admin switched it off everywhere. Only they can switch it \
                      back on.",
+                    &t,
                 )
+                .text_color(t.colors.danger)
             }))
             .child(
                 div()
@@ -370,7 +378,7 @@ impl DeveloperPage {
     fn render_workspaces(&self, state: AppState, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let list: AnyElement = match &self.installations {
-            Remote::Loading => loading("developer-installations-loading", "Loading…", &t),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => {
                 helper_text("It isn't in any workspace yet.", &t).into_any_element()
@@ -542,7 +550,7 @@ impl DeveloperPage {
         let t = self.theme;
         let errors_only = self.log.errors_only;
         let rows: AnyElement = match &self.log.rows {
-            Remote::Loading => loading("developer-log-loading", "Loading…", &t),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(rows) if rows.is_empty() => helper_text(
                 if errors_only {
@@ -710,17 +718,6 @@ impl DeveloperPage {
             .map(|at| self.local_time(at, false))
             .unwrap_or_default()
     }
-}
-
-/// A line saying something is on its way, as a status.
-fn loading(id: &'static str, said: &'static str, t: &Theme) -> AnyElement {
-    div()
-        .id(id)
-        .role(Role::Status)
-        .aria_label(said)
-        .text_color(t.colors.muted)
-        .child(said)
-        .into_any_element()
 }
 
 /// An app's state as a coloured dot and its word.

@@ -136,7 +136,7 @@ impl ActivityPage {
         let id = |what: &str| SharedString::from(format!("activity-{what}-{}", from.id));
         let accept = button::primary_button(id("accept"), "Accept", !busy, &t)
             .debug_selector(move || format!("activity-accept-{ix}"));
-        let decline = button::secondary_button(id("decline"), "Decline", &t);
+        let decline = button::secondary_button_if(!busy, id("decline"), "Decline", &t);
         let decline = match busy {
             true => button::not_yet(decline, ON_ITS_WAY),
             false => decline,

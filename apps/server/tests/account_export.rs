@@ -3,9 +3,7 @@
 //! a secret, downloads only with your own session, and is gone after 7 days.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::collections::BTreeMap;
@@ -881,4 +879,23 @@ async fn a_long_conversation_is_whole_and_in_order(pool: sqlx::PgPool) {
     let lines: Vec<&str> = md.lines().filter(|l| l.starts_with("said ")).collect();
     assert_eq!(lines.len(), 437);
     assert_eq!(lines[436], "said 437");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn it_has_what_you_answered_bots_and_not_what_they_wrote(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let asks = c.say_in(&alice, c.s.a_general, "Asks for a yes").await;
+    c.answered_ask(asks.id, c.s.bob).await;
+    let answers = |zip: &Zip| json_of(zip, "answers_to_bots.json")["answers_to_bots"].clone();
+    let yours = answers(&c.exported(&bob).await);
+    assert_eq!(yours.as_array().map(Vec::len), Some(1), "{yours}");
+    assert_eq!(yours[0]["action"], "Send an order");
+    assert_eq!(
+        (&yours[0]["answer"], &yours[0]["says"]),
+        (&json!("no"), &json!("Go on"))
+    );
+    assert!(!yours.to_string().contains("mugs"), "{yours}");
+    assert_eq!(answers(&c.exported(&alice).await), json!([]));
 }

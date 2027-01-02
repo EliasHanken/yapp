@@ -22,6 +22,8 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
+use crate::ui::waiting::loading;
 
 const INTRO: &str = "Sign in with Touch ID, Windows Hello or a security key, without your \
     password or a code. You can still use your password.";
@@ -49,7 +51,7 @@ impl Render for PasskeysSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let body = match &self.list {
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => vec![
                 load_failed(
                     why.clone(),
@@ -74,7 +76,7 @@ impl Render for PasskeysSection {
             }
         };
         section(&t, "Passkeys")
-            .child(div().text_color(t.colors.muted).child(INTRO))
+            .child(note(INTRO, &t))
             .children(body)
     }
 }
@@ -82,7 +84,6 @@ impl Render for PasskeysSection {
 impl PasskeysSection {
     fn row(&self, passkey: &PasskeyDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let id = passkey.id;
         let line = match passkey.works {
             true => when_line(passkey, OffsetDateTime::now_utc(), &self.tz),
@@ -124,10 +125,9 @@ impl PasskeysSection {
                             .child(passkey.name.clone()),
                     )
                     .child(
-                        div()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(line),
+                        note(line, &t)
+                            .id(SharedString::from(format!("passkey-line-{id}")))
+                            .text_size(px(t.size.caption)),
                     ),
             )
             .child(first)
@@ -241,8 +241,7 @@ impl PasskeysSection {
         let t = self.theme;
         let label = if self.busy { busy } else { label };
         let main = match danger {
-            true => button::danger_button("passkey-go", label, &t)
-                .when(self.busy, |d| d.opacity(0.6).cursor_default()),
+            true => button::danger_button_if(!self.busy, "passkey-go", label, &t),
             false => button::primary_button("passkey-go", label, !self.busy, &t),
         };
         div()

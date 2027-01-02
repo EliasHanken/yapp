@@ -77,7 +77,12 @@ impl Home {
     }
 
     pub fn claude_is(&self, version: &str) {
-        fs::write(self.path.join("bin/version"), format!("{version}\n")).unwrap();
+        fs::write(self.claude_version(), format!("{version}\n")).unwrap();
+    }
+
+    /// Where it reads what it says of its version.
+    pub fn claude_version(&self) -> PathBuf {
+        self.path.join("bin/version")
     }
 
     /// What it says of how it's signed in.
@@ -180,8 +185,8 @@ impl Home {
             claude: &self.path.join("bin/claude"),
             also: vec!["CLAUDE_CONFIG_DIR"],
         };
-        own.put(&own.start(), &start::script(&line, &own), Kind::Runs)
-            .unwrap();
+        // Not by `put`: it would be written from in here, and a test starts it right away.
+        makes_program(&own.start(), &start::script(&line, &own));
         own
     }
 

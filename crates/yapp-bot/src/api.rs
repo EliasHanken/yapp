@@ -11,12 +11,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
 use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
+use yapp_protocol::agent_doing::SayAgentDoingRequest;
+use yapp_protocol::agent_offer::SayAgentOfferRequest;
 use yapp_protocol::agent_tabs::{EndTabRequest, JobHow, JobPage, MakeTabRequest};
 use yapp_protocol::agents::{
     AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
@@ -33,7 +36,7 @@ use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
 use yapp_protocol::live_lines::SendLinesRequest;
 use yapp_protocol::panels::{BotPanelDto, BotPanelsResponse, ClearPanelResponse, SetPanelResponse};
-use yapp_protocol::version::MESSAGE_CARDS;
+use yapp_protocol::version::FEATURES_HEADER;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
 use crate::error::{Error, Result};
@@ -81,8 +84,6 @@ struct Inner {
     base: Url,
     token: BotToken,
     tls: Arc<rustls::ClientConfig>,
-    /// The server has said it takes cards. Never the opposite: it may be upgraded.
-    takes_cards: AtomicBool,
     /// What the server can do, as it said last. It may do more by now.
     features: Mutex<Vec<String>>,
     /// The log says already that it's too old for some of a page.
@@ -106,6 +107,13 @@ impl Client {
     /// A client for the server at `server` (`http://127.0.0.1:7171`,
     /// `https://chat.example.org`), with `token`.
     pub fn new(server: &str, token: BotToken) -> Result<Client> {
+        Client::knowing(server, token, &[])
+    }
+
+    /// [`Client::new`] for a program that knows these `features` too, by their names in
+    /// [`yapp_protocol::version`]. It says so with each request: some things the server only sends
+    /// to a program that will go by them.
+    pub fn knowing(server: &str, token: BotToken, features: &[&str]) -> Result<Client> {
         let base = Url::parse(server)
             .map_err(|e| Error::Config(format!("bad server address {server:?}: {e}")))?;
         if !matches!(base.scheme(), "http" | "https") || base.host().is_none() {
@@ -118,6 +126,14 @@ impl Client {
             .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
             .timeout(REQUEST_TIMEOUT)
             .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")));
+        if !features.is_empty() {
+            let names = HeaderValue::from_str(&features.join(","))
+                .map_err(|e| Error::Config(format!("bad names of features: {e}")))?;
+            http = http.default_headers(HeaderMap::from_iter([(
+                HeaderName::from_static(FEATURES_HEADER),
+                names,
+            )]));
+        }
         // Plain HTTP to this machine never goes through a proxy, which would see the token.
         if yapp_protocol::invite::is_loopback(server) {
             http = http.no_proxy();
@@ -131,7 +147,6 @@ impl Client {
                 base,
                 token,
                 tls,
-                takes_cards: AtomicBool::new(false),
                 features: Mutex::default(),
                 said_old: AtomicBool::new(false),
                 changing: Mutex::default(),
@@ -149,8 +164,7 @@ impl Client {
                 token,
                 tls: Arc::clone(&self.inner.tls),
                 // The same server, so it takes what it took.
-                takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
-                features: Mutex::default(),
+                features: Mutex::new(self.features().clone()),
                 said_old: AtomicBool::new(false),
                 // Another bot, with storage of its own.
                 changing: Mutex::default(),
@@ -182,6 +196,14 @@ impl Client {
     /// Who the bot is, and the version and scopes its installation approved.
     pub async fn me(&self) -> Result<BotSelfDto> {
         self.get(&["me"]).await
+    }
+
+    /// End the token this client has: for a computer whose person said no to the bot after all.
+    /// From then on the bot is silent, here too, until somebody makes it a new one. A server from
+    /// before this was there doesn't know it, and the token stays.
+    pub async fn give_up_token(&self) -> Result<()> {
+        let url = self.url(&["token"]);
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
     }
 
     /// The workspace's members (`members:read`).
@@ -430,7 +452,11 @@ impl Client {
     }
 
     /// For an agent: say how the job of its tab stands. `conflict` once it's over, `not_found` if
-    /// somebody took the tab out.
+    /// somebody took the tab out. Only a server that names
+    /// [`AGENTS_TAB_2`](yapp_protocol::version::AGENTS_TAB_2) takes [`JobPage::made`],
+    /// [`JobStep::by`](crate::types::JobStep::by), [`JobStep::count`](crate::types::JobStep::count) and
+    /// [`JobStep::failed`](crate::types::JobStep::failed). A page there that the agent can't read is
+    /// `invalid_request`: leave it out then.
     pub async fn set_tab(
         &self,
         channel: ChannelId,
@@ -451,6 +477,40 @@ impl Client {
     fn tab_url(&self, channel: ChannelId, order: MessageId, more: &[&str]) -> Url {
         let (channel, order) = (channel.to_string(), order.to_string());
         self.url(&[&["channels", &channel, "tabs", &order], more].concat())
+    }
+
+    /// For an agent (`messages:write`): what kind of work it does now for the job that its owner's
+    /// message `order` began, in that message's channel. It holds for
+    /// [`HOLDS_FOR_S`](yapp_protocol::agent_doing::HOLDS_FOR_S), so say it again before that. `conflict`
+    /// once the job is over, and with too many under way. A server knows this if it names
+    /// [`AGENTS_DOING`](yapp_protocol::version::AGENTS_DOING) among the agent's features.
+    pub async fn say_agent_doing(
+        &self,
+        channel: ChannelId,
+        order: MessageId,
+        doing: &SayAgentDoingRequest,
+    ) -> Result<()> {
+        let url = self.doing_url(channel, order);
+        self.send(Method::PUT, url, Some(doing)).await.map(drop)
+    }
+
+    /// For an agent (`messages:read`): what its owner may choose from with an order, all of it each
+    /// time. It counts while this token does, and until a program reads a channel with it that doesn't
+    /// name [`AGENTS_WAYS`](yapp_protocol::version::AGENTS_WAYS) ([`Client::knowing`]).
+    pub async fn offers(&self, offer: &SayAgentOfferRequest) -> Result<()> {
+        let url = self.url(&["offer"]);
+        self.send(Method::PUT, url, Some(offer)).await.map(drop)
+    }
+
+    /// For an agent: that job is over, so it does nothing for it any more.
+    pub async fn end_agent_doing(&self, channel: ChannelId, order: MessageId) -> Result<()> {
+        let url = self.doing_url(channel, order);
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
+    fn doing_url(&self, channel: ChannelId, order: MessageId) -> Url {
+        let (channel, order) = (channel.to_string(), order.to_string());
+        self.url(&["channels", &channel, "doing", &order])
     }
 
     /// What the bot keeps under `key`, or `None` if nothing. Storage is this
@@ -570,46 +630,45 @@ impl Client {
         (answer.expires_at).ok_or_else(|| Error::Decode("no time to answer by".into()))
     }
 
-    /// `message` as this server takes it: a server from before cards refuses a message
-    /// with one, so it gets the text and the buttons. If it can't be asked right now, the
-    /// message goes as it is.
+    /// `message` as this server takes it: one from before cards, or charts in them, refuses it
+    /// with one, so it gets the rest. If it can't be asked right now, the message goes as it is.
     pub(crate) async fn fitted(&self, message: Message) -> Message {
-        if !message.has_card() || self.inner.takes_cards.load(Ordering::Relaxed) {
-            return message;
-        }
-        match self.me().await {
-            Ok(me) if me.features.iter().any(|f| f == MESSAGE_CARDS) => {
-                self.inner.takes_cards.store(true, Ordering::Relaxed);
-                message
-            }
-            Ok(_) => message.without_card(),
-            Err(e) => {
-                tracing::warn!(error = %e, "can't ask the server whether it takes cards");
-                message
-            }
+        match self.lacks(message.needs()).await {
+            Some(features) => message.for_a_server_with(&features),
+            None => message,
         }
     }
 
     /// `page` as this server takes it: one from before a block refuses the whole page, so it
     /// gets the rest. If it can't be asked right now, the page goes as it is.
     async fn fitted_page(&self, page: PanelPage) -> PanelPage {
-        let known = |features: &[String]| page.needs().all(|n| features.iter().any(|f| f == n));
-        if known(&self.features()) {
+        let Some(features) = self.lacks(page.needs()).await else {
             return page;
+        };
+        if !self.inner.said_old.swap(true, Ordering::Relaxed) {
+            tracing::warn!("{OLD_SERVER}");
+        }
+        page.for_a_server_with(&features)
+    }
+
+    /// What the server can do, if that isn't all of `needs`. It's asked only while it hasn't said
+    /// that it can: it may be updated.
+    async fn lacks(&self, needs: impl Iterator<Item = &'static str>) -> Option<Vec<String>> {
+        let needs: Vec<&str> = needs.collect();
+        let known =
+            |features: &[String]| (needs.iter()).all(|need| features.iter().any(|f| f == need));
+        if known(&self.features()) {
+            return None;
         }
         let features = match self.me().await {
             Ok(me) => me.features,
             Err(e) => {
                 tracing::warn!(error = %e, "can't ask the server what it can show");
-                return page;
+                return None;
             }
         };
-        if !known(&features) && !self.inner.said_old.swap(true, Ordering::Relaxed) {
-            tracing::warn!("{OLD_SERVER}");
-        }
-        let page = page.for_a_server_with(&features);
-        *self.features() = features;
-        page
+        self.features().clone_from(&features);
+        (!known(&features)).then_some(features)
     }
 
     fn features(&self) -> MutexGuard<'_, Vec<String>> {

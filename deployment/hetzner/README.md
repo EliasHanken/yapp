@@ -308,6 +308,10 @@ database. The team's data must go in **before** that, while the database is stil
    ```sh
    pbpaste | ssh ops@yapp-1 'sudo install -o yapp-backup -g yapp-backup -m 600 /dev/stdin /etc/yapp/backup/borg-passphrase'
    ```
+
+   On Ubuntu 26.04 `install` fails on `/dev/stdin` when the file is there already. To do this a
+   second time there, `sudo rm` the file first. Only once you have the passphrase in the password
+   manager: that file may be the last copy.
 6. **[Lead]** Finish, run one backup, and check append-only:
 
    ```sh
@@ -413,6 +417,9 @@ here.
    scp -P 23 -i ~/.ssh/yapp-borg-admin authorized_keys u12345-sub1@u12345.your-storagebox.de:.ssh/authorized_keys
    pbpaste | ssh ops@yapp-restore 'sudo install -o yapp-backup -g yapp-backup -m 600 /dev/stdin /etc/yapp/backup/borg-passphrase'
    ```
+
+   A second time on Ubuntu 26.04, `sudo rm` the file first, as in 7.5, and only once what's in it is
+   in the password manager. So with the two-step key below.
 4. **[Lead]** On `yapp-restore`, write `backup.env` with the first two lines of 7.6. Leave
    the timer off: a rehearsal must not add archives to the real repository. Then:
 
@@ -459,11 +466,13 @@ made. Accounts whose owners asked before the copy go again by themselves. The ot
    journalctl -u yapp-server --since '2026-12-30 03:15 UTC' | grep -E 'account deletion (asked for|cancelled)'
    ```
 
-   Each line has the account's id and `delete_messages`. For each one that wasn't cancelled
-   afterwards, with the time from its line, and its last word `true` or `false` as there:
+   Each line has the account's id, `delete_messages` and `delete_comments`. For each one that
+   wasn't cancelled afterwards, with the time from its line, and the last two words `true` or
+   `false` as there, in that order. A line without `delete_comments` means `false`: that person
+   was told that their comments stay.
 
    ```sh
-   sudo -u yapp psql -d yapp -c "INSERT INTO account_deletions (user_id, requested_at, delete_messages) VALUES ('<id>', '<time>', false) ON CONFLICT DO NOTHING"
+   sudo -u yapp psql -d yapp -c "INSERT INTO account_deletions (user_id, requested_at, delete_messages, delete_comments) VALUES ('<id>', '<time>', false, false) ON CONFLICT DO NOTHING"
    ```
 
    The server empties the account 7 days after that time, or within a minute if they're over.

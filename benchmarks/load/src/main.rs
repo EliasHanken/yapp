@@ -1002,6 +1002,9 @@ async fn post(
         also_in_channel: false,
         poll: None,
         silent: false,
+        way: None,
+        model: None,
+        effort: None,
     };
     let url = format!("{}/v1/channels/{}/messages", shared.base, channel.as_uuid());
     let started = Instant::now();

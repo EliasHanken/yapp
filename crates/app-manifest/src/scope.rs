@@ -7,6 +7,10 @@ use serde::Serialize;
 /// What an app may do. Declared in name order, which is also the canonical order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum Scope {
+    /// Ask people for a yes to one exact thing (`asks`, host API 1.2), as a card on a message: it
+    /// needs `messages:write` too. An agent never gets it.
+    #[serde(rename = "asks")]
+    Asks,
     /// Slash commands in the composer, and the interactions they and its buttons send.
     #[serde(rename = "commands")]
     Commands,
@@ -43,7 +47,8 @@ pub enum Scope {
 
 impl Scope {
     /// Every scope, in canonical order.
-    pub const ALL: [Scope; 10] = [
+    pub const ALL: [Scope; 11] = [
+        Scope::Asks,
         Scope::Commands,
         Scope::DocsRead,
         Scope::DocsWrite,
@@ -59,6 +64,7 @@ impl Scope {
     /// Its name in manifests and on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
+            Scope::Asks => "asks",
             Scope::Commands => "commands",
             Scope::DocsRead => "docs:read",
             Scope::DocsWrite => "docs:write",

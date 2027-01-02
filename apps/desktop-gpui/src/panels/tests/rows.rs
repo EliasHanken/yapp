@@ -363,7 +363,7 @@ fn a_row_glides_to_its_new_place_unless_motion_is_less(cx: &mut TestAppContext) 
     };
     let half = later(&mut o, 40);
     assert!(first < half && half < was, "{first:?} < {half:?} < {was:?}");
-    assert_eq!(later(&mut o, 200), first);
+    assert_eq!(later(&mut o, 600), first);
     // What only grew above the list isn't a move.
     let list = ladder(&["Cy", "Ada", "Bo"]);
     shows(&mut o, vec![text("Hello"), list]);

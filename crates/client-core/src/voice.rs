@@ -272,6 +272,8 @@ impl ClientHandle {
     async fn join_voice_as(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
         self.ensure_not_trying_out()?;
         self.ensure_may_use(channel, ChannelUse::Join)?;
+        // A call in another client of this app ends here.
+        self.shared.calls.one_call().take(&self.shared).await?;
         // Joins, leaves and telling the server your choice go one at a time, in the
         // order asked: each is for the seat the one before left.
         let _turn = self.shared.voice.turn().lock().await;
@@ -285,9 +287,15 @@ impl ClientHandle {
     }
 
     async fn join_now(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
+        let muted = muted || self.shared.calls.one_call().comes_muted();
         // The seat can reach us from the gateway before this answer does; the call waits
         // for the pass that comes with it instead of fetching another.
         let mut joining = Joining::start(&self.shared, channel, muted);
+        if !self.shared.calls.one_call().is_with(&self.shared) {
+            // You've pressed Join in another client since.
+            joining.ticket.refused = true;
+            return Ok(());
+        }
         let carried = joining.ticket.telling.sent;
         let req = JoinVoiceRequest {
             self_mute: carried.self_mute,
@@ -393,6 +401,14 @@ impl ClientHandle {
         &self,
         change: impl Fn(VoiceChoice) -> VoiceChoice,
     ) -> Result<(), ClientError> {
+        // What opens the microphone here lifts a mute brought along from another client too.
+        let muted = VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        };
+        if !change(muted).self_mute {
+            self.shared.calls.one_call().unmuted();
+        }
         let tell_now = self.shared.voice.choose(self.shared.user.id, change);
         self.voice_changed();
         if !tell_now {
@@ -411,7 +427,7 @@ impl ClientHandle {
     pub async fn start_sharing(&self, kind: Option<ShareKind>) -> Result<(), ClientError> {
         self.shared
             .api
-            .start_share(&StartShareRequest { kind })
+            .start_share(&StartShareRequest { kind, sound: false })
             .await?;
         Ok(())
     }
@@ -429,13 +445,28 @@ impl ClientHandle {
 
 /// See [`ClientHandle::leave_voice`].
 pub(crate) async fn leave(sh: &Shared) -> Result<(), ClientError> {
-    let me = sh.user.id;
+    leave_here(sh);
+    tell_left(sh).await
+}
+
+/// The part of leaving that's done at once, on this device.
+pub(crate) fn leave_here(sh: &Shared) {
     // Not even in this same call, should you be back in it soon.
     sh.calls.take_back_camera();
     ready::leaving(sh);
-    sh.voice.leave_here(me);
+    sh.voice.leave_here(sh.user.id);
     voice_changed(sh);
+}
+
+/// And the server's part, after [`leave_here`].
+async fn tell_left(sh: &Shared) -> Result<(), ClientError> {
     let _turn = sh.voice.turn().lock().await;
+    tell_left_now(sh).await
+}
+
+/// The same, with the voice turn held.
+pub(crate) async fn tell_left_now(sh: &Shared) -> Result<(), ClientError> {
+    let me = sh.user.id;
     if let Err(e) = sh.api.leave_voice().await {
         sh.voice.leave_failed();
         voice_changed(sh);
@@ -564,6 +595,9 @@ impl Drop for Joining<'_> {
             give_up_seat(self.sh);
             let _ = self.sh.events.send(ClientEvent::VoiceChanged);
         }
+        if self.sh.voice.here() == Some(self.channel) {
+            self.sh.calls.one_call().came_in(self.sh);
+        }
     }
 }
 
@@ -580,7 +614,7 @@ fn voice_input(sh: &Shared) -> VoiceInput {
 /// the call isn't kept quiet ([`crate::call::CallQuiet`]).
 pub(crate) fn mic_open_now(sh: &Shared) -> bool {
     let here = sh.voice.here().is_some() && !sh.voice.arriving();
-    let quiet = sh.calls.quiet.now().is_some();
+    let quiet = sh.calls.one_call().quiet().now().is_some();
     !quiet && mic_open(here, sh.voice.choice(), voice_input(sh), sh.voice.talking())
 }
 
@@ -2732,6 +2766,7 @@ mod tests {
             token: "join".into(),
             expires_at: time::OffsetDateTime::now_utc() + time::Duration::minutes(1),
             sources: vec![yapp_protocol::share::MediaSource::Microphone],
+            share_max_kbps: None,
         }
     }
 

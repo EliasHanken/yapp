@@ -2,12 +2,8 @@
 //! often, and whose device is told.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::{Duration, Instant};
 
@@ -334,6 +330,7 @@ async fn whoever_is_behind_misses_one_and_stays_connected() {
             wants_panels: false,
             wants_later: false,
             wants_games_together: false,
+            wants_games_score: false,
             wants_live_lines: false,
         });
         let arrival = Arrival::new(hub.seat_turn(), false, false);

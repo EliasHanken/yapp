@@ -46,7 +46,9 @@ mod even_voices;
 mod in_view;
 mod listening;
 mod microphone;
+mod narrow;
 mod noise;
+pub(crate) mod one_call;
 mod only_sound;
 mod own_pictures;
 mod own_share_sound;
@@ -64,6 +66,7 @@ mod sound;
 mod speaking;
 mod stats;
 pub(crate) mod terminals;
+pub(crate) mod went_on_with;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -110,6 +113,7 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+pub use one_call::{JoinPress, OneCall};
 use only_sound::OnlySoundAsk;
 pub use only_sound::{OnlySound, OnlySoundNews, OnlySoundSupport, ProgramSound, Unheard};
 pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
@@ -511,6 +515,12 @@ pub trait Call: Send {
     fn preview(&self, slot: ShareSlot, preview: Option<(PreviewSize, ShareFrames)>) {
         let _ = (slot, preview);
     }
+
+    /// Nobody who watches your first share can use more than `lines` of it, now and for any
+    /// started later in this call: send no more. Until this is said, that's 1080.
+    fn share_up_to(&self, lines: u32) {
+        let _ = lines;
+    }
 }
 
 /// Where a call connects: a media server and a short-lived pass into one room.
@@ -522,6 +532,9 @@ pub struct MediaPass {
     /// Whether it lets you send your microphone. If not (timed out, say), the call is for
     /// listening: a media server refuses to connect someone who offers one all the same.
     pub microphone: bool,
+    /// The most kilobits a second each screen you share may use, as whoever runs the server
+    /// set it. `None`: an older server, which doesn't say.
+    pub share_max_kbps: Option<u32>,
 }
 
 impl fmt::Debug for MediaPass {
@@ -530,6 +543,7 @@ impl fmt::Debug for MediaPass {
             .field("url", &self.url)
             .field("token", &"<redacted>")
             .field("microphone", &self.microphone)
+            .field("share_max_kbps", &self.share_max_kbps)
             .finish()
     }
 }
@@ -754,6 +768,8 @@ pub(crate) struct Calls {
     commands: OnceLock<mpsc::UnboundedSender<CallCommand>>,
     /// The newest frame of each share watched.
     pub(crate) frames: Arc<share::FrameSlots<ShareId>>,
+    /// Which of them your line can't carry in a large size.
+    pub(crate) narrow: Arc<narrow::NarrowLines>,
     /// The newest frame of each camera received, yours included while shown.
     pub(crate) camera_frames: Arc<share::FrameSlots<UserId>>,
     /// Each person's delay in the call, and what it's worked out from.
@@ -762,8 +778,8 @@ pub(crate) struct Calls {
     pub(crate) company: company::Company,
     /// Terminals shared in the call.
     pub(crate) terminals: terminals::Terminals,
-    /// Whether the app keeps the call quiet on this device for now.
-    pub(crate) quiet: quiet::Quiet,
+    /// What all clients of the app share, so that one of them has a call; set once at start.
+    one_call: OnceLock<OneCall>,
     /// What direct connections wait for.
     calling_off: direct::CallingOff,
     /// How many offers of a direct connection came by the gateway. Held while the driver is
@@ -850,6 +866,11 @@ struct CallsInner {
     /// The shares you asked to watch (see [`share::still_watchable`]), in the stay counted next.
     watching: share::Watching,
     watching_in: u64,
+    /// How many lines of others' shares you can use as you show them, where that's more than
+    /// 1080.
+    shown_up_to: HashMap<ShareId, u32>,
+    /// The same of those in windows of their own.
+    apart_up_to: HashMap<ShareId, u32>,
     /// How loud each person's shares play, once read or set.
     share_volumes: HashMap<UserId, ShareVolume>,
     /// What of yours you hid from the stage, by its preference, once read or set.
@@ -870,6 +891,9 @@ struct CallsInner {
     camera_settings: Option<CameraSettings>,
     /// Your camera effect once read or set; `None` until then.
     effect_choice: Option<CameraEffect>,
+    /// What was behind you when this account last went on camera, once read or set
+    /// ([`went_on_with`]).
+    went_on_with: Option<String>,
     /// What goes with it once read or set; `None` until then.
     effect_settings: Option<EffectSettings>,
     /// Moves with every choice and import of a background ([`effects::revision`]).
@@ -1062,6 +1086,14 @@ impl Calls {
         rx
     }
 
+    pub(crate) fn share_one_call(&self, one_call: OneCall) {
+        let _ = self.one_call.set(one_call);
+    }
+
+    pub(crate) fn one_call(&self) -> &OneCall {
+        self.one_call.get_or_init(OneCall::default)
+    }
+
     /// Have the call that is up play `sound`, by `latest`; without one, nothing plays.
     pub(crate) fn play_sound(&self, sound: SoundToPlay, latest: tokio::time::Instant) {
         self.command(CallCommand::PlaySound(sound, latest));
@@ -1169,18 +1201,25 @@ impl Calls {
     pub(crate) fn share_seen_since(&self, slot: ShareSlot, since: OffsetDateTime) {
         let mut inner = self.lock();
         let yours = inner.yours_mut(slot);
-        if yours.share.target().is_some() {
+        // Others may still see the last one, while the next is on here already.
+        if yours.share.target().is_some() && yours.over != Some(since) {
             yours.since = Some(since);
         }
+    }
+
+    /// Your share in `slot` that others see on since then has stopped.
+    pub(crate) fn share_is_over(&self, slot: ShareSlot, since: OffsetDateTime) {
+        self.lock().yours_mut(slot).over = Some(since);
     }
 
     /// Your share in `slot` as others saw it last, if it's still the same one: switching to another
     /// window doesn't make it a new one, stopping and starting does.
     pub(crate) fn share_going_on(&self, slot: ShareSlot) -> Option<ShareDto> {
+        let sound = self.share_has_sound(slot);
         let inner = self.lock();
         let yours = inner.yours(slot);
         let kind = yours.share.target()?.kind();
-        yours.since.map(|since| ShareDto { kind, since })
+        yours.since.map(|since| ShareDto { kind, since, sound })
     }
 
     /// As [`Self::set_share`], for the share that is on: its sound stays as it is.
@@ -1196,6 +1235,17 @@ impl Calls {
 
     pub(crate) fn preview(&self, slot: ShareSlot) -> Option<PreviewSize> {
         self.lock().yours(slot).preview
+    }
+
+    /// How many lines of the share `of` you can use, if more than 1080: what you show, as far as
+    /// your line carries it.
+    pub(crate) fn shown_up_to(&self, of: ShareId) -> Option<u32> {
+        if self.narrow.gave_up(of) {
+            return None;
+        }
+        let state = self.lock();
+        let (here, apart) = (state.shown_up_to.get(&of), state.apart_up_to.get(&of));
+        here.max(apart).copied()
     }
 
     /// Returns whether it changed.
@@ -1344,6 +1394,7 @@ impl ClientHandle {
 
     /// As [`Self::share_screen`], in `slot`: the share you have in the other goes on. A second
     /// one needs a server that knows of it ([`Self::may_share_two`]), and goes without sound.
+    /// What one shows can't be shared in the other too ([`ShareError::AlreadyShared`]).
     pub fn start_share(
         &self,
         slot: ShareSlot,
@@ -1433,7 +1484,9 @@ impl ClientHandle {
 
     /// Stop sharing, or take back asking for it, wherever that got to; fine if you did
     /// neither. No share starts any more from when this is called. The future returned is
-    /// done once capture has stopped, and the server, if it can be reached, was told so.
+    /// done once capture has stopped and the server took the share back. It waits at most
+    /// 5 seconds for the server, and not at all while that's known to be out of reach: the
+    /// server then hears of the stop as soon as it can, before any other share of yours.
     pub fn stop_screen_share(&self) -> impl Future<Output = ()> + Send + use<> {
         self.stop_share(ShareSlot::First)
     }
@@ -1487,6 +1540,7 @@ impl ClientHandle {
             .map(|share| share.since);
         let opened = |watching: &mut share::Watching| watching.insert(of, since) != Some(since);
         if sh.calls.update_watching(stay, opened) {
+            sh.calls.narrow.forget(of);
             sh.calls.command(CallCommand::Follow);
         }
     }
@@ -1510,6 +1564,42 @@ impl ClientHandle {
     /// to come in this run; only frames of a share that is on come.
     pub fn show_your_share(&self, size: Option<PreviewSize>) {
         self.show_share(ShareSlot::First, size);
+    }
+
+    /// The shares of others that you show, and how large, in pixels; those you leave out aren't
+    /// in sight. Whoever shares sends a picture as large as somebody can use, so this is told
+    /// to the server with the shares you watch.
+    pub fn show_their_shares(&self, shown: impl IntoIterator<Item = (ShareId, TileSize)>) {
+        self.show_shares_in(|state| &mut state.shown_up_to, shown);
+    }
+
+    /// The same of shares in windows of their own, whatever [`Self::show_their_shares`] says.
+    pub fn show_their_shares_apart(&self, shown: impl IntoIterator<Item = (ShareId, TileSize)>) {
+        self.show_shares_in(|state| &mut state.apart_up_to, shown);
+    }
+
+    fn show_shares_in(
+        &self,
+        place: fn(&mut CallsInner) -> &mut HashMap<ShareId, u32>,
+        shown: impl IntoIterator<Item = (ShareId, TileSize)>,
+    ) {
+        let up_to = |(of, size)| Some((of, share::lines_of_use(size)?));
+        let shown: HashMap<_, _> = shown.into_iter().filter_map(up_to).collect();
+        let calls = &self.shared.calls;
+        let changed = {
+            let mut state = calls.lock();
+            let before = std::mem::replace(place(&mut state), shown.clone());
+            before != shown
+        };
+        if changed {
+            calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// How many lines of the share `of` the server hears you can use, if more than 1080.
+    #[cfg(feature = "testing")]
+    pub fn their_share_up_to(&self, of: impl Into<ShareId>) -> Option<u32> {
+        self.shared.calls.shown_up_to(of.into())
     }
 
     /// As [`Self::show_your_share`], the one in `slot`.
@@ -1662,11 +1752,14 @@ impl ClientHandle {
     }
 
     /// As [`Self::start_camera`], with the very camera a preview showed in the picture `of`,
-    /// whatever the system's default is by now.
+    /// whatever the system's default is by now. From then on no preview comes first
+    /// ([`Self::camera_previews_first`]) until something else is behind you.
     pub fn start_camera_as_shown(
         &self,
         of: &PreviewOf,
     ) -> impl Future<Output = Result<(), CameraError>> + Send + use<> {
+        went_on_with::went_on(&self.shared);
+        self.change_camera_settings(|settings| settings.previewed = true);
         let asked = self.ask_for_camera(of.setup());
         async move { asked?.await.unwrap_or(Err(CameraError::Stopped)) }
     }

@@ -185,7 +185,7 @@ impl Render for One {
         let (up, shows) = match cx.reduce_motion() {
             true => (0.0, 1.0),
             false => {
-                window.request_animation_frame();
+                crate::wake::again(window);
                 let now = cx.background_executor().now();
                 on_its_way(now.saturating_duration_since(self.since))
             }
@@ -253,9 +253,17 @@ impl Shell {
         let here = self.thrown.there.iter().filter(|one| one.on == id);
         let here: Vec<_> = here.map(|one| (one.spot, one.one.clone())).collect();
         let pictures = self.thrown.pictures.clone();
+        let closer = match id {
+            TileId::Share(share) => self.closer.enlarged(share),
+            _ => None,
+        };
         canvas(
             move |place, window, cx| {
-                let picture = Picture::drawn(place, of, fit, mirrored);
+                let all = closer.map_or(place, |closer| closer.of(place));
+                let picture = Picture {
+                    place,
+                    ..Picture::drawn(all, of, fit, mirrored)
+                };
                 pictures.borrow_mut().insert(id, picture);
                 let draw = |(spot, one): (Spot, Entity<One>)| {
                     let room = size(px(ROOM.0), px(ROOM.1));

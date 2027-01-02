@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{NewPassword, PasskeyId, SessionId, UserId, Username};
 use yapp_protocol::http::{SessionDto, UserDto};
 
 use crate::account;
+use crate::app::AppState;
 use crate::error::AppError;
 use crate::password_slots;
 use crate::profiles::user_dto;
@@ -75,6 +76,23 @@ pub struct AuthedSession {
     pub session_id: SessionId,
     pub user: UserDto,
     pub expires_at: OffsetDateTime,
+}
+
+/// Somebody by the session they ask with. For what works without signing in, which looks at it in
+/// the transaction that makes it ([`crate::account::hold_signed_in`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Signed {
+    pub user: UserId,
+    pub session: SessionId,
+}
+
+impl AuthedSession {
+    pub fn signed(&self) -> Signed {
+        Signed {
+            user: self.user.id,
+            session: self.session_id,
+        }
+    }
 }
 
 /// What the server stores of a secret token (sessions, invites).
@@ -211,6 +229,40 @@ pub(crate) async fn insert_session<'e>(
     ))
 }
 
+/// Close the apps that are open with a session another process ended, as the operator's
+/// `two-factor-off` does: their requests are refused at once, but not what they're sent.
+pub(crate) fn spawn_looker(state: AppState) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(state.config.sessions_every);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                () = state.shutdown.cancelled() => return,
+            }
+            if let Err(e) = close_ended(&state).await {
+                tracing::warn!(error = %e, "looking for sessions that ended failed");
+            }
+        }
+    });
+}
+
+async fn close_ended(state: &AppState) -> Result<(), AppError> {
+    let open: Vec<Uuid> = (state.hub.open_sessions().iter().map(|s| s.as_uuid())).collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    let ended: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE id = ANY($1) AND revoked_at IS NOT NULL")
+            .bind(open)
+            .fetch_all(&state.pool)
+            .await?;
+    for session in ended {
+        state.revoke_session(SessionId::from_uuid(session));
+    }
+    Ok(())
+}
+
 /// Resolve a bearer token to a live session.
 pub async fn authenticate(pool: &PgPool, token: &str) -> Result<AuthedSession, AppError> {
     if !token.starts_with(TOKEN_PREFIX) {
@@ -233,6 +285,28 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<AuthedSession, A
         user: user_dto(uid, username, display_name, avatar, false),
         expires_at,
     })
+}
+
+/// `session` still goes on, for a request that waited since [`authenticate`]: ask it once the
+/// waiting is over. The session isn't held. Whoever ends one may hold what the caller then waits
+/// for, and nobody's signing out should wait for the caller either.
+pub(crate) async fn ensure_live(
+    conn: &mut PgConnection,
+    session: SessionId,
+) -> Result<(), AppError> {
+    // Not `now()`, which is when the caller's transaction began.
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND revoked_at IS NULL \
+         AND expires_at > clock_timestamp())",
+    )
+    .bind(session.as_uuid())
+    .fetch_one(conn)
+    .await?;
+    if live {
+        Ok(())
+    } else {
+        Err(AppError::Unauthorized)
+    }
 }
 
 /// Revoke a session. Idempotent.

@@ -3,14 +3,8 @@
 //! unseen, and always as themselves.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/agents.rs"]
-mod agent_support;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::agent_support;
+use crate::shared::support;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -51,7 +45,7 @@ impl Agents {
         self.change_as(agent, doc, DocEditId::new(), all).await
     }
 
-    async fn changed(&self, agent: &Linked, doc: DocId, all: Value) -> u64 {
+    async fn changed_page(&self, agent: &Linked, doc: DocId, all: Value) -> u64 {
         let done: ChangedDocResponse = ok(self.change(agent, doc, all).await).await;
         done.number
     }
@@ -245,7 +239,7 @@ async fn works(a: &Agents, agent: &Linked, doc: DocId) -> Fared {
             { "tick": { "task": task, "proof": format!("test_{n}") } },
             { "append": { "text": format!("{me} did {n}") } },
         ]);
-        a.changed(agent, doc, done).await;
+        a.changed_page(agent, doc, done).await;
     }
     fared
 }
@@ -359,7 +353,8 @@ async fn a_change_joins_what_somebody_types(pool: PgPool) {
     let mut alice = Desk::at(&a, &a.alice, doc).await;
 
     a.types(&a.bob, doc, &DocEdit::replacing(0, 0, "Do ")).await;
-    a.changed(&agent, doc, replace("a rope", "two ropes")).await;
+    a.changed_page(&agent, doc, replace("a rope", "two ropes"))
+        .await;
     assert_eq!(a.text(doc).await, "Do Bring the map and two ropes");
     // Alice hadn't seen either.
     let edit = DocEdit::replacing(9, 0, " big");
@@ -413,7 +408,7 @@ async fn words_that_stand_twice_change_nothing(pool: PgPool) {
     let before = a.open(&a.alice, doc, None).await;
     assert_eq!(before.text.as_deref(), Some("one\ntwo\none"));
     // Nothing to change is no edit.
-    let number = a.changed(&agent, doc, replace("two", "two")).await;
+    let number = a.changed_page(&agent, doc, replace("two", "two")).await;
     assert_eq!(number, before.number);
 }
 
@@ -437,7 +432,7 @@ async fn a_request_sent_again_is_done_once(pool: PgPool) {
     );
     let first: ChangedDocResponse = ok(first).await;
     assert_eq!(ok::<ChangedDocResponse>(second).await, first);
-    a.changed(&atlas, doc, append("more")).await;
+    a.changed_page(&atlas, doc, append("more")).await;
     let again = a.change_as(&atlas, doc, id, change.clone()).await;
     assert_eq!(ok::<ChangedDocResponse>(again).await, first);
     assert_eq!(a.text(doc).await, "1 two\nmore");
@@ -483,7 +478,7 @@ async fn one_task_goes_to_one_agent(pool: PgPool) {
         "task_taken",
     )
     .await;
-    a.changed(has, doc, tick).await;
+    a.changed_page(has, doc, tick).await;
     let now = format!("- [x] Write the tests @{}\n- [ ] Colours @bob", name(has));
     assert_eq!(a.text(doc).await, now);
 }
@@ -498,8 +493,8 @@ async fn a_version_is_kept_before_its_first_change(pool: PgPool) {
     a.let_in_to_write(&a.bob, &agent, doc).await;
     let before = a.versions(doc).await;
     assert!(before.changed_since, "in no version yet");
-    a.changed(&agent, doc, replace("Alice", "Atlas")).await;
-    a.changed(&agent, doc, append("and more")).await;
+    a.changed_page(&agent, doc, replace("Alice", "Atlas")).await;
+    a.changed_page(&agent, doc, append("and more")).await;
     let kept = a.versions(doc).await;
     assert_eq!(kept.versions.len(), before.versions.len() + 1);
     let newest = &kept.versions[0];
@@ -511,7 +506,7 @@ async fn a_version_is_kept_before_its_first_change(pool: PgPool) {
     // Once somebody typed after it, there's one more before it goes on.
     a.types(&a.bob, doc, &DocEdit::replacing(0, 0, "Not "))
         .await;
-    a.changed(&agent, doc, append("and on")).await;
+    a.changed_page(&agent, doc, append("and on")).await;
     let kept = a.versions(doc).await;
     assert_eq!(kept.versions.len(), before.versions.len() + 2);
     let newest = &kept.versions[0];
@@ -528,7 +523,7 @@ async fn the_version_before_an_agents_first_change_survives(pool: PgPool) {
     for (days_ago, stays) in [(6, true), (8, false)] {
         let doc = a.plan("The first plan").await;
         a.let_in_to_write(&a.bob, &agent, doc).await;
-        a.changed(&agent, doc, append("and more")).await;
+        a.changed_page(&agent, doc, append("and more")).await;
         let older = "UPDATE workspace_doc_versions \
                      SET before_agent_at = before_agent_at - make_interval(days => $1)";
         let older = sqlx::query(older).bind(days_ago);
@@ -563,7 +558,7 @@ async fn history_names_the_agent(pool: PgPool) {
         a.log(AuditAction::AgentLetIn).await,
         ["Atlas (may write): Plan"]
     );
-    a.changed(&agent, doc, append("by me")).await;
+    a.changed_page(&agent, doc, append("by me")).await;
     // Somebody else's version ends what it wrote.
     let now: DocDto = ok(a.c.get(&a.alice, &format!("/v1/docs/{doc}")).await).await;
     assert_eq!(now.summary.changed_by.as_ref().unwrap().id, agent.bot());
@@ -653,7 +648,7 @@ async fn an_agent_writes_nothing_while_its_owner_is_timed_out(pool: PgPool) {
     a.bob_is_staff(&["manage_apps"]).await;
     let agent = a.linked(&a.bob, "Atlas").await;
     a.let_in_to_write(&a.bob, &agent, doc).await;
-    a.changed(&agent, doc, append("x")).await;
+    a.changed_page(&agent, doc, append("x")).await;
     let status = a.c.time_out(&a.alice, a.ws(), a.c.s.bob, 10).await;
     assert!(status.is_success());
     let r = a.change(&agent, doc, append("y")).await;
@@ -940,7 +935,56 @@ async fn an_agent_that_writes_stops_nobodys_account(pool: PgPool) {
         assert_eq!(wrote.status(), StatusCode::OK, "{way}");
         assert_eq!(a.text(doc).await, "Plan!\nx", "{way}");
         // The agent goes on: nothing of its own was touched.
-        a.changed(&agent, doc, append("y")).await;
+        a.changed_page(&agent, doc, append("y")).await;
+    }
+}
+
+/// Its owner gets their account back in the moment it writes. What came first is whole, and once
+/// the account is back nothing more lands; neither waits for the other for ever.
+#[sqlx::test]
+async fn getting_the_account_back_as_its_agent_writes(pool: PgPool) {
+    let pool = server_pool_of(&pool, 12);
+    let a = Agents::on(Ctx::on_pool(pool, config()).await).await;
+    for change_first in [true, false] {
+        let name = if change_first { "cy" } else { "di" };
+        let (owner, token) = a.c.joined(name, a.ws(), "admin").await;
+        let doc = a.plan("Plan").await;
+        let agent = a.linked(&token, "Atlas").await;
+        a.let_in_to_write(&token, &agent, doc).await;
+        let ask = async |path: &str, body: Value| {
+            let ask = a.c.http.post(a.c.url(path)).bearer_auth(&token);
+            let ask = ask.header("yapp-features", "onboarding.v1").json(&body);
+            ask.send().await.unwrap()
+        };
+        let codes = json!({ "password": support::PW });
+        let codes: Value = ok(ask("/v1/account/recovery-codes", codes).await).await;
+        let batch = json!({ "batch": codes["batch"] });
+        let r = ask("/v1/account/recovery-codes/confirm", batch).await;
+        assert!(r.status().is_success());
+        let back = json!({
+            "username": name, "recovery_code": codes["recovery_codes"][0],
+            "new_password": "another long one",
+        });
+        let back = ask("/v1/account/recover", back);
+        let account = "SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE";
+        let held = a.c.hold(account, &[owner.as_uuid()]).await;
+        let change = a.change(&agent, doc, append("x"));
+        let (wrote, back) = if change_first {
+            a.c.one_behind_the_other(held, change, back).await
+        } else {
+            let (back, wrote) = a.c.one_behind_the_other(held, back, change).await;
+            (wrote, back)
+        };
+        assert!(back.status().is_success(), "{:?}", back.text().await);
+        let (status, text) = match change_first {
+            true => (StatusCode::OK, "Plan\nx"),
+            false => (StatusCode::UNAUTHORIZED, "Plan"),
+        };
+        assert_eq!(wrote.status(), status);
+        assert_eq!(a.text(doc).await, text);
+        let late = a.change(&agent, doc, append("late")).await;
+        refused(late, StatusCode::UNAUTHORIZED, "unauthorized").await;
+        assert_eq!(a.text(doc).await, text);
     }
 }
 
@@ -993,7 +1037,7 @@ async fn an_agent_out_of_changes_hears_when_to_go_on(pool: PgPool) {
     let doc = a.plan("Plan").await;
     let agent = a.linked(&a.bob, "Atlas").await;
     a.let_in_to_write(&a.bob, &agent, doc).await;
-    a.changed(&agent, doc, append("x")).await;
+    a.changed_page(&agent, doc, append("x")).await;
     // One that fails is one too, or looking for words would be free.
     a.change(&agent, doc, replace("nowhere", "y")).await;
     let r = a.change(&agent, doc, append("z")).await;
@@ -1027,7 +1071,7 @@ async fn an_agent_tells_ten_people_a_day(pool: PgPool) {
     block(people[0].0, a.c.s.bob).await.unwrap();
     block(a.c.s.bob, people[1].0).await.unwrap();
     let names: String = (0..14).map(|n| format!("@person{n}\n")).collect();
-    a.changed(&agent, doc, append(&names)).await;
+    a.changed_page(&agent, doc, append(&names)).await;
     let told = async || -> Vec<Uuid> {
         let sql = "SELECT user_id FROM doc_mentions WHERE by_id = $1";
         let sql = sqlx::query_scalar(sql).bind(agent.bot().as_uuid());

@@ -15,7 +15,7 @@ use crate::avatar::{Paint, initials};
 use crate::theme::contrast::{Need, darkened_under};
 
 /// The corner of an icon, as a part of its size.
-const ROUND: f32 = 0.24;
+const ROUND: f32 = 0.32;
 
 /// How big the letters are, as a part of the icon's size: up to two, and more.
 const LETTERS: f32 = 0.35;

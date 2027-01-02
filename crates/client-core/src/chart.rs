@@ -5,7 +5,7 @@
 
 use serde_json::Number;
 use time::{Duration, OffsetDateTime};
-use yapp_protocol::chart::{Chart, ChartShape};
+use yapp_protocol::chart::{Chart, ChartShape, digits};
 
 use crate::cards::Reader;
 
@@ -126,25 +126,6 @@ struct Short {
     word: Option<&'static str>,
     /// The axis stays under one: "2e-7".
     tiny: bool,
-}
-
-/// `number` with so many decimals at most, and commas from five digits on.
-fn digits(number: f64, decimals: usize) -> String {
-    let mut text = format!("{:.*}", decimals, number.abs());
-    if text.contains('.') {
-        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
-    }
-    let whole = text.find('.').unwrap_or(text.len());
-    // Four digits read well as they are.
-    if whole > 4 {
-        for at in (1..whole).rev().filter(|at| (whole - at) % 3 == 0) {
-            text.insert(at, ',');
-        }
-    }
-    if number < 0.0 && text != "0" {
-        text.insert(0, '−');
-    }
-    text
 }
 
 impl Written<'_> {

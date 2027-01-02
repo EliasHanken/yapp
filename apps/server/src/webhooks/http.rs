@@ -8,12 +8,14 @@ use axum::extract::rejection::{BytesRejection, JsonRejection};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use yapp_domain::{ClientMessageId, WebhookId, WorkspaceId};
+use yapp_protocol::keys::ProofRequest;
 use yapp_protocol::webhooks::{
     CreateWebhookRequest, IncomingWebhookRequest, WebhookCreatedResponse, WebhooksResponse,
 };
 
 use super::github;
 use super::incoming::{self, Hook};
+use crate::account::{Proven, proof_in};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
@@ -51,21 +53,15 @@ pub async fn create(
     body: Result<Json<CreateWebhookRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<WebhookCreatedResponse>), AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let Json(req) = body.map_err(json_error)?;
+    let Json(mut req) = body.map_err(json_error)?;
     // A webhook's posts carry the Bot badge too, so its name mustn't pass for one of ours.
     if let Some(name) = state.config.official_bots.named_in(&req.name) {
         return Err(AppError::InvalidRequest(format!(
             "that reads like {name}, a bot that comes with YAPP: pick another name"
         )));
     }
-    let created = super::create(
-        &state.pool,
-        sealing(&state),
-        session.user.id,
-        workspace,
-        &req,
-    )
-    .await?;
+    let proven = Proven::check(&state, &session, req.proof.take()).await?;
+    let created = super::create(&state.pool, sealing(&state), &proven, workspace, &req).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -74,10 +70,13 @@ pub async fn regenerate(
     State(state): State<AppState>,
     session: AuthedSession,
     Path(id): Path<String>,
+    body: Result<Option<Json<ProofRequest>>, JsonRejection>,
 ) -> Result<Json<WebhookCreatedResponse>, AppError> {
     let id = parse_id::<WebhookId>(&id)?;
+    let proof = proof_in(body)?;
     to_the_end(async move {
-        let renewed = super::regenerate(&state.pool, sealing(&state), session.user.id, id).await?;
+        let proven = Proven::check(&state, &session, proof).await?;
+        let renewed = super::regenerate(&state.pool, sealing(&state), &proven, id).await?;
         // Its bot is kept out with whoever holds the address: it may be in its channel now, or
         // not any more.
         state.members_changed(renewed.webhook.workspace_id);
@@ -94,7 +93,7 @@ pub async fn delete(
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<WebhookId>(&id)?;
     to_the_end(async move {
-        let bot = super::delete(&state.pool, session.user.id, id).await?;
+        let bot = super::delete(&state.pool, session.signed(), id).await?;
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
         Ok(StatusCode::NO_CONTENT)

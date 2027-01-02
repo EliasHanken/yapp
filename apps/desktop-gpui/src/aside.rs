@@ -23,8 +23,8 @@ mod tests;
 pub(crate) mod words;
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    Subscription, Window, div, px,
 };
 use yapp_client_core::call::AsideError;
 use yapp_domain::{ChannelId, UserId};
@@ -38,7 +38,7 @@ use crate::shell::Shell;
 use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::menu::ContextMenu;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::CallBox;
 
 /// What a person's menu offers about talking aside to them.
@@ -335,7 +335,7 @@ impl Shell {
                 size.width * 0.4,
                 &t,
             ))
-            .tooltip(Tooltip::builder(all, t));
+            .tip(Tooltip::builder(all, t));
         Some(sign.into_any_element())
     }
 
@@ -355,7 +355,7 @@ impl Shell {
             .debug_selector(move || id)
             .flex_none()
             .child(icon(Icon::TalkAside, size, t.colors.accent_text))
-            .tooltip(Tooltip::builder(words, t));
+            .tip(Tooltip::builder(words, t));
         Some(sign.into_any_element())
     }
 

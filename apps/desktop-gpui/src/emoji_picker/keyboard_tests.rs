@@ -354,7 +354,7 @@ fn command_shift_g_does_nothing_where_you_may_not_write(cx: &mut TestAppContext)
 #[gpui::test]
 fn command_shift_g_does_nothing_over_the_actions(cx: &mut TestAppContext) {
     let mut o = writing(cx);
-    walk(&mut o, &["cmd-j", "cmd-shift-g"]);
+    walk(&mut o, &["cmd-shift-j", "cmd-shift-g"]);
     assert!(o.shell(|s, _, _| s.actions.is_some() && !s.has_modal()));
 }
 
@@ -430,4 +430,21 @@ fn the_skin_tones_say_which_one_is_chosen(cx: &mut TestAppContext) {
     let chosen = tones.filter(|n| n.toggled.as_deref() == Some("True"));
     let chosen: Vec<_> = chosen.filter_map(|n| n.label.as_deref()).collect();
     assert_eq!(chosen, ["Skin tone: default"]);
+}
+
+#[gpui::test]
+fn no_gifs_are_explained_and_a_failure_is_said_at_once(cx: &mut TestAppContext) {
+    let mut o = picking(cx, Kind::Gifs);
+    let shelf = picker(&mut o).read_with(o.cx, |p, _| p.gifs.clone().expect("GIFs"));
+    shelf.update(o.cx, |s, cx| s.pretend_found(Vec::new(), None, cx));
+    a11y_tree::tree(o.cx).explains(&["No GIFs found."]);
+    const WHY: &str = "Can't reach the server.";
+    shelf.update(o.cx, |s, cx| s.pretend_failed(WHY, cx));
+    let tree = a11y_tree::tree(o.cx);
+    assert!(
+        tree.said().contains(&("Assertive", WHY)),
+        "{:?}",
+        tree.said()
+    );
+    assert_eq!(tree.times_said(WHY), 1);
 }

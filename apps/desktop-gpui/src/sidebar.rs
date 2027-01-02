@@ -362,8 +362,6 @@ impl Shell {
             .pl(Theme::space(2))
             .flex()
             .items_center()
-            .border_b_1()
-            .border_color(t.colors.line)
             .child(way);
         div()
             .flex_1()

@@ -169,6 +169,18 @@ fn whats_gone_for_good_meanwhile_says_so(cx: &mut TestAppContext) {
     f.gone("ListItem", RAIDS_ROW);
 }
 
+#[gpui::test]
+fn whats_being_restored_cant_be_pressed_again(cx: &mut TestAppContext) {
+    let mut f = two_deleted(cx, true);
+    f.at_bin();
+    f.sees("ListItem", RAIDS_ROW);
+    f.slow();
+    f.click("bin-restore-Raids");
+    let tree = a11y_tree::tree(f.o.cx);
+    assert!(tree.labelled("Restoring Raids").disabled);
+    assert!(!tree.labelled("Restore House rules").disabled);
+}
+
 /// Raids is being restored when you go to Work, and the answer comes after that.
 fn left_while_restoring(cx: &mut TestAppContext, meanwhile: impl FnOnce(&mut Fx)) -> Fx<'_> {
     let mut f = two_deleted(cx, true);
@@ -376,4 +388,12 @@ fn deleting_says_that_the_bin_keeps_it(cx: &mut TestAppContext) {
     f.at_rules();
     f.click("docs-delete");
     assert!(f.warns("It stays in the bin for 30 days"));
+}
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn the_bin_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = two_deleted(cx, true);
+    f.at_bin();
+    f.can_be_walked("the bin");
 }

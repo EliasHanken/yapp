@@ -1,9 +1,12 @@
 //! No dead ends: whatever covers the app can be walked and left with the keys only. A new
 //! dialog doesn't compile until it says here how it opens ([`openings`]).
 
+pub(crate) mod pages;
+
 use gpui::{
     Entity, Focusable, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window,
 };
+use yapp_client_core::Appearance;
 use yapp_client_core::cache::DeliveryState;
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelMedium, MessageId, Presence, RecoveryBatchId, Role};
@@ -11,6 +14,8 @@ use yapp_protocol::profile::StatusTextDto;
 use yapp_protocol::welcome::{SuggestedChannelDto, WelcomeDto};
 
 use crate::a11y_tree::{self, A11yNode, A11yTree};
+use crate::appearance;
+use crate::at_rest;
 use crate::codes_step::{CodesStep, CodesStepDone};
 use crate::form::testing::offline_client;
 use crate::gallery::testing::image;
@@ -23,7 +28,7 @@ use crate::running::RunPage;
 use crate::search::Target;
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
-use crate::theme::Theme;
+use crate::theme::{Theme, Token};
 use crate::thread_follows::THREADS;
 
 /// The most Tabs any of them needs to come round.
@@ -167,7 +172,7 @@ fn an_invite_can_be_answered_or_left(cx: &mut TestAppContext) {
         cx,
         |_, cx| {
             let offer = Offer::new(invite, here);
-            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
+            InviteOffer::new(offer, handle, servers, cx)
         },
         |e: &OfferEvent| match e {
             OfferEvent::Dismiss => "dismiss".into(),
@@ -227,6 +232,218 @@ fn enter_opens_a_saved_message(cx: &mut TestAppContext) {
     assert!(!o.shell(|s, _, _| s.has_modal()));
 }
 
+/// Tab goes through `rows` of what scrolls in `list`, each by how its name begins and where it's drawn, and
+/// back again. Each is seen as it has the keys.
+pub(crate) fn tab_shows_each(o: &mut Opened<'_>, list: &'static str, rows: &[(String, String)]) {
+    let bounds = |o: &mut Opened<'_>, of: &str| {
+        let found = o.cx.debug_bounds(of.to_owned().leak());
+        found.unwrap_or_else(|| panic!("{of} isn't drawn"))
+    };
+    let seen = |o: &mut Opened<'_>, row: &str| {
+        let (list, row) = (bounds(o, list), bounds(o, row));
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    };
+    let last = rows.last().expect("rows");
+    assert!(!seen(o, &last.1), "the test needs too many");
+    let back: Vec<_> = rows.iter().rev().skip(1).collect();
+    for (key, rows) in [("tab", rows.iter().collect()), ("shift-tab", back)] {
+        for (name, row) in rows {
+            let mut presses = 0..ROUND;
+            loop {
+                assert!(presses.next().is_some(), "{key} never reached {name}");
+                o.cx.simulate_keystrokes(key);
+                o.cx.run_until_parked();
+                let tree = a11y_tree::tree(o.cx);
+                let on = focused(&tree).and_then(|on| on.label.as_deref());
+                if on.is_some_and(|on| on.starts_with(name.as_str())) {
+                    break;
+                }
+            }
+            assert!(seen(o, row), "{key} to {name}, which can't be seen");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_list_of_channels_follows_tab(cx: &mut TestAppContext) {
+    let names: Vec<_> = (0..40).map(|i| format!("room-{i:02}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut o = open(cx, vec![workspace("Home", Role::Member, &names)], vec![]);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(500.0)));
+    o.cx.run_until_parked();
+    let rows = o.shell(|s, _, _| {
+        let all = s.workspaces[0].channels.iter();
+        all.map(|ch| {
+            (
+                format!("Channel {}", ch.name),
+                format!("channel-row-{}", ch.id),
+            )
+        })
+        .collect::<Vec<_>>()
+    });
+    tab_shows_each(&mut o, "channels", &rows);
+}
+
+#[gpui::test]
+fn the_list_of_who_is_kept_out_follows_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    let people: Vec<_> = (0..20).map(|i| person(&format!("P{i:02}"))).collect();
+    o.shell(|s, window, cx| {
+        let channel = s.channel.expect("open");
+        s.open_kept_out(channel, window, cx);
+    });
+    o.run_jobs();
+    o.shell(|s, _, cx| s.pretend_kept_out(people, cx));
+    o.cx.run_until_parked();
+    let row = |i| (format!("Let P{i:02} back in"), format!("let-back-in-{i}"));
+    let rows: Vec<_> = (0..20).map(row).collect();
+    tab_shows_each(&mut o, "kept-out-list", &rows);
+}
+
+#[gpui::test]
+fn the_pages_of_settings_follow_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    o.cx.run_until_parked();
+    let drawn = a11y_tree::tree(o.cx);
+    let tabs = drawn.with_role("Tab").into_iter();
+    let rows: Vec<_> = tabs
+        .map(|tab| tab.label.clone().unwrap())
+        .map(|name| (name.clone(), format!("settings-tab-{name}")))
+        .collect();
+    tab_shows_each(&mut o, "settings-tabs", &rows);
+}
+
+#[gpui::test]
+fn whats_found_in_settings_follows_the_arrows(cx: &mut TestAppContext) {
+    use crate::paged::Paged as _;
+    let mut o = at_home(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    o.shell(|s, window, cx| {
+        s.toggle_settings(window, cx);
+        let panel = s.settings_panel().expect("Settings");
+        let field = panel.read(cx).frame().finder.input.clone();
+        window.focus(&field.focus_handle(cx), cx);
+    });
+    o.cx.simulate_input("s");
+    o.cx.run_until_parked();
+    let count = a11y_tree::tree(o.cx).with_role("ListBoxOption").len();
+    let seen = |o: &mut Opened<'_>, i: usize| {
+        o.cx.run_until_parked();
+        let list = o.cx.debug_bounds("settings-tabs").unwrap();
+        let row = o.cx.debug_bounds(format!("settings-found-{i}").leak());
+        let row = row.unwrap();
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    };
+    assert!(seen(&mut o, 0) && !seen(&mut o, count - 1), "too few");
+    for i in 1..count {
+        o.cx.simulate_keystrokes("down");
+        assert!(seen(&mut o, i), "{i} of {count}, going down");
+    }
+    // Round to the first, and back to the last.
+    o.cx.simulate_keystrokes("down");
+    assert!(seen(&mut o, 0));
+    o.cx.simulate_keystrokes("up");
+    assert!(seen(&mut o, count - 1));
+    // What's typed next begins at the top again.
+    o.cx.simulate_keystrokes("backspace");
+    o.cx.simulate_input("e");
+    assert!(seen(&mut o, 0));
+}
+
+#[gpui::test]
+fn a_long_list_of_messages_follows_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    o.shell(|s, window, cx| {
+        let channel = s.workspaces[0].channels[1].id;
+        let row = |i| PanelRow {
+            channel,
+            target: Target::Local(1),
+            message: Some(MessageId::new()),
+            title: format!("Mira {i}"),
+            text: "bring cake".into(),
+            when: "today".into(),
+        };
+        let rows = (0..30).map(row).collect();
+        let rows = async move { Ok(rows) };
+        s.open_message_panel(ModalKind::Saved, SAVED, rows, |_, _, _, _| {}, window, cx)
+    });
+    o.cx.run_until_parked();
+    let row = |i| {
+        (
+            format!("Mira {i}, today: bring cake"),
+            format!("panel-row-{i}"),
+        )
+    };
+    tab_shows_each(&mut o, "panel-list", &(0..30).map(row).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn the_people_to_message_follow_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    let people: Vec<_> = (0..20).map(|i| person(&format!("P{i:02}"))).collect();
+    o.shell(|s, window, cx| s.new_direct(window, cx));
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        let dialog = s.modal_view::<crate::new_direct::NewDirectDialog>(ModalKind::NewDirect);
+        let dialog = dialog.expect("open");
+        dialog.update(cx, |d, cx| d.pretend_people(people, cx));
+    });
+    o.cx.run_until_parked();
+    let row = |i| (format!("P{i:02}"), format!("person-{i}"));
+    let rows: Vec<_> = (0..20).map(row).collect();
+    tab_shows_each(&mut o, "people", &rows);
+}
+
+#[gpui::test]
+fn what_to_do_first_follows_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    let page = WelcomeDto {
+        suggested: (0..8)
+            .map(|i| SuggestedChannelDto {
+                channel_id: yapp_domain::ChannelId::new(),
+                name: format!("room-{i}"),
+                topic: String::new(),
+                to_do: format!("Look at {i}"),
+                done: false,
+            })
+            .collect(),
+        ..WelcomeDto::default()
+    };
+    o.shell(|s, window, cx| s.open_welcome(window, cx));
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        let sheet = s.modal_view::<crate::welcome_page::WelcomeSheet>(ModalKind::Welcome);
+        sheet
+            .expect("open")
+            .update(cx, |sheet, cx| sheet.pretend_page(page, cx));
+    });
+    o.cx.run_until_parked();
+    let row = |i| (format!("Go to #room-{i}"), format!("welcome-go-{i}"));
+    let rows: Vec<_> = (0..8).map(row).collect();
+    tab_shows_each(&mut o, "welcome-body", &rows);
+}
+
+#[gpui::test]
+fn why_saved_messages_cant_be_listed_is_said_at_once(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    o.shell(|s, window, cx| {
+        let rows = async { Err("no connection".to_owned()) };
+        s.open_message_panel(ModalKind::Saved, SAVED, rows, |_, _, _, _| {}, window, cx);
+    });
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    let why = "Couldn't list them: no connection";
+    assert!(
+        tree.said().contains(&("Assertive", why)),
+        "{:?}",
+        tree.said()
+    );
+    assert_eq!(tree.times_said(why), 1);
+}
+
 #[gpui::test]
 fn what_takes_a_message_off_says_which(cx: &mut TestAppContext) {
     let mut o = at_home(cx);
@@ -249,6 +466,16 @@ fn with_a_picture(cx: &mut TestAppContext, file: crate::attachments::LocalFile) 
     let mut said = message(home.channels[0].id, 1, &person("Mira"), "look");
     said.attachments = vec![cat];
     let mut o = open(cx, vec![home], vec![said]);
+    // Drawing the message asked for it, in vain. Once that's over, nothing comes over `file`.
+    let over = crate::form::testing::run_jobs_until(&o.rt, o.cx, |cx| {
+        o.shell.read_with(cx, |s, _| {
+            matches!(
+                s.local_files.get(&id),
+                Some(crate::attachments::LocalFile::Failed)
+            )
+        })
+    });
+    assert!(over, "the picture was never asked for");
     o.shell(|s, window, cx| {
         s.local_files.insert(id, file);
         s.focus_composer(window, cx);
@@ -293,8 +520,6 @@ fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
         (s.client.clone(), row.attachments[0].clone())
     });
     let damaged = yapp_picture_notes::samples::cut_off(yapp_picture_notes::Kind::Gif);
-    // Drawing the message asked for it already, in vain: once that's over, it's here.
-    o.run_jobs();
     (o.rt.block_on(client.pretend_downloaded(&cat, damaged))).expect("kept");
     o.shell(|s, _, cx| {
         s.local_files.clear();
@@ -304,7 +529,7 @@ fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
     assert!(o.until(found));
     let tree = a11y_tree::tree(o.cx);
     let label = "cat.png. This picture is damaged.";
-    assert_eq!(tree.buttons_in(label), ["Save…"]);
+    assert_eq!(tree.buttons_in(label), ["Save cat.png…"]);
     let retries = |tree: &A11yTree| {
         let buttons = tree.with_role("Button").into_iter();
         let mut names = buttons.filter_map(|b| b.label.clone());
@@ -328,8 +553,6 @@ fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppCon
     let whole = yapp_picture_notes::samples::plain(yapp_picture_notes::Kind::Png);
     std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
     let mut o = with_a_picture(cx, LocalFile::Loading);
-    // Drawing the message asked for it already, in vain: once that's over, it's here.
-    o.run_jobs();
     o.shell(|s, _, cx| {
         for kept in s.local_files.values_mut() {
             *kept = LocalFile::Ready(file.clone());
@@ -347,7 +570,9 @@ fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppCon
     o.tab_to("Open cat.png");
     o.press("enter");
     assert!(o.shell(|s, _, _| s.image_viewer.is_some()));
-    // There and in the message under it.
+    // There, once it has grown from its place in the message, and in the message under it.
+    o.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     assert!((0..20).any(|_| says_so(&mut o) == 2));
     assert!(a11y_tree::tree(o.cx).has("Button", "Save…"));
 }
@@ -366,6 +591,32 @@ fn every_button_while_editing_a_message_has_a_name(cx: &mut TestAppContext) {
     let nameless = buttons.iter().filter(|b| b.label.is_none()).count();
     assert_eq!(nameless, 0, "{buttons:#?}");
     for name in ["cancel", "save", "Undo: keep the files"] {
+        assert!(tree.has("Button", name), "{name}");
+    }
+    let goes = |n: &&a11y_tree::A11yNode| {
+        (n.label.as_deref()).is_some_and(|l| l.contains("will be removed when you save"))
+    };
+    assert_eq!(tree.with_role("Note").iter().filter(|n| goes(n)).count(), 1);
+}
+
+/// Each file has its own button, in the draft and in a message you edit.
+#[gpui::test]
+fn what_takes_a_file_off_says_which(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    use crate::composer::ComposeTarget::Channel;
+    let mut o = with_a_picture(cx, LocalFile::Ready("/nowhere/cat.png".into()));
+    let dir = tempfile::tempdir().expect("a folder");
+    let files = ["notes.txt", "plan.txt"].map(|name| dir.path().join(name));
+    for file in &files {
+        std::fs::write(file, "hi").expect("written");
+    }
+    o.shell(|s, window, cx| {
+        s.add_files(Channel, files, cx);
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("the message");
+        s.start_edit(Channel, &row, window, cx);
+    });
+    let tree = a11y_tree::tree(o.cx);
+    for name in ["Remove notes.txt", "Remove plan.txt", "Remove cat.png"] {
         assert!(tree.has("Button", name), "{name}");
     }
 }
@@ -614,7 +865,7 @@ fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
 
 /// Whether arrows go through what's in it: a list, or a row of choices.
 fn is_list(role: &str) -> bool {
-    ["Grid", "List", "ListBox", "RadioGroup", "TabList"].contains(&role)
+    ["Grid", "List", "ListBox", "RadioGroup", "TabList", "Tree"].contains(&role)
 }
 
 /// What's in `node` that can be pressed.
@@ -758,6 +1009,7 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
     for &(name, kind) in KINDS {
         let mut o = at_home(cx);
+        at_rest::watch(&o.shell, o.cx);
         o.shell(opening(kind));
         o.run_jobs();
         o.shell(|s, _, cx| fill(s, cx));
@@ -765,6 +1017,10 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
         if !o.shell(|s, _, _| s.modal_is(kind)) {
             found("it didn't open");
             continue;
+        }
+        // Left alone, it isn't drawn again and again.
+        for what in at_rest::wrongs(o.cx, "left alone", &[]) {
+            found(&what);
         }
         for what in wrongs(o.cx) {
             found(&what);
@@ -784,6 +1040,45 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Every dialog that's open when it goes from dark to light is drawn in light at once: the
+/// system does that by itself in the morning and the evening, with anything open.
+#[gpui::test]
+fn every_open_dialog_takes_the_new_theme(cx: &mut TestAppContext) {
+    let (dark, light) = (Theme::load(true).colors, Theme::load(false).colors);
+    // What's seen only in the dark one.
+    let only_dark: Vec<_> = (Token::ALL.iter())
+        .filter(|&&token| Token::ALL.iter().all(|&t| light.get(t) != dark.get(token)))
+        .collect();
+    let mut wrong = Vec::new();
+    for &(name, kind) in KINDS {
+        let mut o = at_home(cx);
+        o.shell(|_, _, cx| appearance::choose(Appearance::Dark, cx));
+        o.shell(opening(kind));
+        o.run_jobs();
+        o.shell(|s, _, cx| fill(s, cx));
+        let left = |o: &mut Opened<'_>| {
+            let quads = o.cx.update(|window, _| window.painted_quads());
+            let painted = |color| {
+                (quads.iter()).any(|quad| {
+                    let bordered = quad.border_widths.any(|width| width.0 > 0.0);
+                    quad.background.as_solid() == Some(color)
+                        || (bordered && quad.border_color == color)
+                })
+            };
+            let tokens = only_dark.iter().filter(|&&&token| painted(dark.get(token)));
+            tokens.copied().collect::<Vec<_>>()
+        };
+        assert!(!left(&mut o).is_empty(), "{name} isn't dark to begin with");
+        o.shell(|_, _, cx| appearance::choose(Appearance::Light, cx));
+        assert!(o.shell(|s, _, _| s.modal_is(kind)), "{name} is still open");
+        let left = left(&mut o);
+        if !left.is_empty() {
+            wrong.push(format!("{name}: {left:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "still dark: {wrong:#?}");
 }
 
 /// Whether the keys are in #general's message box.

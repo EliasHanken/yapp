@@ -5,7 +5,7 @@
 //! that never makes one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;
@@ -505,7 +505,7 @@ impl Ctx {
             MakeWebhook => (
                 post,
                 format!("{ws}/webhooks"),
-                json!({ "name": "Deploys", "channel_id": general }),
+                json!({ "name": "Deploys", "channel_id": general, "proof": { "password": support::PW } }),
             ),
             MovePeople => (
                 post,

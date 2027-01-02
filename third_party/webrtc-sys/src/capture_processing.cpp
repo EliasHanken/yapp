@@ -26,10 +26,28 @@ namespace {
 // See capture_frames_processed.
 std::atomic<uint64_t> frames_processed{0};
 
+// See recorded_in_hand.
+std::atomic<uint64_t> recorded_begun{0};
+std::atomic<uint64_t> recorded_handed_on{0};
+
 }  // namespace
 
 uint64_t capture_frames_processed() {
   return frames_processed.load(std::memory_order_relaxed);
+}
+
+bool recorded_in_hand() {
+  // In this order: equal, there was none at the first look.
+  uint64_t handed_on = recorded_handed_on.load();
+  return handed_on != recorded_begun.load();
+}
+
+RecordedInHand::RecordedInHand() {
+  recorded_begun.fetch_add(1);
+}
+
+RecordedInHand::~RecordedInHand() {
+  recorded_handed_on.fetch_add(1);
 }
 
 void CaptureProcessorSlot::set(
@@ -110,5 +128,13 @@ std::string CaptureProcessorForwarder::ToString() const {
 
 void CaptureProcessorForwarder::SetRuntimeSetting(
     webrtc::AudioProcessing::RuntimeSetting setting) {}
+
+void cancel_echo_of_two_sides(webrtc::BuiltinAudioProcessingBuilder& builder) {
+  webrtc::EchoCanceller3Config one;
+  auto two = webrtc::EchoCanceller3Config::CreateDefaultMultichannelConfig();
+  one.multi_channel.detect_stereo_content = false;
+  two.multi_channel.detect_stereo_content = false;
+  builder.SetEchoCancellerConfig(one, two);
+}
 
 }  // namespace livekit_ffi

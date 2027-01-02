@@ -12,7 +12,9 @@ use yapp_client_core::ClientError;
 use super::card;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 pub(super) struct SavedOnPress<T> {
     /// What the server holds.
@@ -91,20 +93,14 @@ impl<T: Copy + PartialEq + Send + 'static> SavedOnPress<T> {
         t: &Theme,
         choices: impl FnOnce(T) -> Div,
     ) -> Stateful<Div> {
-        let c = t.colors;
         let body = match &self.kept {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", t)),
             Remote::Failed(e) => div().child(problem(e.clone(), t)),
             Remote::Loaded(kept) => choices(self.saving.unwrap_or(*kept)),
         };
         card(title, t)
             .child(body)
-            .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(note),
-            )
+            .child(note::note(note, t).text_size(px(t.size.caption)))
             .when_some(self.error.clone(), |d, e| d.child(problem(e, t)))
     }
 }

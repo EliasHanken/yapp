@@ -11,6 +11,7 @@ use panel_helper::{link, shown};
 use yapp_bot::{BotToken, Client};
 use yapp_domain::ChannelId;
 
+use crate::allows;
 use crate::bridge::{self, May, Node};
 use crate::claude::Version;
 use crate::config::{Ai, Before, Config, List};
@@ -19,14 +20,19 @@ use crate::folder::{self, Around};
 use crate::job::shown::plainly;
 use crate::keep::{Keep, Place};
 use crate::key::{Fingerprint, KeyPair};
+use crate::level::{self, Level};
 use crate::line::Line;
 use crate::own::Own;
 use crate::setup::{self, Found, Talk};
 use crate::tool::{self, Pays, Tool};
 use crate::trust::Trust;
-use crate::{at_home, config, start};
+use crate::unused::Unused;
+use crate::{at_home, config, own_git, start, yapp};
 
 const USED_UP: &str = "The line is used up. Get a new one in YAPP";
+/// The server ended its old token as it gave one for the line.
+const WAS_HERE: &str = "The agent that was here has no token any more, since the line was used. It \
+    needs a new line too.";
 
 /// What was said on the command line.
 #[derive(Debug, Clone)]
@@ -69,18 +75,80 @@ pub async fn run(
     let channel = setup::channel_of(&talk.or_ask(channel, question)?)?;
 
     let traded = link::trade(&line.server, &line.code, &Computer::name_of_this()).await?;
-    let agent = Agent::look(&line, traded.token, channel, folder, here, secrets).await;
-    let mut agent = agent.context(USED_UP)?;
+    let token =
+        BotToken::new(traded.token).context("The server gave a token that can't be used")?;
+    let client = yapp::client(&line.server, token.clone())?;
+    // The token works from here on, whatever comes of this.
+    let unused = Unused::watch(client.clone(), &line.server, &token)?;
+    let connected = async {
+        let agent = Agent::look(&line, client, token, channel, folder, here, secrets).await;
+        let agent = agent.context(USED_UP)?;
+        set_up(agent, &line, agents, &around, &unused, talk).await
+    };
+    let (agent, own_key) = match connected.await {
+        Ok(connected) => connected,
+        Err(why) => {
+            if let Some(word) = unused.give_up().await {
+                talk.say(word)?;
+            }
+            return Err(why);
+        }
+    };
+    if agent.config.ai.as_ref().map(Ai::level) == Some(Level::Builder)
+        && let Some(word) = own_git::word()
+    {
+        talk.say(&word)?;
+    }
+    talk.say(&format!(
+        "{} is connected.\nIts own key: {own_key}. YAPP doesn't show it yet.",
+        agent.found.name
+    ))?;
     let own = Own::named(agents, &agent.found.agent)?;
-    agent.config.tabs = Before::of(&own).tabs;
-    agent.has_its_folder_alone(&own).context(USED_UP)?;
-    let before = Trust::before(&own)?;
+    allows::once_connected(&own, &agent.found.agent, talk)
+}
 
-    talk.say(&agent.told(&own, &around, &line, before.as_ref()))?;
+/// Ask what's left to ask, and write all of it: the agent, and the fingerprint of its own key.
+async fn set_up(
+    agent: Agent,
+    line: &Line,
+    agents: &Path,
+    around: &Around,
+    unused: &Unused,
+    talk: &mut Talk<impl BufRead, impl Write>,
+) -> Result<(Agent, Fingerprint)> {
+    let own = Own::named(agents, &agent.found.agent)?;
+    let was_here = own.config().exists();
+    let done = set_up_in(&own, agent, line, around, unused, talk).await;
+    if done.is_err() && was_here {
+        talk.say(WAS_HERE)?;
+    }
+    done
+}
+
+async fn set_up_in(
+    own: &Own,
+    mut agent: Agent,
+    line: &Line,
+    around: &Around,
+    unused: &Unused,
+    talk: &mut Talk<impl BufRead, impl Write>,
+) -> Result<(Agent, Fingerprint)> {
+    let agents = own.all();
+    agent.config.tabs = Before::of(own).tabs;
+    config::has_its_folder_alone(own, &agent.config.folder).context(USED_UP)?;
+    let before = Trust::before(own)?;
+    if let Some(ai) = &mut agent.config.ai
+        && level::IS_HERE
+    {
+        let asked = level::ask(&agent.found.name, &agent.config.folder, talk);
+        ai.level = Some(asked.context(USED_UP)?);
+    }
+
+    talk.say(&agent.told(own, around, line, before.as_ref()))?;
     setup::forget_what_was_typed();
     let mut answer = talk.ask("Go on? [y/N, m for more]")?.to_lowercase();
     if matches!(answer.as_str(), "m" | "more") {
-        talk.say(&agent.more(&own, &line))?;
+        talk.say(&agent.more(own, line))?;
         answer = talk.ask("Go on? [y/N]")?.to_lowercase();
     }
     if !matches!(answer.as_str(), "y" | "yes") {
@@ -92,11 +160,10 @@ pub async fn run(
         let fetched = bridge::fetch(agents, &agent.node).await;
         fetched.context(USED_UP)?;
     }
-    let key = agent.write(&own, before, line.owner_key)?;
-    talk.say(&format!(
-        "{} is connected.\nIts own key: {key}. YAPP doesn't show it yet.",
-        agent.found.name
-    ))
+    let key = unused.is_used_by(|| agent.write(own, before, line.owner_key));
+    let key =
+        key.with_context(|| format!("The agent isn't set up, or not all of it. {USED_UP}"))?;
+    Ok((agent, key))
 }
 
 /// What it does without asking, and what not. Commands that only look go by a list of Claude Code's.
@@ -105,6 +172,12 @@ pub const ASKS: &str = "It changes files there without asking you, and asks befo
 /// Said only where this wall was tried, and held.
 pub const READS: &str = "It can't read your other files. It can read what every program here can, \
     such as what's in /tmp.";
+
+/// The same of a Builder.
+pub const BUILDS: &str = "It works in that folder without asking you, with the web and the usual \
+    places for packages. It asks you here before it reaches a new site, and before each command \
+    outside its sandbox. In there it can't read your other files, but what every program here can, \
+    such as what's in /tmp, and the programs in your home folder.";
 
 /// What it may do there today, for its person's yes, and what they have to know of it.
 fn may((today, word): (May, Option<String>)) -> String {
@@ -116,9 +189,17 @@ fn may((today, word): (May, Option<String>)) -> String {
         (May::LookOnly, Some(why)) => {
             format!("For now it only reads, in that folder and in Docs: {why}")
         }
-        (May::WorkInItsFolder, _) => format!("It works there and in Docs. {ASKS}\n{READS}"),
+        (May::WorkInItsFolder, why) => {
+            let why = why.map_or(String::new(), |why| format!("\n{why}"));
+            format!("It works there and in Docs. {ASKS}\n{READS}{why}")
+        }
+        (May::Build, _) => format!("It's a Builder. {BUILDS}"),
     }
 }
+
+/// Of a careful one's commands, for those who want to know it all.
+const LOOKS: &str = "Commands that only look can run without a question, inside the sandbox, and can \
+    put what they found in a file in the folder, also in place of what's in it. It can't commit.";
 
 /// The AI tool that this computer has, and how it's signed in.
 struct Here {
@@ -200,14 +281,13 @@ impl Agent {
     /// Who it is, by the server's word, and whether it hears `channel`.
     async fn look(
         line: &Line,
-        token: String,
+        client: Client,
+        token: BotToken,
         channel: ChannelId,
         folder: PathBuf,
         here: Here,
         secrets: Place,
     ) -> Result<Agent> {
-        let token = BotToken::new(token).context("The server gave a token that can't be used")?;
-        let client = Client::new(line.server.as_str(), token.clone())?;
         let found = setup::look_up(&client).await?;
         let config = Config {
             server: line.server.clone(),
@@ -222,6 +302,12 @@ impl Agent {
                 pays: here.pays,
                 secrets,
                 pause_without_server: config::pause_without_server(),
+                level: Some(Level::Careful),
+                computer: None,
+                quick_model: None,
+                deep_model: None,
+                asked_for_picks: false,
+                models: Vec::new(),
             }),
             pages_in: None,
             tabs: true,
@@ -239,20 +325,6 @@ impl Agent {
         })
     }
 
-    /// Two in one folder would write over each other, and each could steer the other.
-    fn has_its_folder_alone(&self, own: &Own) -> Result<()> {
-        let mine = &self.config.folder;
-        for (whose, theirs) in config::all(own.all())? {
-            if whose != *own && (mine.starts_with(&theirs) || theirs.starts_with(mine)) {
-                bail!(
-                    "Another of your agents works in {}. Give this one a folder of its own.",
-                    theirs.display()
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// What its person has to know before their yes. The rest is [`more`](Self::more).
     fn told(&self, own: &Own, around: &Around, line: &Line, before: Option<&Trust>) -> String {
         let Config {
@@ -262,6 +334,8 @@ impl Agent {
             ..
         } = &self.config;
         let found = &self.found;
+        let level = self.config.ai.as_ref().map(Ai::level);
+        let today = May::today(level.unwrap_or_default(), around, self.version);
         let mut told = format!(
             "{} (@{}) for {} (@{}), on {}\n\
              Folder: {}, with {} {}\n\
@@ -275,11 +349,15 @@ impl Agent {
             plainly(&folder.display().to_string()),
             self.tool.name(),
             self.version,
-            may(May::today(around, self.version)),
+            may(today.clone()),
         );
-        if !matches!(May::today(around, self.version), (May::LookOnly, Some(_))) {
+        if !matches!(today, (May::LookOnly, Some(_))) {
             let path = std::env::var_os("PATH");
-            let shut = at_home::told(path.as_deref(), &around.home);
+            let open = match today.0 {
+                May::Build => at_home::folders(&around.home),
+                May::LookOnly | May::WorkInItsFolder => Vec::new(),
+            };
+            let shut = at_home::told(path.as_deref(), &around.home, &open);
             told.extend(shut.map(|shut| format!("\n{shut}")));
         }
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
@@ -294,7 +372,11 @@ impl Agent {
             told += "\nFetches once: what lets YAPP speak to Claude Code, 22 MB.";
         }
         if own.config().exists() {
-            told += &format!("\nThis replaces what's in {}", own.path().display());
+            told += &format!(
+                "\nThis replaces what's in {}. What was there has no token any more, since the line \
+                 was used: without a yes it needs a new line too.",
+                own.path().display()
+            );
         }
         told.extend(Before::of(own).word.map(|word| format!("\n{word}")));
         told
@@ -303,10 +385,12 @@ impl Agent {
     /// For those who want to know it all.
     fn more(&self, own: &Own, line: &Line) -> String {
         let mut more = format!(
-            "{}Commands that only look can run without a question, inside the sandbox, and can put \
-             what they found in a file in the folder, also in place of what's in it. It can't \
-             commit.\nIts token and key: {}",
+            "{}{}\nIts token and key: {}",
             setup::hears(&self.found.agent),
+            match self.config.ai.as_ref().map(Ai::level) {
+                Some(Level::Builder) => level::WHAT_IT_COSTS,
+                _ => LOOKS,
+            },
             match self.secrets {
                 Place::File => "in a file that only you can read",
                 _ => "in the keychain",

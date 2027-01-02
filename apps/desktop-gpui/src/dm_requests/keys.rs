@@ -162,7 +162,7 @@ mod tests {
         assert!(has_keys(&mut o).starts_with("Request from Mira"));
         // From an answer in it, too, and no further than the last.
         o.cx.simulate_keystrokes("tab");
-        assert_eq!(has_keys(&mut o), "Accept");
+        assert_eq!(has_keys(&mut o), "Accept the request from Mira");
         o.cx.simulate_keystrokes("down");
         assert!(has_keys(&mut o).starts_with("Request from Tom"));
         o.cx.simulate_keystrokes("down down up");
@@ -181,6 +181,32 @@ mod tests {
             assert!(has_keys(&mut o).starts_with("Request from Tom"), "{back}");
         }
         assert!(o.shell(|s, _, _| s.requests_open()), "their list stays");
+    }
+
+    #[gpui::test]
+    fn a_long_list_scrolls_along_with_the_keys(cx: &mut TestAppContext) {
+        let mut o = requests(cx);
+        let mut me = person("Me");
+        me.id = o.shell(|s, _, _| s.client.user_id());
+        let from = (0..30).map(|i| request(&me, &[&person(&format!("P{i:02}"))], "hi"));
+        let from: Vec<_> = from.collect();
+        on_page(&mut o, |p, _| p.requests = from);
+        o.cx.simulate_keystrokes("down");
+        for (key, rows) in [("down", 1..30), ("up", 0..29)] {
+            let rows: Vec<_> = match key {
+                "up" => rows.rev().collect(),
+                _ => rows.collect(),
+            };
+            for at in rows {
+                o.cx.simulate_keystrokes(key);
+                o.cx.run_until_parked();
+                assert!(has_keys(&mut o).starts_with(&format!("Request from P{at:02}")));
+                let list = o.cx.debug_bounds("requests").unwrap();
+                let row = o.cx.debug_bounds(format!("request-{at}").leak()).unwrap();
+                let seen = row.top() >= list.top() && row.bottom() <= list.bottom();
+                assert!(seen, "{key} to {at}: {row:?} in {list:?}");
+            }
+        }
     }
 
     #[gpui::test]
@@ -264,7 +290,7 @@ mod tests {
     fn enter_answers_the_one_you_were_on(cx: &mut TestAppContext) {
         let mut o = requests(cx);
         o.cx.simulate_keystrokes("down tab");
-        assert_eq!(has_keys(&mut o), "Accept");
+        assert_eq!(has_keys(&mut o), "Accept the request from Mira");
         let answered: Rc<RefCell<Vec<ChannelId>>> = Rc::default();
         let log = answered.clone();
         o.shell(|s, _, cx| {
@@ -281,7 +307,7 @@ mod tests {
             p.requests.insert(0, request(&me, &[&person("Per")], "hei"));
             mira.id
         });
-        assert_eq!(has_keys(&mut o), "Accept");
+        assert_eq!(has_keys(&mut o), "Accept the request from Mira");
         o.press("enter");
         assert_eq!(answered.borrow().first(), Some(&mira));
     }
@@ -316,18 +342,18 @@ mod tests {
         let list = listed_by_the_server(&mut o);
         // Read, then ignored with its button.
         o.cx.simulate_keystrokes("down down right");
-        o.tab_to("Ignore");
+        o.tab_to("Ignore the request from Tom");
         answered(&mut o, list[1].id, Answer::Ignore);
         assert!(!reading(&mut o));
         assert!(has_keys(&mut o).starts_with("Request from Ida"));
         // Ignored in the list.
         o.cx.simulate_keystrokes("up tab tab");
-        assert_eq!(has_keys(&mut o), "Ignore");
+        assert_eq!(has_keys(&mut o), "Ignore the request from Mira");
         answered(&mut o, list[0].id, Answer::Ignore);
         assert!(has_keys(&mut o).starts_with("Request from Ida"));
         // Read, then accepted.
         o.cx.simulate_keystrokes("right");
-        o.tab_to("Accept");
+        o.tab_to("Accept the request from Ida");
         answered(&mut o, list[2].id, Answer::Accept);
         assert!(writing(&mut o));
     }

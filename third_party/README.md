@@ -40,7 +40,8 @@ webrtc-sys (C++ glue and its cxx bridges):
   echo canceller's reference, taken from the mix, has it too). `PlayoutMixer` wraps
   libwebrtc's own mixer (`AudioMixerImpl`, through the factory's `audio_mixer`) and
   hands each source's frame to its track's processor; the comment there says how a
-  source is matched to its track. A panic is caught, as in the capture hook. For making
+  source is matched to its track. Where two channels are played, a processor may then make
+  two of a voice's one (`spread`); unless it says so, the frame stays as it was. A panic is caught, as in the capture hook. For making
   everyone equally loud (`crates/media-livekit/src/even/`). While `OnlyProcessed` is held,
   a source whose track has no processor is silent. A track plays from its first packet,
   before the app hears of it, and one that takes an ended one's place in the connection
@@ -49,6 +50,15 @@ webrtc-sys (C++ glue and its cxx bridges):
   turns off. Two counters of the process, changed and read atomically: nothing to set up
   or free, whatever call or factory comes and goes, also as the app quits. Our calls hold
   it from the first one on (`crates/media-livekit/src/arriving.rs`).
+- `webrtc.cpp`: libwebrtc's log comes from `LS_INFO` up, not `LS_VERBOSE`. With that it
+  writes every packet of a data channel out as text, what's in it too, whether or not
+  anybody reads the log: a data channel was about seven times slower for it.
+- `capture_processing.{h,cpp}`: `cancel_echo_of_two_sides`, for the factory and the
+  standalone module. libwebrtc's echo canceller takes what's played for one channel until
+  the two sides have differed for two seconds on end, and then begins anew: until it has
+  learned the room again, the echo comes through, at about -30 dBFS for a tenth of a second and
+  quieter for a second or so (#1320). Now it takes them for two from the start
+  (`detect_stereo_content` off). Test: `crates/media-livekit/tests/echo_of_two_sides.rs`.
 - `capture_frames_processed` (`capture_processing`) and `playout_frames_mixed`
   (`playout_processing`): how many 10 ms frames were captured and mixed so far in the
   process. On Windows the threads that do so can end while the device module says they
@@ -61,7 +71,7 @@ webrtc-sys (C++ glue and its cxx bridges):
   source, and the mix is what it was. libwebrtc plays only while a track is received:
   without one, setting is refused, and we don't start its playout ourselves; the last
   track to end takes the sound with it. A panic gives silence. `PlayoutMix` is the mixer by
-  itself, for tests. For the soundboard (`docs/plans/2026-12-22-soundboard.md`).
+  itself, for tests, with voices and their processors in it if wanted. For the soundboard (`docs/plans/2026-12-22-soundboard.md`).
 - `synthetic_audio_device.{h,cpp}`, `adm_proxy.{h,cpp}`,
   `audio_device_controller.{h,cpp,rs}`: `set_adm_recording_silent`. While it's on, what
   would record gets 10 ms of silence at a time from the made-up device, on the task it
@@ -189,6 +199,15 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   memory. `~InternalSource` now stops the queue first
   (`crates/media-livekit/tests/audio_source.rs`). Reported upstream, open on 2026-12-22:
   [livekit/rust-sdks#1862](https://github.com/livekit/rust-sdks/issues/1862).
+- `rtp_sender` (both crates): `RtpSender::set_active` stops one sender and starts it again by
+  its encodings. A stopped one isn't handed any sound, and what waited for its encoder is
+  dropped by when it returns: a mute is looked at only as the encoder gets to it. It waits for
+  that encoder, and holds up libwebrtc's worker thread meanwhile, so never call it on the app's
+  thread. `RtpSender::hold_encoder` lets a test have the encoder be late.
+  `crates/media-livekit/src/call/handing.rs`, and its tests in `call/aside_tests/held_up.rs`.
+- `src/adm_proxy.cpp`, `src/capture_processing.{cpp,rs}`: `nothing_in_hand` says whether a
+  recorded piece is on its way from the device to those that send it. The transport that the
+  device gets counts each one as it comes and once it's handed on.
 
 ### Offering it upstream
 
@@ -269,6 +288,24 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   what goes to the log never holds an access token. Upstream writes the text of a server's
   refusal, which can quote it, and the whole of an event or a signal that takes long, of which
   one brings a new token. Ours writes the status and the event's or signal's name. `crates/yapp-bot-voice/tests/redaction.rs`. Not offered yet.
+- **And** in `src/room/track/local_audio_track.rs` and `mod.rs`: `LocalAudioTrack::rtc_sender`
+  and `rtc_sender_number` say what sends a track now, and whether that's another than before.
+- **And** in `src/room/track/local_video_track.rs`: `publishing_layers` doesn't read the
+  sender's parameters while the server's word on what to send is being set. libwebrtc takes only
+  what came of the latest read, so a look in between had it refused (`transaction_id doesn't
+  match`), and the server says it once: a share that was opened never came, or one that everyone
+  closed was still sent. We look all the time (`crates/media-livekit/src/share/resting.rs`).
+  `asking_whether_a_share_is_sent_…` in `crates/media-livekit/src/call/two_shares_tests.rs`.
+  Not offered yet.
+- **And** there: `LocalVideoTrack::limit_to` changes the most bits and pictures a second a track
+  has while it's sent; upstream sets them only as it's published. Our shares change their size on
+  the way (`crates/media-livekit/src/share/sizing.rs`). Not offered yet.
+- **And** in `src/room/participant/remote_participant.rs` (`asks_in_turn`): what's asked of
+  someone's track (its size, its layer, paused or not, repairs) goes out in the order it was
+  asked. Upstream sends each in a task of its own, so of two close together the older could
+  arrive last: a small tile that had just asked for a key frame was left with the largest
+  picture. `a_small_camera_ends_small_after_…` in
+  `crates/media-livekit/src/call/camera_layer_tests.rs`. Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

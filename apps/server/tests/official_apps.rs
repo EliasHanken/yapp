@@ -3,9 +3,8 @@
 //! and run by a process of their own. A bot made for tests stands in for a real one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+#[path = "support/own.rs"]
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -106,9 +105,10 @@ impl Ctx {
         let apps = self.official(token).await.apps;
         let version = apps[0].manifest["version"].as_str().unwrap().to_owned();
         let scopes = ["commands", "messages:write"];
-        let r = self
-            .install(token, self.s.ws_a, apps[0].id, &version, &scopes)
-            .await;
+        // No password: nobody is handed a token.
+        let body = json!({ "app_id": apps[0].id, "version": version, "scopes": scopes });
+        let path = format!("/v1/workspaces/{}/apps", self.s.ws_a);
+        let r = self.post_json(token, &path, &body).await;
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
     }
@@ -164,7 +164,11 @@ async fn an_admin_adds_an_official_app_and_nobody_sees_a_token(pool: PgPool) {
     // Nor by asking for a new one.
     let id = added.installation.id;
     let r = c
-        .post_json(&alice, &format!("/v1/installations/{id}/token"), &json!({}))
+        .post_json(
+            &alice,
+            &format!("/v1/installations/{id}/token"),
+            &json!({ "proof": { "password": PW } }),
+        )
         .await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
 
@@ -693,7 +697,7 @@ async fn nobody_else_gets_an_official_id_or_name(pool: PgPool) {
             .post_json(
                 &alice,
                 &path,
-                &json!({ "name": name, "channel_id": c.s.a_general }),
+                &json!({ "name": name, "channel_id": c.s.a_general, "proof": { "password": PW } }),
             )
             .await;
         assert_eq!(r.status(), status, "{name}");
@@ -1426,10 +1430,10 @@ impl Ctx {
 
     /// The server again, on the same database, started as `config` says.
     async fn restarted(self, config: Config) -> Ctx {
-        self.srv.shutdown().await.unwrap();
-        let state = AppState::with_config(self.pool.clone(), config);
+        self.0.srv.shutdown().await.unwrap();
+        let state = AppState::with_config(self.0.pool.clone(), config);
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
-        Ctx { srv, ..self }
+        Ctx(crate::shared::support::Ctx { srv, ..self.0 })
     }
 
     /// What the server's `ready` lists to an app that speaks everything.
@@ -1453,4 +1457,43 @@ impl Ctx {
         })
         .await
     }
+}
+
+/// At each start of their process, for one: whoever held the token before may have asked.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_token_ends_what_an_official_bot_asked(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let asks = true;
+    let config = Config {
+        asks,
+        ..with_bots(dir.path())
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let probe = c.add_probe(&alice).await.installation;
+    // None of ours asks yet, so this one is made by another bot, and then the probe's.
+    let action = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+    let scopes = ["asks", "messages:write"];
+    let shop = c.bot_app(&alice, "com.example.shop", &scopes, action).await;
+    let words = json!({
+        "client_ask_id": uuid::Uuid::now_v7(), "action": "order", "title": "Send this order?",
+        "to": "the pottery", "exactly": { "type": "text", "text": "forty blue mugs" },
+        "yes": "send it", "undo": { "can": "no" },
+    });
+    let path = format!("/v1/bot/channels/{}/asks", c.s.a_general);
+    let r = c.post_json(&shop.token, &path, &words).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    sqlx::query("UPDATE app_asks SET app_id = $1, installation_id = $2")
+        .bind(probe.app_id.as_uuid())
+        .bind(probe.id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let token = Process::new(&c, dir.path()).token(probe.id).await;
+    assert!(token.is_ok(), "{token:?}");
+    let state: String = sqlx::query_scalar("SELECT state FROM app_asks")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "stopped");
 }

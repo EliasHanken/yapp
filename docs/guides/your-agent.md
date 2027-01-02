@@ -114,6 +114,9 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   `id_ed25519`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials` and a few more. A test that needs
   one of them fails in the console. Of the examples only `.env.example` is open: `.env-example` and
   `.env_example` are closed too.
+- An answer can have a chart, a list or test results under it. YAPP draws them, and everybody in the
+  channel sees them. Ask for one: "how fast is the shop since Monday? Show me." What they say is the
+  agent's word: YAPP didn't see the tests run.
 - What looks like a token or a password is held back. **That can't catch everything**: a password
   that's an ordinary word, also behind `PASSWORD=`, a key of only small letters and figures (it
   looks like a commit's hash), one in two halves, or one written backwards goes through. **And it
@@ -207,10 +210,19 @@ says: so choose the channel with that in mind. For the same reason its commands 
 folder, such as `cargo`: `connect` and `run` name them. As long as it only reads, it makes and
 changes no page: until its walls were tried, and on Linux and WSL 2 after that too.
 
+## What it does right now
+
+While an agent that `yapp-agent run` starts is on a job, YAPP can show live what kind of work that is: reading, editing,
+running a command, searching, looking something up, thinking, compacting, how many helpers work for it, that it waits for
+your yes, or just working. Everybody who reads your message there can see it. It's the kind and that number, and nothing
+else leaves your computer for it: no file, command, search words or question. Nobody keeps it, and it goes when the job
+is over, or after a minute if your computer can't be reached any more.
+
 ## A tab for each job
 
 An agent that `yapp-agent run` starts can have a tab beside the chat for each job: how it stands, one sentence, the
-plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Whoever manages
+plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Pages in Docs that
+the job made, or put a picture into, are there too, with their titles only for those who may open them. Whoever manages
 the channel says yes once: open the channel's **Details**, and under **Tabs from agents** turn yours on. It
 counts from the next job on, so one that's under way gets no tab. It ends when the agent is taken out of the channel.
 
@@ -224,7 +236,7 @@ yapp-agent tabs forge-bot --off    # --on turns them on again
 Then no name of a file goes to a tab. Those that are there already stay until they go by themselves. It stays that way
 when you set the agent up or connect it anew.
 
-- **It comes once a file changed**, or once a job with a plan takes longer than half a minute. A short answer gets none.
+- **It comes once a file changed** or a page or picture was made, or once a job with a plan takes longer than half a minute. A short answer gets none.
 - **Everybody who reads the channel sees it**: names of files, never what's in them, no commands and nothing a test said.
 - **`yapp-agent` compares the folder itself**, so the files are those that really changed, also those you changed
   meanwhile. It looks at the folder before the agent gets your order, for 5 seconds at most. If that isn't
@@ -325,10 +337,10 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
   Esc. One that its check had no answer about isn't listed there. You can't say yes from YAPP yet.
 - After three in a row, or 20 in all, Claude Code asks you in the console, and the channel says so.
 - **It still doesn't commit or push**: it can't write in `.git`, and has no sign-in and no network.
-- **On Linux and WSL 2** a command can make a `CLAUDE.md`, `.github` or another name it never writes
-  in a new folder: no wall stops that there, and in Auto you aren't asked first. The console sees it
-  at the next step and refuses every one from then on. `start --auto` says so. Look at it and take it away before you
-  start again: the next start names it once, and then it counts as yours.
+- **On Linux and WSL 2, and on a Mac with a folder that's moved in,** a command can make a `CLAUDE.md`, `.github` or another name it never writes
+  in a new folder: no wall stops that there, and in Auto you aren't asked first. A new `.git`, or a `.claude` with settings in it,
+  has the console refuse every step from then on. The other names stop nothing: the console says which came or changed
+  at the end of the turn, and the channel that some did. Look at them before you open the folder.
 - **Its file tools don't ask either** in Auto, also not for `.cargo/config.toml` and the like. So
   `yapp-agent look` counts more.
 - **Whoever gets into your account in YAPP** can switch such a console to Auto and give it orders.
@@ -390,6 +402,144 @@ it read already and you change to "stop" later, it doesn't see. For two agents a
 - In another mode than the one it was started in or the one that asks, in another folder, or when `yapp-agent` doesn't answer,
   every step is refused.
 
+## Careful or Builder
+
+This is for an agent that `yapp-agent` starts itself (`connect` and `run`), which is **in no release yet**. One with a
+console, as above, has no level.
+
+**First, once, in your terminal:**
+
+```sh
+git config --global safe.bareRepository explicit
+```
+
+Git takes a folder for one of its own by what lies in it, whatever it's called, and starts the programs that its settings
+name. An agent writes in its project, and your own `git status`, or a prompt that shows the branch, reads there. With this
+line git no longer guesses. It still goes by any folder that's called `.git`, so `yapp-agent look` stays worth running.
+`yapp-agent` tells you as long as it isn't set, and never sets it for you. It looks for such
+folders too, but by then they're there.
+
+When you connect a new agent on a Mac, you're asked how much it may do there:
+
+- **Build things.** It works in its folder without asking: commands, packages, the web, a dev server, commits. It asks you at
+  that computer before anything outside, and waits for your answer, however long that takes.
+- **Be careful.** Its folder alone, and no internet. Choose this if others may ask it too. Every agent from before is careful.
+  Enter alone gives this one for now, until the other was tried for longer.
+
+To change it later, end the agent and type `yapp-agent level forge-bot --builder`, or `--careful`. Then try its walls once, with
+`yapp-agent check --builder`. Until that's clean, it works as a careful one.
+
+**What a Builder can cost you:**
+
+- **Orders aren't signed yet.** So whoever runs your YAPP server, or has your session, can order it as you. And what's in the
+  project can get out without a question here.
+- **What it reads can steer it:** messages in the channel, pages in Docs, files of the repository, packages and pages on the web.
+- **What's in the project can get out**, its `.env` too. Packages and the web go both ways, and a bad package needs no question.
+  Use test keys with a limit there.
+- **It can talk to programs on your computer that listen on a port**, such as a database without a password. What it starts can
+  be reached from your network too, if it listens to more than this computer.
+- **A yes to a command outside the sandbox is a big one.** It can do what you can. So that yes has a number, which you type with
+  it. The question shows all of the command and the files that we know it goes by: those of the project, and those that lie
+  elsewhere where the agent can write, such as Cargo's settings in its cache. If one of them changes, comes or leads elsewhere
+  before your yes, the yes doesn't count. If a command's words leave open which files it uses (`$X`, `*`, `~`, two `cd`, or
+  `node deploy` without the `.js`), the question says that it uses files we can't follow. One that names more than 24 files
+  or folders is refused. Each yes is for one run, right away: the same command again is a new question. But a script, a build file or a git hook can have it do more, and can change
+  right after your yes. If you don't know what it starts, say no and ask the agent.
+- **A yes to a site counts until the job is over**, for all its commands.
+
+**What stays shut:** your other files, other sessions of Claude Code, your own skills, hooks and connectors, and keys for signing.
+`git rebase` and changes to git's settings or hooks
+need your yes. An agent never makes a git folder: if the project has none, run `git init` there yourself and start the
+agent again. If that folder is replaced while the agent runs, or git would pass over it, the agent stops and says so. It also
+stops once a git folder, or one that git takes for its own, turns up further down, or if what such a one starts changes: also in
+a submodule, or behind a `.git` that's a file or a link. And it stops at a new link that leads out of the folder to where git finds a repo.
+Other links out are told. **The likeliest false alarm:** a tool that
+fetches its packages with git into the project, as Swift does in `.build`. Have it put them elsewhere, or take them away.
+Files that your git goes by are shut for the agent too, if the project's git settings name them, or a file that those include, such as hooks in `.githooks`.
+In repos further down, files that their git settings name (such as `.githooks`) aren't shut, so look before you run git there.
+Files that a `CLAUDE.md` takes in with `@`, also one further down, ask you before a change. Both are looked up anew with each
+order, and for its file tools also after each change. If hooks in `.git/hooks` are on, the start names them: git starts
+them for you too, and they may start files that the agent wrote.
+
+**What you do between two orders is yours.** A repo that you clone into the folder while the agent rests, or a branch you make in one
+there, stops nothing: with the next order the agent's computer names what came, for you to see whether it was you. What the
+agent itself left stays in its way until you took it away or start it again. While it works, nobody can tell you two
+apart, so don't clone into its folder then. In a console that's always so, as what a
+command started may still run there: after you cloned something into the folder, start the console again.
+
+**A very large folder takes long to look through.** The agent does that before each step, and refuses the step after five seconds. It says so,
+with the folder that has the most in it, and goes on by itself once it's faster. If it stays like that, take out what the
+agent doesn't need.
+
+**After a crash,** of the agent's program or the computer, look at what the start names before you go on: nobody saw who put it there.
+
+**Before you connect an agent to a folder that you didn't make,** run `yapp-agent look` on it.
+
+**What a package brings along is only told.** Many have a `.github`, `.vscode` or `CLAUDE.md` of their own, so a new or changed one of those
+further down stops nothing, whatever kind of agent it is. At the end of the job the agent's computer names them. Look before you open the folder.
+
+**It reads programs in your home folder**, and only the parts where the usual installers put them, without the sign-ins that lie
+beside. An installed version with an `etc/npmrc` or a `pip.conf` in it stays shut. What you put into a program's own folder
+yourself it can read, such as a password in Maven's `conf/settings.xml`.
+
+**Your keychain:** the check puts a made-up item in, sees whether a command in the sandbox gets it, and takes it away again. If it
+can't put one in, this wasn't tried, and the agent works as a careful one. Unlock your keychain with `security unlock-keychain`,
+in a terminal on that Mac itself, and run the check again.
+
+**Stop ends its dev server too**, and so does the end of the job. It looks twice a second at what runs. One that hides
+faster than that, or that Docker runs for it, you have to end yourself. In the middle of a job a Stop can take about 5 seconds, as the
+agent looks through its folder first.
+
+If somebody else ever gets to order it, it becomes careful before their first order is begun.
+
+## Ask, Plan or Build
+
+This too is for an agent that `yapp-agent` starts itself, and **in no release yet**. With each order you can choose what comes of it:
+
+- **Ask.** It looks and answers. It changes nothing and runs nothing, also if it's a Builder.
+- **Plan.** It looks the same way, and says what it would do. It ends with its steps and "Shall I build this?". To start it, answer that
+  message with Build. It then builds that plan as you read it. If the plan was changed or deleted meanwhile, it
+  starts nothing and you ask for it again. Nor can a plan be built that was too long to show whole.
+- **Build.** It does it, as far as you allowed at its computer. If it can only read for now, it says so.
+
+If you choose nothing, all is as before. **A choice never gives it more than it has:** a careful agent stays careful with Build.
+
+What you write while it works counts as the order before it. "Now build it" in the middle of an Ask is still an Ask. If you choose
+Build with it, it waits until the Ask is over and then has its own turn.
+
+Only you can choose, for your own agent, and for one agent at a time. Nobody else sees what there is to choose.
+
+**Which model:** it takes your AI tool's own, until you allow some to choose from. Give the agent one order first, so that it knows
+which there are, and end it. Then, at its computer:
+
+```sh
+yapp-agent models forge-bot               # which there are
+yapp-agent models forge-bot sonnet opus   # allow these two, the first is the usual one
+yapp-agent models forge-bot --none        # nothing to choose again
+```
+
+A larger model can use up more of your plan, or cost more. If you choose one that isn't there any more, the agent takes the usual one
+and says so. If none of those you allowed is there, it doesn't start, and you allow others.
+
+With two models or more it asks you which one is **Fast**, for what's small, and which is **Deep**, for what's hard. YAPP shows
+it to you, and it changes nothing else. Press Enter to leave one open. To change it later: `yapp-agent picks forge-bot --fast sonnet
+--deep opus`, or `--none`.
+
+**How hard it thinks:** as your AI tool has it, until you say how hard it may think at most. That's for each model on its own, as they
+don't all have the same levels. Once you allowed a model and it had an order, end the agent and type:
+
+```sh
+yapp-agent effort forge-bot opus                       # which levels there are
+yapp-agent effort forge-bot opus high --usual medium   # up to high, and medium if you choose nothing
+yapp-agent effort forge-bot opus --none                # nothing to choose again
+```
+
+With an order you choose one of those, never more. Thinking harder takes longer and uses up more. If something else on the computer
+decides how hard it thinks, such as a setting of your AI tool's, the agent notices and says so. If that's harder than you allowed, it
+doesn't start.
+
+**What you call its computer,** for you alone to read in YAPP: `yapp-agent computer forge-bot "Mac mini"`, and `--none` to take it away.
+
 ## Read this before you run something in its folder
 
 The walls are around the agent. **Your own terminal has none.** So first, from anywhere:
@@ -404,8 +554,9 @@ So it does with a few that the agent may write, and that say what runs later: `.
 `.circleci`, `.envrc`, `.devcontainer`, `.pre-commit-config.yaml` and `*.code-workspace`. What starts
 programs comes first. After 200 lines it says how many more there are. **There are more such names
 than we know**, so an empty list is no proof.
-It changes nothing and starts nothing of what it finds. **It doesn't judge the code**, and the
-project's own `.git` it doesn't look into.
+Of the project's own `.git` it says if it isn't whole, and which files of the project its settings have git go by.
+It changes nothing and starts nothing of what it finds. **It doesn't judge the code**, and the hooks
+in the project's own `.git` it doesn't list.
 
 - **What it made is a stranger's program.** `cargo run`, `npm install` or a test in your terminal
   runs it with all your rights. Ask the agent to run it, or read it first.
@@ -413,7 +564,8 @@ project's own `.git` it doesn't look into.
   `build.rs`, or load its `eslint.config.js`. Before you open the folder there, run
   `git status --ignored -uall` in its top folder and read what's new: plain `git diff` doesn't show
   new files. `git diff` shows the rest. Or say no when the editor asks whether you trust the folder.
-- **Git can start programs too.** The agent can't write in `.git`. But it can make a folder that
+- **Git can start programs too.** A careful agent and a console can't write in `.git`. A Builder's commands can, or it couldn't
+  commit: all but the hooks, the settings and a few more that have git start something. And each can make a folder that
   only looks like a git folder, with files such as `HEAD` and `config` and folders `objects` and
   `refs`, and a plain `git status` *inside that folder* runs what its `config` says. A prompt that
   shows the branch asks git by itself, as soon as you `cd` there. So look at the list of changed
@@ -423,17 +575,19 @@ project's own `.git` it doesn't look into.
   git config --global safe.bareRepository explicit
   ```
 
-- **On Linux and WSL 2** the ban on names further down covers commands only for what was there at the
-  start. This goes for each of the names above: a `.git`, `.cursor` or `CLAUDE.md` that a command
-  makes later in a folder below isn't covered. **Once a new `.git` is there, the console
-  refuses every step** and says where, until you took it away. It looks before each step, after each
+- **The ban on names further down has gaps for commands.** On Linux and WSL 2 it covers only what was
+  there at the start: a `.git`, `.cursor` or `CLAUDE.md` that a command makes later in a folder below
+  isn't covered. On every system a folder that's moved into the project brings along what's in it.
+  **Once a new `.git` is there, or a folder that git takes for one of its own, the console
+  refuses every step** and says where, until you took it away. So does an agent that `yapp-agent`
+  starts itself. It looks before each step, after each
   command and at the end of a turn. A folder that can't be read any more counts the same, as one
   could be in there. **The likeliest false alarm:** `docker compose up` makes a folder for its data
   in the project that belongs to somebody else, and you can't read it. If you know it, start the
   console again. If you can list a folder and not go in, let yourself in first (`chmod u+x`), or
   take it out of the project: the console doesn't start with one. If the look takes more than 5
   seconds, the step is refused too, and it says that that's why: take big folders that the agent
-  doesn't need out of the project. The other names only `yapp-agent look` shows.
+  doesn't need out of the project. Of the other names it tells you at the end of the turn which came or changed.
 
 ## Where there's no wall
 

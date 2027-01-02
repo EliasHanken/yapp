@@ -24,12 +24,13 @@ use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::running::apps::MAKE_YOUR_OWN;
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::{secondary_button, secondary_button_if};
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::retry_button;
 use crate::ui::note::note;
 use crate::ui::pill::{bot_tag, spoken};
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// A bot's picture.
 const PICTURE: f32 = 24.0;
@@ -352,9 +353,8 @@ impl AddPanel {
             )
             .child(div().text_color(t.colors.muted).child(MAKE_YOUR_OWN))
             .child(
-                secondary_button("add-panel-make", "Make your own", &t)
+                secondary_button_if(self.doing.is_none(), "add-panel-make", "Make your own", &t)
                     .debug_selector(|| "add-panel-make".into())
-                    .when(self.doing.is_some(), |d| d.opacity(0.6).cursor_default())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.doing.is_none() {
                             cx.emit(AddPanelEvent::Make)
@@ -462,7 +462,7 @@ impl AddPanel {
             .border_1()
             .border_color(c.line)
             .child(head)
-            .children(besides.map(|may| div().text_color(c.muted).child(may)))
+            .children(besides.map(|may| note(may, &t).id(("add-panel-besides", at))))
             .children(way_in)
             .children(rows)
             .into_any_element()
@@ -487,7 +487,7 @@ impl AddPanel {
         let button = can.then(|| {
             let id = SharedString::from(format!("add-panel-{app}-{at}"));
             let label = if adding { "Adding…" } else { "Try it" };
-            secondary_button(id.clone(), label, &t)
+            secondary_button_if(self.doing.is_none(), id.clone(), label, &t)
                 .debug_selector(move || id.to_string())
                 .aria_label(SharedString::from(format!(
                     "{} {} from {bot}",
@@ -495,7 +495,6 @@ impl AddPanel {
                     panel.title
                 )))
                 .when_some(keys, |d, keys| d.track_focus(&keys.clone().tab_stop(true)))
-                .when(self.doing.is_some(), |d| d.opacity(0.6).cursor_default())
                 .on_click(cx.listener(move |this, _, _, cx| this.try_it(key.clone(), cx)))
         });
         let said = match can {
@@ -559,12 +558,12 @@ impl AddPanel {
                  moderator can let them back in."
             ),
         };
+        // One thing at a time: the answer closes what's open then.
+        let free = self.doing.is_none();
         let button = |label: String| {
             let id = SharedString::from(format!("add-panel-way-in-{installation}"));
-            secondary_button(id, label, &t).track_focus(&keys.clone().tab_stop(true))
+            secondary_button_if(free, id, label, &t).track_focus(&keys.clone().tab_stop(true))
         };
-        // One thing at a time: the answer closes what's open then.
-        let waits = self.doing.is_some();
         let button = match self.place.way_in {
             WayIn::Add if reads.is_none() => None,
             WayIn::Add => {
@@ -573,21 +572,17 @@ impl AddPanel {
                     true => "Letting it in…".to_owned(),
                     false => format!("Let {name} in"),
                 };
-                let button = button(label)
-                    .when(waits, |d| d.opacity(0.6).cursor_default())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.let_in(installation, bot, cx)),
-                    );
+                let button = button(label).on_click(
+                    cx.listener(move |this, _, _, cx| this.let_in(installation, bot, cx)),
+                );
                 Some(button)
             }
             WayIn::KeptOut => Some(
-                button("See who's kept out".to_owned())
-                    .when(waits, |d| d.opacity(0.6).cursor_default())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.doing.is_none() {
-                            cx.emit(AddPanelEvent::KeptOut)
-                        }
-                    })),
+                button("See who's kept out".to_owned()).on_click(cx.listener(|this, _, _, cx| {
+                    if this.doing.is_none() {
+                        cx.emit(AddPanelEvent::KeptOut)
+                    }
+                })),
             ),
             WayIn::Ask => None,
         };
@@ -621,17 +616,14 @@ impl Focusable for AddPanel {
 }
 
 impl Render for AddPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let title = SharedString::from(format!("Add a panel to {}", self.place.name));
         let offered = std::mem::replace(&mut self.offered, Remote::Loading);
         let body = match &offered {
-            Remote::Loading => vec![
-                says("add-panel-loading", "Loading…".to_owned())
-                    .text_color(c.muted)
-                    .into_any_element(),
-            ],
+            Remote::Loading => vec![loading("Loading…", &t).into_any_element()],
             Remote::Failed(why) => vec![
                 problem(why.clone(), &t).into_any_element(),
                 div().flex().child(self.render_retry(cx)).into_any_element(),

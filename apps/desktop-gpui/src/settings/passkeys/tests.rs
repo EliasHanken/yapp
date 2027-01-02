@@ -381,3 +381,21 @@ fn a_step_opens_with_all_of_it_in_view(cx: &mut TestAppContext) {
 fn removing_one_says_that_its_devices_stay_signed_in() {
     assert!(REMOVED.contains("stay signed in") && REMOVED.contains("Settings › Devices"));
 }
+
+#[gpui::test]
+fn each_passkey_says_when_it_was_made_and_used(cx: &mut TestAppContext) {
+    let old = PasskeyDto {
+        works: false,
+        ..passkey("Old phone")
+    };
+    let laptop = passkey("Laptop");
+    let mut p = page(cx, vec![laptop.clone(), passkey("Phone"), old]);
+    let line =
+        p.on(|p, _, _| super::view::when_line(&laptop, time::OffsetDateTime::now_utc(), &p.tz));
+    let tree = a11y_tree::tree(p.cx);
+    tree.explains(&["Made for this server's old address. Add it again to use it here."]);
+    // Two were made the same day.
+    let notes = tree.with_role("Note").into_iter();
+    let made = notes.filter(|n| n.label.as_deref() == Some(line.as_str()));
+    assert_eq!(made.count(), 2, "{line}");
+}

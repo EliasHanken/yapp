@@ -5,11 +5,9 @@
 //! workspace whose bot can read it; only that installation's bot answers, once, in time.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+use crate::shared::bot_gateway as bot_ws;
+#[path = "support/own.rs"]
 mod support;
 
 use std::net::SocketAddr;
@@ -878,7 +876,9 @@ async fn an_interaction_goes_by_webhook_once_and_is_never_retried(pool: PgPool) 
         .http
         .put(c.url(&format!("/v1/apps/{}/webhook", app.app.id)))
         .bearer_auth(&alice)
-        .json(&json!({ "url": format!("http://{addr}/hook") }))
+        .json(
+            &json!({ "url": format!("http://{addr}/hook"), "proof": { "password": support::PW } }),
+        )
         .send()
         .await
         .unwrap();

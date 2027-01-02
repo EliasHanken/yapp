@@ -5,6 +5,7 @@
 //! Which to reach for:
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
 //! - `fitting`: a row that says less where there's less room.
+//! - `gliding`: what marks the chosen one in a row, gliding to the next.
 //! - `in_view`: a dialog's parts, scrolled to as the keys come into them.
 //! - `over_buttons`: a dialog's parts, which scroll in a low window, over its buttons.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
@@ -20,13 +21,17 @@
 //! - [`say`]: what a screen reader says by itself, politely or at once.
 //! - `scrollbar`: whatever scrolls up and down, with its bar.
 //! - `scroll_keys`: the arrows and Page Up and Page Down, for words that scroll.
+//! - `press`: a button's box, which gives as it's pressed.
 //! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
+//! - `cut`: shapes in the colour of what they lie on, and the test that they are.
+//! - `sheet`: the page, round at its corners on the window's ground.
 //! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
 //! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
-//! - [`waiting`]: the empty place of what's on its way, which says nothing if it comes soon.
+//! - [`waiting`]: the empty place of what's on its way, and the word "Loading…": neither says
+//!   anything if it comes soon.
 //! - [`note`]: a sentence that explains, which a screen reader finds too.
 //! - [`problem`]: why something didn't work, which a screen reader says too.
 //! - [`pill`]: a count badge or a small tag.
@@ -44,11 +49,14 @@ pub(crate) mod card_parts;
 pub mod check_box;
 pub(crate) mod choice;
 pub(crate) mod closed_up;
+pub(crate) mod cut;
 pub(crate) mod day_grid;
 pub mod empty_state;
 pub(crate) mod fitting;
 pub mod focus;
+pub(crate) mod gliding;
 pub mod grid;
+pub(crate) mod grows;
 pub mod icon_button;
 pub(crate) mod in_view;
 pub mod keycap;
@@ -60,6 +68,7 @@ pub mod menu;
 pub mod note;
 pub(crate) mod over_buttons;
 pub mod pill;
+pub(crate) mod press;
 pub mod problem;
 pub mod property_row;
 pub mod qr_code;
@@ -69,6 +78,7 @@ pub mod say;
 pub(crate) mod scroll_keys;
 pub(crate) mod scrollbar;
 pub mod section_label;
+pub(crate) mod sheet;
 pub mod shortcut;
 pub(crate) mod slider;
 pub mod steady;

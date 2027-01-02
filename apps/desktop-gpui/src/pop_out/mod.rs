@@ -132,7 +132,7 @@ impl PopOuts {
         self.out.iter().map(|out| out.target).collect()
     }
 
-    fn has(&self, target: Target) -> bool {
+    pub(crate) fn has(&self, target: Target) -> bool {
         self.out.iter().any(|out| out.target == target)
     }
 
@@ -431,7 +431,7 @@ impl Shell {
 
     /// `target`'s place in the call view as while it's popped out, without a window: for the
     /// app without one (`look.rs`).
-    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    #[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
     pub(crate) fn pretend_popped_out(&mut self, target: Target, cx: &mut Context<Self>) {
         let width = opens_at(target, &PopOutPrefs::default());
         self.pop_outs.out.push(Out {
@@ -647,7 +647,7 @@ impl Shell {
         people.filter(|user| self.pop_out_has_camera(*user))
     }
 
-    /// Tell client-core whose cameras are drawn in tiles that are out, and how big:
+    /// Tell client-core whose cameras and shares are drawn in tiles that are out, and how big:
     /// each at the size its window covers, none while that can't be seen. One that hasn't
     /// opened yet is drawn as before.
     pub(crate) fn pop_outs_ask(&mut self, cx: &App) {
@@ -661,6 +661,15 @@ impl Shell {
         let corner = self.camera_for_corner();
         asked.extend(corner.map(|(user, size)| (user, Some(size))));
         self.client.show_cameras_apart(asked);
+
+        let shares = self.pop_outs.out.iter().filter_map(|out| {
+            let Target::Share(share) = out.target else {
+                return None;
+            };
+            let scale = out.tile()?.read(cx).seen_at()?;
+            Some((share, rules::asked_size(shape(out.rested), scale)))
+        });
+        self.client.show_their_shares_apart(shares);
     }
 
     /// `target`'s tile says something was done to it.
@@ -943,7 +952,7 @@ impl Shell {
                 .aria_label(SharedString::from(format!("{named}, popped out. Put back")))
                 .map(reachable)
                 .cursor_pointer()
-                .hover(|s| s.border_color(c.accent))
+                .hover(|s| s.border_color(c.text))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(put_back)
                 .child(icon(

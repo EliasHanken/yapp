@@ -2,12 +2,7 @@
 //! moving it, and deleting it with what's inside.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::support;
 
 use reqwest::StatusCode;
 use serde_json::json;

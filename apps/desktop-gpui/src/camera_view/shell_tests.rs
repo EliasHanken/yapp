@@ -531,10 +531,7 @@ fn the_first_press_shows_you_to_yourself_and_escape_closes_the_camera(cx: &mut T
     assert!(call.camera_is(true));
     let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
     assert_eq!(client.camera(), YourCamera::Off, "not on in the call");
-    assert!(
-        !client.camera_settings().previewed,
-        "not turned on from it yet"
-    );
+    assert!(client.camera_previews_first(), "not turned on from it yet");
 
     call.cx.dispatch_action(CloseTopmost);
     assert!(call.dialog().is_none());
@@ -560,10 +557,32 @@ fn turning_the_camera_on_from_the_preview_closes_that_one_first(cx: &mut TestApp
     assert!(call.camera_is(false));
     assert!(call.dialog().is_none());
     let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
-    assert!(client.camera_settings().previewed, "one press from now on");
+    assert!(!client.camera_previews_first(), "one press from now on");
     call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
     assert!(call.dialog().is_none());
     assert_eq!(call.camera.opened(), 1);
+}
+
+/// On camera you see what you choose at once. Chosen while it's off, you see it before others do.
+#[gpui::test]
+fn another_effect_shows_you_to_yourself_again_unless_you_chose_it_on_camera(
+    cx: &mut TestAppContext,
+) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
+    call.ask(Asked::On);
+    assert_eq!(client.camera(), YourCamera::On);
+    client.set_camera_effect(CameraEffect::None);
+    assert!(
+        !client.camera_previews_first(),
+        "you were on camera with it"
+    );
+
+    call.act(|s, window, cx| s.press_camera(CameraAction::TurnOff, window, cx));
+    call.heard.catch_up();
+    client.set_camera_effect(CameraEffect::default());
+    call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
+    assert!(call.dialog().is_some());
 }
 
 #[gpui::test]
@@ -682,7 +701,7 @@ fn the_camera_turns_on_only_once_you_see_what_others_would(cx: &mut TestAppConte
     assert!(call.camera_is(true));
     call.turn_on();
     assert!(call.dialog().is_some(), "no picture came yet");
-    assert!(!client.camera_settings().previewed);
+    assert!(client.camera_previews_first());
 
     // Without the effect you'd be seen with now, you haven't seen it either.
     assert!(call.can_turn_on(true));
@@ -690,12 +709,12 @@ fn the_camera_turns_on_only_once_you_see_what_others_would(cx: &mut TestAppConte
     assert!(call.can_turn_on(false));
     call.turn_on();
     assert!(call.dialog().is_some(), "that picture was blurred");
-    assert!(!client.camera_settings().previewed);
+    assert!(client.camera_previews_first());
 
     assert!(call.can_turn_on(true));
     call.turn_on();
     assert!(call.dialog().is_none());
-    assert!(client.camera_settings().previewed);
+    assert!(!client.camera_previews_first());
 }
 
 #[gpui::test]
@@ -749,7 +768,7 @@ impl InCall<'_> {
         let client = self.shell.read_with(self.cx, |s, _| s.client.clone());
         match asked {
             Asked::ByButton | Asked::On => {
-                client.change_camera_settings(|settings| settings.previewed = true);
+                client.pretend_previewed();
                 self.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
                 if asked == Asked::On {
                     assert!(self.heard.catch_up());
@@ -884,7 +903,7 @@ fn turning_the_camera_on_opens_the_very_one_you_saw(cx: &mut TestAppContext) {
 fn a_camera_taken_back_by_a_lock_is_said_to_be_off_for_that(cx: &mut TestAppContext) {
     let mut call = in_call_with(cx, 1, YourCamera::Off);
     let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
-    client.change_camera_settings(|settings| settings.previewed = true);
+    client.pretend_previewed();
     call.act(|s, window, cx| {
         s.press_camera(CameraAction::TurnOn, window, cx);
         s.camera_put_away(PutAway::ScreenLocked, cx);

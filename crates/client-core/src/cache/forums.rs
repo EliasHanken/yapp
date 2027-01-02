@@ -138,6 +138,7 @@ impl Cache {
             silent: false,
             // A post isn't held (Undo Send is for messages).
             held_until_ms: None,
+            choice: None,
             post_title: Some(title.as_str().to_owned()),
         };
         self.enqueue_text(channel, client_message_id, draft, author, now_ms)

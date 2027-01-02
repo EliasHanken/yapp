@@ -227,20 +227,37 @@ pub(crate) fn everyone(people: &[UserDto]) -> String {
     names.join(", ")
 }
 
-/// What it says to a screen reader: its name, when, and what's yours.
+/// What it says to a screen reader in a list: its name, when, how many go, and what's yours.
 pub(crate) fn spoken(event: &EventDto, now: OffsetDateTime, tz: &TimeZone) -> String {
+    let going = (event.dates.first()).map(|date| format!(", {} going", date.going_count));
+    said_with(event, going, now, tz)
+}
+
+/// What its card in the chat says: who goes too, as the card shows it.
+pub(crate) fn spoken_in_chat(event: &EventDto, now: OffsetDateTime, tz: &TimeZone) -> String {
+    let date = event.dates.first().filter(|_| !event.cancelled);
+    let going = date.map(|date| format!(". {}", going(date)));
+    format!("Event: {}", said_with(event, going, now, tz))
+}
+
+fn said_with(
+    event: &EventDto,
+    going: Option<String>,
+    now: OffsetDateTime,
+    tz: &TimeZone,
+) -> String {
     let mut said = event.name.clone();
     if event.cancelled {
         said.push_str(", cancelled");
     }
     if let Some(date) = event.dates.first() {
         said.push_str(&format!(
-            ", {}, {}, {} going",
+            ", {}, {}",
             when(date, event.minutes, now, tz),
             away(date, event.minutes, now, tz),
-            date.going_count
         ));
     }
+    said.push_str(&going.unwrap_or_default());
     if let Some(yours) = yours(event.mine.as_ref()) {
         said.push_str(&format!(". You: {yours}"));
     }
@@ -350,6 +367,27 @@ mod tests {
         assert_eq!(going(&d), "Ada, Bo and 7 more are going");
         (d.going_count, d.going) = (1, vec![person("Ada")]);
         assert_eq!(going(&d), "Ada is going");
+    }
+
+    #[test]
+    fn its_message_says_who_goes_and_a_list_how_many() {
+        let mut event = an_event("Games", datetime!(2026-12-30 19:00 UTC));
+        let d = &mut event.dates[0];
+        (d.going_count, d.going) = (9, vec![person("Ada"), person("Bo"), person("Cy")]);
+        event.mine.as_mut().unwrap().interested = true;
+        let when = "Wed 30 December, 20:00–21:00, in 7 days";
+        assert_eq!(
+            spoken_in_chat(&event, NOW, &oslo()),
+            format!("Event: Games, {when}. Ada, Bo and 7 more are going. You: Interested")
+        );
+        assert_eq!(
+            spoken(&event, NOW, &oslo()),
+            format!("Games, {when}, 9 going. You: Interested")
+        );
+        // Called off, the card doesn't show who would have gone.
+        event.cancelled = true;
+        let said = spoken_in_chat(&event, NOW, &oslo());
+        assert!(!said.contains("going"), "{said}");
     }
 
     #[test]

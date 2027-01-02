@@ -203,8 +203,6 @@ impl Shell {
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .border_b_1()
-            .border_color(c.line)
             .child(self.header.measure())
             .children(self.render_way_to_sidebar(cx).map(|way| {
                 // As far from the edge as the sidebar's own things.

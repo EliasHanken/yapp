@@ -3,6 +3,7 @@
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
 mod address;
+mod as_it_is;
 mod channel_event;
 mod channel_use;
 mod code_block;
@@ -49,6 +50,9 @@ mod welcome;
 pub mod when;
 
 pub use address::address_spans;
+pub use as_it_is::{
+    MAX_ACTION_TITLE_CHARS, NotAsItIs, line_as_it_is, lines_as_they_are, with_plain_gaps,
+};
 pub use channel_event::{
     EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
     MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,
@@ -56,7 +60,7 @@ pub use channel_event::{
 };
 pub use channel_use::{ChannelUse, ChannelUses, MAX_ROLES_PER_USE};
 pub use code_block::{CodeBlock, code_blocks};
-pub use command_name::{COMMAND_NAME_CHARS, command_name, plain_letters};
+pub use command_name::{COMMAND_NAME_CHARS, command_name, is_command_name, plain_letters};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
@@ -84,13 +88,13 @@ pub use friends::{
     FriendRequestsFrom, MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS,
 };
 pub use game::{
-    GameDigest, GameDigestError, GameLabel, GameLabelError, MAX_GAME_LABEL_CHARS, MAX_GAME_SEATS,
-    MAX_GAMES,
+    GameDigest, GameDigestError, GameLabel, GameLabelError, GameScore, GameScoreError,
+    MAX_GAME_LABEL_CHARS, MAX_GAME_SCORE_CHARS, MAX_GAME_SEATS, MAX_GAMES,
 };
 pub use ids::{
-    AccessTokenId, AppId, AskId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId,
-    CustomEmojiId, DeliveryId, DocCommentId, DocEditId, DocId, DocMentionId, DocPictureId,
-    FriendRequestId, GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError,
+    AccessTokenId, AppId, AskId, AskRunId, AttachmentId, ChannelEventId, ChannelId, ClientAskId,
+    ClientMessageId, CustomEmojiId, DeliveryId, DocCommentId, DocEditId, DocId, DocMentionId,
+    DocPictureId, FriendRequestId, GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError,
     InstallationId, InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId,
     ProfileImageId, ProgramTableId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId,
     SectionId, SessionId, SoundId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId,

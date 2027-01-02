@@ -171,6 +171,23 @@ fn what_a_friend_does_in_a_newer_way_is_unknown() {
     }
 }
 
+/// No `Unknown` of its own: whatever else an agent does, it's working.
+#[test]
+fn a_kind_of_work_from_a_newer_server_is_work() {
+    use yapp_protocol::agent_doing::AgentDoingKind;
+    for newer in ["reviewing", "unknown", ""] {
+        let ServerFrame::AgentDoing(now) = frame(golden_with(
+            "frame_agent_doing",
+            "/d/doing/kind",
+            newer.into(),
+        )) else {
+            panic!("agent.doing");
+        };
+        let doing = now.doing.unwrap();
+        assert_eq!(doing.kind, AgentDoingKind::Working, "{newer}");
+    }
+}
+
 #[test]
 fn a_poll_choice_from_a_newer_server_is_unknown() {
     let m: MessageDto = decode(golden_with(
@@ -536,4 +553,16 @@ fn who_changes_a_doc_on_a_newer_server_may_be_unknown() {
     let newer = golden_with("doc_access", "/changers", "whoever_made_it".into());
     let access: DocAccessResponse = decode(newer);
     assert_eq!(access.changers, DocChangers::Unknown);
+}
+
+#[test]
+fn how_a_step_of_a_job_stands_on_a_newer_server_may_be_unknown() {
+    use yapp_protocol::agent_tabs::StepStands;
+    use yapp_protocol::panels::PanelAnswer;
+    let page = golden_with("panel_page_job", "/job/steps/0/how", "postponed".into());
+    let PanelAnswer::Page { job: Some(job), .. } = decode(page) else {
+        panic!("still a page with its job")
+    };
+    assert_eq!(job.steps[0].how, StepStands::Unknown);
+    assert_eq!(job.steps[1].how, StepStands::Unfinished);
 }

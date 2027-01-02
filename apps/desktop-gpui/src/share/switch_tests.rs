@@ -259,7 +259,10 @@ fn the_line_stays_one_line_with_the_button(cx: &mut TestAppContext) {
         o.cx.simulate_resize(size(px(wide), px(500.0)));
         o.cx.run_until_parked();
         let bar = o.cx.debug_bounds("sharing-bar").expect("the line");
-        assert!(bar.size.height <= px(44.0), "{wide} wide: {bar:?}");
+        assert!(
+            bar.size.height <= px(crate::theme::LAYOUT.header_height),
+            "{wide} wide: {bar:?}"
+        );
         for button in ["sharing-switch", "sharing-more", "sharing-stop"] {
             let button = o.cx.debug_bounds(button).expect(button);
             assert!(button.left() >= bar.left() && button.right() <= bar.right());
@@ -267,19 +270,25 @@ fn the_line_stays_one_line_with_the_button(cx: &mut TestAppContext) {
     }
 }
 
-/// Picks the `nth` on a tab of the app's picker, as you do: `switching`, nothing is picked
+/// Picks `name` on a tab of the app's picker, as you do: `switching`, nothing is picked
 /// before.
-fn picks_there(o: &mut Opened<'_>, (tab, nth): (&'static str, usize), switching: bool) {
+fn picks_there(o: &mut Opened<'_>, tab: &'static str, name: &str, switching: bool) {
     o.run_jobs();
     if switching {
         o.cx.run_until_parked();
         let tab = o.cx.debug_bounds(tab).expect("the tab");
         o.cx.simulate_click(tab.center(), Default::default());
     }
-    let downs = nth + usize::from(switching);
-    for _ in 0..downs {
-        o.cx.simulate_keystrokes("down");
+    let is_picked = |o: &mut Opened<'_>| {
+        o.cx.run_until_parked();
+        tree(o.cx).labelled(name).toggled.as_deref() == Some("True")
+    };
+    for _ in 0..3 {
+        if !is_picked(o) {
+            o.cx.simulate_keystrokes("down");
+        }
     }
+    assert!(is_picked(o), "{name}");
     o.cx.simulate_keystrokes("enter");
     o.cx.run_until_parked();
 }
@@ -291,10 +300,11 @@ fn marked(o: &mut Opened<'_>, slot: ShareSlot) -> Vec<String> {
     o.cx.run_until_parked();
     let shown = tree(o.cx);
     let rows = shown.with_role("RadioButton").into_iter();
-    let marked = rows
+    let mut marked: Vec<_> = rows
         .filter_map(|row| row.label.as_deref()?.strip_suffix(", shared now"))
         .map(str::to_owned)
         .collect();
+    marked.sort();
     o.shell(|s, window, cx| s.close_modal(window, cx));
     marked
 }
@@ -306,18 +316,20 @@ fn everything_names_the_same_after_a_start_and_after_each_switch(cx: &mut TestAp
     o.shell(|s, _, _| s.client.pretend_server_lets_two_share(true));
     // Where it is in the picker, how the picker calls it, and how the line does.
     let (screens, windows) = ("share-tab-0", "share-tab-1");
-    let one = ((screens, 0), "Screen 1", "Screen 1");
-    let two = ((screens, 1), "Screen 2", "Screen 2");
-    let notes = ((windows, 0), "Notes", "“Notes”");
-    for slot in ShareSlot::BOTH {
-        for (nth, (there, name, in_line)) in [one, notes, two, notes, one].into_iter().enumerate() {
+    let one = (screens, "Screen 1", "Screen 1");
+    let two = (screens, "Screen 2", "Screen 2");
+    let notes = (windows, "Notes", "“Notes”");
+    // The first ends on Screen 1, which the second can't show then.
+    let turns = [vec![two, notes, one, notes, one], vec![two, notes, two]];
+    for (slot, turns) in ShareSlot::BOTH.into_iter().zip(turns) {
+        for (nth, (tab, name, in_line)) in turns.into_iter().enumerate() {
             let switching = nth > 0;
             o.shell(|s, window, cx| match (switching, slot) {
                 (true, _) => s.switch_share(slot, window, cx),
                 (false, ShareSlot::First) => s.share_from_keys(window, cx),
                 (false, ShareSlot::Second) => s.share_another(window, cx),
             });
-            picks_there(&mut o, there, switching);
+            picks_there(&mut o, tab, name, switching);
             let says = |o: &mut Opened<'_>, when: &str| {
                 let (line, ends, tile) = o.shell(|s, _, _| {
                     let sign = s.your_sign().expect("you share");
@@ -339,12 +351,17 @@ fn everything_names_the_same_after_a_start_and_after_each_switch(cx: &mut TestAp
             says(&mut o, "at once");
             o.run_jobs();
             says(&mut o, "once it heard");
-            assert_eq!(marked(&mut o, slot), [name], "{slot:?} {nth}");
+            // And what the first shows, where that's on the same tab.
+            let mut shared = vec![name];
+            if slot.is_second() && name == "Screen 2" {
+                shared.insert(0, "Screen 1");
+            }
+            assert_eq!(marked(&mut o, slot), shared, "{slot:?} {nth}");
         }
     }
     let line = o.shell(|s, _, _| s.your_sign().expect("you share").line);
     assert!(
-        line.starts_with("Sharing Screen 1 and Screen 1 in "),
+        line.starts_with("Sharing Screen 1 and Screen 2 in "),
         "{line}"
     );
 }

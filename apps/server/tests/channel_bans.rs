@@ -3,22 +3,12 @@
 //! are told where and until when, never by whom; it ends by itself or when it's lifted.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/doors.rs"]
-mod doors;
-#[path = "support/media.rs"]
-mod media;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod role_support;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+use crate::shared::bot_gateway as bot_ws;
+use crate::shared::doors;
+use crate::shared::media;
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::Duration;
 
@@ -336,7 +326,7 @@ async fn what_waited_as_he_was_kept_out_doesnt_land(pool: PgPool) {
     let c = Ctx::with_config(pool, busy()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let here = c.s.a_general;
-    let mine = c.says(&bob, here, json!({ "body": "mine" })).await;
+    let mine = c.sends(&bob, here, json!({ "body": "mine" })).await;
     let messages = format!("/v1/channels/{here}/messages");
     let one = format!("{messages}/{}", mine.id);
     let new = json!({ "client_message_id": ClientMessageId::new(), "body": "late" });
@@ -389,8 +379,9 @@ async fn an_open_app_loses_it_at_once_and_stays_connected(pool: PgPool) {
 
     c.kept(&alice, here, c.s.bob).await;
     told_to_look(&mut app).await;
-    c.says(&alice, here, json!({ "body": "without bob" })).await;
-    let nearby = c.says(&alice, other, json!({ "body": "with bob" })).await;
+    c.sends(&alice, here, json!({ "body": "without bob" }))
+        .await;
+    let nearby = c.sends(&alice, other, json!({ "body": "with bob" })).await;
     assert_eq!(hears(&mut app).await, Some(nearby.id), "the first he hears");
     // One that can't be told to look again starts over, without the channel.
     let closed = async { while old.next().await.is_some_and(|f| f.is_ok()) {} };
@@ -402,7 +393,9 @@ async fn an_open_app_loses_it_at_once_and_stays_connected(pool: PgPool) {
         StatusCode::NO_CONTENT
     );
     told_to_look(&mut app).await;
-    let back = c.says(&alice, here, json!({ "body": "hello again" })).await;
+    let back = c
+        .sends(&alice, here, json!({ "body": "hello again" }))
+        .await;
     assert_eq!(hears(&mut app).await, Some(back.id));
 }
 
@@ -496,7 +489,9 @@ async fn it_ends_by_itself(pool: PgPool) {
     // And an open app gets the channel back.
     forget_ended(c.srv.state()).await.unwrap();
     told_to_look(&mut app).await;
-    let back = c.says(&alice, here, json!({ "body": "hello again" })).await;
+    let back = c
+        .sends(&alice, here, json!({ "body": "hello again" }))
+        .await;
     assert_eq!(hears(&mut app).await, Some(back.id));
 }
 
@@ -775,10 +770,10 @@ async fn a_bot_can_be_kept_out(pool: PgPool) {
     let here = c.s.a_general;
     let other = insert_channel(&c.pool, c.s.ws_a, "random", "public").await;
     // Said before, and still on its way.
-    c.says(&alice, here, json!({ "body": "early" })).await;
+    c.sends(&alice, here, json!({ "body": "early" })).await;
     c.kept(&alice, here, app.installation.bot.id).await;
-    c.says(&alice, here, json!({ "body": "without it" })).await;
-    let nearby = c.says(&alice, other, json!({ "body": "with it" })).await;
+    c.sends(&alice, here, json!({ "body": "without it" })).await;
+    let nearby = c.sends(&alice, other, json!({ "body": "with it" })).await;
 
     assert_eq!(c.bot_heard(&app.token).await, [nearby.id]);
     assert_eq!(c.bot_says(&app.token, other).await, StatusCode::CREATED);
@@ -798,8 +793,8 @@ async fn a_bot_reads_no_more_than_whoever_holds_its_token(pool: PgPool) {
 
     // Kept out after the bot came: it counts from then on.
     c.kept(&alice, here, c.s.bob).await;
-    let without = c.says(&alice, here, json!({ "body": "without it" })).await;
-    let nearby = c.says(&alice, other, json!({ "body": "with it" })).await;
+    let without = c.sends(&alice, here, json!({ "body": "without it" })).await;
+    let nearby = c.sends(&alice, other, json!({ "body": "with it" })).await;
     let heard = c.bot_heard(&bobs.token).await;
     assert!(heard.contains(&nearby.id) && !heard.contains(&without.id));
     assert_eq!(c.bot_says(&bobs.token, here).await, StatusCode::NOT_FOUND);
@@ -902,7 +897,8 @@ async fn a_webhook_stops_while_whoever_holds_its_address_is_kept_out(pool: PgPoo
     let here = c.s.a_general;
     c.made_admin(&alice, c.s.bob).await;
     let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
-    let body = json!({ "channel_id": here, "name": "Deploys" });
+    let body =
+        json!({ "channel_id": here, "name": "Deploys", "proof": { "password": support::PW } });
     let r = c.ask(&bob, Method::POST, &path, &body).await;
     let made: WebhookCreatedResponse = r.json().await.unwrap();
     let post = async |path: &str| {
@@ -913,7 +909,14 @@ async fn a_webhook_stops_while_whoever_holds_its_address_is_kept_out(pool: PgPoo
     c.kept(&alice, here, c.s.bob).await;
     assert_eq!(post(&made.secrets.path).await, StatusCode::NOT_FOUND);
     let path = format!("/v1/webhooks/{}/regenerate", made.webhook.id);
-    let r = c.ask(&alice, Method::POST, &path, &json!({})).await;
+    let r = c
+        .ask(
+            &alice,
+            Method::POST,
+            &path,
+            &json!({ "proof": { "password": support::PW } }),
+        )
+        .await;
     let renewed: WebhookCreatedResponse = r.json().await.unwrap();
     assert!(post(&renewed.secrets.path).await.is_success());
 }
@@ -923,7 +926,8 @@ async fn a_webhook_stays_where_it_posts_and_a_maker_in_their_room(pool: PgPool) 
     let c = Ctx::with_config(pool, busy()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let (ws, here) = (c.s.ws_a, c.s.a_general);
-    let body = json!({ "channel_id": here, "name": "Deploys" });
+    let body =
+        json!({ "channel_id": here, "name": "Deploys", "proof": { "password": support::PW } });
     let path = format!("/v1/workspaces/{ws}/webhooks");
     let r = c.ask(&alice, Method::POST, &path, &body).await;
     assert_eq!(r.status(), StatusCode::CREATED);

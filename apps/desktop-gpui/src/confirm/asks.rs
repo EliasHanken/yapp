@@ -64,7 +64,9 @@ pub fn ban(name: &str, workspace: &str) -> Ask {
         title: format!("Ban {name} from {workspace}?"),
         detail: format!(
             "{name} is removed at once and can't join again, even with an invite, until \
-             someone unbans them. The ban is in the moderation log."
+             someone unbans them. Bots and webhooks they set up here may stop until an admin \
+             gives them a new token or URL, and their agents leave. Unbanning doesn't bring those \
+             back. The ban is in the moderation log."
         ),
         action: "Ban",
     }
@@ -407,9 +409,25 @@ pub enum Ends<'a> {
     OtherFolder(&'a str),
 }
 
-/// Starting `program` in `folder` for the bot or panel `name`, which cuts off what it `ends`. The
-/// folder is on a line of its own and in quotes: its name may be somebody else's words.
-pub fn start_here(name: &str, program: &str, folder: &str, ends: Ends<'_>) -> Ask {
+/// Starting `program` in `folder` for the bot or panel `name`, and that of the `game`
+/// beside it if there's one, which cuts off what it `ends`. The folder is on a line of its own and in quotes: its name may be somebody else's words.
+pub fn start_here(
+    name: &str,
+    program: &str,
+    game: Option<&str>,
+    folder: &str,
+    ends: Ends<'_>,
+) -> Ask {
+    let (programs, they) = match game {
+        None => (format!("\u{201c}{program}\u{201d}"), "It"),
+        Some(game) => {
+            let both = format!(
+                "two programs, \u{201c}{program}\u{201d} for the panel and \u{201c}{game}\u{201d} \
+                 for the game,"
+            );
+            (both, "They")
+        }
+    };
     let ends = match ends {
         Ends::Nothing => String::new(),
         Ends::Computer(name) => format!(" {name} was linked to it before. It ends there."),
@@ -425,7 +443,7 @@ pub fn start_here(name: &str, program: &str, folder: &str, ends: Ends<'_>) -> As
     Ask {
         title: format!("Start {name} on this computer?"),
         detail: format!(
-            "YAPP starts \u{201c}{program}\u{201d} in this folder:\n{folder}\nIt can do all that \
+            "YAPP starts {programs} in this folder:\n{folder}\n{they} can do all that \
              you can do on this computer, such as read and change your files{yapps}. Start only \
              what you asked your AI for.{ends}"
         ),
@@ -449,14 +467,123 @@ pub fn remove_official_app(name: &str, app: &str, workspace: &str) -> Ask {
     }
 }
 
-/// Replacing the token of the bot `name`.
-pub fn new_bot_token(name: &str) -> Ask {
+/// Replacing the token of the bot `name` in `workspace`.
+pub fn new_bot_token(name: &str, workspace: &str) -> Ask {
     Ask {
-        title: format!("Make a new token for {name}?"),
+        title: format!("Make a new token for {name} in {workspace}?"),
         detail: "The current token stops working at once, so the bot is offline until \
                  whoever runs it has the new one."
             .into(),
         action: "Make new token",
+    }
+}
+
+/// Giving `name` a token in `workspace` when it has none, which sends what happens here to
+/// `sends_to`, if anywhere.
+pub fn token_it_lacks(name: &str, workspace: &str, sends_to: Option<&str>) -> Ask {
+    let mut detail =
+        "It has none now, so its bot is offline. Whoever runs it needs this one.".to_owned();
+    if let Some(host) = sends_to {
+        detail.push_str(&format!(
+            " YAPP sends it what happens here, at {host}: check that this is still theirs."
+        ));
+    }
+    Ask {
+        title: format!("Make a new token for {name} in {workspace}?"),
+        detail,
+        action: "Make new token",
+    }
+}
+
+/// Ending the token you made for the bot `name` in `place`.
+pub fn end_bot_key(name: &str, place: &str) -> Ask {
+    Ask {
+        title: format!("End {name} in {place}?"),
+        detail: "Its token stops working at once, so the bot is offline until somebody makes it a \
+                 new one. Its messages stay."
+            .into(),
+        action: "End",
+    }
+}
+
+/// The same for one that a linked computer runs: an agent, or a panel of your own.
+pub fn end_linked_key(name: &str, place: &str) -> Ask {
+    Ask {
+        title: format!("End {name} in {place}?"),
+        detail: "Its computer is unlinked at once, so it's offline until you link one again. Its \
+                 messages stay."
+            .into(),
+        action: "End",
+    }
+}
+
+/// Ending the address of the webhook `name` in `place`.
+pub fn end_webhook_key(name: &str, place: &str) -> Ask {
+    Ask {
+        title: format!("End {name} in {place}?"),
+        detail: "Its URL and GitHub secret stop working at once, so nothing can post to it until \
+                 it has new ones. Its messages stay."
+            .into(),
+        action: "End",
+    }
+}
+
+/// Ending all `count` of them.
+pub fn end_all_keys(count: usize) -> Ask {
+    Ask {
+        title: format!("End all {count}?"),
+        detail: "They stop at once, for everyone who uses them, and agents' computers are \
+                 unlinked. Each needs a new token, URL or code to go on. Their messages stay."
+            .into(),
+        action: "End all",
+    }
+}
+
+/// Installing the app `name` in `workspace`, with your password.
+pub fn install_app(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Install {name} in {workspace}?"),
+        detail: "This makes a token for whoever runs it. Its bot signs in with that, without you."
+            .into(),
+        action: "Install",
+    }
+}
+
+/// What's said when another review came while the password for `name`'s was asked for.
+pub fn not_installed(name: &str) -> String {
+    format!("{name} wasn't installed: another app came in between. Look it over and try again.")
+}
+
+/// Making a panel or bot of your own called `name` in `workspace`, with your password.
+pub fn make_your_own(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Make {name} in {workspace}?"),
+        detail: "This makes a code too. The computer you use it on runs it, without you signing \
+                 in there."
+            .into(),
+        action: "Make it",
+    }
+}
+
+/// Making a code that links a computer to `name` in `workspace`, with your password.
+pub fn new_link_code(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Make a code for {name} in {workspace}?"),
+        detail: "The computer you use it on runs it from then on, without you signing in there. \
+                 A computer linked before that stops."
+            .into(),
+        action: "Make code",
+    }
+}
+
+/// Linking this computer to `name` in `workspace` to start it here, with your password.
+pub fn link_to_start(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Link this computer to {name} in {workspace}?"),
+        detail: "It runs here from then on, without you signing in for it. Starting it again \
+                 takes no password while this computer stays linked."
+            .into(),
+        action: "Start it",
     }
 }
 
@@ -480,14 +607,33 @@ pub fn leave_uncopied() -> Ask {
     }
 }
 
-/// Giving the webhook `name` a new URL.
-pub fn new_webhook_url(name: &str) -> Ask {
+/// Giving the webhook `name` in `workspace` a new URL.
+pub fn new_webhook_url(name: &str, workspace: &str) -> Ask {
     Ask {
-        title: format!("Make a new URL for {name}?"),
+        title: format!("Make a new URL for {name} in {workspace}?"),
         detail: "Its URL and GitHub secret stop working at once, so whatever posts to it \
                  fails until it has the new ones."
             .into(),
         action: "Make new URL",
+    }
+}
+
+/// Giving the webhook `name` in `workspace` an address when it has none.
+pub fn url_it_lacks(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Make a new URL for {name} in {workspace}?"),
+        detail: "It has none now, so nothing can post to it. Whatever posts to it needs this one."
+            .into(),
+        action: "Make new URL",
+    }
+}
+
+/// Making the webhook `name`, which posts in `channel` of `workspace`, with your password.
+pub fn make_webhook(name: &str, workspace: &str, channel: &str) -> Ask {
+    Ask {
+        title: format!("Make the webhook {name} in {workspace}?"),
+        detail: format!("Whoever has its URL can post in {channel}, without signing in."),
+        action: "Make webhook",
     }
 }
 
@@ -770,6 +916,9 @@ mod tests {
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
+        let ends = "Bots and webhooks they set up here may stop until an admin gives them a new token \
+                    or URL, and their agents leave. Unbanning doesn't bring those back.";
+        assert!(ban("Markus", "Gamers").detail.contains(ends));
         let removes = remove_from_channel("Markus", "markus2", "secret").title;
         assert_eq!(removes, "Remove Markus (@markus2) from #secret?");
         assert!(block("Markus").title.contains("Markus"));

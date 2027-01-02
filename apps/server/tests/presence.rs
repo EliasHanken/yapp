@@ -2,8 +2,7 @@
 //! status; the choice is stored, being connected is not.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use std::time::Duration;
 
@@ -234,6 +233,7 @@ pub(crate) fn registration(
         wants_panels: false,
         wants_later: false,
         wants_games_together: false,
+        wants_games_score: false,
         wants_live_lines: false,
     }
 }

@@ -4,14 +4,10 @@
 //! with the person, share and camera don't.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/media.rs"]
-mod media;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+use crate::shared::media;
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
+use crate::shared::voice;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -467,6 +463,7 @@ fn sit_a_guest(hub: &Hub, room: ChannelId) -> tokio::sync::mpsc::Receiver<Encode
         wants_panels: false,
         wants_later: false,
         wants_games_together: false,
+        wants_games_score: false,
         wants_live_lines: false,
     });
     let arrival = Arrival::new(hub.seat_turn(), false, false);

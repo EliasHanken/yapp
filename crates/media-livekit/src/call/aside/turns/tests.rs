@@ -7,13 +7,10 @@ use std::sync::Arc;
 use livekit::prelude::*;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::prelude::{AudioSourceOptions, RtcAudioSource};
-use yapp_client_core::call::{CallEvents, PersonVolumes};
 
 use super::*;
-use crate::direct::{Beside, Patience};
 use crate::gate::{Gate, Gated};
 use crate::noise::{CaptureNoise, FRAME};
-use crate::own_volumes::OwnVolumes;
 
 const PIECE: Duration = Duration::from_millis(10);
 
@@ -77,15 +74,7 @@ impl You {
         let track = LocalAudioTrack::create_audio_track("microphone", source.clone());
         let gate = Gate::default();
         let microphone = Microphone::new(track, gate.clone(), send, true, Arc::new(|_| {}), None);
-        let direct = Direct::new(Beside {
-            source,
-            voices: Arc::default(),
-            own_volumes: Arc::new(OwnVolumes::new(false, PersonVolumes::new())),
-            hear: None,
-            set_chain: None,
-            events: CallEvents::channel().0,
-            patience: Patience::default(),
-        });
+        let direct = Direct::alone(source);
         direct.send(send);
         let aside = microphone.new_aside();
         microphone.tried_aside();
@@ -154,6 +143,7 @@ impl You {
             ..self.way
         };
         self.turns.go_on(self.held, way, self.now);
+        self.microphone.hand_over_at_once(&self.direct);
         let room = You::is_open(&self.microphone.track());
         let aside = You::is_open(&self.aside);
         let mut said_for = None;

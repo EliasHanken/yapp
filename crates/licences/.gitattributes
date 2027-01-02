@@ -1,0 +1,5 @@
+# The same bytes on every system, and folded away in a pull request: a script writes them.
+*.txt text eol=lf
+by-hand.toml text eol=lf
+texts/*.txt linguist-generated
+built-in.txt linguist-generated

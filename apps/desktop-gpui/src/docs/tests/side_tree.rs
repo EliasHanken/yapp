@@ -216,10 +216,10 @@ fn without_room_it_lies_over_the_page_until_you_chose(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, false);
     f.is_wide(1400.0);
     f.reads_in_bosses();
-    // The rail and the sidebar are 292 wide, and it takes 240.
+    // The rail and the sidebar are 308 wide, with 8 at the other side, and it takes 240.
     for wide in (900..1400).step_by(20) {
         f.is_wide(wide as f32);
-        let text = wide as f32 - 292.0 - 240.0 - 48.0;
+        let text = wide as f32 - 316.0 - 240.0 - 48.0;
         assert_eq!(f.has_tree(), text >= 520.0, "{wide}");
     }
     f.is_wide(1400.0);
@@ -519,4 +519,29 @@ fn a_draw_doesnt_go_through_the_list_for_each_row(cx: &mut TestAppContext) {
     assert!(f.has_tree());
     // The page's own text takes a few steps too.
     assert_eq!(f.steps() / PAGES, 1, "the tree beside a page");
+}
+
+#[gpui::test]
+fn the_tree_and_the_page_each_say_theyre_loading(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.is_wide(1400.0);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        kept.slow_lists = Some(Default::default());
+        kept.slow_pages = Some(Default::default());
+    }
+    let doc = f.kept.lock().unwrap().docs[0][0].summary.clone();
+    f.mentioned_in((doc.workspace_id, doc.id), None);
+    f.keys("enter");
+    f.o.cx.executor().advance_clock(Duration::from_millis(151));
+    f.o.cx.run_until_parked();
+    assert!(f.has_tree());
+    let tree = a11y_tree::tree(f.o.cx);
+    let says = tree.with_role("Status").into_iter();
+    let says: Vec<_> = says
+        .filter(|n| n.label.as_deref() == Some("Loading…"))
+        .map(|n| &n.key)
+        .collect();
+    assert_eq!(says.len(), 2, "{:#?}", f.named());
+    assert_ne!(says[0], says[1]);
 }

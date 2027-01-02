@@ -21,11 +21,13 @@ use crate::settings::ai_tools::notice_line;
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
+use crate::ui::focus::says_disabled;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 
 /// How high the cards are before they scroll.
 const CARDS_HIGH: Pixels = px(460.0);
@@ -35,11 +37,12 @@ const SHOWN_CHOICES: usize = 8;
 
 impl Render for DocAccess {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let (t, c) = (self.theme, self.theme.colors);
         let title = format!("Who can see and change {}", self.target.doc.title);
         let title = SharedString::from(title);
         let cards = match &self.here {
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => {
                 let retry =
                     retry_button("doc-access-retry", &t).on_click(cx.listener(|this, _, _, cx| {
@@ -250,7 +253,7 @@ impl DocAccess {
                 true => chip.on_click(
                     cx.listener(move |this, _, _, cx| this.change(|d| d.flip(what, id), cx)),
                 ),
-                false => chip.opacity(0.5).cursor_default(),
+                false => says_disabled(chip).opacity(0.5).cursor_default(),
             }
         });
         let chips: Vec<_> = chips.collect();

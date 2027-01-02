@@ -1,5 +1,5 @@
 //! Temporary voice rooms in the app (docs/plans/2026-12-22-temporary-rooms.md): making
-//! one and being in it with one press, from under the workspace's channels, ⌘K or ⌘J;
+//! one and being in it with one press, from under the workspace's channels, ⌘K or ⇧⌘J;
 //! what it says about its messages; and ending it, asked first. In the lists and once
 //! you're in it, a room is a voice channel.
 
@@ -120,6 +120,7 @@ impl Shell {
             };
         }
         let client = self.client.clone();
+        let press = client.pressed_to_join();
         let job = self
             .rt
             .spawn(async move { client.start_room(ws, private).await });
@@ -131,7 +132,10 @@ impl Shell {
                     Ok(Ok(room)) => {
                         this.reload_workspaces();
                         this.select_channel(room, cx);
-                        this.join_voice(room, cx);
+                        // Not if you've gone to a call on another server meanwhile.
+                        if this.client.still_to_join(press) {
+                            this.join_voice(room, cx);
+                        }
                     }
                     Ok(Err(e)) => this.show_failure(Some(WHAT), &e, cx),
                     Err(e) => this.show_problem(format!("{WHAT}: {e}")),
@@ -231,6 +235,8 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+mod press_tests;
 #[cfg(test)]
 pub(crate) mod shell_tests;
 

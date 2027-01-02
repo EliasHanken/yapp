@@ -23,7 +23,7 @@ use crate::servers::Servers;
 
 pub enum Source {
     Fixture { path: PathBuf, user: UserId },
-    Live { servers: Servers },
+    Live { servers: Box<Servers> },
 }
 
 pub enum Opened {
@@ -60,12 +60,30 @@ pub fn source_from_env() -> Result<Source, String> {
         .keeping_sessions_in(token_store())
         .calling_with(Arc::new(engine))
         .hearing_with(speech);
+    let servers = as_tried(servers, |name| std::env::var(name).ok())?;
+    Ok(Source::Live {
+        servers: Box::new(servers),
+    })
+}
+
+/// `servers`, with what a dev build is asked by `var` to try: shorter times alone in a call
+/// (`dev_alone.rs`), and calls straight between two computers (`dev_direct.rs`).
+pub(crate) fn as_tried(
+    servers: Servers,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Servers, String> {
     #[cfg(debug_assertions)]
-    let servers = {
-        let alone = std::env::var(crate::dev_alone::VAR).ok();
-        servers.staying_alone_for(crate::dev_alone::times(alone.as_deref())?)
-    };
-    Ok(Source::Live { servers })
+    {
+        let alone = crate::dev_alone::times(var(crate::dev_alone::VAR).as_deref())?;
+        let direct = crate::dev_direct::asked(var(crate::dev_direct::VAR).as_deref())?;
+        Ok(servers.staying_alone_for(alone).trying_direct(direct))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // Nothing to ask for.
+        drop(var);
+        Ok(servers)
+    }
 }
 
 /// Calls through this machine's devices and screens. A dev build reads two variables with
@@ -227,7 +245,9 @@ mod tests {
             std::fs::write(&file, saved).unwrap();
             std::fs::write(folder.join("session.token"), session).unwrap();
             let servers = Servers::new(Some(server.clone()), dir.path().into());
-            rt.block_on(open(Source::Live { servers }))
+            rt.block_on(open(Source::Live {
+                servers: Box::new(servers),
+            }))
         };
         assert!(matches!(opens(&session, 99), Ok(Opened::TooOld)));
         let damaged = opens(&session, -3).err();
@@ -284,6 +304,37 @@ mod tests {
         } else {
             let all = [&screen, &both, &no_sounds, &quiet];
             assert_eq!(all, [&real; 4]);
+        }
+    }
+
+    /// What we ship goes direct for nobody, whatever is set; nor does a dev build that isn't
+    /// asked to.
+    #[test]
+    fn only_a_debug_build_that_is_asked_to_speaks_direct_calls() {
+        use yapp_protocol::version::{CALLS_DIRECT, app_features};
+        let speaks = |value: Option<&'static str>| {
+            let var = move |name: &str| {
+                value
+                    .filter(|_| name == "YAPP_TEST_DIRECT")
+                    .map(str::to_owned)
+            };
+            let server = Url::parse("https://chat.example.org").unwrap();
+            let servers = as_tried(Servers::new(None, PathBuf::from("/data/yapp")), var)?;
+            Ok::<_, String>(servers.config(server).features)
+        };
+        assert!(!app_features().contains(&CALLS_DIRECT), "switched off");
+        for not_asked in [None, Some(""), Some("off")] {
+            assert_eq!(speaks(not_asked), Ok(app_features()), "{not_asked:?}");
+        }
+        if cfg!(debug_assertions) {
+            let asked = speaks(Some("on")).unwrap();
+            let (last, usual) = asked.split_last().unwrap();
+            assert_eq!((*last, usual), (CALLS_DIRECT, &app_features()[..]));
+            assert!(speaks(Some("yes")).is_err(), "said, not guessed");
+        } else {
+            for asked in ["on", "1", "true", "yes", CALLS_DIRECT] {
+                assert_eq!(speaks(Some(asked)), Ok(app_features()), "{asked}");
+            }
         }
     }
 

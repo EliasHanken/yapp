@@ -8,6 +8,7 @@
 /// templates: a `:name` segment stands for any one segment.
 const ROUTES: &[&str] = &[
     "/v1/bot/me",
+    "/v1/bot/token",
     "/v1/bot/gateway",
     "/v1/bot/members",
     "/v1/bot/channels/:id/messages",

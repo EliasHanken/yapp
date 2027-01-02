@@ -8,15 +8,16 @@ use gpui::{ClipboardItem, Context, Entity, ScrollHandle, Subscription};
 use time::OffsetDateTime;
 use yapp_domain::with_hidden_characters_written_out;
 use yapp_helper_program::talk::Found;
-use yapp_protocol::making::LinkedComputerDto;
+use yapp_protocol::making::{AppLinkDto, LinkedComputerDto};
 
 use super::line::{self, System};
 use super::{Code, Kind, Making, MakingEvent, Start, Step};
-use crate::confirm::Confirmation;
 use crate::confirm::asks::{self, Ends};
+use crate::confirm::{Confirmation, first_prove};
 use crate::file_dialog;
 use crate::going_here::kept::Kept;
 use crate::going_here::{self, GoingHere, One};
+use crate::password_sheet::Given;
 
 /// What's shown of a program and what it's started with. A question that leaves some of it out
 /// isn't asked.
@@ -178,7 +179,12 @@ impl Making {
                 start.name
             ));
         }
-        if shown(&found.run).is_none() {
+        if found
+            .game
+            .iter()
+            .chain([&found.run])
+            .any(|run| shown(run).is_none())
+        {
             return Err(
                 "What this folder starts is too long to show you here. Ask your AI to make it \
                  shorter."
@@ -207,6 +213,7 @@ impl Making {
             is_bot: found.is_bot,
             folder,
             run: found.run,
+            game: found.game,
             with_yapp: before.is_some_and(|before| before.with_yapp),
             server: link.as_ref().map_or(address, |link| link.server.clone()),
         };
@@ -242,6 +249,7 @@ impl Making {
             );
         };
         let program = shown(&what.run).unwrap_or_default();
+        let game = what.game.as_deref().and_then(shown);
         let cuts_off = match &ends {
             None => Ends::Nothing,
             Some(computer) if self.is_our_other_folder(&what, computer, cx) => {
@@ -249,7 +257,7 @@ impl Making {
             }
             Some(computer) => Ends::Computer(&computer.name),
         };
-        let ask = asks::start_here(&start.name, &program, &folder, cuts_off);
+        let ask = asks::start_here(&start.name, &program, game.as_deref(), &folder, cuts_off);
         let yes =
             move |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| match needs_code {
                 true => this.start_anew(what.clone(), ends.clone(), cx),
@@ -281,22 +289,16 @@ impl Making {
         }
         let (client, which) = (self.client.clone(), what.installation);
         self.ask(
+            Given::nothing(),
             async move { client.app_link(which).await },
             move |this, link, cx| {
+                let known = cuts_off_only(&link, named.as_ref());
                 let Step::Start(start) = &mut this.step else {
                     return;
                 };
                 start.link = Some(link);
-                let known = match (start.linked_to(), &named) {
-                    (Some(now), Some(named)) => {
-                        (&now.name, now.linked_at) == (&named.name, named.linked_at)
-                    }
-                    // Nobody is cut off.
-                    (None, _) => true,
-                    (Some(_), None) => false,
-                };
                 match known {
-                    true => this.start_with_a_code(what, cx),
+                    true => this.start_with_a_code(what, named, cx),
                     false => this.ask_first(what, true, cx),
                 }
             },
@@ -304,20 +306,64 @@ impl Making {
         );
     }
 
-    /// Start `what` with the code that waits, or a new one.
-    fn start_with_a_code(&mut self, what: Kept, cx: &mut Context<Self>) {
+    /// Start `what` with the code that waits, or a new one, which takes their password.
+    fn start_with_a_code(
+        &mut self,
+        what: Kept,
+        named: Option<LinkedComputerDto>,
+        cx: &mut Context<Self>,
+    ) {
         let Step::Start(start) = &self.step else {
             return;
         };
         let waits = matches!(start.code_now(), Code::Waits(_));
         let code = start.code.as_ref().filter(|_| waits);
-        match code.map(|code| code.code.clone()) {
-            Some(code) => self.starts_going(what, Some(code), cx),
-            None => self.new_code_then(
-                move |this, code, cx| this.starts_going(what, Some(code), cx),
-                cx,
-            ),
+        if let Some(code) = code.map(|code| code.code.clone()) {
+            return self.starts_going(what, Some(code), cx);
         }
+        let ask = asks::link_to_start(&start.name, &self.workspace_name);
+        let client = self.client.clone();
+        let asks = first_prove(ask, &client, self, cx, move |this: &mut Self, given, cx| {
+            this.start_with_a_new_code(what.clone(), named.clone(), given, cx)
+        });
+        self.first(asks, cx);
+    }
+
+    /// Who is linked is looked at once more: typing a password takes a while.
+    fn start_with_a_new_code(
+        &mut self,
+        what: Kept,
+        named: Option<LinkedComputerDto>,
+        mut given: Given,
+        cx: &mut Context<Self>,
+    ) {
+        let (client, which, proof) = (self.client.clone(), what.installation, given.proof());
+        self.ask(
+            given,
+            async move {
+                let link = client.app_link(which).await?;
+                let code = match cuts_off_only(&link, named.as_ref()) {
+                    true => Some(client.new_link_code(which, proof).await?),
+                    false => None,
+                };
+                Ok((link, code))
+            },
+            move |this, (link, code), cx| {
+                let Step::Start(start) = &mut this.step else {
+                    return;
+                };
+                start.link = Some(link);
+                let Some(code) = code else {
+                    return this.ask_first(what, true, cx);
+                };
+                let word = code.code.clone();
+                start.waits_for(code);
+                // An answer on its way knows only the code before.
+                this.watch(cx);
+                this.starts_going(what, Some(word), cx);
+            },
+            cx,
+        );
     }
 
     fn starts_going(&mut self, what: Kept, code: Option<String>, cx: &mut Context<Self>) {
@@ -364,6 +410,13 @@ impl Making {
         }
         cx.notify();
     }
+}
+
+/// Whether a code for `link` cuts off nobody but the computer that was `named`.
+fn cuts_off_only(link: &AppLinkDto, named: Option<&LinkedComputerDto>) -> bool {
+    let who = |computer: &LinkedComputerDto| (computer.name.clone(), computer.linked_at);
+    let now = link.computer.as_ref().map(who);
+    now.is_none() || now == named.map(who)
 }
 
 /// The program and what it's started with, on one line; `None` if that's too much to show. Parts

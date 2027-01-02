@@ -7,7 +7,7 @@ use yapp_domain::{Switch, Switches};
 
 use super::*;
 use crate::a11y_tree::{self, A11yNode};
-use crate::form::testing::{ClosesWindow, offline_client};
+use crate::form::testing::{Asked, ClosesWindow, offline_client};
 use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
@@ -15,8 +15,10 @@ use crate::shell_fixture::{Opened, open, workspace};
 mod half_made;
 mod inside;
 mod keys_in_lists;
+mod links;
 mod lists;
 mod look;
+mod narrow;
 mod secrets;
 mod sound_form;
 mod time_out;
@@ -49,13 +51,24 @@ fn page_on(cx: &mut TestAppContext, me: Standing, first: RunPage, has_all: bool)
 /// [`page_on`], over this client.
 fn page_of(
     cx: &mut TestAppContext,
+    served: (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+    me: Standing,
+    first: RunPage,
+    has_all: bool,
+) -> Page<'_> {
+    page_in(cx, served, WorkspaceId::new(), me, first, has_all)
+}
+
+/// [`page_of`], of this workspace.
+fn page_in(
+    cx: &mut TestAppContext,
     (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+    workspace: WorkspaceId,
     me: Standing,
     first: RunPage,
     has_all: bool,
 ) -> Page<'_> {
     cx.update(crate::keys::bind_keys);
-    let workspace = WorkspaceId::new();
     if has_all {
         client.pretend_all_to_run(workspace, me);
     }
@@ -120,6 +133,27 @@ fn a_screen_reader_finds_what_each_page_explains_once(cx: &mut TestAppContext) {
         let tree = a11y_tree::tree(p.cx);
         assert!(tree.has("Note", tab.description()), "{tab:?}");
         assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+    }
+}
+
+/// In the smallest window "Deleted" was cut to "Dele…".
+#[gpui::test]
+fn the_logs_kinds_are_whole_words_in_the_smallest_window(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Log);
+    p.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    p.cx.run_until_parked();
+    for kind in ["All", "Bans", "Deleted", "Roles", "Reports"] {
+        let drawn = p.cx.debug_bounds(format!("log-kind-{kind}").leak());
+        let drawn = drawn.expect("drawn").size.width;
+        let words = p.cx.update(|window, cx| {
+            let small = crate::appearance::theme(window, cx).size.small;
+            let mut font = crate::ui_font::ui_font();
+            font.weight = gpui::FontWeight::SEMIBOLD;
+            crate::ui_font::width_of(window.text_system(), kind, small, font)
+        });
+        // Its frame, and the same room at both sides.
+        let around = (Theme::space(2) + px(1.0)) * 2.0;
+        assert!(drawn >= words + around, "{kind}: {drawn} for {words}");
     }
 }
 
@@ -225,6 +259,48 @@ fn and_every_line_that_says_what_to_know(cx: &mut TestAppContext) {
         tree.explains(says);
         assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
     }
+}
+
+/// Why someone is banned or timed out is read, for each: the same reason may be two people's.
+#[gpui::test]
+fn why_someone_is_kept_out_is_read(cx: &mut TestAppContext) {
+    use time::macros::datetime;
+    use yapp_protocol::http::BanDto;
+    use yapp_protocol::peace::TimeoutDto;
+
+    use crate::shell_fixture::person;
+    let at = datetime!(2026-12-18 12:00 UTC);
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Bans);
+    p.view.update(p.cx, |p, cx| {
+        let ban = |name| BanDto {
+            user: person(name),
+            banned_by: Some(person("Mo")),
+            reason: "spam".into(),
+            at,
+        };
+        p.bans = Some(Remote::Loaded(["Bob", "Tom"].map(ban).into()));
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(tree.has("Note", "by Mo: spam"));
+    assert_eq!(tree.times_said("by Mo: spam"), 2);
+
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    p.view.update(p.cx, |p, cx| {
+        let out = TimeoutDto {
+            user: person("Bob"),
+            until: at,
+            reason: "shouting".into(),
+        };
+        p.peace.timeouts = Some(Remote::Loaded(vec![out]));
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    let why = tree.with_role("Note").into_iter();
+    let why = why.filter_map(|n| n.label.as_deref());
+    let why: Vec<_> = why.filter(|l| l.starts_with("Timed out until ")).collect();
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].ends_with(": shouting"), "{why:?}");
 }
 
 #[test]

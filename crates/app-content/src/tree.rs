@@ -9,7 +9,7 @@
 
 mod lines;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use time::UtcOffset;
 use yapp_domain::{ChannelId, UserId};
@@ -32,14 +32,19 @@ pub(crate) struct Limits {
     pub nodes: usize,
     /// All its text together, in characters.
     pub chars: usize,
-    /// Lines in its text nodes together.
+    /// Lines of its text together, without its rows.
     lines: usize,
     /// People, each time they're named.
     pub people: usize,
     /// Buttons outside rows, or why there can be none.
     pub buttons: Result<usize, &'static str>,
-    /// Whether it may hold `rows`, charts and small text. An app from before them would leave a hole.
-    rows: bool,
+    /// Whether it's a panel's page, which alone holds lines and small text, and buttons and
+    /// what runs by itself on its rows.
+    page: bool,
+    /// Rows of all its lists together. A widget has none: an app from before them would leave a
+    /// hole there, and in a card words stand in ([`crate::stand_in`]).
+    rows: usize,
+    pub charts: usize,
     /// How many problems to tell of: all that's wrong with a page, else the first.
     problems: usize,
 }
@@ -51,19 +56,23 @@ const WIDGET: Limits = Limits {
     lines: 64 * TEXT_LINES,
     people: TOTAL_PEOPLE,
     buttons: Ok(5),
-    rows: false,
+    page: false,
+    rows: 0,
+    charts: 0,
     problems: 1,
 };
 
 const CARD: Limits = Limits {
     what: "a card",
-    nodes: 32,
-    chars: 2_000,
+    nodes: 40,
+    chars: 3_500,
     lines: 40,
     people: TOTAL_PEOPLE,
     // An app that doesn't know cards skips them whole, and must still show the buttons.
     buttons: Err("a card holds no buttons: put them beside it, as components"),
-    rows: false,
+    page: false,
+    rows: 30,
+    charts: 1,
     problems: 1,
 };
 
@@ -74,7 +83,10 @@ pub(crate) const PAGE: Limits = Limits {
     lines: 150 * TEXT_LINES,
     people: 200,
     buttons: Ok(15),
-    rows: true,
+    page: true,
+    // As many as it has room for.
+    rows: 150,
+    charts: CHARTS,
     problems: MAX_PROBLEMS,
 };
 
@@ -194,12 +206,36 @@ impl Named {
     }
 }
 
+/// Puts whom `who` has for an id in its place, wherever `content` names people.
+pub fn name(content: &mut [WidgetNode], who: &HashMap<UserId, UserId>) {
+    let put = |id: &mut UserId| {
+        if let Some(who) = who.get(id) {
+            *id = *who;
+        }
+    };
+    for node in content {
+        match node {
+            WidgetNode::List { items } => name(items, who),
+            WidgetNode::People { ids, .. } => ids.iter_mut().for_each(put),
+            WidgetNode::Rows { rows } => {
+                for row in rows {
+                    let pressed = row.button.iter_mut().flat_map(|b| &mut b.on);
+                    row.person.iter_mut().chain(pressed).for_each(put);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The words in `content`, a line each, in reading order: what it says without the app.
-/// For the people and channels, which are ids, see [`Named`].
+/// For the people and channels, which are ids, see [`Named`]. What stands in for a block isn't
+/// in it, as the block is.
 pub fn words(content: &[WidgetNode]) -> Vec<String> {
     let mut out = Vec::new();
     for node in content {
         match node {
+            node if node.stands_in() => {}
             WidgetNode::Heading { text } | WidgetNode::Text { text, .. } => out.push(text.clone()),
             WidgetNode::List { items } => out.extend(words(items)),
             WidgetNode::KeyValue { rows } => {
@@ -222,7 +258,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
     out
 }
 
-fn row_words(row: &PanelRow) -> String {
+pub(crate) fn row_words(row: &PanelRow) -> String {
     let texts = [
         &row.lead,
         &row.title,
@@ -290,6 +326,7 @@ enum Total {
     People,
     Buttons,
     InSheets,
+    Rows,
     Charts,
 }
 
@@ -300,6 +337,7 @@ struct Check<'a> {
     lines: usize,
     people: usize,
     charts: usize,
+    in_rows: usize,
     /// The names of the buttons outside rows.
     buttons: HashSet<&'a str>,
     rows: HashSet<&'a str>,
@@ -321,6 +359,7 @@ impl<'a> Check<'a> {
             lines: 0,
             people: 0,
             charts: 0,
+            in_rows: 0,
             buttons: HashSet::new(),
             rows: HashSet::new(),
             sheets: HashSet::new(),
@@ -354,6 +393,7 @@ impl<'a> Check<'a> {
                 Total::People => "Show fewer people, or only say how many.",
                 Total::Buttons => "Take some out, or put them on rows.",
                 Total::InSheets => "Show the last ones, or the part that matters.",
+                Total::Rows => "Show the ones that matter, and say how many more there are.",
                 Total::Charts => "Show fewer, or put several series in one chart.",
             };
             let what = format!("From here on it's too much: {rule}.");
@@ -432,6 +472,12 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// "Put it on the page itself."
+    fn itself(&self, put: &str) -> String {
+        let place = self.limits.what.trim_start_matches("a ");
+        format!("{put} on the {place} itself.")
+    }
+
     fn style(&mut self, style: ButtonStyle, at: &str) {
         if style == ButtonStyle::Unknown {
             let rule = "primary, secondary or danger";
@@ -457,8 +503,17 @@ impl<'a> Check<'a> {
     fn node(&mut self, node: &'a WidgetNode, depth: usize, at: &str) {
         match node {
             WidgetNode::Heading { text } => self.line(text, SHORT_CHARS, at, "text"),
-            WidgetNode::Text { text, small } => {
-                if *small && !self.limits.rows {
+            WidgetNode::Text {
+                text,
+                small,
+                stands_in,
+            } => {
+                if *stands_in {
+                    let what = "Only YAPP says what stands in for a block.";
+                    let wrong = Wrong::new(what, what, "Leave stands_in out.");
+                    self.wrong(format!("{at}.stands_in"), wrong);
+                }
+                if *small && !self.limits.page {
                     let rule = "small text is for a panel's page";
                     let what = "Text can't be small here.";
                     let wrong = Wrong::new(rule, what, "Leave small out.");
@@ -517,29 +572,37 @@ impl<'a> Check<'a> {
             }
             // Just an id: see the module's words.
             WidgetNode::Channel { .. } => {}
-            WidgetNode::Rows { rows } if self.limits.rows => {
+            WidgetNode::Rows { rows } if self.limits.rows > 0 => {
                 if depth > 1 {
                     let what = "Rows can't stand in a list.";
-                    self.wrong(at, Wrong::new(what, what, "Put them on the page itself."));
+                    self.wrong(at, Wrong::new(what, what, self.itself("Put them")));
                 }
                 self.rows(rows, at);
             }
-            WidgetNode::Lines { sheets } if self.limits.rows => self.sheets(sheets, depth, at),
-            WidgetNode::Chart(chart) if self.limits.rows => {
+            WidgetNode::Lines { sheets } if self.limits.page => self.sheets(sheets, depth, at),
+            WidgetNode::Chart(chart) if self.limits.charts > 0 => {
                 if depth > 1 {
                     let what = "A chart can't stand in a list.";
-                    self.wrong(at, Wrong::new(what, what, "Put it on the page itself."));
+                    self.wrong(at, Wrong::new(what, what, self.itself("Put it")));
                 }
                 self.chart(chart, at);
             }
             // The front said so (`page_problems`).
-            WidgetNode::Unknown(_) if self.limits.rows => {}
+            WidgetNode::Unknown(_) if self.limits.page => {}
             WidgetNode::Rows { .. }
             | WidgetNode::Lines { .. }
             | WidgetNode::Chart(_)
             | WidgetNode::Unknown(_) => {
-                let rule = "heading, text, list, key_value, progress, button, divider, time, \
-                            people or channel";
+                let rule = match self.limits.rows {
+                    0 => {
+                        "heading, text, list, key_value, progress, button, divider, time, \
+                         people or channel"
+                    }
+                    _ => {
+                        "heading, text, list, key_value, progress, divider, time, people, \
+                         channel, rows or chart"
+                    }
+                };
                 let wrong = Wrong::new(rule, "This can't stand here.", format!("Use {rule}."));
                 self.wrong(at, wrong);
             }
@@ -579,6 +642,11 @@ impl<'a> Check<'a> {
         }
         for (j, row) in rows.iter().enumerate() {
             let at = format!("{at}.rows[{j}]");
+            self.in_rows += 1;
+            if self.in_rows > self.limits.rows {
+                let Limits { what, rows, .. } = self.limits;
+                self.total(Total::Rows, &at, format!("{what} has at most {rows} rows"));
+            }
             self.count(&at);
             self.row(row, &at);
         }
@@ -615,7 +683,10 @@ impl<'a> Check<'a> {
             (&row.value, ROW_VALUE_CHARS, "value"),
             (&row.value_note, VALUE_NOTE_CHARS, "value_note"),
         ] {
-            self.some_line(text.as_ref(), max, at, field);
+            if let Some(text) = text {
+                self.is_ok(format!("{at}.{field}"), line_ok(text, max));
+                self.chars(text.chars().count(), at);
+            }
         }
         if let Some(moment) = row.at {
             self.year(moment, format!("{at}.at"));
@@ -625,21 +696,31 @@ impl<'a> Check<'a> {
             let fix = format!("Use 0 to {BAR_FULL}.");
             self.wrong(format!("{at}.bar"), Wrong::new(what, what, fix));
         }
-        if let Some(runs) = &row.runs {
+        if row.runs.is_some() && !self.limits.page {
+            let what = "Nothing runs by itself here: this stays as it is.";
+            let wrong = Wrong::new(what, what, "Use `at` for when it ends.");
+            self.wrong(format!("{at}.runs"), wrong);
+        } else if let Some(runs) = &row.runs {
             self.year(runs.from, format!("{at}.runs.from"));
             self.year(runs.until, format!("{at}.runs.until"));
             self.is_ok(format!("{at}.runs.until"), length_ok(runs));
         }
         self.count_people(row.person.iter().len(), at);
-        if let Some(button) = &row.button {
+        if row.button.is_some()
+            && let Err(why) = self.limits.buttons
+        {
+            self.wrong(format!("{at}.button"), Wrong::new(why, why, "Take it out."));
+        } else if let Some(button) = &row.button {
             self.row_button(button, &format!("{at}.button"));
         }
     }
 
     fn chart(&mut self, chart: &Chart, at: &str) {
         self.charts += 1;
-        if self.charts > CHARTS {
-            let rule = format!("{} has at most {CHARTS} charts", self.limits.what);
+        let Limits { what, charts, .. } = self.limits;
+        if self.charts > *charts {
+            let many = if *charts == 1 { "chart" } else { "charts" };
+            let rule = format!("{what} has at most {charts} {many}");
             self.total(Total::Charts, at, rule);
         }
         self.line(&chart.label, CHART_CHARS, at, "label");
@@ -704,6 +785,23 @@ mod tests {
 
     fn ok(content: Vec<WidgetNode>) -> bool {
         WidgetTree::parse(content).is_ok()
+    }
+
+    #[test]
+    fn whoever_is_put_in_an_ids_place_is_there_wherever_it_was() {
+        let [ada, bo, number] = [(); 3].map(|()| UserId::new());
+        let content = |id: UserId| -> Vec<WidgetNode> {
+            serde_json::from_value(serde_json::json!([
+                { "type": "rows", "rows": [{ "id": "1", "person": id, "button":
+                    { "custom_id": "cheer", "label": "Cheer", "on": [bo, id] } }] },
+                { "type": "list", "items": [{ "type": "people", "ids": [id, bo] }] },
+                { "type": "people", "ids": [id] }
+            ]))
+            .unwrap()
+        };
+        let mut page = content(number);
+        name(&mut page, &HashMap::from([(number, ada)]));
+        assert_eq!(page, content(ada));
     }
 
     #[test]
@@ -832,6 +930,7 @@ mod tests {
         let small = WidgetNode::Text {
             text: "by the way".into(),
             small: true,
+            stands_in: false,
         };
         for content in [vec![small.clone()], vec![list(vec![small.clone()])]] {
             assert!(card_ok(&content, "card").is_err());
@@ -884,8 +983,8 @@ mod tests {
         );
         assert!(refused(vec![WidgetNode::Divider; CARD.nodes + 1]).contains("a card has at most"));
         let long = text(&"x".repeat(TEXT_CHARS));
-        assert_eq!(card_ok(&vec![long.clone(); 2], "card"), Ok(()));
-        assert!(refused(vec![long.clone(), long, text("x")]).contains("2000 characters"));
+        assert_eq!(card_ok(&vec![long.clone(); 3], "card"), Ok(()));
+        assert!(refused(vec![long; 4]).contains("3500 characters"));
         let tall = text(&format!("a{}", "\na".repeat(TEXT_LINES - 1)));
         assert_eq!(card_ok(&vec![tall.clone(); 4], "card"), Ok(()));
         assert!(refused(vec![tall; 5]).contains("lines"));

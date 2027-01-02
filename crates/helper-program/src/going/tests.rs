@@ -22,8 +22,15 @@ impl Env {
     fn new(script: &str) -> Env {
         let at = tempfile::tempdir().unwrap();
         let helper = at.path().join("helper");
-        fs::write(&helper, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let draft = at.path().join("draft");
+        fs::write(&draft, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&draft, fs::Permissions::from_mode(0o700)).unwrap();
+        // Written by a program of its own. Were it open for writing in here, a program that
+        // another test starts just then would have it open too, and Linux wouldn't run it.
+        let copied = std::process::Command::new("cp")
+            .args([&draft, &helper])
+            .status();
+        assert!(copied.unwrap().success());
         let news = Arc::default();
         Env { at, news }
     }
@@ -35,6 +42,7 @@ impl Env {
             go: Go {
                 is_bot: true,
                 run: vec!["python3".into(), "bot.py".into()],
+                game: None,
                 server: "https://yapp.example".into(),
                 installation: "one".into(),
                 code: Some("K7QM-4M2B".into()),

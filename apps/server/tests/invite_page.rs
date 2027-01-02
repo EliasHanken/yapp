@@ -4,7 +4,7 @@
 //! with the same page, byte for byte.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;
@@ -130,6 +130,43 @@ async fn the_invite_page_shows_only_name_and_icon(pool: PgPool) {
     }
     // The link itself, to copy.
     assert!(page.body.contains(&format!("{PUBLIC}/i/{}", link.code)));
+}
+
+/// A friend without an account learns what's missing and what to ask for, and nothing more
+/// about the workspace than before: not whom by name.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_link_for_people_with_an_account_says_so_and_what_to_ask_for(pool: PgPool) {
+    let c = ctx(pool).await;
+    let alice = c.login("alice").await;
+    let join = c.invite(&alice, c.s.ws_a, false).await;
+    let page = c.page(&join.code).await;
+    assert_eq!(page.status, StatusCode::OK);
+    for said in [
+        "<strong>already have an account</strong> on chat.example.org.",
+        "This link can’t make an account for you.",
+        "for a link “for someone new to YAPP”",
+    ] {
+        assert!(page.body.contains(said), "{said}: {}", page.body);
+    }
+    for secret in [
+        "alice", "Alice", "bob", "Bob", "general", "private", "member", "owner", "uses",
+    ] {
+        assert!(
+            !page.body.contains(secret),
+            "names {secret:?}: {}",
+            page.body
+        );
+    }
+    // The other kind makes them one, and says none of that.
+    let sign_up = c.invite(&alice, c.s.ws_a, true).await;
+    let page = c.page(&sign_up.code).await;
+    assert!(page.body.contains("to make your account"), "{}", page.body);
+    assert!(
+        !page.body.contains("already have an account"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("New here?"), "{}", page.body);
 }
 
 #[sqlx::test(migrations = "./migrations")]

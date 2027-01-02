@@ -46,7 +46,8 @@ use crate::ui::problem::problem;
 use crate::ui::scrollbar::HasScrollbar as _;
 use crate::ui::section_label::section_label;
 use crate::ui::steady::steady_button;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
+use crate::ui::waiting::loading;
 
 /// Every row is as tall, so one whose words change moves nothing.
 const ROW_HEIGHT: f32 = 52.0;
@@ -464,8 +465,6 @@ impl ActivityPage {
             .items_center()
             .justify_between()
             .gap(Theme::space(2))
-            .border_b_1()
-            .border_color(t.colors.line)
             .child(
                 div()
                     .id("activity-title")
@@ -493,7 +492,7 @@ impl ActivityPage {
                     }))
                     .child(
                         button::ghost_button("activity-catch-up", "Catch up", &t)
-                            .tooltip(Tooltip::builder(
+                            .tip(Tooltip::builder(
                                 "What's unread, one conversation at a time",
                                 t,
                             ))
@@ -732,10 +731,13 @@ impl ActivityPage {
     fn render_nothing(&self) -> AnyElement {
         let t = self.theme;
         let offline = self.client.connection() != ConnectionState::Online;
-        let (title, hint) = match (self.ready, offline) {
-            (false, _) => ("Loading…", None),
-            (true, false) => ("Nothing needs you.", None),
-            (true, true) => (
+        if !self.ready {
+            let middle = div().size_full().flex().items_center().justify_center();
+            return middle.child(loading("Loading…", &t)).into_any_element();
+        }
+        let (title, hint) = match offline {
+            false => ("Nothing needs you.", None),
+            true => (
                 "Nothing needs you.",
                 Some("That's as of when you were last connected."),
             ),
@@ -841,7 +843,7 @@ fn render_words(ix: usize, shown: Shown<'_>, t: &Theme) -> impl IntoElement + us
         .child(
             match shown.failed {
                 true => problem(words.text.clone(), t)
-                    .tooltip(Tooltip::builder(words.text.clone(), *t))
+                    .tip(Tooltip::builder(words.text.clone(), *t))
                     .debug_selector(move || format!("activity-why-{ix}")),
                 false => div()
                     .id(("activity-words", ix))

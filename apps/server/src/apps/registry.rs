@@ -10,11 +10,14 @@ use yapp_domain::{AppId, InstallationId, UserId};
 use yapp_protocol::apps::{AppDto, UpdateAppRequest};
 use yapp_protocol::http::AuditAction;
 
+use crate::account::{self, Proven};
+use crate::apps::asks::ends::{self, Whose};
 use crate::apps::developers::{self, Action, AppRegistration, Developer};
 use crate::apps::limits::Asked;
 use crate::apps::live::app_live;
 use crate::apps::official::OfficialBots;
 use crate::apps::{guard, installs, rules, secrets};
+use crate::auth::Signed;
 use crate::error::AppError;
 use crate::moderation;
 use crate::two_factor::Key;
@@ -218,22 +221,25 @@ pub(crate) async fn ensure_developer(
     found.map(drop).ok_or(AppError::NotFound)
 }
 
-/// Set or clear where `developer`'s `app` gets its webhooks (none: the bot gateway).
+/// Set or clear where `app`, which is `who`'s, gets its webhooks (none: the bot gateway). An
+/// address is told what happens wherever the app is, so setting one takes their password.
 /// `development` allows plain `http://` and private addresses (ADR-0016 section 6). A
 /// developer who isn't an instance admin may use port 443 or 1024 to 65535 only
 /// ([`guard::check_port`]).
-pub async fn set_webhook(
+pub(crate) async fn set_webhook(
     pool: &PgPool,
-    developer: UserId,
+    key: &Key,
+    who: Signed,
     app: AppId,
-    url: Option<&str>,
+    to: Option<(&str, &Proven)>,
     development: bool,
 ) -> Result<Option<String>, AppError> {
+    let developer = who.user;
     let admin = crate::invites::is_instance_admin(pool, developer).await?;
     let refused = |r: guard::Refused| AppError::InvalidRequest(r.to_string());
-    let url = match url {
+    let url = match to {
         None => None,
-        Some(text) => {
+        Some((text, _)) => {
             let url = guard::check_address(text, development).map_err(refused)?;
             if !admin && !development {
                 guard::check_port(&url).map_err(refused)?;
@@ -241,18 +247,25 @@ pub async fn set_webhook(
             Some(url.to_string())
         }
     };
-    ensure_no_agent(&mut *pool.acquire().await?, app).await?;
+    // The person before the app.
+    let mut tx = pool.begin().await?;
+    match to {
+        Some((_, proven)) => proven.lock(&mut tx, key).await?,
+        None => account::hold_signed_in(&mut tx, who).await?,
+    }
+    ensure_no_agent(&mut tx, app).await?;
     let changed =
         sqlx::query("UPDATE apps SET webhook_url = $3 WHERE id = $1 AND developer_id = $2")
             .bind(app.as_uuid())
             .bind(developer.as_uuid())
             .bind(&url)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
     if changed == 0 {
         return Err(AppError::NotFound);
     }
+    tx.commit().await?;
     tracing::info!(%app, webhook = url.is_some(), "app webhook set");
     Ok(url)
 }
@@ -318,7 +331,7 @@ pub async fn upload(
     official: &OfficialBots,
     toml: &str,
 ) -> Result<AppDto, AppError> {
-    let manifest = parse(toml)?;
+    let manifest = &parse(toml)?;
     let mut tx = pool.begin().await?;
     // The developer first, then the app: the order registering and pausing take them in.
     let developer = Developer::lock(&mut tx, developer).await?;
@@ -355,7 +368,7 @@ pub async fn upload(
             "version: must be higher than {latest}"
         )));
     }
-    developer.check_names(&manifest, false, official)?;
+    developer.check_names(manifest, false, official)?;
     if !developer.admin {
         let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM app_versions WHERE app_id = $1")
             .bind(app.as_uuid())
@@ -369,8 +382,8 @@ pub async fn upload(
         }
         developers::within_limit(&mut tx, developer.id, Action::Upload, None).await?;
     }
-    let version = insert_version(&mut tx, app, ordinal + 1, &manifest).await?;
-    installs::offer_version(&mut tx, app, version, &manifest).await?;
+    let version = insert_version(&mut tx, app, ordinal + 1, manifest).await?;
+    installs::offer_version(&mut tx, app, version, manifest).await?;
     developers::record(&mut tx, developer.id, Action::Upload, Some(app)).await?;
     let dto = own(&mut tx, developer.id, app).await?;
     tx.commit().await?;
@@ -596,6 +609,9 @@ pub(crate) async fn set_paused(
     } else {
         AuditAction::AppResumed
     };
+    if paused {
+        ends::stop(db, Whose::App(app)).await?;
+    }
     for (workspace, bot) in installed_in(db, app).await? {
         moderation::record_without_actor(db, workspace, action, Some(bot), manifest_id).await?;
     }
@@ -733,6 +749,9 @@ pub(crate) async fn kill_in(
     } else {
         AuditAction::AppUnkilled
     };
+    if killed {
+        ends::stop(db, Whose::App(app)).await?;
+    }
     for (workspace, bot) in installed_in(db, app).await? {
         match admin {
             Some(admin) => {

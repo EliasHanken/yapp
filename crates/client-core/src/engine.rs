@@ -18,15 +18,15 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_TAB, AGENTS_WRITE, ANSWER_KEPT, APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE,
-    CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS,
-    DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING,
-    EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM,
-    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
-    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
-    TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_ASIDE, VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS,
-    WELCOME, WELCOME_TO_DO,
+    ACCOUNT_COMMENTS, AGENTS, AGENTS_DOING, AGENTS_TAB, AGENTS_WAYS, AGENTS_WRITE, ANSWER_KEPT,
+    APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT,
+    CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
+    DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
+    GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_SCORE, GAMES_TOGETHER, INBOX, KEYS, LINK_CARDS, LOOK,
+    MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
+    READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST,
+    VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -57,6 +57,7 @@ const HOLE_TICK: Duration = Duration::from_secs(2);
 const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
+    pub(crate) account: crate::account_key::AccountKey,
     /// Held until this client is closed ([`crate::open_here`]); none for a cache opened
     /// without its server.
     pub(crate) open_here: std::sync::Mutex<Option<crate::open_here::OpenHere>>,
@@ -119,6 +120,8 @@ pub(crate) struct Shared {
     pub(crate) waves: crate::waves::Waves,
     /// What you and your friends are doing.
     pub(crate) doings: crate::doing::Doings,
+    /// What agents do for their jobs.
+    pub(crate) agent_doings: crate::agent_doing::AgentDoings,
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// Which channel has which repository on GitHub.
     pub(crate) repositories: crate::channel_repository::Repositories,
@@ -151,6 +154,8 @@ pub(crate) struct Shared {
     pub(crate) games: crate::games::Games,
     /// Who plays what in the channels you read, and where you're seen playing.
     pub(crate) game_seats: crate::games::seats::Seats,
+    /// What your games say of how it goes.
+    pub(crate) game_scores: crate::games::scores::Scores,
     /// Games people are asked to.
     pub(crate) play_cards: crate::play_cards::PlayCards,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
@@ -196,12 +201,20 @@ pub(crate) struct Shared {
     pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
     /// Whether it has agents (`agents.v1`).
     pub(crate) server_agents: std::sync::atomic::AtomicBool,
+    /// Who is known to be an agent, in any workspace.
+    pub(crate) agents: std::sync::Mutex<std::collections::HashSet<yapp_domain::UserId>>,
     /// Whether they may change pages (`agents.write.v1`).
     pub(crate) server_agents_write: std::sync::atomic::AtomicBool,
+    /// It asks for your password before it makes what works without signing in.
+    pub(crate) server_keys: std::sync::atomic::AtomicBool,
+    /// Whether you may choose what yours does with an order (`agents.ways.v1`).
+    pub(crate) server_agents_ways: std::sync::atomic::AtomicBool,
     /// Whether it has docs live (`docs.live.v1`).
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
     /// And comments on them (`docs.comments.v1`).
     pub(crate) server_doc_comments: std::sync::atomic::AtomicBool,
+    /// Deleting an account there can take its comments in docs along (`account.comments.v1`).
+    pub(crate) server_deletes_comments: std::sync::atomic::AtomicBool,
     /// Whether it finds words in their text (`docs.search.v1`).
     pub(crate) server_doc_search: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
@@ -279,6 +292,9 @@ pub(crate) struct Shared {
     pub(crate) deletion_cancelled: std::sync::atomic::AtomicBool,
     /// Signing in with a recovery code turned two-step sign-in off; taken once.
     pub(crate) two_factor_turned_off: std::sync::atomic::AtomicBool,
+    /// Signing in with a recovery code ended so many bots' tokens and webhooks' addresses of yours;
+    /// taken once.
+    pub(crate) bots_and_webhooks_ended: std::sync::atomic::AtomicU64,
     /// A recovery code whoever runs the server made, not told of yet.
     pub(crate) recovery_code_made: crate::recovery_codes::CodeMade,
     /// The workspace list has been stored here since this session started.
@@ -317,6 +333,7 @@ impl Shared {
             }
             if s != ConnectionState::Online {
                 crate::doing::disconnected(self);
+                crate::agent_doing::disconnected(self);
                 LiveLines::disconnected(self);
                 LiveDocs::disconnected(self);
                 // Your shares go on as the same ones if the server restarted.
@@ -759,6 +776,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == DOCS_SEARCH),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_deletes_comments.store(
+                ready.features.iter().any(|f| f == ACCOUNT_COMMENTS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             sh.server_doc_access.store(
                 ready.features.iter().any(|f| f == DOCS_ACCESS),
                 std::sync::atomic::Ordering::Relaxed,
@@ -771,8 +792,16 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == AGENTS_WRITE),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_agents_ways.store(
+                ready.features.iter().any(|f| f == AGENTS_WAYS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             sh.server_agents_tab.store(
                 ready.features.iter().any(|f| f == AGENTS_TAB),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_keys.store(
+                ready.features.iter().any(|f| f == KEYS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_doc_trees.store(
@@ -857,6 +886,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             let together = ready.features.iter().any(|f| f == GAMES_TOGETHER);
             sh.game_seats.server_has(together);
+            let scores = ready.features.iter().any(|f| f == GAMES_SCORE);
+            sh.game_scores.server_has(scores);
             let cards = ready.features.iter().any(|f| f == GAMES_CARD);
             sh.play_cards.connected(cards);
             sh.server_panels.store(
@@ -911,6 +942,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
             crate::doing::connected(sh, ready.features.iter().any(|f| f == DOING));
+            crate::agent_doing::connected(sh, ready.features.iter().any(|f| f == AGENTS_DOING));
             crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
             crate::call::aside::known(sh, ready.features.iter().any(|f| f == VOICE_ASIDE));
             crate::ask::telling::known(sh, ready.features.iter().any(|f| f == VOICE_ASK));
@@ -1249,7 +1281,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::GameLeft {
             user_id,
             channel_id,
+            paused: false,
         } => Seats::hear(sh, Heard::Left(user_id, channel_id)),
+        ServerFrame::GameLeft {
+            user_id,
+            channel_id,
+            paused: true,
+        } => Seats::hear(sh, Heard::Paused(user_id, channel_id)),
         ServerFrame::PanelLines {
             channel_id,
             installation_id,
@@ -1331,6 +1369,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::FriendsChanged => crate::friends::changed(sh),
         ServerFrame::FriendWaved { from } => crate::waves::came(sh, from),
         ServerFrame::FriendDoing(now) => crate::doing::received(sh, now),
+        ServerFrame::AgentDoing(now) => crate::agent_doing::received(sh, now),
         ServerFrame::RemindersChanged => {
             fetch_until_held(
                 sh,
@@ -1611,6 +1650,11 @@ async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<crate::api::Sent, 
                 silent: it.silent,
                 // A server without `inbox.v1` refuses the field.
                 thread_read_seq: it.thread_read_seq.filter(|_| sh.inbox.is_on()),
+                // Never left out: an older server refuses them, and without them an agent could do
+                // more than you chose.
+                way: it.choice.as_ref().and_then(|choice| choice.way),
+                model: it.choice.as_ref().and_then(|choice| choice.model.clone()),
+                effort: it.choice.as_ref().and_then(|choice| choice.effort.clone()),
             },
         )
         .await

@@ -22,6 +22,7 @@
 #include <string>
 
 #include "api/audio/audio_processing.h"
+#include "api/audio/builtin_audio_processing_builder.h"
 #include "rust/cxx.h"
 
 namespace livekit_ffi {
@@ -62,6 +63,18 @@ class CaptureProcessorSlot {
 // the slot. It stands still once the thread that captures has ended.
 uint64_t capture_frames_processed();
 
+// YAPP patch: whether something recorded is, just now, on its way through the APM to
+// all that send it. It counts while one of these is there (AdmProxy).
+bool recorded_in_hand();
+
+class RecordedInHand {
+ public:
+  RecordedInHand();
+  ~RecordedInHand();
+  RecordedInHand(const RecordedInHand&) = delete;
+  RecordedInHand& operator=(const RecordedInHand&) = delete;
+};
+
 // The webrtc::CustomProcessing an APM owns; it hands every call on to a slot
 // that outlives the APM's own copy.
 class CaptureProcessorForwarder : public webrtc::CustomProcessing {
@@ -78,5 +91,11 @@ class CaptureProcessorForwarder : public webrtc::CustomProcessing {
  private:
   std::shared_ptr<CaptureProcessorSlot> slot_;
 };
+
+// YAPP patch: gives `builder` an echo canceller that takes the two sides of
+// what's played as two from the start. Left alone, it takes them for one until
+// they've differed for a while. Then it begins anew, and the echo comes through
+// until it has learned the room again.
+void cancel_echo_of_two_sides(webrtc::BuiltinAudioProcessingBuilder& builder);
 
 }  // namespace livekit_ffi

@@ -65,6 +65,29 @@ impl Held {
             || self.by_user.get(&b).is_some_and(|x| x.hides(a))
     }
 
+    /// Of `users`, those with a block between them and another one of them, each with all of
+    /// those, sorted: what [`Self::hidden`] says of every two, without asking it for every two.
+    pub(super) fn between(&self, users: &HashSet<UserId>) -> HashMap<UserId, Vec<UserId>> {
+        let mut found: HashMap<UserId, Vec<UserId>> = HashMap::new();
+        for user in users {
+            let Some(blocks) = self.by_user.get(user) else {
+                continue;
+            };
+            for held in [&blocks.made, &blocks.against] {
+                // Goes through the smaller of the two.
+                for other in held.intersection(users) {
+                    found.entry(*user).or_default().push(*other);
+                    found.entry(*other).or_default().push(*user);
+                }
+            }
+        }
+        for others in found.values_mut() {
+            others.sort();
+            others.dedup();
+        }
+        found
+    }
+
     /// `user`'s first device registered with `blocks`, read at `as_of` or later.
     pub(super) fn connected(&mut self, user: UserId, mut blocks: Blocks, as_of: Instant) {
         self.forget_old();
@@ -151,5 +174,44 @@ impl Hub {
         self.finish(PublishStats::default(), lost);
         let (stats, dead) = shown.unwrap_or_default();
         self.finish(stats, dead)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_a_crowd_only_those_with_a_block_between_them_are_found() {
+        let [a, b, c, gone, elsewhere] = std::array::from_fn(|_| UserId::new());
+        let crowd: HashSet<UserId> = (0..1_000)
+            .map(|_| UserId::new())
+            .chain([a, b, c, gone])
+            .collect();
+        let mut held = Held::default();
+        let now = Instant::now();
+        for user in &crowd {
+            let mut blocks = Blocks::default();
+            if *user == a {
+                blocks.made.extend([b, gone, elsewhere]);
+            } else if *user == b {
+                blocks.against.insert(a);
+            }
+            // Whoever has no connection has blocks that only the other side knows of.
+            if *user != gone {
+                held.connected(*user, blocks, now);
+            }
+        }
+        let sorted = |mut users: Vec<UserId>| {
+            users.sort();
+            users
+        };
+        let found = held.between(&crowd);
+        let expected = HashMap::from([(a, sorted(vec![b, gone])), (b, vec![a]), (gone, vec![a])]);
+        assert_eq!(found, expected, "nobody else, and each once");
+        // And the same with more blocks than people.
+        let few = HashSet::from([a, c, gone]);
+        let found = held.between(&few);
+        assert_eq!(found, HashMap::from([(a, vec![gone]), (gone, vec![a])]));
     }
 }

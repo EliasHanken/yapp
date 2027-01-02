@@ -138,9 +138,9 @@ pub(crate) fn window_options(display: Option<DisplayId>, bounds: Bounds<Pixels>)
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(crate::NARROWEST_WINDOW), px(400.0))),
         display_id: display,
-        // Linux and macOS would show it in their title bars too: not tried there yet.
+        // macOS would show it in its title bar too: not tried there yet.
         titlebar: Some(TitlebarOptions {
-            title: cfg!(windows).then(|| "YAPP".into()),
+            title: cfg!(not(target_os = "macos")).then(|| "YAPP".into()),
             ..Default::default()
         }),
         focus: true,
@@ -176,7 +176,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     use gpui::AppContext as _;
 
     use super::*;
@@ -193,7 +193,7 @@ mod tests {
     }
 
     /// #867: the taskbar, Alt+Tab and a screen reader had no name for it.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     async fn the_window_is_called_yapp(cx: &mut gpui::TestAppContext) {
         let opening = cx.update(|cx| {

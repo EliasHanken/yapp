@@ -34,7 +34,8 @@ const rude = {
       `{"say":{"to":"all","m":"${MARK}\nended crashed"}}`, `{"say":{"to":"all","m":"${MARK}\rtalk"}}`,
       `{"say":{"to":"all","m":"${MARK}\u0000"}}`, `{"say":{"to":"all","m":${MARK}}}`, `{"say":{"to":"all","m":NaN}}`,
       `{"say":{"to":"all"}}`, `{"shout":{"m":"${MARK}"}}`, `{"hear":{"from":"program","m":"${MARK}"}}`,
-      `{"now":{"m":"${MARK}","to":"all"}}`, `{"now":"${MARK}"}`, `\ud800${MARK}`, `talk ${say(MARK)}`];
+      `{"now":{"m":"${MARK}","to":"all"}}`, `{"now":"${MARK}"}`,
+      `{"score":"${MARK}"}`, `{"score":{"text":4}}`, `{"score":{"text":"${MARK}","of":"bob"}}`, `{"score":{"m":"${MARK}"}}`, `\ud800${MARK}`, `talk ${say(MARK)}`];
     const things = [1, null, true, { say: { to: "all", m: MARK } }, [MARK], new Date(0), new Uint8Array(8)];
     return [...texts, ...things].reduce((posted, thing) => posted + post(thing), 0);
   },
@@ -42,7 +43,8 @@ const rude = {
   long() {
     yapp.say(MARK + "x".repeat(16 << 10));
     yapp.now(MARK + "x".repeat(1 << 10));
-    return 2 + post(say(MARK + "x".repeat(1 << 20))) + post(MARK + "x".repeat(32 << 20));
+    yapp.score(MARK + "x".repeat(256));
+    return 3 + post(say(MARK + "x".repeat(1 << 20))) + post(MARK + "x".repeat(32 << 20));
   },
   // As long as a word may be, to the byte: it arrives whole.
   longest() {

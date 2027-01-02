@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use url::Url;
-use yapp_client_core::call::CallEngine;
+use yapp_client_core::call::{CallEngine, OneCall};
 use yapp_client_core::known_servers::{KnownServer, KnownServers};
 use yapp_client_core::speech::Speech;
-use yapp_client_core::{AloneTimes, ClientConfig, ClientHandle, TokenStore, server_address};
+use yapp_client_core::{
+    AloneTimes, AppSettings, ClientConfig, ClientHandle, TokenStore, server_address,
+};
 
 #[derive(Clone)]
 pub struct Servers {
@@ -17,10 +19,17 @@ pub struct Servers {
     told: Option<Url>,
     known: KnownServers,
     data_dir: PathBuf,
+    /// One for all servers.
+    app_settings: AppSettings,
     token_store: TokenStore,
     call_engine: Option<Arc<dyn CallEngine>>,
+    /// One for all servers too.
+    one_call: OneCall,
     speech: Option<Speech>,
     alone: AloneTimes,
+    /// Calls may go straight to the other, though that's switched off (`dev_direct.rs`).
+    #[cfg(debug_assertions)]
+    direct: bool,
 }
 
 impl Servers {
@@ -30,11 +39,15 @@ impl Servers {
         Servers {
             told,
             known: KnownServers::in_dir(&data_dir),
+            app_settings: AppSettings::in_dir(&data_dir),
             data_dir,
             token_store: TokenStore::File,
             call_engine: None,
+            one_call: OneCall::default(),
             speech: None,
             alone: AloneTimes::default(),
+            #[cfg(debug_assertions)]
+            direct: false,
         }
     }
 
@@ -63,6 +76,13 @@ impl Servers {
         Servers { alone, ..self }
     }
 
+    /// With `direct`, tell a server that this app speaks direct calls, to try them while
+    /// they're switched off.
+    #[cfg(debug_assertions)]
+    pub(crate) fn trying_direct(self, direct: bool) -> Servers {
+        Servers { direct, ..self }
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -70,11 +90,15 @@ impl Servers {
     /// What to connect to `server` with.
     pub fn config(&self, server: Url) -> ClientConfig {
         ClientConfig {
+            app_settings: Some(self.app_settings.clone()),
             token_store: self.token_store.clone(),
             client_name: "YAPP desktop".into(),
             call_engine: self.call_engine.clone(),
+            one_call: Some(self.one_call.clone()),
             speech: self.speech.clone(),
             alone: self.alone,
+            #[cfg(debug_assertions)]
+            features: crate::dev_direct::features(self.direct),
             ..ClientConfig::new(server, self.data_dir.clone())
         }
     }
@@ -125,6 +149,8 @@ impl Servers {
 
 #[cfg(test)]
 mod tests {
+    use yapp_client_core::call::CallQuiet;
+
     use super::*;
     use crate::form::testing::offline_client;
 
@@ -161,6 +187,30 @@ mod tests {
         servers.forget(&server).expect("forgotten");
         assert_eq!(servers.known(), []);
         assert_eq!(left.map(|file| file.exists()), [false, false]);
+    }
+
+    #[test]
+    fn all_servers_share_the_apps_settings_and_its_one_call() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let servers = Servers::new(None, dir.path().into());
+        let rt = tokio::runtime::Runtime::new().expect("a runtime");
+        // Nobody listens there.
+        let [a, b] = ["http://127.0.0.1:9", "http://127.0.0.1:19"].map(|server| {
+            let folder = yapp_client_core::paths::instance_dir(dir.path(), &url(server));
+            std::fs::create_dir_all(&folder).expect("its folder");
+            let session = folder.join("session.token");
+            std::fs::write(session, crate::shell_fixture::SIGNED_IN).expect("written");
+            let client = rt.block_on(ClientHandle::restore(servers.config(url(server))));
+            client.expect("opened").expect("signed in")
+        });
+        let set = rt.block_on(a.set_push_to_talk_key(Some("f13")));
+        set.expect("kept");
+        assert_eq!(b.push_to_talk_key().as_deref(), Some("f13"));
+        let quiet = a.quiet_call(CallQuiet::Microphone);
+        assert_eq!(b.call_quiet(), Some(CallQuiet::Microphone));
+        drop(quiet);
+        assert_eq!(b.call_quiet(), None);
+        rt.block_on(async { tokio::join!(a.shutdown(), b.shutdown()) });
     }
 
     #[test]

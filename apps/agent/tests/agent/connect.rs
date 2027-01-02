@@ -2,14 +2,17 @@
 //! files here: no test touches a real keychain.
 
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::json;
 use sqlx::PgPool;
 use yapp_agent::config::Config;
 use yapp_agent::keep::{Keep, Place};
 use yapp_agent::key::Fingerprint;
+use yapp_agent::level;
 use yapp_agent::own::Own;
 use yapp_agent::tool::Pays;
 use yapp_agent::trust::Trust;
@@ -29,7 +32,14 @@ impl Env {
         made["link"]["code"].as_str().unwrap().to_owned()
     }
 
+    /// As a careful one, where that's asked.
     pub async fn connect(&self, line: &str, folder: &Path, typed_in: &str) -> (bool, String) {
+        let careful = if level::IS_HERE { "2\n" } else { "" };
+        self.connect_as(line, folder, &format!("{careful}{typed_in}"))
+            .await
+    }
+
+    pub async fn connect_as(&self, line: &str, folder: &Path, typed_in: &str) -> (bool, String) {
         let out = typed(self.to_connect(line, folder), typed_in.to_owned()).await;
         (out.status.success(), words(&out))
     }
@@ -190,8 +200,56 @@ async fn what_connect_refuses_leaves_nothing_behind(pool: PgPool) {
     refused(&shop, "y\n", "Node.js 22").await;
     node("v22.0.0\n").unwrap();
     // The code was still good after all these, and now it isn't.
+    let tokens = async || {
+        let all = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM bot_tokens");
+        all.fetch_one(&pool).await.unwrap()
+    };
+    let before = tokens().await;
     refused(&shop, "no\n", "Nothing was set up").await;
+    // What the server gave for it is no good either.
+    assert_eq!(tokens().await, before);
     refused(&shop, "y\n", "").await;
+}
+
+/// Ctrl+C at the question is a no too.
+#[cfg(unix)]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_token_ends_with_connect_when_that_is_ended(pool: PgPool) {
+    let env = Env::new(&pool).await;
+    env.home.claude_is_signed_in(KEY);
+    let tokens = async || {
+        let all = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM bot_tokens");
+        all.fetch_one(&pool).await.unwrap()
+    };
+    let before = tokens().await;
+    let mut run = env.to_connect(&env.new_agent("Forge").await, &env.home.shop());
+    run.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let asked = tokio::task::spawn_blocking(move || {
+        let mut run = run.spawn().unwrap();
+        // As a careful one, where that's asked first.
+        if level::IS_HERE {
+            run.stdin.as_mut().unwrap().write_all(b"2\n").unwrap();
+        }
+        let (mut said, mut byte) = (Vec::new(), [0]);
+        while !said.ends_with(b"for more] ") {
+            let read = run.stdout.as_mut().unwrap().read(&mut byte).unwrap();
+            assert_eq!(read, 1, "{}", String::from_utf8_lossy(&said));
+            said.extend(byte);
+        }
+        run
+    });
+    let mut run = asked.await.unwrap();
+    assert_eq!(tokens().await, before + 1);
+    let mut kill = Command::new("kill");
+    let killed = kill.args(["-INT", &run.id().to_string()]).status();
+    assert!(killed.unwrap().success());
+    // `wait` would close the keyboard, which is another no.
+    let _keyboard = run.stdin.take();
+    let ended = tokio::task::spawn_blocking(move || run.wait().unwrap());
+    let ended = tokio::time::timeout(Duration::from_secs(30), ended).await;
+    assert_eq!(ended.unwrap().unwrap().code(), Some(130));
+    assert_eq!(tokens().await, before);
+    assert!(!env.own_of("forge-bot").path().exists());
 }
 
 /// Other bytes than those we know are no bridge, and nothing of it stays.
@@ -205,6 +263,10 @@ async fn a_bridge_that_isnt_the_one_we_know_is_none(pool: PgPool) {
     let line = env.new_agent("Forge").await;
     let (well, said) = env.connect(&line, &shop, "y\n").await;
     assert!(!well && said.contains("EINTEGRITY"), "{said}");
+    let works = "SELECT count(*) FROM bot_tokens t JOIN app_installations i \
+        ON i.id = t.installation_id JOIN users u ON u.id = i.bot_id WHERE u.username = 'forge-bot'";
+    let works: i64 = sqlx::query_scalar(works).fetch_one(&pool).await.unwrap();
+    assert_eq!(works, 0, "its token outlived the failure");
     assert_eq!(fs::read_dir(env.home.agents()).unwrap().count(), 0);
     fs::remove_file(&fails).unwrap();
     let line = env.new_agent("Vega").await;
@@ -240,6 +302,37 @@ async fn connected_anew_it_trusts_no_more_than_before(pool: PgPool) {
         "{said}"
     );
     assert_eq!(Trust::read(&own).unwrap(), trust);
+    // Its old token ended with the line, which it says before the question and after the no.
+    let (asked, after) = said.rsplit_once("Go on?").unwrap();
+    assert!(
+        asked.contains("without a yes it needs a new line too"),
+        "{said}"
+    );
+    assert!(
+        after.contains("The agent that was here has no token any more"),
+        "{said}"
+    );
+}
+
+/// Something in the way while it's written.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_agent_thats_written_in_part_says_so_and_has_no_token(pool: PgPool) {
+    let env = Env::new(&pool).await;
+    env.home.claude_is_signed_in(KEY);
+    let shop = env.home.shop();
+    let own = env.own_of("forge-bot");
+    let line = env.new_agent("Forge").await;
+    fs::create_dir_all(own.start().join("in-the-way")).unwrap();
+    let (well, said) = env.connect(&line, &shop, "y\n").await;
+    assert!(
+        !well && said.contains("isn't set up, or not all of it"),
+        "{said}"
+    );
+    let works = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
+         JOIN users u ON u.id = i.bot_id WHERE u.username = 'forge-bot'",
+    );
+    assert_eq!(works.fetch_one(&pool).await.unwrap(), 0);
 }
 
 /// Its owner turned its tabs off. Set up and connected anew it says so, and they stay off. Settings that
@@ -296,7 +389,10 @@ async fn a_no_to_its_tabs_counts_while_it_asks(pool: PgPool) {
     let connects = env.to_connect(&env.code().await, &shop);
     for (run, question, yes) in [
         (env.to_set_up(&shop), "Type yes to set it up:", "yes\n"),
-        (connects, "Go on? [y/N, m for more]", "y\n"),
+        match level::IS_HERE {
+            true => (connects, "1 or 2? [2]", "2\ny\n"),
+            false => (connects, "Go on? [y/N, m for more]", "y\n"),
+        },
     ] {
         let mut config = Config::read(&own).unwrap();
         config.tabs = true;
@@ -311,4 +407,47 @@ async fn a_no_to_its_tabs_counts_while_it_asks(pool: PgPool) {
         assert!(said.status.success(), "{}", words(&said));
         assert!(!Config::read(&own).unwrap().tabs, "{question}");
     }
+}
+
+/// Enter alone gives a careful one, and its person hears before that what the other can cost.
+#[cfg(target_os = "macos")]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_new_agent_is_what_its_person_chose(pool: PgPool) {
+    use yapp_agent::level::Level;
+
+    let env = Env::new(&pool).await;
+    env.home.claude_is_signed_in(KEY);
+    for (name, typed, level) in [
+        ("Forge", "\ny\n", Level::Careful),
+        ("Vega", "1\ny\n", Level::Builder),
+        ("Rigel", "2\ny\n", Level::Careful),
+    ] {
+        let shop = env.home.path.join("agents").join(name);
+        std::fs::create_dir_all(&shop).unwrap();
+        let (well, said) = env
+            .connect_as(&env.new_agent(name).await, &shop, typed)
+            .await;
+        assert!(well, "{said}");
+        let own = env.own_of(&format!("{}-bot", name.to_lowercase()));
+        let ai = Config::read(&own).unwrap().ai.unwrap();
+        assert_eq!(ai.level, Some(level), "{said}");
+        let (asked, _) = said.split_once("1 or 2?").unwrap();
+        for part in [
+            "asks before it does anything outside",
+            "others may ask it",
+            ".env",
+        ] {
+            assert!(asked.contains(part), "{said}");
+        }
+        // Nothing was tried here yet, so that's what it is for now.
+        let builder = said.contains("yapp-agent check --builder");
+        assert_eq!(builder, level == Level::Builder, "{said}");
+    }
+    let shop = env.home.path.join("agents/Lyra");
+    std::fs::create_dir_all(&shop).unwrap();
+    let (well, said) = env
+        .connect_as(&env.new_agent("Lyra").await, &shop, "yes\ny\n")
+        .await;
+    assert!(!well && said.contains("neither of the two"), "{said}");
+    assert!(!env.own_of("lyra-bot").config().exists());
 }

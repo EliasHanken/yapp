@@ -19,8 +19,9 @@ use crate::double_click::{Joins, On};
 use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::{button_over, primary_button, secondary_button};
 use crate::ui::focus::reachable;
+use crate::ui::press::ROUND;
 use crate::ui::steady::Steady;
 
 mod beside;
@@ -135,7 +136,8 @@ impl Shell {
         let t = self.theme;
         let word = join_word(room, self.client.my_voice_channel());
         let name = self.call_name(room);
-        let button = secondary_button(SharedString::from(format!("join-{room}")), word, &t)
+        let id = SharedString::from(format!("join-{room}"));
+        let button = button_over(id, word, t.colors.panel, ROUND, &t)
             .debug_selector({
                 let name = name.clone();
                 move || format!("join-{name}")
@@ -143,7 +145,6 @@ impl Shell {
             .aria_label(SharedString::from(format!("{word}: {name}")))
             .px(Theme::space(2))
             .py(px(0.0))
-            .bg(t.colors.panel)
             .text_size(px(t.size.small))
             .opacity(0.0)
             .group_hover(ROOM, |s| s.opacity(1.0))

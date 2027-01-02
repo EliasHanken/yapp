@@ -18,11 +18,12 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId, ShareTarget, SoundOf};
+use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId, ShareTarget, SoundOf, TileSize};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareKind, ShareSlot};
 
+use crate::pop_out::Target;
 use crate::share::{Another, is_being_picked};
 use crate::share_video::Fit;
 use crate::shell::Shell;
@@ -30,6 +31,8 @@ use crate::stage::{Detail, TileAction, TileId, pop_out_button, said_over};
 use crate::theme::Theme;
 use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
 use crate::watchers::render_beside;
+
+pub(crate) mod closer;
 
 /// The most pixels your own share is drawn with on its tile, each way: a tile is for
 /// seeing that it goes out, and what. Enlarged, it's drawn at the size it has there.
@@ -48,6 +51,8 @@ pub(crate) struct ShareTile {
     pub blocked: bool,
     /// Your own, which you're still picking in the system's picker.
     pub picking: bool,
+    /// Someone else's, which they say has sound now.
+    pub with_sound: bool,
 }
 
 /// Others' shares on your call's stage: of everyone in it who shares but you (yours are
@@ -72,6 +77,7 @@ pub(crate) fn share_tiles(
             yours: false,
             blocked: blocked(id.user),
             picking: false,
+            with_sound: share.sound,
         })
         .collect()
 }
@@ -109,6 +115,7 @@ pub(crate) fn your_tile(
         yours: true,
         blocked: false,
         picking: false,
+        with_sound: false,
     })
 }
 
@@ -249,6 +256,7 @@ impl Shell {
                 yours: true,
                 blocked: false,
                 picking: true,
+                with_sound: false,
             });
         }
         let share = self.client.your_share(slot);
@@ -276,12 +284,68 @@ impl Shell {
     }
 
     /// Have your own shares drawn, each at the size and rate it is shown now, or not at all
-    /// while it is off screen: so nothing while the window can't be seen either.
+    /// while it is off screen: so nothing while the window can't be seen either. And say how
+    /// large others' are shown, as whoever shares sends no more than somebody can use.
     pub(crate) fn follow_your_preview(&self, window: &Window) {
+        self.client
+            .show_their_shares(self.their_shares_shown(window));
         for slot in ShareSlot::BOTH {
             let preview = self.preview_of(slot, window);
             self.client.show_share(slot, preview);
         }
+    }
+
+    /// At the top of the main area: why a share you watch is less sharp than it was, until you
+    /// close that, or the share.
+    pub(crate) fn render_smaller_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let share = self.share_made_smaller?;
+        if !self.client.watched_shares().contains(&share) {
+            // Opened again, it starts afresh.
+            self.share_made_smaller = None;
+            return None;
+        }
+        let name = self.name_in_call(share.user);
+        let note = format!(
+            "{name}'s screen is less sharp now: the connection couldn't keep up with the larger \
+             picture. To try it again, close their screen and open it again."
+        );
+        let close = |this: &mut Self| this.share_made_smaller = None;
+        Some(self.render_note_bar("share-made-smaller", note, cx, close))
+    }
+
+    /// Others' shares in sight in this window, and how large in pixels. One in a window of its
+    /// own isn't drawn here, and is told of by `pop_outs_ask`.
+    fn their_shares_shown(&self, window: &Window) -> Vec<(ShareId, TileSize)> {
+        if !window.visibility().is_visible() {
+            return Vec::new();
+        }
+        let pixels = |points: f32| (points * window.scale_factor()).round() as u32;
+        let watched = self.client.watched_shares().into_iter();
+        let here = watched.filter(|id| !self.pop_outs.has(Target::Share(*id)));
+        let drawn = here.filter_map(|id| {
+            let (Drawn::Tile(width, height) | Drawn::Enlarged(width, height)) =
+                self.share_drawn(id, window)?;
+            let size = TileSize {
+                width: pixels(width),
+                height: pixels(height),
+            };
+            Some((id, size))
+        });
+        drawn.collect()
+    }
+
+    /// Where the picture of the share `id` is, if it's in sight.
+    fn share_drawn(&self, id: ShareId, window: &Window) -> Option<Drawn> {
+        if self.enlarged_share_here().is_some_and(|tile| tile.id == id) {
+            let size = window.viewport_size();
+            return Some(Drawn::Enlarged(
+                f32::from(size.width),
+                f32::from(size.height),
+            ));
+        }
+        let tile = self.stage_look.shown.of(TileId::Share(id));
+        let (width, height) = tile.filter(|_| self.call_tiles_in_view())?;
+        Some(Drawn::Tile(width, height))
     }
 
     fn preview_of(&self, slot: ShareSlot, window: &Window) -> Option<PreviewSize> {
@@ -289,20 +353,10 @@ impl Shell {
             return None;
         }
         let id = ShareId::new(self.client.user_id(), slot);
-        let drawn = match self.enlarged_share_here() {
-            Some(tile) if tile.id == id => {
-                let size = window.viewport_size();
-                Some(Drawn::Enlarged(
-                    f32::from(size.width),
-                    f32::from(size.height),
-                ))
-            }
-            Some(_) | None => {
-                let shown = self.your_tile(slot).is_some_and(|tile| tile.watching);
-                let drawn = shown && self.call_tiles_in_view();
-                let tile = (self.stage_look.shown.of(TileId::Share(id))).filter(|_| drawn);
-                tile.map(|(width, height)| Drawn::Tile(width, height))
-            }
+        let hidden = self.your_tile(slot).is_none_or(|tile| !tile.watching);
+        let drawn = match self.share_drawn(id, window) {
+            Some(Drawn::Tile(..)) if hidden => None,
+            drawn => drawn,
         };
         let shows_this_app = self.client.your_share_shows_this_app(slot);
         your_preview(drawn, shows_this_app, window.scale_factor())
@@ -409,7 +463,8 @@ impl Shell {
 
     /// Take the waiting picture of `share` if it is on screen: on the
     /// stage of your call, open here and not folded away, or enlarged. Its video draws
-    /// it; returns whether the shell must draw too, as it's the share's first.
+    /// it; returns whether the shell must draw too, as it's the share's first, or the large
+    /// one's in another size.
     fn take_share_frame(&mut self, share: ShareId, cx: &mut Context<Self>) -> bool {
         let in_view = in_view(
             share,
@@ -429,7 +484,11 @@ impl Shell {
         let Some(frame) = frame else {
             return false;
         };
-        self.share_videos.put(share, frame, cx)
+        let before = self.share_videos.size(share, cx);
+        let first = self.share_videos.put(share, frame, cx);
+        // Large, it says its size, and shows whole again in another shape.
+        let large = self.enlarged_share == Some(share);
+        first || large && self.share_videos.size(share, cx) != before
     }
 
     /// Fill the main area with `share` (`None`: back to the stage).
@@ -439,6 +498,7 @@ impl Shell {
         }
         self.enlarged_share = share;
         self.large_press = Default::default();
+        self.closer.whole();
         cx.notify();
     }
 
@@ -518,7 +578,18 @@ impl Shell {
             button.into_any_element()
         });
         let watched_by = brings.and_then(|tile| tile.watched_by);
+        let room = div()
+            .id("large-room")
+            .relative()
+            .group(LARGE)
+            .size_full()
+            .when(!alone, |d| d.rounded(px(t.radius.md)))
+            .overflow_hidden()
+            .bg(c.rail);
+        let video = self.render_share_video(tile.id, tile.yours, &title, false, cx);
+        let room = self.render_closer(room, tile.id, video, cx);
         let on_it = (!alone).then(|| {
+            let closer = self.closer_buttons(tile.id, cx);
             let mut button = |name, action| self.render_large_button(name, id, action, cx);
             let put_away = match tile.yours {
                 true => TileAction::Hide,
@@ -544,7 +615,7 @@ impl Shell {
                 size: (self.share_videos.size(tile.id, cx)).filter(|_| !tile.yours),
                 watched_by: (watched_by.as_ref())
                     .and_then(|by| render_beside(by, tile.yours, Detail::All, &t)),
-                buttons: (volume.into_iter().chain(pops_out))
+                buttons: (closer.into_iter().chain(volume).chain(pops_out))
                     .chain(buttons)
                     .collect(),
                 ends: ends.into_iter().flatten().collect(),
@@ -567,15 +638,7 @@ impl Shell {
                     .min_h_0()
                     .when(!alone, |d| d.p(Theme::space(3)))
                     .child(
-                        div()
-                            .relative()
-                            .group(LARGE)
-                            .size_full()
-                            .when(!alone, |d| d.rounded(px(t.radius.md)))
-                            .overflow_hidden()
-                            .bg(c.rail)
-                            .child(self.render_share_video(tile.id, tile.yours, &title, false, cx))
-                            .child(self.over_picture(TileId::Share(tile.id), Fit::Whole, cx))
+                        room.child(self.over_picture(TileId::Share(tile.id), Fit::Whole, cx))
                             .children(on_it.into_iter().flatten())
                             .children(said),
                     ),
@@ -603,6 +666,7 @@ mod tests {
             sharing: sharing.map(|kind| ShareDto {
                 kind,
                 since: time::OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -650,6 +714,7 @@ mod tests {
                 yours: true,
                 blocked: false,
                 picking: false,
+                with_sound: false,
             })
         );
         let hidden =
@@ -760,6 +825,7 @@ mod tests {
                     yours: false,
                     blocked: false,
                     picking: false,
+                    with_sound: false,
                 },
                 ShareTile {
                     id: cy.into(),
@@ -768,6 +834,7 @@ mod tests {
                     yours: false,
                     blocked: false,
                     picking: false,
+                    with_sound: false,
                 },
             ],
             "your own share's tile is drawn from what you capture; bob shares nothing"
@@ -784,6 +851,7 @@ mod tests {
             yours: false,
             blocked: false,
             picking: false,
+            with_sound: false,
         };
         let tiles = [tile(ada, true), tile(bob, false)];
         assert_eq!(enlarged(Some(ada), &tiles), Some(ada));

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, Img, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _, px,
+    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    StyledImage as _, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::composer::{Attached, Attachment};
@@ -16,6 +16,7 @@ use yapp_client_core::{UploadKind, size_text};
 use yapp_domain::{MAX_ATTACHMENTS_PER_MESSAGE, Tone, file_name_on_disk};
 use yapp_protocol::http::AttachmentDto;
 
+use crate::beside_chat::{Card, Face};
 use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::file_dialog;
@@ -25,10 +26,22 @@ use crate::icons::{Icon, icon};
 use crate::message_row::RowMenu;
 use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
+use crate::small_moves::glide::Gliding;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::note::note;
+
+/// A picture's frame: rounded, a hairline round it, and a backdrop while it loads.
+pub(crate) fn as_card<E: Styled>(frame: E, t: &Theme) -> E {
+    frame
+        .rounded(px(t.radius.md))
+        .overflow_hidden()
+        .border_1()
+        .border_color(t.colors.line)
+        .bg(t.colors.hover)
+}
 
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
@@ -395,6 +408,13 @@ impl Shell {
             .find_map(|f| too_large(&f.name, f.bytes, limit))
     }
 
+    /// Whether the file at `path` of `target`'s draft is being sent.
+    fn is_going(&self, target: ComposeTarget, path: &Path) -> bool {
+        let (of, sent) = (self.timeline_of(target), &self.pictures_sent);
+        // What's in the field while the chat shows those that go came after them.
+        self.is_sending(target) && (!sent.has_some_of(of) || sent.has(of, path))
+    }
+
     /// Take the file at `index` off `target`'s draft.
     pub(crate) fn remove_attachment(
         &mut self,
@@ -402,7 +422,8 @@ impl Shell {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        if self.is_sending(target) {
+        let file = (self.composer(target)).and_then(|c| c.model().attachments().get(index));
+        if file.is_none_or(|file| self.is_going(target, &file.path)) {
             return;
         }
         let removed = (self.composer_mut(target)).and_then(|c| c.model_mut().detach(index));
@@ -523,7 +544,7 @@ impl Shell {
                     .or_else(|| self.render_video_message(row, pane, f, cx))
                     .unwrap_or_else(|| {
                         let menu = RowMenu::of_file(row.local_id, pane, f.id);
-                        self.render_attachment(f, Some(menu), &t, cx)
+                        self.render_attachment(f, pane, Some(menu), &t, cx)
                     })
             })
             .collect();
@@ -540,6 +561,7 @@ impl Shell {
     pub(crate) fn render_attachments_editing(
         &mut self,
         files: &[AttachmentDto],
+        pane: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -556,7 +578,7 @@ impl Shell {
             if removed.contains(&f.id) {
                 continue;
             }
-            let item = self.render_attachment(f, None, &t, cx);
+            let item = self.render_attachment(f, pane, None, &t, cx);
             let id = f.id;
             items.push(
                 div()
@@ -565,9 +587,11 @@ impl Shell {
                     .child(item)
                     .child(
                         div().absolute().top(px(6.0)).left(px(6.0)).child(
-                            icon_button(("remove-file", i), Icon::Delete, "Remove file", &t)
-                                .bg(c.bg)
-                                .border_color(c.line)
+                            IconButton::new(("remove-file", i), Icon::Delete, "Remove file")
+                                .over(c.bg)
+                                .framed(c.line)
+                                .build(&t)
+                                .aria_label(SharedString::from(format!("Remove {}", f.name)))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
                                 ),
@@ -591,7 +615,7 @@ impl Shell {
                         .gap(px(3.0))
                         .text_size(px(t.size.caption))
                         .text_color(c.muted)
-                        .child(format!("{what} will be removed when you save ·"))
+                        .child(note(format!("{what} will be removed when you save ·"), &t))
                         .child(
                             div()
                                 .id("undo-remove")
@@ -619,6 +643,7 @@ impl Shell {
     fn render_attachment(
         &mut self,
         file: &AttachmentDto,
+        pane: ComposeTarget,
         menu: Option<RowMenu>,
         t: &Theme,
         cx: &mut Context<Self>,
@@ -626,11 +651,11 @@ impl Shell {
         match file.image {
             Some(info) if file.sticker => {
                 let (w, h) = fit_within(info.width, info.height, STICKER_MAX, STICKER_MAX);
-                self.render_image(file, menu, (w, h), false, cx)
+                self.render_image(file, pane, menu, (w, h), false, cx)
             }
             Some(info) => {
                 let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
-                self.render_image(file, menu, (w, h), true, cx)
+                self.render_image(file, pane, menu, (w, h), true, cx)
             }
             None => self.render_file(file, menu, None, t, cx),
         }
@@ -640,6 +665,7 @@ impl Shell {
     fn render_image(
         &mut self,
         file: &AttachmentDto,
+        pane: ComposeTarget,
         menu: Option<RowMenu>,
         (w, h): (f32, f32),
         framed: bool,
@@ -654,22 +680,21 @@ impl Shell {
             .debug_selector(move || selector.clone())
             .w(px(w))
             .h(px(h))
-            // A preview card: rounded, a hairline frame, a backdrop while it loads.
-            .when(framed, |d| {
-                d.rounded(px(t.radius.md))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(c.line)
-                    .bg(c.hover)
-            })
+            .when(framed, |d| as_card(d, &t))
             .cursor_pointer()
             .focus_visible(|s| s.border_2().border_color(c.focus_ring));
-        let frame = Self::with_file_menu(frame, menu, cx);
+        let frame = Self::with_file_menu(frame, menu.clone(), cx);
         let opened = file.clone();
-        match (self.local_file(file, cx), self.local_files.get(&id)) {
+        let kept = self.local_file(file, cx);
+        let just_sent = self.picture_just_sent(id, kept.clone(), cx);
+        match (kept, self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
             (Some(path), _) => {
                 let (picture, play) = match gif_play::may_move(&file.content_type) {
+                    _ if just_sent.is_some() => {
+                        let picture = div().size_full().children(just_sent);
+                        (picture.into_any_element(), None)
+                    }
                     true if file.sticker => (self.render_sticker(file, path), None),
                     true => {
                         let source = gif_play::Source::File(path);
@@ -688,14 +713,25 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The row under it would take the keys back for the list.
                         cx.stop_propagation();
-                        this.open_image_viewer(opened.clone(), window, cx)
+                        this.open_image_viewer_from(opened.clone(), pane, window, cx)
                     }))
                     .child(picture);
                 // Beside the frame, not in it: a button in a button can't be told apart.
+                let face = Face {
+                    fill: c.hover,
+                    round: px(if framed { t.radius.md } else { 0.0 }),
+                    picture: None,
+                    draws: None,
+                };
+                let cards = &self.beside.cards;
+                let lies = cards.lies(pane, Card::Picture(id, pane), face);
                 div()
                     .relative()
                     .w(px(w))
+                    // It's in the viewer, or on its way: its place is kept.
+                    .when(self.beside.has_picture(id, pane), |d| d.opacity(0.0))
                     .child(frame)
+                    .child(lies)
                     .children(play)
                     .into_any_element()
             }
@@ -715,7 +751,7 @@ impl Shell {
                 }))
                 .into_any_element(),
             (None, Some(LocalFile::Damaged)) => self.render_file(file, menu, Some(DAMAGED), &t, cx),
-            (None, _) => frame.into_any_element(),
+            (None, _) => frame.children(just_sent).into_any_element(),
         }
     }
 
@@ -801,6 +837,7 @@ impl Shell {
                     "Save…",
                     t,
                 )
+                .aria_label(SharedString::from(format!("Save {}…", file.name)))
                 .on_click(cx.listener(move |this, _, _, cx| this.save_file(save.clone(), cx))),
             )
             .into_any_element()
@@ -815,13 +852,16 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let sending = self.is_sending(target);
+        let of = self.timeline_of(target);
+        let sending = self.is_sending(target) && !self.pictures_sent.has_some_of(of);
         let files = (self.composer(target))
             .map(|c| c.model().attachments().to_vec())
             .unwrap_or_default();
         let limit = self.client.upload_limit();
+        let gliding = Gliding::default();
         div()
             .id("draft-files")
+            .relative()
             .role(Role::List)
             .aria_label("Files to send")
             .flex()
@@ -830,7 +870,12 @@ impl Shell {
             .gap(Theme::space(2))
             .px(Theme::space(3))
             .pb(px(10.0))
-            .children(files.iter().enumerate().map(|(i, file)| {
+            .child(gliding.top_mark())
+            .child(self.pictures_sent.files_are_here(target))
+            .children(files.iter().enumerate().filter_map(|(i, file)| {
+                if self.pictures_sent.has(of, &file.path) {
+                    return None;
+                }
                 let over = too_large(&file.name, file.bytes, limit);
                 let picture = if let Some(path) = self.draft_pictures.of(file) {
                     img(path)
@@ -850,7 +895,9 @@ impl Shell {
                         .child(icon(Icon::File, 16.0, c.soft))
                         .into_any_element()
                 };
-                div()
+                let path = file.path.display();
+                let place = SharedString::from(format!("draft-file-place-{path}"));
+                let card = div()
                     .id(("draft-file", i))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
@@ -899,12 +946,14 @@ impl Shell {
                     .when(!sending, |d| {
                         d.child(
                             icon_button(("draft-file-remove", i), Icon::Close, "Remove file", &t)
+                                .aria_label(SharedString::from(format!("Remove {}", file.name)))
                                 .size(px(22.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_attachment(target, i, cx)
                                 })),
                         )
-                    })
+                    });
+                Some(gliding.pushed(place.into(), i, card))
             }))
             .when(sending, |d| {
                 d.child(

@@ -9,9 +9,10 @@ use serde::Serialize;
 use serde_json::json;
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_domain::{AppId, GameId, GameLabel, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::*;
 use yapp_protocol::http::{AuditAction, ErrorCode, RateLimitKind, UserDto};
+use yapp_protocol::keys::Proof;
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -63,6 +64,8 @@ fn installation() -> InstallationDto {
         pending_upgrade: Some(PendingUpgradeDto {
             version: "2.0.0".into(),
             scopes: vec!["members:read".into(), "messages:read".into()],
+            actions: Vec::new(),
+            needs_newer_server: false,
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
         last_delivery: Some(DeliveryDto {
@@ -72,7 +75,66 @@ fn installation() -> InstallationDto {
         needs_newer_server: false,
         official: false,
         made_by: None,
+        needs_token: false,
+        sends_to: None,
+        games: Vec::new(),
     }
+}
+
+/// What the app asks people a yes for goes with the version that waits. Without any it isn't
+/// there, as from a server that doesn't know of it.
+#[test]
+fn a_waiting_version_says_what_it_asks_a_yes_for() {
+    let mut waiting = installation().pending_upgrade.unwrap();
+    assert!(!json!(waiting).as_object().unwrap().contains_key("actions"));
+    waiting.actions = vec![AppActionDto {
+        id: "order".into(),
+        title: "Send an order".into(),
+    }];
+    let wire = json!({
+        "version": "2.0.0", "scopes": ["members:read", "messages:read"],
+        "actions": [{ "id": "order", "title": "Send an order" }],
+    });
+    assert_eq!(json!(waiting), wire);
+    assert_eq!(
+        serde_json::from_value::<PendingUpgradeDto>(wire).unwrap(),
+        waiting
+    );
+    waiting.needs_newer_server = true;
+    assert_eq!(json!(waiting)["needs_newer_server"], true);
+}
+
+/// An approval names what the admin saw the app ask a yes for. Without any it's as it always was,
+/// which a server from before them takes too.
+#[test]
+fn an_approval_names_the_actions() {
+    let wire = json!({
+        "app_id": uid(22), "version": "1.0.0", "scopes": ["asks", "messages:write"],
+        "actions": [{ "id": "order", "title": "Send an order" }],
+    });
+    let mut request: InstallAppRequest = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(request.approval.actions[0].title, "Send an order");
+    assert_eq!(json!(request), wire);
+    request.approval.actions.clear();
+    let old = json!(request);
+    assert!(!old.as_object().unwrap().contains_key("actions"));
+    assert_eq!(
+        serde_json::from_value::<InstallAppRequest>(old).unwrap(),
+        request
+    );
+}
+
+#[test]
+fn an_app_without_a_token_says_so_and_no_other_says_anything() {
+    let mut app = installation();
+    assert_eq!(serde_json::to_value(&app).unwrap().get("needs_token"), None);
+    app.needs_token = true;
+    app.sends_to = Some("bots.example.com".into());
+    app.games = vec![AppGameDto {
+        id: GameId::from_uuid(Uuid::from_u128(0x01900000_0000_7000_8000_000000000031)),
+        name: GameLabel::parse("Lantern").unwrap(),
+    }];
+    check("app_installation_needs_token", &app);
 }
 
 #[test]
@@ -107,7 +169,9 @@ fn golden_apps() {
             approval: Approval {
                 version: "1.0.0".into(),
                 scopes: vec!["messages:read".into()],
+                actions: Vec::new(),
             },
+            proof: None,
         },
     );
     check(
@@ -231,8 +295,18 @@ fn a_webhook_address_is_a_string_or_null() {
             url: Some("https://bot.example.com/yapp".into()),
         },
     );
-    let cleared: WebhookDto = serde_json::from_value(json!({ "url": null })).unwrap();
-    assert_eq!(cleared.url, None);
+    let cleared: SetWebhookRequest = serde_json::from_value(json!({ "url": null })).unwrap();
+    assert_eq!((cleared.url, cleared.proof), (None, None));
+    check(
+        "set_app_webhook_request",
+        &SetWebhookRequest {
+            url: Some("https://bot.example.com/yapp".into()),
+            proof: Some(Proof {
+                password: "correct horse battery".into(),
+                code: None,
+            }),
+        },
+    );
 }
 
 #[test]

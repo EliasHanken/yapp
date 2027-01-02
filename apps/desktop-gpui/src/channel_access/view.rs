@@ -23,12 +23,13 @@ use crate::settings::ai_tools::notice_line;
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, says_disabled};
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{self, GoBack, back_button, out_of};
 
 /// How high the cards are before they scroll.
@@ -72,11 +73,12 @@ fn about(what: ChannelUse) -> About {
 
 impl Render for AccessPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = format!("Who can see and use #{}", self.target.name).into();
         let cards = match &self.here {
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => {
                 let retry =
                     retry_button("access-retry", &t).on_click(cx.listener(|this, _, _, cx| {
@@ -192,7 +194,7 @@ impl AccessPage {
             let may = !(everyone && stays_closed);
             let chosen = chosen.everyone == everyone;
             segment(id, label, chosen, &t)
-                .when(!may, |d| d.opacity(0.5).cursor_default())
+                .when(!may, |d| says_disabled(d).opacity(0.5).cursor_default())
                 .when(may, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.change(|d| d.set_everyone(everyone), cx);
@@ -414,7 +416,7 @@ impl AccessPage {
             let chip = role_chip(key, role, on, &self.theme);
             match flip {
                 Some(flip) => chip.on_click(flip),
-                None => chip.opacity(0.5).cursor_default(),
+                None => says_disabled(chip).opacity(0.5).cursor_default(),
             }
         });
         let chips: Vec<_> = chips.collect();
@@ -461,14 +463,14 @@ pub(crate) fn role_chip(what: &str, role: &RoleDto, on: bool, t: &Theme) -> Stat
         .py(px(4.0))
         .rounded(px(t.radius.md))
         .border_1()
-        .border_color(if on { c.accent } else { c.line })
+        .border_color(if on { c.text } else { c.line })
         .when(on, |d| d.bg(c.hover))
         .cursor_pointer()
         .hover(|s| s.bg(c.hover))
         .focus_visible(|s| s.border_color(c.focus_ring))
         .child(icon(glyph(role.icon).0, 14.0, ink(role.colour, t)))
         .child(role.name.clone())
-        .children(on.then(|| icon(Icon::Check, 12.0, c.accent)))
+        .children(on.then(|| icon(Icon::Check, 12.0, c.text)))
 }
 
 fn wrapped() -> Div {

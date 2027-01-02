@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use yapp_protocol::making::MadeBotResponse;
 
 use super::*;
-use crate::e2e::{Env, ask, eventually, origin};
+use crate::e2e::{Env, PW, ask, eventually, origin};
 
 /// The helper as YAPP started it, until `closes` is dropped.
 struct Started {
@@ -54,9 +54,15 @@ impl Started {
 
     async fn stops(mut self) -> (End, Vec<Tell>) {
         self.closes.take();
+        let (end, told) = self.ends().await;
+        (end.unwrap(), told)
+    }
+
+    /// By itself, unless it was closed.
+    async fn ends(self) -> (Result<End>, Vec<Tell>) {
         let end = tokio::time::timeout(Duration::from_secs(10), self.end).await;
         let told = self.told.lock().unwrap().clone();
-        (end.expect("it stops").unwrap().unwrap(), told)
+        (end.expect("it ends").unwrap(), told)
     }
 }
 
@@ -81,13 +87,14 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
             "POST",
             &env.alice,
             &path,
-            json!({ "name": name }),
+            json!({ "name": name, "proof": { "password": PW } }),
         );
         serde_json::from_value::<MadeBotResponse>(made.await).unwrap()
     };
     let go = |made: &MadeBotResponse, code: Option<&str>| Go {
         is_bot: true,
         run: run.map(str::to_owned).to_vec(),
+        game: None,
         server: at.to_string(),
         installation: made.installation_id.to_string(),
         code: code.map(str::to_owned),
@@ -122,7 +129,8 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
     }
     let new_code = async || {
         let path = format!("/v1/installations/{}/link", plants.installation_id);
-        let code = ask(&env.http, &at, "POST", &env.alice, &path, json!({})).await;
+        let proof = json!({ "proof": { "password": PW } });
+        let code = ask(&env.http, &at, "POST", &env.alice, &path, proof).await;
         code["code"].as_str().unwrap().to_owned()
     };
     let there = go(&plants, Some(&new_code().await));
@@ -138,7 +146,7 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
     let linked_here = || found(env.folder.path(), &here).unwrap().link.unwrap().here;
     assert!(linked_here(), "nothing here knows yet");
     let refused = start(go(&plants, None));
-    assert_eq!(refused.end.await.unwrap().unwrap(), End::Over(Over::Said));
+    assert_eq!(refused.ends().await.0.unwrap(), End::Over(Over::Said));
     assert!(!linked_here(), "so the next start takes a code");
     let back = start(go(&plants, Some(&new_code().await)));
     back.runs().await;
@@ -148,8 +156,19 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
     // The folder of one isn't taken for another, and the other's code isn't spent on it.
     let chess = make("Chess").await;
     let taken = start(go(&chess, Some(&chess.link.code)));
-    let why = taken.end.await.unwrap().unwrap_err().to_string();
+    let why = taken.ends().await.0.unwrap_err().to_string();
     assert!(why.contains("\"Plants\" going already"), "{why}");
+
+    // Its maker ended the link: it stops while it runs, says why, and takes a code to start.
+    let ended = start(go(&plants, None));
+    ended.runs().await;
+    let bot = format!("/v1/account/keys/bots/{}", plants.installation_id);
+    ask(&env.http, &at, "DELETE", &env.alice, &bot, json!({})).await;
+    let (end, told) = ended.ends().await;
+    assert_eq!(end.unwrap(), End::Over(Over::Said));
+    let said = format!("{told:?}");
+    assert!(said.contains("its link was ended"), "{said}");
+    assert!(!linked_here());
 }
 
 /// A proxy in between wants a password: what opens the bot stays, and it's tried again. The same
@@ -185,6 +204,7 @@ async fn only_the_servers_own_word_ends_a_link() {
         let go = Go {
             is_bot: true,
             run: run.map(str::to_owned).to_vec(),
+            game: None,
             server: server.clone(),
             installation: ID.to_owned(),
             code: code.map(str::to_owned),
@@ -213,7 +233,7 @@ async fn only_the_servers_own_word_ends_a_link() {
     assert!(linked_here());
 
     *says.lock().unwrap() = OURS;
-    let ended = start(None).end.await.unwrap().unwrap();
+    let ended = start(None).ends().await.0.unwrap();
     assert_eq!(ended, End::Over(Over::Said));
     assert!(!linked_here());
 }

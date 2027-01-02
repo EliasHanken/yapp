@@ -25,10 +25,12 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::tone;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, says_disabled};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
+use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// The widest a poll card gets, so its bars read as a chart.
 const CARD_WIDTH: f32 = 420.0;
@@ -133,7 +135,7 @@ impl Shell {
                         .flex()
                         .items_start()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Poll, 16.0, c.accent).mt(px(2.0)))
+                        .child(icon(Icon::Poll, 16.0, c.soft).mt(px(2.0)))
                         .child(
                             div()
                                 .flex_1()
@@ -161,20 +163,24 @@ impl Shell {
                         .child(words)
                 }))
                 .child(footer)
-                .when_some(
+                .children(
                     match voters {
-                        Some(Voters::Loading) => Some("Loading who voted…".to_owned()),
-                        Some(Voters::Failed(why)) => Some(why.clone()),
+                        Some(Voters::Loading) => {
+                            let coming = loading("Loading who voted…", &t);
+                            Some(div().id("poll-voters-coming").child(coming))
+                        }
+                        Some(Voters::Failed(why)) => {
+                            Some(problem(why.clone(), &t).text_color(c.muted))
+                        }
                         _ => None,
-                    },
-                    |d, line| {
-                        d.child(
-                            div()
-                                .text_size(px(t.size.caption))
-                                .text_color(c.muted)
-                                .child(line),
-                        )
-                    },
+                    }
+                    .map(|line| {
+                        line.id(SharedString::from(format!(
+                            "poll-voters-line-{}",
+                            at.message
+                        )))
+                        .text_size(px(t.size.caption))
+                    }),
                 )
                 .into_any_element(),
         )
@@ -205,7 +211,7 @@ impl Shell {
             n => format!("{n} votes"),
         };
         let mark = match (picked, poll.choice) {
-            (true, _) => icon(Icon::Check, 14.0, c.accent).into_any_element(),
+            (true, _) => icon(Icon::Check, 14.0, c.text).into_any_element(),
             (false, PollChoice::One) => div()
                 .size(px(12.0))
                 .m(px(1.0))
@@ -243,12 +249,15 @@ impl Shell {
                     })
                     .aria_label(SharedString::from(spoken))
                     .aria_toggled(picked.into())
-                    .when(can_vote, reachable)
+                    .map(|d| match can_vote {
+                        true => reachable(d),
+                        false => says_disabled(d),
+                    })
                     .relative()
                     .overflow_hidden()
                     .rounded(px(t.radius.sm))
                     .border_1()
-                    .border_color(if picked { c.accent } else { c.line })
+                    .border_color(if picked { c.text } else { c.line })
                     .child(
                         div()
                             .absolute()
@@ -286,7 +295,7 @@ impl Shell {
                     )
                     .when(can_vote, |d| {
                         d.cursor_pointer()
-                            .hover(|s| s.border_color(c.accent))
+                            .hover(|s| s.border_color(c.text))
                             .focus_visible(|s| s.border_color(c.focus_ring))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.vote(at, &held, option_id, !picked, cx)

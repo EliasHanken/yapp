@@ -5,9 +5,7 @@
 //! apps that are disabled or switched off.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;
@@ -40,7 +38,7 @@ async fn poll_app(c: &Ctx, alice: &str) -> InstallAppResponse {
             installed.installation.app_id
         )))
         .bearer_auth(alice)
-        .json(&json!({ "url": WEBHOOK }))
+        .json(&json!({ "url": WEBHOOK, "proof": { "password": support::PW } }))
         .send()
         .await
         .unwrap();

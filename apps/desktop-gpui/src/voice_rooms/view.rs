@@ -22,13 +22,14 @@ use crate::ui::pill::bot_tag;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
+use crate::ui::waiting::loading;
 
 impl Render for VoiceRooms {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hand_keys(window, cx);
         let t = self.theme;
         let body: Vec<AnyElement> = match &self.here {
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => vec![
                 problem(why.clone(), &t).into_any_element(),
                 in_view(

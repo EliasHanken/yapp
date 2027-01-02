@@ -15,7 +15,8 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::focus::{reachable, ring_around, says_disabled};
 use crate::ui::look::Look;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::press::{Fill, ROUND, face, pointed_fill};
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// An SVG takes its own colour, not its parent's: the button brightens it on hover
 /// through this group.
@@ -35,6 +36,9 @@ pub struct IconButton {
     not_yet: bool,
     words: Option<SharedString>,
     tint: Option<Hsla>,
+    over: Option<Hsla>,
+    framed: Option<Hsla>,
+    round: Option<f32>,
     says_now: Option<SaysNow>,
     no_tooltip: bool,
 }
@@ -57,6 +61,9 @@ impl IconButton {
             not_yet: false,
             words: None,
             tint: None,
+            over: None,
+            framed: None,
+            round: None,
             says_now: None,
             no_tooltip: false,
         }
@@ -116,6 +123,24 @@ impl IconButton {
         self
     }
 
+    /// It lies over something else, so it's filled with `fill` at rest.
+    pub fn over(mut self, fill: Hsla) -> Self {
+        self.over = Some(fill);
+        self
+    }
+
+    /// A hairline round it.
+    pub fn framed(mut self, line: Hsla) -> Self {
+        self.framed = Some(line);
+        self
+    }
+
+    /// Another corner than an icon button has.
+    pub fn round(mut self, round: f32) -> Self {
+        self.round = Some(round);
+        self
+    }
+
     /// What its tooltip says, asked for as it comes up: for words that change by the minute.
     pub fn says_now(mut self, says: impl Fn(&App) -> SharedString + 'static) -> Self {
         self.says_now = Some(Rc::new(says));
@@ -149,6 +174,24 @@ impl IconButton {
             Tooltip::with_keys(says, keys.as_deref(), theme)(window, cx)
         };
         let ring_outside = self.ring_outside;
+        let round = self.round.unwrap_or(ROUND);
+        let rest = Fill {
+            color: paint.fill.or(self.over),
+            line: paint.edge.or(self.framed),
+        };
+        let lit = match look {
+            _ if self.not_yet => rest,
+            Look::Rest | Look::OnItsWay { .. } => Fill {
+                color: Some(pointed_fill(rest.color, t)),
+                ..rest
+            },
+            Look::CutOff => Fill {
+                line: Some(c.danger),
+                ..rest
+            },
+            Look::Sending | Look::Open => rest,
+        };
+        let face = face(rest, round).pointed_at(lit).gives(!self.not_yet);
         let selector = self.id.clone();
         div()
             .id(self.id)
@@ -171,19 +214,17 @@ impl IconButton {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(t.radius.sm))
+            .rounded(px(round))
             .border_1()
-            .border_color(paint.edge.unwrap_or(gpui::transparent_black()))
+            // Its place alone, for the keyboard's ring: the rest is the face's.
+            .border_color(gpui::transparent_black())
             .group(GROUP)
-            .when_some(paint.fill, |d, fill| d.bg(fill))
             .map(|d| match self.not_yet {
                 true => says_disabled(d).opacity(0.5).cursor_default(),
                 false => d
                     .hover(|s| match look {
-                        Look::Rest | Look::OnItsWay { .. } => s.bg(c.hover),
                         Look::Sending => s.opacity(0.9),
-                        Look::CutOff => s.border_color(c.danger),
-                        Look::Open => s,
+                        _ => s,
                     })
                     .cursor_pointer(),
             })
@@ -191,7 +232,8 @@ impl IconButton {
                 true => s.shadow(ring_around(&c)),
                 false => s.border_color(c.focus_ring),
             })
-            .when(!self.no_tooltip, |d| d.tooltip(tooltip))
+            .when(!self.no_tooltip, |d| d.tip(tooltip))
+            .map(|d| face.of(d))
             .child(
                 icon(self.glyph, t.layout.icon, ink)
                     .group_hover(GROUP, move |s| s.text_color(pointed_at)),

@@ -175,6 +175,9 @@ fn an_events_message_is_its_card(cx: &mut TestAppContext) {
         (n.label.as_deref()).is_some_and(|l| l.starts_with("Event: Board games, "))
     };
     assert_eq!(cards.iter().filter(card).count(), 1);
+    let said = cards.iter().find(|n| card(n)).and_then(|n| n.label.clone());
+    let said = said.expect("its name");
+    assert!(said.contains("Nobody has said they’re going yet"), "{said}");
     assert!(tree.has("Button", "Going, Board games"));
     assert!(tree.has("Button", "Interested, Board games"));
     // Someone else's, and you're not coming: there's nothing to choose.
@@ -188,6 +191,33 @@ fn an_events_message_is_its_card(cx: &mut TestAppContext) {
         f.has("Button", "Going, Board games"),
         "not shown as answered"
     );
+}
+
+#[gpui::test]
+fn what_its_about_where_it_is_and_its_new_time_are_read(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let mut event = an_event("Games", OffsetDateTime::now_utc() + Duration::hours(48));
+    event.text = "Bring snacks.".into();
+    event.in_voice = true;
+    event.mine = Some(MyEventDto {
+        asked_again: vec![yapp_protocol::channel_events::EventDay(event.dates[0].day)],
+        ..MyEventDto::default()
+    });
+    f.arrives(event);
+    a11y_tree::tree(f.o.cx).explains(&[
+        "Bring snacks.",
+        "In a voice room you can’t see",
+        "It has a new time. Still coming?",
+    ]);
+
+    // On its page nothing else says when it is, or who goes.
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    let tree = a11y_tree::tree(f.o.cx);
+    assert!(tree.has("Heading", "Games"));
+    tree.explains(&["Bring snacks.", "Nobody has said they’re going yet"]);
+    assert_eq!(tree.notes_said_twice(), Vec::<&str>::new());
 }
 
 #[gpui::test]
@@ -210,6 +240,26 @@ fn your_own_is_changed_and_cancelled_from_its_menu(cx: &mut TestAppContext) {
     f.o.cx.simulate_keystrokes("escape");
     f.o.cx.run_until_parked();
     assert!(!f.o.shell(|s, _, _| s.modal_is(ModalKind::EventForm)));
+}
+
+#[gpui::test]
+fn in_a_low_window_an_open_event_follows_tab(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let mut event = an_event("Games", OffsetDateTime::now_utc() + Duration::hours(48));
+    event.text = "Bring a game.\n\n".repeat(12);
+    let event = f.arrives(event);
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    f.o.cx
+        .simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    f.o.cx.run_until_parked();
+    let going = format!("event-going-{}", event.message_id);
+    let rows = [
+        ("Going, Games".to_owned(), going),
+        ("Show in the channel".to_owned(), "event-show".to_owned()),
+    ];
+    crate::reach_tests::tab_shows_each(&mut f.o, "event-inside", &rows);
 }
 
 #[gpui::test]
@@ -575,6 +625,9 @@ fn slash_event_opens_the_dialog_with_its_name(cx: &mut TestAppContext) {
     f.o.cx.run_until_parked();
     let tree = a11y_tree::tree(f.o.cx);
     assert!(tree.has("Dialog", "New event"));
+    let notes = tree.with_role("Note").into_iter();
+    let mut notes = notes.filter_map(|n| n.label.as_deref());
+    assert!(notes.any(|n| n.starts_with("A day and a time, in ")));
     let left =
         f.o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
     assert_eq!(left, "", "nothing is left to send");
@@ -893,4 +946,38 @@ fn the_options_of_an_open_event_close_with_their_button(cx: &mut TestAppContext)
     f.o.shell(|s, window, cx| s.open_events(window, cx));
     f.click("event-row-0".into());
     crate::menu_button_tests::toggles(f.o.cx, "event-inside-more");
+}
+
+#[gpui::test]
+fn your_answer_cant_be_changed_while_its_on_its_way(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.comes("Board games", 48, false);
+    for busy in [false, true] {
+        f.o.shell(|s, _, cx| {
+            if busy {
+                s.events.asking.insert(event.message_id);
+            }
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(f.o.cx);
+        for answer in ["Going, Board games", "Interested, Board games"] {
+            assert_eq!(tree.labelled(answer).disabled, busy, "{answer}");
+        }
+    }
+}
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn the_events_and_an_open_one_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.comes("Board games", 48, true);
+    f.o.bring_to_front();
+    f.click("open-events".into());
+    let wrong = crate::reach_tests::pages::wrongs(f.o.cx);
+    assert!(wrong.is_empty(), "the list: {wrong:#?}");
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    let wrong = crate::reach_tests::pages::wrongs(f.o.cx);
+    assert!(wrong.is_empty(), "one: {wrong:#?}");
 }

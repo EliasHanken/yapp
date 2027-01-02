@@ -9,6 +9,7 @@
 pub mod agents;
 pub mod api;
 pub mod app_log;
+pub mod asks;
 pub mod bot;
 pub mod command_options;
 pub mod commands;
@@ -35,6 +36,7 @@ pub mod secrets;
 pub mod signing;
 pub mod speaking;
 pub mod storage;
+pub(crate) mod tokens;
 pub mod widgets;
 
 pub use installs::is_bot;
@@ -43,10 +45,17 @@ use crate::app::AppState;
 use crate::games::{programs, seats};
 
 /// What `whose` apps may do, or where, has changed: bots that play in voice rooms
-/// ([`speaking`]), people at their games and the games' programs ([`programs`]) are held to it
-/// before this returns, and those who see their panels are told.
+/// ([`speaking`]), agents that say what they do ([`agents::doing`]), people at their games and the
+/// games' programs ([`programs`]) are held to it before this returns, and those who see their panels
+/// are told.
 pub async fn changed(state: &AppState, whose: panels::Whose) {
     speaking::changed(state).await;
+    agents::doing::recheck(state, |bot| match whose {
+        panels::Whose::App(app) => bot.app == app,
+        panels::Whose::Installation(id) => bot.installation == id,
+        panels::Whose::Keeper(person, _) => crate::hub::is_agent_of(bot, person),
+    })
+    .await;
     if !matches!(whose, panels::Whose::Keeper(..)) {
         seats::leave_gone(state).await;
     }
@@ -62,4 +71,14 @@ pub async fn changed(state: &AppState, whose: panels::Whose) {
     })
     .await;
     panels::tell_of(state, whose).await;
+    // Only its own asks: the upkeep tells of the others.
+    let whose = match whose {
+        panels::Whose::App(app) => asks::ends::Whose::App(app),
+        panels::Whose::Installation(id) => asks::ends::Whose::Installation(id),
+        // No ask ends by that.
+        panels::Whose::Keeper(..) => return,
+    };
+    if let Err(e) = asks::ends::tell(state, Some(whose)).await {
+        tracing::warn!(error = %e, "telling of asks that a change to an app ended");
+    }
 }

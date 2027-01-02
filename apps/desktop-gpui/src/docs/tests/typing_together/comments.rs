@@ -505,16 +505,16 @@ fn a_thread_that_waits_says_so_and_its_buttons_do_nothing(cx: &mut TestAppContex
     f.did(|kept| kept.threads[1].done_at.is_some());
     f.said_something();
     f.click("doc-comments-done");
-    f.sees("Button", "Open again");
-    assert!(waits(&mut f, "Open again"));
+    f.sees("Button", "Open again: about “kind”");
+    assert!(waits(&mut f, "Open again: about “kind”"));
     assert!(waits(&mut f, "Delete the comment by Tom"));
     // The other one is free.
-    assert!(!waits(&mut f, "Done"));
+    assert!(!waits(&mut f, "Done: about “kind”"));
     assert!(!waits(&mut f, "Delete the comment by Mira"));
     f.click("doc-thread-reopen");
     f.answers();
     f.is_answered();
-    assert!(!waits(&mut f, "Open again"));
+    assert!(!waits(&mut f, "Open again: about “kind”"));
     assert!(f.kept.lock().unwrap().threads[1].done_at.is_some());
     f.click("doc-thread-reopen");
     f.did(|kept| kept.threads[1].done_at.is_none());
@@ -681,4 +681,33 @@ fn the_pages_beside_give_way_to_comments_and_to_your_call(cx: &mut TestAppContex
         }
         assert!(has(&mut f, "docs-tree"), "{wide}");
     }
+}
+
+#[gpui::test]
+fn whats_unsent_is_only_its_own_accounts(cx: &mut TestAppContext) {
+    let mut f = with_comments(cx, true, Vec::new());
+    f.click("docs-comments");
+    f.types("Good page");
+    let (client, doc) = (f.client(), f.rules().id);
+    f.shell(|s, _, cx| s.close_docs(cx));
+    f.o.cx.run_until_parked();
+    let left = |client: &yapp_client_core::ClientHandle, cx: &mut gpui::VisualTestContext| {
+        let whose = client.account_key();
+        cx.update(|_, cx| crate::docs::comments::has_unsaid(whose, doc, cx))
+    };
+    assert!(left(&client, f.o.cx));
+    for (other, _dir) in crate::equal_ids_tests::others_with_the_same_ids(&client) {
+        assert!(!left(&other, f.o.cx), "the same ids, not theirs");
+    }
+}
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn the_comments_can_be_walked(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let mut f = with_comments(cx, true, vec![about_kind(&mira, "To whom?")]);
+    f.sees("Button", "Show the comments, 1 open");
+    f.click("docs-comments");
+    f.sees("Article", "Mira, just now: To whom?");
+    f.can_be_walked("the comments");
 }

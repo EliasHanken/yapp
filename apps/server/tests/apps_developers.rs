@@ -6,9 +6,8 @@
 //! uploads stop while killed; the operator can bar a developer.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+use crate::shared::app_support;
+#[path = "support/own.rs"]
 mod support;
 
 use app_support::{SCOPES, manifest_for};
@@ -644,7 +643,7 @@ async fn a_non_admins_webhook_port_is_443_or_unprivileged(pool: PgPool) {
             .http
             .put(c.url(&format!("/v1/apps/{dice}/webhook")))
             .bearer_auth(token)
-            .json(&json!({ "url": url }));
+            .json(&json!({ "url": url, "proof": { "password": support::PW } }));
         async move { req.send().await.unwrap().status() }
     };
     for url in ["https://example.com:22/hook", "https://example.com:1023/"] {

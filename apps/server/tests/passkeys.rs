@@ -982,6 +982,29 @@ async fn the_operator_removing_them_ends_an_adding_under_way(pool: PgPool) {
     assert_eq!(c.sign_in_with(&mut key).await.status(), StatusCode::OK);
 }
 
+/// The operator's reset of two-step sign-in leaves the password as the one way in.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operators_reset_removes_them_too(pool: PgPool) {
+    let c = Ctx::passkeys(pool).await;
+    let bob = c.login("bob").await;
+    let (mut key, _) = c.add(&bob).await;
+    // One is answered already, in the browser.
+    let answered = c.answered_adding(&bob).await;
+    let name = yapp_domain::Username::parse("bob").unwrap();
+    let off = yapp_server::two_factor::turn_off_by_operator(&c.pool, &name).await;
+    assert!(off.unwrap().is_some());
+
+    refused(c.sign_in_with(&mut key).await, StatusCode::UNAUTHORIZED).await;
+    let bob = c.login("bob").await;
+    let r = c.finish(Some(&bob), &answered, SECRET).await;
+    refused(r, StatusCode::BAD_REQUEST).await;
+    assert!(c.list(&bob).await.is_empty());
+
+    // From here on they add one as before, and it signs in.
+    let (mut key, _) = c.add(&bob).await;
+    assert_eq!(c.sign_in_with(&mut key).await.status(), StatusCode::OK);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn one_can_be_renamed(pool: PgPool) {
     let c = Ctx::passkeys(pool).await;

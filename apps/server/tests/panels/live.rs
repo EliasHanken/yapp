@@ -4,9 +4,9 @@
 
 use yapp_domain::MessageId;
 
-use super::hooks::Hook;
 use super::support::{PW, Ws, comes_true};
 use super::*;
+use crate::shared::hooks::{self, Hook};
 
 const PANELS: [&str; 2] = ["directory.v1", "panels.v1"];
 
@@ -656,6 +656,7 @@ pub(super) fn connection(
         wants_panels: false,
         wants_later: false,
         wants_games_together: false,
+        wants_games_score: false,
         wants_live_lines: false,
     }
 }

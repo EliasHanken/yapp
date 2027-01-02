@@ -70,7 +70,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet, in a window of its own or as a picture for the app ([ADR-0021](adr/0021-web-games.md)) | web-game |
 | `apps/agent` | AGPL-3.0-only | `yapp-agent`: joins a person's own Claude Code to YAPP as their agent, with walls around it. In no release yet (docs/plans/2026-12-29-agents-console.md) | yapp-bot, domain, mcp-lines, panel, server-address |
-| `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md) | yapp-bot, app-content, domain, helper-program, protocol, quiet-start, server-address |
+| `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md), and lets a web game be tried without a server | yapp-bot, app-content, domain, helper-program, protocol, quiet-start, server-address, web-game |
 | `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
@@ -82,6 +82,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/helper-program` | AGPL-3.0-only | The programs beside the app that people start themselves: a copy that stays where it is, and the line for their shell | quiet-start |
 | `crates/quiet-start` | Apache-2.0 OR MIT | Starts another program without a black window flashing up on Windows. A test finds one that the app starts otherwise | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
+| `crates/licences` | AGPL-3.0-only | What YAPP is built with, by whom and under which licence, with the texts packed ([ops/releasing.md](ops/releasing.md#licences-of-what-we-use)) | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |
 | `crates/rendition` | AGPL-3.0-only | Work over every pixel of a picture: decodes someone's under limits and makes it the size it's drawn, cuts out a part of a display, makes the file | picture-size |

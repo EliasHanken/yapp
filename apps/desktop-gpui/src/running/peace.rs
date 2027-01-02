@@ -9,8 +9,8 @@
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, WorkspaceId};
@@ -34,6 +34,7 @@ use crate::ui::in_view::{in_view, in_view_with};
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 /// How long a time-out lasts, in minutes, with its label.
 pub const TIME_OUT_FOR: [(u32, &str); 4] = [
@@ -519,7 +520,7 @@ impl RunPanel {
                     ),
             });
         let timeouts = self.peace.timeouts.as_ref().map(|list| match list {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().child(note("No one is timed out.", &t))
@@ -543,7 +544,7 @@ impl RunPanel {
                             .child(
                                 super::person_row(
                                     &to.user,
-                                    None,
+                                    self.client.is_agent(id),
                                     None,
                                     None,
                                     &self.images,
@@ -558,6 +559,7 @@ impl RunPanel {
                                         &t,
                                     )
                                     .aria_label(format!("Lift {}'s time-out", shown_name(&to.user)))
+                                    .debug_selector(|| "lift-timeout".to_owned())
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| {
                                             this.lift_timeout(id, cx)
@@ -565,7 +567,11 @@ impl RunPanel {
                                     ),
                                 ),
                             )
-                            .child(div().pl(Theme::space(8)).text_color(c.muted).child(why));
+                            .child(
+                                note(why, &t)
+                                    .id(entry_id("timeout-why", id))
+                                    .pl(Theme::space(8)),
+                            );
                         in_view(entry_id("timeout-part", id), row)
                     }))
             }
@@ -584,7 +590,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match held {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => div().child(note("Nothing is held.", &t)),
             Remote::Loaded(list) => {
@@ -597,25 +603,27 @@ impl RunPanel {
                         let who = shown_name(&h.author);
                         let yours = self.may_decide(author.id);
                         let when = moment_label(h.held_at.unix_timestamp() * 1000, &self.tz);
+                        let whose = SharedString::from(format!("{who} in {channel}"));
                         div()
+                            .id(entry_id("held", id))
+                            .role(Role::Group)
+                            .aria_label(whose.clone())
                             .flex()
                             .flex_col()
                             .gap(Theme::space(1))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(whose))
                             .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(format!("{} in {channel}", shown_name(&h.author))),
+                                note(h.body.clone(), &t)
+                                    .id(entry_id("held-body", id))
+                                    .text_color(c.text),
                             )
-                            .child(div().child(h.body.clone()))
                             .child(
-                                div()
-                                    .text_color(c.muted)
-                                    .child(format!("Matched “{}”, {when}", h.matched)),
+                                note(format!("Matched “{}”, {when}", h.matched), &t)
+                                    .id(entry_id("held-matched", id)),
                             )
-                            .children(
-                                (yours == Some(false))
-                                    .then(|| div().text_color(c.muted).child(NOT_YOURS_TO_DECIDE)),
-                            )
+                            .children((yours == Some(false)).then(|| {
+                                note(NOT_YOURS_TO_DECIDE, &t).id(entry_id("held-not-yours", id))
+                            }))
                             .children((yours == Some(true)).then(|| {
                                 let buttons = div()
                                     .flex()
@@ -668,7 +676,7 @@ impl RunPanel {
                 .child(input.clone())
         };
         let body = match filter {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(f) if f.entries.is_empty() => div().child(note(
                 "No words yet. Messages with a word here are blocked, or held for a moderator.",
@@ -855,6 +863,11 @@ mod tests {
         };
         assert_eq!(shown(cx, Remote::Loading), 0, "not known yet");
         assert_eq!(shown(cx, Remote::Loaded(vec![tom.clone(), mo.clone()])), 2);
+        // Each is read: whose it is, what it says and why it's held.
+        let tree = crate::a11y_tree::tree(cx);
+        assert_eq!(tree.labelled("Tom in #general").role, "Group");
+        assert_eq!(tree.times_said("oh heck"), 3);
+        tree.explains(&[super::NOT_YOURS_TO_DECIDE]);
         let mos = view.read_with(cx, |p, _| p.may_decide(mo.user.id));
         assert_eq!(mos, Some(false));
     }

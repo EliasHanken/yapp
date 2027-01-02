@@ -58,6 +58,10 @@ impl VideoEncoderBackend {
     }
 }
 
+/// YAPP patch, for tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::imp::rtp_sender::EncoderHold;
+
 #[derive(Clone)]
 pub struct RtpSender {
     pub(crate) handle: imp_rs::RtpSender,
@@ -82,6 +86,22 @@ impl RtpSender {
 
     pub fn set_parameters(&self, parameters: RtpParameters) -> Result<(), RtcError> {
         self.handle.set_parameters(parameters)
+    }
+
+    /// YAPP patch: whether anything of its track is sent, from when this comes back. Not
+    /// `active`, the sender takes nothing of what's handed to the track, and what it had
+    /// taken before has been encoded: nothing waits in it any more. That can take as long as
+    /// the encoder is behind, so not to be called where nothing may wait.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_active(&self, active: bool) -> Result<(), RtcError> {
+        self.handle.set_active(active)
+    }
+
+    /// YAPP patch, for tests: holds up what this sender encodes from now on, as a busy computer
+    /// does, until that's released or let go of.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hold_encoder(&self) -> imp_rs::EncoderHold {
+        self.handle.hold_encoder()
     }
 
     /// Sets the preferred video encoder backend for this sender.

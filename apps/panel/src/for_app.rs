@@ -73,6 +73,7 @@ fn found(folder: &Path, here: &Here) -> Result<Found> {
     Ok(Found {
         is_bot: panel.kind == Kind::Bot,
         run: panel.run,
+        game: panel.game,
         link: link.map(|link| FoundLink {
             here: here.has_linked(folder, &link),
             server: link.server.to_string(),
@@ -131,7 +132,8 @@ async fn keep(
     window: Window,
 ) -> Result<End> {
     let panel = panel_in(folder)?;
-    if panel.run != go.run || (panel.kind == Kind::Bot) != go.is_bot {
+    let same = panel.run == go.run && panel.game == go.game;
+    if !same || (panel.kind == Kind::Bot) != go.is_bot {
         return Ok(End::Over(Over::Changed));
     }
     let waits = Instant::now();

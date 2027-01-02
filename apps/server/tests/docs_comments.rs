@@ -2,12 +2,7 @@
 //! slices 15 and 16): comments stay on their words, and only who sees a page learns of either.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::support;
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +36,8 @@ impl Fx {
     async fn new(pool: PgPool, text: &str) -> Fx {
         let config = Config {
             doc_upkeep_every: Duration::from_millis(50),
+            // What's waited for is asked a hundred times a second.
+            doc_edits_per_user: (10_000, Duration::from_secs(10)),
             ..with_docs()
         };
         Fx::on(Ctx::with_config(pool, config).await, text).await

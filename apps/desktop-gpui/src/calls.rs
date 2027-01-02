@@ -17,11 +17,11 @@ use yapp_protocol::http::{CallRecordDto, UserDto};
 use crate::blocking::shown_name;
 use crate::escape::Layer;
 use crate::icons::{Icon, icon};
+use crate::notice::UNDER_HEADER;
 use crate::people::conversation_name;
 use crate::shell::Shell;
 use crate::stage::RING_FOR;
 use crate::theme::Theme;
-use crate::toasting::UNDER_HEADER;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::steady::Steady;
@@ -246,6 +246,7 @@ impl Shell {
     pub(crate) fn call_person(&mut self, user: &UserDto, cx: &mut Context<Self>) {
         let (client, id) = (self.client.clone(), user.id);
         let name = shown_name(user).to_owned();
+        let press = client.pressed_to_join();
         let job = (self.rt).spawn(async move { client.open_direct(&[id]).await });
         cx.spawn(async move |this, cx| {
             let opened = job.await;
@@ -254,7 +255,10 @@ impl Shell {
                     Ok(Ok(channel)) => {
                         this.reload_workspaces();
                         this.select_channel(channel, cx);
-                        this.place_call(channel, cx);
+                        // Not if you've gone to a call on another server meanwhile.
+                        if this.client.still_to_join(press) {
+                            this.place_call(channel, cx);
+                        }
                     }
                     Ok(Err(e)) => this.call_failed(&name, true, &e, cx),
                     Err(e) => this.show_problem(format!("Couldn't start the call: {e}")),
@@ -357,7 +361,7 @@ impl Shell {
                 .gap(Theme::space(2))
                 .bg(c.panel)
                 .border_1()
-                .border_color(c.accent)
+                .border_color(c.edge_focus)
                 .rounded(px(t.radius.md))
                 .shadow_md()
                 // Presses stop at the card, not at the messages under it.
@@ -367,7 +371,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Call, 16.0, c.accent))
+                        .child(icon(Icon::Call, 16.0, c.success))
                         .child(
                             div()
                                 .min_w_0()

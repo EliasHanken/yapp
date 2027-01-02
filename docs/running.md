@@ -96,6 +96,7 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
 - `YAPP_TEST_SCREEN=1` (debug builds only): never the real screen, and macOS isn't asked for permission. Quick capture (⌘K or Ctrl+K › "Send part of your screen", macOS and Windows) gets drawn pictures of the displays, which cover them until you choose or press Esc. Sharing in a call offers two drawn displays and a drawn window in the app's own list, on every system: 2560 × 1440 at 60 frames a second (sent at 1080p), an upright 1080 × 1920 and a 960 × 640 window at 30. Each shows its number, a running clock, the frame's number, and lines, stripes and a circle to judge sharpness and scaling by. `denied` behaves as if the permission had been refused and `fails` as if no picture came. `real` is this computer's own screens after all, picked by hand, for trying a share with the silent calls below. Each drawn one has a quiet tone of its own for its sound (330, 440 and 550 Hz), sent to whoever opens the share once you turn it on in the bar at the top. With `YAPP_SOUNDS=off` or `YAPP_TEST_CAMERA=1` too, calls open no microphone or speakers. Use a server of your own: apps up to 0.0.3 play any sound in a call without being asked, so on a server other people use, the tone reaches everyone in the call.
 - `YAPP_TEST_UPDATE=ready` (debug builds only): says a made-up version 99.0.0 is ready, to walk the notice over your bar and Settings › About and updates. `download` says one has to be downloaded by hand. No update server is asked and nothing restarts: Restart to update says it couldn't.
 - `YAPP_TEST_ALONE=<seconds>` (debug builds only): you leave a call this long after you're alone in it, whether or not anyone was there, and your bar says so for the last half of that (30 seconds at most). For walking what otherwise takes 2 or 10 minutes.
+- `YAPP_TEST_DIRECT=on` (debug builds only): this app speaks direct calls, which are switched off in the app we ship, so two people can try one ([how](plans/2026-12-20-fast-voice.md#trying-it-with-two-people)). Both need it, and each learns the other's network addresses. Settings › Privacy then has "Who can connect to me directly".
 - `YAPP_TEST_STARTUP='Software\YAPP-test'` (debug builds only, Windows): Settings offers starting with Windows, and keeps it in this key of your registry instead of the one Windows reads. Without it a debug build doesn't offer it, so no build folder ends up in your startup. Delete the key afterwards.
 - `YAPP_TEST_PICK=/a.wav:/b.png` (debug builds only; `;` between them on Windows): no file dialog opens, these are picked instead, wherever the app asks for a file. A message takes all of them; what takes one gets the next each time, and the first again after the last. Empty is a dialog that's closed.
 - `YAPP_TEST_SAVE=/folder` (debug builds only): what you save goes into that folder, under the name that was offered and over what's there, and no dialog opens.
@@ -228,16 +229,17 @@ CI runs the same on Linux and Windows for each pull request that's ready for rev
 
 | Job | What it runs |
 |---|---|
-| Linux lint, Windows lint | fmt, `cargo deny` and the release files' checks (Linux only), clippy |
+| Linux lint, Windows lint | fmt, `cargo deny`, the licences of what's built in and the release files' checks (Linux only), clippy |
 | Linux tests (media) | The call engine's tests with a LiveKit, every library's unit tests, the desktop app's too, and the measurements over a bad network |
 | Linux tests (server) | The server's and the client's tests |
 | Linux tests (app) | The programs' unit tests and every other crate's tests; then the app opens its window |
 | Windows tests (media), (server), (app) | The same parts, without a LiveKit |
 
-The long parts are built once and run on two or three machines (`linux-tests.yml`,
+The long parts are built once and run on two to four machines (`linux-tests.yml`,
 `windows-tests.yml`). `scripts/test-shares.py` shares the tests out by the time they take, and
 its last job, "Every test ran once", holds what ran against what the build has. A machine
-that failed can be started again by itself for a day.
+that failed can be started again by itself for a day. To find a red test, open the red
+"Tests" job: it ends with the programs that failed, and "FAILED" is in its log beside the test.
 
 `scripts/affected-tests.sh` says which tests are in which part, and leaves out those a pull
 request can't break. The call engine's run on main after every merge in any case

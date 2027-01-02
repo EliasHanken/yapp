@@ -363,6 +363,7 @@ impl Call<'_> {
         let share = ShareDto {
             kind: Some(ShareKind::Screen),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         };
         self.shell(|s, _| {
             s.client.pretend_voice_joined(VoiceStateDto {
@@ -662,6 +663,44 @@ fn a_share_gets_as_large_as_its_display_and_is_remembered_apart(cx: &mut TestApp
     call.shell(|s, cx| s.put_tiles_back(cx));
     call.pop_out(share);
     assert_eq!(call.placed().last(), Some(&bottom_right(widest, 0)));
+}
+
+/// Whoever shares hears how large it's shown, also in a window of its own, and only of what can
+/// be seen.
+#[gpui::test]
+fn a_share_in_a_window_of_its_own_counts_by_how_large_that_is(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let a = call.others[0];
+    let share = Target::Share(a.into());
+    let used = |call: &mut Call<'_>| call.shell(|s, _| s.client.their_share_up_to(a));
+    call.watch_share_of(a);
+    call.pop_out(share);
+    assert_eq!(used(&mut call), None, "it opens small");
+
+    // A test window has two pixels a point, so that's 1350 lines.
+    let (width, done) = (1200.0, true);
+    call.does(share, TileEvent::Sized { width, done });
+    call.cx.executor().advance_clock(RESTS_AFTER);
+    call.cx.run_until_parked();
+    assert_eq!(used(&mut call), Some(1440));
+    call.cx.simulate_visibility_change(WindowVisibility::Hidden);
+    call.cx.run_until_parked();
+    assert_eq!(
+        used(&mut call),
+        Some(1440),
+        "the main window counts for nothing"
+    );
+
+    let window = call.tile_window(share);
+    (call.cx).simulate_window_visibility_change(window, WindowVisibility::Hidden);
+    call.cx.run_until_parked();
+    assert_eq!(used(&mut call), None, "nobody sees it");
+    (call.cx).simulate_window_visibility_change(window, WindowVisibility::Visible);
+    call.cx.run_until_parked();
+    assert_eq!(used(&mut call), Some(1440));
+    call.shell(|s, cx| s.put_tile_back(share, cx));
+    call.cx.run_until_parked();
+    assert_eq!(used(&mut call), None, "put back");
 }
 
 /// You share a whole screen that YAPP's windows can't be left out of.

@@ -21,9 +21,10 @@ use yapp_domain::{
 };
 use yapp_protocol::webhooks::WebhookDto;
 
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::{Confirmation, asks, first_prove};
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
+use crate::password_sheet::Given;
 use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
@@ -249,16 +250,37 @@ impl WebhooksPage {
             Ok(ok) => ok,
             Err(why) => return self.fail(why, cx),
         };
-        let (client, workspace) = (self.client.clone(), self.workspace);
-        let job = self
-            .rt
-            .spawn(async move { client.create_webhook(workspace, channel, &name).await });
+        let ask = asks::make_webhook(&name, &self.workspace_name, &self.channel_name(channel));
+        let client = self.client.clone();
+        let asks = first_prove(ask, &client, self, cx, move |this: &mut Self, given, cx| {
+            this.make(name.clone(), channel, given, cx)
+        });
+        if let Some(asks) = asks {
+            self.notice = None;
+            cx.emit(WebhooksEvent::Confirm(asks));
+            cx.notify();
+        }
+    }
+
+    fn make(&mut self, name: String, channel: ChannelId, mut given: Given, cx: &mut Context<Self>) {
+        if self.busy {
+            return given.over(cx);
+        }
+        let (client, workspace, proof) = (self.client.clone(), self.workspace, given.proof());
+        let job = (self.rt).spawn(async move {
+            client
+                .create_webhook(workspace, channel, &name, proof)
+                .await
+        });
         self.busy = true;
         self.notice = None;
         self._tasks.push(cx.spawn(async move |this, cx| {
             let made = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if given.asks_again(&made, cx) {
+                    return cx.notify();
+                }
                 match made {
                     Ok(Ok(new)) => {
                         this.name.update(cx, |i, cx| i.set_text("", cx));
@@ -280,30 +302,38 @@ impl WebhooksPage {
     // ---- managing ------------------------------------------------------------------
 
     fn ask_for_new_url(&mut self, webhook: &WebhookDto, cx: &mut Context<Self>) {
-        let (id, name) = (webhook.id, webhook.name.clone());
-        let confirmation = Confirmation::new(
-            asks::new_webhook_url(&name),
-            cx,
-            move |this: &mut Self, _, cx| this.new_url(id, cx),
-        );
+        let id = webhook.id;
+        let ask = match webhook.needs_address {
+            true => asks::url_it_lacks(&webhook.name, &self.workspace_name),
+            false => asks::new_webhook_url(&webhook.name, &self.workspace_name),
+        };
+        let confirmation =
+            Confirmation::for_a_key(ask, &self.client, cx, move |this: &mut Self, given, cx| {
+                this.new_url(id, given, cx)
+            });
         cx.emit(WebhooksEvent::Confirm(confirmation));
     }
 
-    fn new_url(&mut self, id: WebhookId, cx: &mut Context<Self>) {
+    fn new_url(&mut self, id: WebhookId, mut given: Given, cx: &mut Context<Self>) {
         if self.busy {
-            return;
+            return given.over(cx);
         }
         self.busy = true;
-        let client = self.client.clone();
+        let (client, proof) = (self.client.clone(), given.proof());
         let job = self
             .rt
-            .spawn(async move { client.regenerate_webhook(id).await });
+            .spawn(async move { client.regenerate_webhook(id, proof).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if given.asks_again(&done, cx) {
+                    return cx.notify();
+                }
                 match done {
                     Ok(Ok(new)) => {
+                        // Its card says how it is now.
+                        this.reload(cx);
                         this.notice = Some(Ok(format!(
                             "{} has a new URL; the old one no longer works. Copy it now: it's \
                              shown only once.",

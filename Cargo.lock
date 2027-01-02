@@ -12989,6 +12989,7 @@ dependencies = [
  "nix 0.31.4",
  "resvg",
  "ring",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sqlx",
@@ -12999,6 +13000,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "yapp-app-content",
  "yapp-bot",
  "yapp-domain",
  "yapp-mcp-lines",
@@ -13180,6 +13182,7 @@ dependencies = [
  "fastrand",
  "flate2",
  "futures-util",
+ "http-body",
  "image",
  "jiff 0.2.46",
  "keyring-core",
@@ -13384,6 +13387,7 @@ dependencies = [
  "yapp-fixtures",
  "yapp-global-keys",
  "yapp-helper-program",
+ "yapp-licences",
  "yapp-marks",
  "yapp-media-livekit",
  "yapp-ogg-opus",
@@ -13450,6 +13454,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing-subscriber",
  "url",
+ "yapp-app-content",
  "yapp-bot",
  "yapp-build-line",
  "yapp-domain",
@@ -13462,6 +13467,13 @@ dependencies = [
  "yapp-server",
  "yapp-tour",
  "yapp-workshop",
+]
+
+[[package]]
+name = "yapp-licences"
+version = "0.0.1"
+dependencies = [
+ "flate2",
 ]
 
 [[package]]
@@ -13628,6 +13640,7 @@ dependencies = [
  "cozy-chess",
  "fastrand",
  "reqwest 0.13.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -13640,6 +13653,7 @@ dependencies = [
  "yapp-domain",
  "yapp-game-package",
  "yapp-protocol",
+ "yapp-quiet-start",
  "yapp-web-game",
 ]
 
@@ -13669,6 +13683,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "toml 1.2.3+spec-1.1.0",
  "url",
  "uuid",
@@ -13683,6 +13698,7 @@ dependencies = [
  "yapp-quiet-start",
  "yapp-server",
  "yapp-server-address",
+ "yapp-web-game",
 ]
 
 [[package]]

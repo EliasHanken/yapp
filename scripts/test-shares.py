@@ -29,10 +29,12 @@ import hashlib
 import json
 import os
 import pathlib
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -50,9 +52,9 @@ SECONDS = {
     "yapp-lab/test/seed": (87, 85),
     "yapp-app-content/test/sdk": (55, 50),
     "yapp-panel/lib": (36, 1),
+    "yapp-media-livekit/test/media_livekit": (130, 25),
     "yapp-media-livekit/test/direct": (50, 1),
     "yapp-media-livekit/test/side_talk": (42, 1),
-    "yapp-media-livekit/test/sharing": (42, 1),
     "yapp-media-livekit/test/restart": (35, 1),
     "yapp-media-livekit/test/listen_together": (30, 1),
 }
@@ -69,8 +71,13 @@ BAD_NETWORK = {f"yapp-media-livekit/test/{name}" for name in ("impaired", "share
 
 READS_BACKTRACES = {"yapp-crash"}
 
-# Windows takes no longer command.
-LONGEST = 24_000 if WINDOWS else 100_000
+# Windows takes no command longer than 32,767 characters, so a program's tests run there in
+# pieces. Elsewhere it's one.
+LONGEST = 32_000 if WINDOWS else 1_000_000
+
+# The next piece begins when the last one has only this many tests left, or the other threads
+# would have nothing to do until its slowest is through.
+LAST = 2
 
 
 def digest(what):
@@ -241,42 +248,68 @@ def prove(whole):
 
 # ---- run ---------------------------------------------------------------------------------
 
+DONE = re.compile(rb"test .* \.\.\. (ok|FAILED|ignored)")
 RESULT = re.compile(rb"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;")
 
 
-def chunks(tests):
+def chunks(tests, room):
     chunk, length = [], 0
     for test in tests:
-        if chunk and length + len(test) + 3 > LONGEST:
+        if chunk and length + len(test) + 1 > room:
             yield chunk
             chunk, length = [], 0
         chunk.append(test)
-        length += len(test) + 3
+        length += len(test) + 1
     yield chunk
 
 
-def run_part(whole, part):
-    """Runs one part, with its output as it comes; what's wrong with it, and how many ran."""
-    program = whole["programs"][part["program"]]
-    began, wrong, counted = time.monotonic(), [], 0
-    for some in [None] if part["whole"] else chunks(part["tests"]):
-        command = [str(ROOT / program["path"])] + ([] if some is None else ["--exact", *some])
-        running = subprocess.Popen(
+class Piece:
+    """Some of a program's tests, running. What it says waits in `lines`, and ends with None."""
+
+    def __init__(self, command, program, wanted):
+        self.wanted, self.left, self.ran, self.lines = wanted, wanted, 0, queue.SimpleQueue()
+        self.running = subprocess.Popen(
             command, cwd=ROOT / program["folder"], env=environment(program),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        ran = 0
-        for line in running.stdout:
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        for line in self.running.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+
+def run_part(whole, part):
+    """Runs one part, with its output as it comes, one piece's after the other's; what's wrong
+    with it, and how many ran."""
+    program = whole["programs"][part["program"]]
+    began, wrong, counted = time.monotonic(), [], 0
+    command = [str(ROOT / program["path"])]
+    if part["whole"]:
+        commands = [(command, len(part["tests"]))]
+    else:
+        command.append("--exact")
+        room = LONGEST - len(subprocess.list2cmdline(command))
+        commands = [([*command, *some], len(some)) for some in chunks(part["tests"], room)]
+    pieces = (Piece(command, program, wanted) for command, wanted in commands)  # begins when asked for
+    piece = next(pieces)
+    while piece:
+        following = None
+        for line in iter(piece.lines.get, None):
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
             if result := RESULT.search(line):
-                ran = sum(map(int, result.groups()))
-        wanted = len(part["tests"] if some is None else some)
-        counted += ran
-        if ran != wanted:
-            wrong.append(f"{ran} tests of {wanted} ran")
-        if running.wait():
-            wrong.append(f"it ended with {running.returncode}")
+                piece.ran = sum(map(int, result.groups()))
+            piece.left -= bool(DONE.match(line))
+            if piece.left <= LAST and not following:
+                following = next(pieces, None)
+        counted += piece.ran
+        if piece.ran != piece.wanted:
+            wrong.append(f"{piece.ran} tests of {piece.wanted} ran")
+        if piece.running.wait():
+            wrong.append(f"it ended with {piece.running.returncode}")
+        piece = following or next(pieces, None)
     return wrong, counted, time.monotonic() - began
 
 

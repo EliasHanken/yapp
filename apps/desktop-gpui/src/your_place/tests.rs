@@ -172,6 +172,31 @@ fn the_keys_go_there_and_to_a_community_and_never_from_under_a_dialog(cx: &mut T
 }
 
 #[gpui::test]
+fn the_conversations_there_follow_tab(cx: &mut TestAppContext) {
+    let all = (0..12).map(|i| format!("P{i:02}")).collect::<Vec<_>>();
+    let all: Vec<_> = all.iter().map(|name| person(name)).collect();
+    let (mut o, _) = home(cx, &all);
+    o.press(THERE);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(320.0)));
+    o.cx.run_until_parked();
+    let drawn = a11y_tree::tree(o.cx);
+    let rows: Vec<_> = o.shell(|s, _, _| {
+        let few = s.yours.few.listed.clone();
+        let direct = |id| s.directs.iter().find(|d| d.id == id).unwrap().id;
+        few.into_iter().map(direct).collect()
+    });
+    let list = drawn.labelled("Your conversations");
+    let names = drawn
+        .children_of(list)
+        .into_iter()
+        .map(|n| n.label.clone().unwrap());
+    let rows: Vec<_> = names
+        .zip(rows.iter().map(|id| format!("conversation-{id}")))
+        .collect();
+    crate::reach_tests::tab_shows_each(&mut o, "your-rows", &rows);
+}
+
+#[gpui::test]
 fn a_page_or_channel_of_a_community_leaves_it(cx: &mut TestAppContext) {
     let (mut o, directs) = home(cx, &names(["Mira"]));
     let client = o.shell(|s, _, _| s.client.clone());
@@ -281,7 +306,7 @@ fn home_says_how_much_waits_and_so_does_its_community(cx: &mut TestAppContext) {
             assert!(number.bottom() < icon.center().y, "{many}");
             assert!(number.top() < icon.top(), "{many}");
             assert!(
-                number.right() <= px(58.0),
+                number.right() <= px(crate::theme::LAYOUT.rail_width + 2.0),
                 "{many}: its edge may go, not its red"
             );
         }

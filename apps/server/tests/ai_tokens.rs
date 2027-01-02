@@ -11,12 +11,7 @@
 //! the tests' own (`/test/ai-token`), served beside every real route.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -697,6 +692,15 @@ async fn an_ai_token_cant_use_the_api_or_the_gateway(pool: PgPool) {
         (
             format!("/v1/channels/{general}/messages"),
             json!({ "client_msg_id": uuid::Uuid::now_v7(), "body": "from the AI" }),
+        ),
+        // What an app may ask people a yes for is for a person to approve.
+        (
+            format!("/v1/workspaces/{ws}/apps"),
+            json!({ "app_id": uuid::Uuid::now_v7(), "version": "1.0.0", "scopes": [] }),
+        ),
+        (
+            format!("/v1/installations/{}/approve", uuid::Uuid::now_v7()),
+            json!({ "version": "1.0.0", "scopes": [] }),
         ),
         (
             "/v1/account/ai-tokens".to_owned(),

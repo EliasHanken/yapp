@@ -1,0 +1,804 @@
+# What YAPP is built with. Made by scripts/licences.py from Cargo.lock and by-hand.toml: don't
+# change it, run the script again. A text is a file in texts/, or a path in the repository.
+#
+# name | version | by | licence | where | source | note | steps | texts
+Abseil | webrtc-a6e4448 | Google | Apache-2.0 | app-linux app-macos app-windows | https://abseil.io | In WebRTC. | | crates/licences/by-hand/webrtc/abseil-cpp.txt
+accesskit | 0.24.1 | The AccessKit contributors | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/AccessKit/accesskit | | | crates/licences/by-hand/accesskit-MIT.txt crates/licences/by-hand/accesskit-chromium.txt
+accesskit_atspi_common | 0.19.1 | The AccessKit contributors | MIT OR Apache-2.0 | app-linux | https://github.com/AccessKit/accesskit | | | crates/licences/by-hand/accesskit-MIT.txt crates/licences/by-hand/accesskit-chromium.txt
+accesskit_consumer | 0.38.0 | The AccessKit contributors | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/AccessKit/accesskit | | | crates/licences/by-hand/accesskit-MIT.txt crates/licences/by-hand/accesskit-chromium.txt
+accesskit_macos | 0.26.3 | The AccessKit contributors | MIT OR Apache-2.0 | app-macos | https://github.com/AccessKit/accesskit | | | crates/licences/by-hand/accesskit-MIT.txt crates/licences/by-hand/accesskit-chromium.txt
+accesskit_unix | 0.22.1 | The AccessKit contributors | MIT OR Apache-2.0 | app-linux | https://github.com/AccessKit/accesskit | | | crates/licences/by-hand/accesskit-MIT.txt crates/licences/by-hand/accesskit-chromium.txt
+accesskit_windows | 0.34.0 | The AccessKit contributors | MIT OR Apache-2.0 | app-windows | https://github.com/AccessKit/accesskit | | | crates/licences/by-hand/accesskit-MIT.txt crates/licences/by-hand/accesskit-chromium.txt
+addr2line | 0.27.1 | gimli-rs | Apache-2.0 OR MIT | app-linux app-macos server-linux | https://github.com/gimli-rs/addr2line | | | a60eea8175145316 e99d88d232bf57d7
+addr2line, adler2, miniz_oxide and object | 1.100.0 | The gimli developers, Frommi and others | MIT | agent-linux agent-macos app-linux app-macos server-linux | https://github.com/rust-lang/rust/blob/1.100.0/library/Cargo.lock | In Rust's standard library, which says with them where a program went wrong. | | crates/licences/by-hand/rust-addr2line-MIT.txt crates/licences/by-hand/rust-adler2-MIT.txt crates/licences/by-hand/rust-miniz_oxide-MIT.txt crates/licences/by-hand/rust-object-MIT.txt
+adler2 | 2.0.1 | Jonas Schievink, oyvindln | 0BSD OR MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/oyvindln/adler2 | | | 861399f8c21c042b 8ada45cd9f843acf 23f18e03dc49df91
+aead | 0.6.1 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f 33b32a251d445c5c
+aes | 0.9.4 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/block-ciphers | | | a9040321c3712d8f 25f77efa393854f7
+aes-gcm | 0.11.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/AEADs | | | a9040321c3712d8f b8c6939380a400f5
+aes-kw | 0.3.1 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/key-wraps | | | a9040321c3712d8f 17f0e4abca848e78
+ahash | 0.8.17 | Tom Kaitchuck | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/tkaitchuck/ahash | | | a60eea8175145316 0444c6991eead682
+aho-corasick | 1.1.5 | Andrew Gallant | Unlicense OR MIT | app-linux app-macos app-windows | https://github.com/BurntSushi/aho-corasick | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+alacritty_terminal | 0.26.0 | Christian Duerr, Joe Wilm | Apache-2.0 | app-linux app-macos app-windows | https://github.com/alacritty/alacritty | | | 8884289e3969c089
+allocator-api2 | 0.2.22 | Zakarum | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/zakarumych/allocator-api2 | | | 62c7a1e35f564068 23f18e03dc49df91
+alsa | 0.11.0 | David Henningsson | Apache-2.0 OR MIT | app-linux | https://github.com/diwic/alsa-rs | | | a6cba85bc92e0cff 3cc33f8e76680b9c
+alsa-sys | 0.4.0 | Pierre Krieger, David Henningsson | MIT | app-linux | https://github.com/diwic/alsa-sys | | | 219766b3420f49f6
+anstream | 1.0.1 | rust-cli | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-cli/anstyle.git | | | 05c58f1374a0ba16 6efb0476a1cc0850
+anstyle | 1.0.15 | rust-cli | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-cli/anstyle.git | | | b40930bbcf80744c 6efb0476a1cc0850
+anstyle-parse | 1.0.1 | rust-cli | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-cli/anstyle.git | | | b40930bbcf80744c 6efb0476a1cc0850
+anstyle-query | 1.1.6 | rust-cli | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-cli/anstyle.git | | | b40930bbcf80744c 6efb0476a1cc0850
+anstyle-wincon | 3.0.12 | rust-cli | MIT OR Apache-2.0 | agent-windows app-windows | https://github.com/rust-cli/anstyle.git | | | b40930bbcf80744c 6efb0476a1cc0850
+anyhow | 1.0.105 | David Tolnay | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/dtolnay/anyhow | | | 62c7a1e35f564068 23f18e03dc49df91
+anymap2 | 0.13.0 | Chris Morgan, Azriel Hoh | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/azriel91/anymap2 | | | edb9885b41e48517 a60eea8175145316 b85cb7b51c3f8d60
+anymap3 | 1.1.0 | Olivier 'reivilibre' (fork maintainer), Chris Morgan (original author) | BlueOak-1.0.0 OR MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/reivilibre/anymap3 | Its notice gives a choice of three licences without their texts. This is the usual text of one of them, MIT. | | cce3eaac7d45535f crates/licences/by-hand/standard-MIT.txt
+AppImage runtime | 20251108 | probonopd and others | LicenseRef-AppImage-runtime | app-linux | https://github.com/AppImage/type2-runtime | Opens the AppImage; not in the .tar.gz. It is MIT, and has musl (MIT), squashfuse (BSD-2-Clause), Zstandard (BSD-3-Clause), zlib (Zlib) and mimalloc (MIT) in it, and libfuse, which is a line of its own here. | | crates/licences/by-hand/appimage-runtime.txt crates/licences/by-hand/musl.txt crates/licences/by-hand/squashfuse.txt crates/licences/by-hand/zstd.txt crates/licences/by-hand/zlib.txt crates/licences/by-hand/mimalloc.txt
+apple-native-keyring-store | 1.0.3 | Daniel Brotsky | MIT OR Apache-2.0 | agent-macos app-macos | https://github.com/open-source-cooperative/apple-native-keyring-store.git | | | 78ebc2ea2a1cec9c 157cc607717b1b37
+argon2 | 0.6.0 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/password-hashes | | | a9040321c3712d8f 57a4d75c1d095bb9
+array-init | 2.1.0 | Manish Goregaokar, Michal 'vorner' Vaner | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/Manishearth/array-init/ | | | c8d9a0d15dd76ca3 e27fb2953c088c71
+arrayref | 0.3.9 | David Roundy | BSD-2-Clause | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/droundy/arrayref | | | 1bc7e6f475b3ec99
+arrayvec | 0.7.9 | bluss | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/bluss/arrayvec | | | a60eea8175145316 4da95ec4ecb65b73
+as-raw-xcb-connection | 1.0.1 | psychon | MIT OR Apache-2.0 | app-linux | https://github.com/psychon/as-raw-xcb-connection | | | c71d239df91726fc 9520ccef8aacc5e4
+ash | 0.38.0+1.3.281 | Maik Klein, Benjamin Saunders, Marijn Suijten | MIT OR Apache-2.0 | app-linux | https://github.com/ash-rs/ash | | | 5c4292064b7284c0 c733ccf8ab25df17
+ashpd | 0.13.13 | Bilal Elmoussaoui | MIT | app-linux | https://github.com/bilelmoussaoui/ashpd | | | ae26bc7b1bc91fb8
+ashpd | 0.14.3 | Bilal Elmoussaoui | MIT | app-linux | https://github.com/bilelmoussaoui/ashpd | | | ae26bc7b1bc91fb8
+asn1-rs | 0.7.2 | Pierre Chifflier | MIT OR Apache-2.0 | server-linux | https://github.com/rusticata/asn1-rs.git | | | a60eea8175145316 a5c61b93b6ee1d10
+async-broadcast | 0.7.2 | Stjepan Glavina, Yoshua Wuyts, Zeeshan Ali Khan | MIT OR Apache-2.0 | app-linux | https://github.com/smol-rs/async-broadcast | | | e4705ddab847449a 24e5860bf589d850
+async-channel | 2.5.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/smol-rs/async-channel | | | a60eea8175145316 23f18e03dc49df91
+async-compression | 0.4.54 | Wim Looman, Allen Bui | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/Nullus157/async-compression | | | a60eea8175145316 88d1e3160df48926
+async-executor | 1.14.1 | Stjepan Glavina, John Nunley | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/async-executor | | | a60eea8175145316 23f18e03dc49df91
+async-fs | 2.3.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/async-fs | | | a60eea8175145316 23f18e03dc49df91
+async-io | 2.6.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/async-io | | | a60eea8175145316 23f18e03dc49df91
+async-lock | 3.5.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/async-lock | | | a60eea8175145316 23f18e03dc49df91
+async-net | 2.0.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/async-net | | | a60eea8175145316 23f18e03dc49df91
+async-process | 2.6.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/async-process | | | a60eea8175145316 23f18e03dc49df91
+async-signal | 0.2.15 | John Nunley | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/async-signal | | | a60eea8175145316 23f18e03dc49df91
+async-task | 4.8.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/smol-rs/async-task | | | a60eea8175145316 23f18e03dc49df91
+atoi | 2.0.0 | Markus Klein | MIT | server-linux | https://github.com/pacman82/atoi-rs | | | b35d026cc7aca9d5
+atomic-waker | 1.1.2 | Stjepan Glavina, Contributors to futures-rs | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/smol-rs/atomic-waker | | | a60eea8175145316 23f18e03dc49df91 6226d0632e2e1a80
+atspi | 0.29.0 | Alberto Tirla, DataTriny, Luuk van der Duim, Michael Connor Buchan and others | Apache-2.0 OR MIT | app-linux | https://github.com/odilia-app/atspi | | | 50e6751797c50ded a94bf521d21b7db9
+atspi-common | 0.13.0 | odilia-app | Apache-2.0 OR MIT | app-linux | https://github.com/odilia-app/atspi | | | 50e6751797c50ded a94bf521d21b7db9
+atspi-proxies | 0.13.0 | odilia-app | Apache-2.0 OR MIT | app-linux | https://github.com/odilia-app/atspi | | | 50e6751797c50ded a94bf521d21b7db9
+axum | 0.8.9 | tokio-rs | MIT | server-linux | https://github.com/tokio-rs/axum | | | 6a13bc24a100a681
+axum-core | 0.5.6 | tokio-rs | MIT | server-linux | https://github.com/tokio-rs/axum | | | e5c343775a0e56c0
+backtrace | 0.3.77 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang/backtrace-rs | | | a60eea8175145316 378f5840b258e277
+base16ct | 1.0.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 54fb6dfe99a6906f
+base64 | 0.21.7 | Alice Maz, Marshall Pierce | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/marshallpierce/rust-base64 | | | a60eea8175145316 0dd882e53de11566
+base64 | 0.22.1 | Marshall Pierce | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/marshallpierce/rust-base64 | | | a60eea8175145316 0dd882e53de11566
+base64 | 0.23.1 | Marshall Pierce | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/marshallpierce/rust-base64 | | | a60eea8175145316 ab499c75a0f0da8e
+base64ct | 1.8.3 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 2d1c57bff28344b9
+bit-set | 0.11.1 | Alexis Beingessner | Apache-2.0 OR MIT | app-linux | https://github.com/contain-rs/bit-vec | | | 8173d5c29b4f956d f51ac2c59a222f74
+bit-set | 0.5.3 | Alexis Beingessner | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/contain-rs/bit-set | | | 8173d5c29b4f956d c9a75f18b9ab2927
+bit-vec | 0.10.2 | Alexis Beingessner | Apache-2.0 OR MIT | app-linux | https://github.com/contain-rs/bit-vec | | | 8173d5c29b4f956d f51ac2c59a222f74
+bit-vec | 0.6.3 | Alexis Beingessner | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/contain-rs/bit-vec | | | 8173d5c29b4f956d 7b63ecd5f1902af1
+bit_field | 0.10.4 | Philipp Oppermann | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/phil-opp/rust-bit-field | | | b40930bbcf80744c 2346961b4509d62a
+bitflags | 1.3.2 | The Rust Project Developers | MIT OR Apache-2.0 | app-macos | https://github.com/bitflags/bitflags | | | a60eea8175145316 6485b8ed310d3f03
+bitflags | 2.13.2 | The Rust Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/bitflags/bitflags | | | a60eea8175145316 6485b8ed310d3f03
+blake2 | 0.11.0 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/hashes | | | a9040321c3712d8f 3721e5764ca38405
+block-buffer | 0.10.4 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/utils | | | a9040321c3712d8f d5c22aa3118d240e
+block-buffer | 0.12.2 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/utils | | | a9040321c3712d8f 98181e7249d0c017
+block-padding | 0.4.2 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/utils | | | a9040321c3712d8f 98181e7249d0c017
+block2 | 0.5.1 | Steven Sheldon, Mads Marquart | MIT | app-macos | https://github.com/madsmtm/objc2 | | | crates/licences/by-hand/objc2-before-0.6-MIT.txt
+block2 | 0.6.2 | Mads Marquart | MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+blocking | 1.7.0 | smol-rs | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/blocking | | | a60eea8175145316 23f18e03dc49df91
+bmrng | 0.5.2 | Oguz Bilgener | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/oguzbilgener/bmrng | | | 36bb253818ac1376 crates/licences/by-hand/bmrng-MIT.txt
+BoringSSL | webrtc-a6e4448 | Google and the OpenSSL contributors | Apache-2.0 | app-linux app-macos app-windows | https://boringssl.googlesource.com/boringssl | In WebRTC. | | crates/licences/by-hand/webrtc/boringssl.txt
+bytemuck | 1.25.2 | Lokathor | Zlib OR Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/Lokathor/bytemuck | | | e3ba223bb1423f0a 9df9ba60a11af705 84b34dd7608f7fb9
+byteorder | 1.5.1 | Andrew Gallant | Unlicense OR MIT | app-linux app-macos app-windows server-linux | https://github.com/BurntSushi/byteorder | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+byteorder-lite | 0.1.0 | image-rs | Unlicense OR MIT | app-linux app-macos app-windows server-linux | https://github.com/image-rs/byteorder-lite | | | 0f96a83840e146e4 7e12e5df4bae12cb
+bytes | 1.12.2 | Carl Lerche, Sean McArthur | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/bytes | | | 45f522cacecb1023
+calloop | 0.14.5 | Elinor Berger | MIT | app-linux | https://github.com/Smithay/calloop | | | 4b71658d3410d813
+calloop-wayland-source | 0.4.2 | Kirill Chibisov | MIT | app-linux | https://github.com/smithay/calloop-wayland-source | | | 08b4e449f10fabbc
+cbc | 0.2.1 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/block-modes | | | a9040321c3712d8f 63af4bea227c94d0
+cfg-if | 1.0.5 | Alex Crichton | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/cfg-if | | | a60eea8175145316 378f5840b258e277
+chacha20 | 0.10.2 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/stream-ciphers | | | a9040321c3712d8f b8c6939380a400f5
+chacha20poly1305 | 0.11.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/AEADs | | | a9040321c3712d8f b8c6939380a400f5
+chrono | 0.4.46 | chronotope | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/chronotope/chrono | | | 2200505ceae34bd9
+cipher | 0.5.2 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f 950d712c518a02fc
+clap | 4.6.10 | clap-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/clap-rs/clap | | | 05c58f1374a0ba16 6efb0476a1cc0850
+clap_builder | 4.6.10 | clap-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/clap-rs/clap | | | 05c58f1374a0ba16 6efb0476a1cc0850
+clap_lex | 1.1.2 | clap-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/clap-rs/clap | | | 05c58f1374a0ba16 6efb0476a1cc0850
+cmov | 0.5.4 | RustCrypto Developers | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/utils | | | c71d239df91726fc 70c9d40f1f9545c3
+cobs | 0.3.0 | Allen Welkie, James Munns | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/jamesmunns/cobs.rs | | | b40930bbcf80744c e0cfa1006a645206
+codespan-reporting | 0.13.1 | Brendan Zabarauskas | Apache-2.0 | app-linux | https://github.com/brendanzab/codespan | | | c71d239df91726fc
+color_quant | 1.1.0 | nwin | MIT | app-linux app-macos app-windows | https://github.com/image-rs/color_quant.git | | | 592dc80f1a865d20
+colorchoice | 1.0.6 | rust-cli | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-cli/anstyle.git | | | b40930bbcf80744c 6efb0476a1cc0850
+compiler-rt | webrtc-a6e4448 | The LLVM Project | Apache-2.0 WITH LLVM-exception | app-windows | https://compiler-rt.llvm.org | In WebRTC. | | crates/licences/by-hand/webrtc/compiler-rt.txt
+compression-codecs | 0.4.49 | Wim Looman, Allen Bui | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/Nullus157/async-compression | | | a60eea8175145316 88d1e3160df48926
+compression-core | 0.4.34 | Wim Looman, Allen Bui | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/Nullus157/async-compression | | | a60eea8175145316 88d1e3160df48926
+concurrent-queue | 2.5.0 | Stjepan Glavina, Taiki Endo, John Nunley | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/smol-rs/concurrent-queue | | | a60eea8175145316 23f18e03dc49df91
+const-oid | 0.10.3 | RustCrypto Developers | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 73b9dc2e79c73089
+const-random | 0.1.20 | Tom Kaitchuck | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/tkaitchuck/constrandom | | | a60eea8175145316 ff8f68cb076caf8c
+constant_time_eq | 0.6.2 | Cesar Eduardo Barros | CC0-1.0 OR MIT-0 OR Apache-2.0 | server-linux | https://codeberg.org/cesarb/constant_time_eq | | | 62c7a1e35f564068 a2010f343487d3f7 9a3aeb3f63659c4c
+cookie | 0.18.4 | Sergio Benitez, Alex Crichton | MIT OR Apache-2.0 | app-macos | https://github.com/SergioBenitez/cookie-rs | | | 2773e20df8f4c52a f28420c1906af38b
+core-foundation | 0.10.1 | The Servo Project Developers | MIT OR Apache-2.0 | agent-macos app-macos | https://github.com/servo/core-foundation-rs | | | a60eea8175145316 62065228e42caebc
+core-foundation | 0.9.4 | The Servo Project Developers | MIT OR Apache-2.0 | app-macos | https://github.com/servo/core-foundation-rs | | | a60eea8175145316 62065228e42caebc
+core-foundation-sys | 0.8.7 | The Servo Project Developers | MIT OR Apache-2.0 | agent-macos app-macos | https://github.com/servo/core-foundation-rs | | | a60eea8175145316 62065228e42caebc
+core-graphics | 0.23.2 | The Servo Project Developers | MIT OR Apache-2.0 | app-macos | https://github.com/servo/core-foundation-rs | | | ec82b96487e9e778 a60eea8175145316 62065228e42caebc
+core-graphics | 0.24.0 | The Servo Project Developers | MIT OR Apache-2.0 | app-macos | https://github.com/servo/core-foundation-rs | | | ec82b96487e9e778 a60eea8175145316 62065228e42caebc
+core-graphics-types | 0.1.3 | The Servo Project Developers | MIT OR Apache-2.0 | app-macos | https://github.com/servo/core-foundation-rs | | | a60eea8175145316 62065228e42caebc
+core-graphics-types | 0.2.0 | The Servo Project Developers | MIT OR Apache-2.0 | app-macos | https://github.com/servo/core-foundation-rs | | | a60eea8175145316 62065228e42caebc
+core-text | 21.0.0 | The Servo Project Developers | MIT OR Apache-2.0 | app-macos | https://github.com/servo/core-foundation-rs | | | ec82b96487e9e778 a60eea8175145316 62065228e42caebc
+core_detect | 1.0.0 | Thom Chiovoloni | MIT OR Apache-2.0 | app-linux | https://github.com/thomcc/core_detect | | | a60eea8175145316 8569ebf6bf52937b
+core_maths | 0.1.1 | Robert Bastian | MIT | app-linux | https://github.com/robertbastian/core_maths | | | 46f625f4d016803a
+coreaudio-rs | 0.14.2 | mitchmindtree, yupferris | MIT OR Apache-2.0 | app-macos | https://github.com/RustAudio/coreaudio-rs.git | | | a60eea8175145316 7576269ea71f767b
+cosmic-text | 0.19.0 | Jeremy Soller | MIT OR Apache-2.0 | app-linux | https://github.com/pop-os/cosmic-text | | | 000b4962e6b27176 95557bafe728379e
+cozy-chess | 0.3.4 | analog-hors | MIT | server-linux | https://github.com/analog-hors/cozy-chess/ | | | crates/licences/by-hand/cozy-chess-MIT.txt
+cozy-chess-types | 0.2.2 | analog-hors | MIT | server-linux | https://github.com/analog-hors/cozy-chess/ | | | crates/licences/by-hand/cozy-chess-MIT.txt
+cpal | 0.18.2 | RustAudio | Apache-2.0 | app-linux app-macos app-windows | https://github.com/RustAudio/cpal | | | c71d239df91726fc
+cpubits | 0.1.1 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/utils | | | a9040321c3712d8f 003736bc98408b53
+cpufeatures | 0.2.17 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/utils | | | a9040321c3712d8f ae9baa7beea91027
+cpufeatures | 0.3.2 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/utils | | | a9040321c3712d8f 73b9dc2e79c73089
+crash-context | 0.8.1 | Jake Shadle | MIT | app-macos app-windows | https://github.com/rust-minidump/minidump-writer | | | 8173d5c29b4f956d 090a294a492ab2f4
+crash-handler | 0.8.1 | Embark, Jake Shadle | MIT OR Apache-2.0 | app-macos app-windows | https://github.com/EmbarkStudios/crash-handling | | | 8173d5c29b4f956d 090a294a492ab2f4
+crc | 3.4.0 | Rui Hu, Akhil Velagapudi | MIT OR Apache-2.0 | server-linux | https://github.com/mrhooray/crc-rs.git | | | 470355a7eed93fcc 3488679340a49ecc
+crc-catalog | 2.5.0 | Akhil Velagapudi | MIT OR Apache-2.0 | server-linux | https://github.com/akhilles/crc-catalog.git | | | d3cdb764b98283ee 5ef8fcfb6cccec8f
+crc32fast | 1.5.6 | Sam Rijs, Alex Crichton | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/srijs/rust-crc32fast | | | b40930bbcf80744c 61d383b05b87d78f
+crossbeam-channel | 0.5.17 | crossbeam-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/crossbeam-rs/crossbeam | | | a60eea8175145316 5734ed989dfca1f6 b16db96b93b1d7cf
+crossbeam-deque | 0.8.8 | crossbeam-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/crossbeam-rs/crossbeam | | | a60eea8175145316 5734ed989dfca1f6
+crossbeam-epoch | 0.9.21 | crossbeam-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/crossbeam-rs/crossbeam | | | a60eea8175145316 5734ed989dfca1f6
+crossbeam-queue | 0.3.14 | crossbeam-rs | MIT OR Apache-2.0 | server-linux | https://github.com/crossbeam-rs/crossbeam | | | a60eea8175145316 5734ed989dfca1f6
+crossbeam-utils | 0.8.23 | crossbeam-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/crossbeam-rs/crossbeam | | | a60eea8175145316 5734ed989dfca1f6
+crypto-bigint | 0.7.12 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/crypto-bigint | | | a9040321c3712d8f 57a4d75c1d095bb9
+crypto-common | 0.1.6 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f 3521672491a34794
+crypto-common | 0.2.2 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f d2e7ec5355c96eea
+crypto-glue | 0.2.3 | William Brown | MPL-2.0 | server-linux | https://github.com/kanidm/crypto-glue/ | Neither the crate nor its repository holds a licence text or says whose copyright it is: its Cargo.toml only names the licence. This is that licence's usual text, without that line. | | crates/licences/by-hand/webauthn-rs-MPL-2.0.txt
+crypto-primes | 0.7.2 | entropyxyz | Apache-2.0 OR MIT | server-linux | https://github.com/entropyxyz/crypto-primes | | | c71d239df91726fc 1e860b66ad4646c4
+ctor | 1.0.14 | Matt Mastracci | Apache-2.0 OR MIT | app-macos | https://github.com/mmastrac/linktime | | | a8ad31b1c3f40dca fd80a26fbb3f644a
+ctr | 0.10.1 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/block-modes | | | a9040321c3712d8f 63af4bea227c94d0
+cts | 0.7.0 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/block-modes | | | a9040321c3712d8f 7392d400acb73233
+ctutils | 0.4.9 | RustCrypto Developers | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/utils | | | c71d239df91726fc 91585c36e4fb9ab4
+cursor-icon | 1.2.0 | Kirill Chibisov | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows | https://github.com/rust-windowing/cursor-icon | | | 21e982eb44964887 c138726a726ac37b 01e533bd94e8f1c3
+cxx | 1.0.206 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/dtolnay/cxx | | | 62c7a1e35f564068 23f18e03dc49df91
+dasp_sample | 0.11.0 | mitchmindtree | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rustaudio/sample.git | | | crates/licences/by-hand/dasp-MIT.txt
+data-encoding | 2.11.1 | ia0 | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/ia0/data-encoding | | | b68ad1a3367b8254
+data-url | 0.3.2 | Simon Sapin | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/servo/rust-url | | | a60eea8175145316 b38f11f6096706e6
+dav1d | webrtc-a6e4448 | VideoLAN and dav1d authors | BSD-2-Clause | app-linux app-macos app-windows | https://code.videolan.org/videolan/dav1d | In WebRTC. | | crates/licences/by-hand/webrtc/dav1d.txt
+debugid | 0.8.0 | Sentry | Apache-2.0 | app-macos app-windows | https://github.com/getsentry/rust-debugid | | | a60eea8175145316
+deep_filter | 0.5.7-pre | Hendrik Schröter | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/Rikorose/DeepFilterNet | | | 1eaee808c5fb6b4e 24e6bb09c928af8d
+DeepFilterNet3 | 0.5.6 | Hendrik Schröter and others | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/Rikorose/DeepFilterNet | The model that takes noise out of the microphone. The same licences cover code and model. | | third_party/deep_filter/LICENSE-MIT third_party/deep_filter/LICENSE-APACHE
+der | 0.8.3 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 73b9dc2e79c73089
+der-parser | 10.0.0 | Pierre Chifflier | MIT OR Apache-2.0 | server-linux | https://github.com/rusticata/der-parser.git | | | a60eea8175145316 a5c61b93b6ee1d10
+deranged | 0.5.9 | Jacob Pratt | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/jhpratt/deranged | | | b818cfcff748ede0 231c837c45eb53f1
+derive_more | 2.1.1 | Jelte Fennema | MIT | app-linux app-macos app-windows | https://github.com/JelteF/derive_more | | | 8a35369f3ca263b3
+device-info | 0.1.1 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+digest | 0.10.7 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f 9e0dfd2dd4173a53
+digest | 0.11.3 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f af59cea35d7f5e27
+dirs | 6.0.0 | Simon Ochsenreither | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/soc/dirs-rs | | | d3174ad63e721d4c 6a2e0ade09a7d5f8
+dirs | 7.0.0 | Simon Ochsenreither | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://codeberg.org/dirs/dirs-rs | | | d3174ad63e721d4c 6a2e0ade09a7d5f8
+dirs-sys | 0.5.0 | Simon Ochsenreither | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/dirs-dev/dirs-sys-rs | | | d3174ad63e721d4c 6a2e0ade09a7d5f8
+dispatch | 0.2.0 | Steven Sheldon | MIT | app-macos | http://github.com/SSheldon/rust-dispatch | Neither the crate nor its repository holds a licence text or says whose copyright it is: its Cargo.toml only names the licence. This is that licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt
+dispatch2 | 0.3.1 | Mads Marquart, Mary | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+dlib | 0.5.3 | Elinor Berger | MIT | app-linux | https://github.com/elinorbgr/dlib | | | 7bbe6f97e37716d8
+dlv-list | 0.5.2 | Scott Godwin | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/sgodwincs/dlv-list-rs | | | 62c7a1e35f564068 3291ede0825d3253
+dotenvy | 0.15.7 | Noemi Lapresta, Craig Hills, Mike Piccolo, Alice Maz and others | MIT | server-linux | https://github.com/allan2/dotenvy | | | d7366187540d9ec7
+downcast-rs | 1.2.1 | Ashish Myles, Runji Wang | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/marcianx/downcast-rs | | | 8173d5c29b4f956d fb252fecf98d9af8
+dpi | 0.1.2 | rust-windowing | Apache-2.0 AND MIT | app-macos app-windows | https://github.com/rust-windowing/winit | | | a8ad31b1c3f40dca 9eff396a99bafd20
+dunce | 1.0.5 | Kornel | CC0-1.0 OR MIT-0 OR Apache-2.0 | app-windows | https://gitlab.com/kornelski/dunce | | | a2010f343487d3f7
+dyn-clone | 1.0.20 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/dtolnay/dyn-clone | | | 62c7a1e35f564068 23f18e03dc49df91
+dyn-hash | 0.2.2 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/dtolnay/dyn-hash | | | 62c7a1e35f564068 23f18e03dc49df91
+easyfft | 0.4.2 | Walter Smuts | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/WalterSmuts/easyfft | | | b40930bbcf80744c cb22dce3ea93e49e
+ecdsa | 0.17.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/signatures | | | 78779d420019e6b4 9aa4f92bfcde293e
+either | 1.19.0 | rayon-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rayon-rs/either | | | a60eea8175145316 7576269ea71f767b
+elliptic-curve | 0.14.3 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f d8c4ab431f20da84
+emojis | 0.9.1 | Ross MacArthur | (MIT OR Apache-2.0) AND Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rossmacarthur/emojis | | | c71d239df91726fc f9c4c77baa382800 f7db81051789b729
+encoding_rs | 0.8.44 | Henri Sivonen | (Apache-2.0 OR MIT) AND BSD-3-Clause | app-linux | https://github.com/hsivonen/encoding_rs | | | 11789f45bb180841 c71d239df91726fc 3fa4ca83dcc92378 838118388fe5c2e7
+endi | 1.1.1 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/zeenix/endi | | | 23f18e03dc49df91
+enumflags2 | 0.7.12 | maik klein, Maja Kądziołka | MIT OR Apache-2.0 | app-linux | https://github.com/meithecatte/enumflags2 | | | 5d5050b4897d9f5b 2e3edd2716fb1561
+equivalent | 1.0.3 | indexmap-rs | Apache-2.0 OR MIT | app-linux app-macos app-windows server-linux | https://github.com/indexmap-rs/equivalent | | | a60eea8175145316 7365cc8878a1d7ce
+errno | 0.3.15 | Chris Wong, Dan Gohman | MIT OR Apache-2.0 | agent-linux agent-macos app-linux app-macos server-linux | https://github.com/lambda-fairy/rust-errno | | | a60eea8175145316 8764a597675778dd
+error-graph | 0.1.1 | Chris Martin | MIT | app-macos app-windows | https://github.com/marti4d/error-graph | | | 23f18e03dc49df91
+etagere | 0.2.15 | Nicolas Silva | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/nical/etagere | | | 2d56a37f3d1e461f 9cfc9c9a4608501b
+euclid | 0.22.14 | The Servo Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/servo/euclid | | | ec82b96487e9e778 a60eea8175145316 62065228e42caebc
+event-listener | 5.4.2 | Stjepan Glavina, John Nunley | Apache-2.0 OR MIT | app-linux app-macos app-windows server-linux | https://github.com/smol-rs/event-listener | | | a60eea8175145316 23f18e03dc49df91
+event-listener-strategy | 0.5.4 | John Nunley | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/smol-rs/event-listener-strategy | | | a60eea8175145316 23f18e03dc49df91
+exr | 1.74.3 | johannesvollmer | BSD-3-Clause | app-linux app-macos app-windows | https://github.com/johannesvollmer/exrs | | | ac74091c3b818bab
+failspot | 0.2.0 | Chris Martin | MIT | app-macos app-windows | https://github.com/marti4d/failspot | | | 748c15c2a285ef74
+fallible-iterator | 0.3.0 | Steven Fackler | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/sfackler/rust-fallible-iterator | | | b40930bbcf80744c 0816e154b159ba25
+fallible-streaming-iterator | 0.1.9 | Steven Fackler | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/sfackler/fallible-streaming-iterator | | | b40930bbcf80744c 8dcec5569a9be5b0
+fastrand | 2.5.0 | Stjepan Glavina | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/smol-rs/fastrand | | | a60eea8175145316 23f18e03dc49df91
+fax | 0.2.7 | Sebastian K | MIT | app-linux app-macos app-windows | https://github.com/pdf-rs/fax | | | 7101390b4c8edd75
+fdeflate | 0.3.7 | The image-rs Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/image-rs/fdeflate | | | a6cba85bc92e0cff c77a4cf9da729987
+ff | 0.14.0 | Sean Bowe, Jack Grigg | MIT OR Apache-2.0 | server-linux | https://github.com/zkcrypto/ff | | | a60eea8175145316 8d0c1d1d4b2bebf5
+FFmpeg | 8.0.git (ad41607c6189) | The FFmpeg developers | LGPL-2.1-or-later | app-linux app-macos app-windows | https://chromium.googlesource.com/chromium/third_party/ffmpeg.git/+/ad41607c61898cf7150e0fb20fe4bbabd44922a3 | In WebRTC, for H.264 video. It's Chromium's copy. Its notice brings the texts of the GPL too, for parts of FFmpeg that aren't in this build: FFmpeg itself says in it that it's under LGPL version 2.1 or later. | YAPP has WebRTC as LiveKit builds it, at the tag webrtc-a6e4448. Get the scripts for it: https://github.com/livekit/rust-sdks/tree/webrtc-a6e4448/webrtc-sys/libwebrtc ¶ In .gclient there, write a6e44487fb2a1bf9d6e741fe25cb21d21d478215 in place of m150_release. That was the newest of it when LiveKit built ours: https://github.com/webrtc-sdk/webrtc/tree/a6e44487fb2a1bf9d6e741fe25cb21d21d478215 ¶ Run build_macos.sh, build_linux.sh or build_windows.cmd with --arch arm64 or --arch x64. It fetches WebRTC, with this FFmpeg in src/third_party/ffmpeg, and builds it. ¶ Change FFmpeg there and run the script again. ¶ Get YAPP's source at the tag of your version, which is desktop-v and its number, and what it takes to build it: https://github.com/EliasHanken/yapp/blob/main/docs/development.md ¶ Set LK_CUSTOM_WEBRTC to the whole path of the folder you built, such as mac-arm64-release, and YAPP_OWN_WEBRTC to 1. That says you built it yourself: otherwise YAPP is only built with LiveKit's. ¶ Run cargo build -p yapp-gpui. If you change FFmpeg again later, run cargo clean -p webrtc-sys before it: cargo doesn't see that the library in the folder is another one. | crates/licences/by-hand/webrtc/ffmpeg.txt
+fft | webrtc-a6e4448 | Mark Olesen | LicenseRef-fft | app-linux app-macos app-windows | https://webrtc.googlesource.com/src/+/refs/heads/main/common_audio/third_party/ | In WebRTC. | | crates/licences/by-hand/webrtc/fft.txt
+Fiat Cryptography | webrtc-a6e4448 | The fiat-crypto authors | LicenseRef-Apache-2.0-notice | app-linux app-macos app-windows | https://github.com/mit-plv/fiat-crypto | In WebRTC. | | crates/licences/by-hand/webrtc/fiat.txt
+filedescriptor | 0.8.3 | Wez Furlong | MIT | app-linux | https://github.com/wezterm/wezterm | | | 191c46fcf5206138
+filetime | 0.2.30 | Alex Crichton | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/alexcrichton/filetime | | | a60eea8175145316 378f5840b258e277
+flagset | 0.4.7 | Nathaniel McCallum | Apache-2.0 | server-linux | https://github.com/enarx/flagset | | | c71d239df91726fc
+flate2 | 1.1.11 | Alex Crichton, Josh Triplett | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/flate2-rs | | | a60eea8175145316 025436edff4cfcdd
+float-cmp | 0.9.0 | Mike Dilger | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/mikedilger/float-cmp | | | 40be1e77825d7e49
+float-ord | 0.3.2 | Michael Howell | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/notriddle/rust-float-ord | | | b40930bbcf80744c 0a371b88c0f6a876
+flume | 0.12.0 | Joshua Barretto | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/zesterer/flume | | | e48c2570866efc39 23f18e03dc49df91
+foldhash | 0.2.0 | Orson Peters | Zlib | app-linux app-macos app-windows server-linux | https://github.com/orlp/foldhash | | | 1d4c38d56650edc2
+font-types | 0.11.3 | googlefonts | MIT OR Apache-2.0 | app-linux | https://github.com/googlefonts/fontations | | | 021661359aa1fada 8a62fa27ffdccc3d
+font-types | 0.12.7 | googlefonts | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/googlefonts/fontations | | | eba684204073ed71 7b4c9a3946dfcea7
+fontconfig-parser | 0.5.9 | Riey | MIT | agent-linux app-linux | https://github.com/Riey/fontconfig-parser | | | f421b8e542226295
+fontdb | 0.23.0 | Yevhenii Reizner | MIT | app-linux | https://github.com/RazrFalcon/fontdb | | | 59a1fdac3bd55004
+fontdb | 0.24.0 | Yevhenii Reizner | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/RazrFalcon/fontdb | | | 59a1fdac3bd55004
+foreign-types | 0.5.0 | Steven Fackler | MIT OR Apache-2.0 | app-macos | https://github.com/sfackler/foreign-types | | | b40930bbcf80744c 333ea3aaa3cadb81
+foreign-types-shared | 0.3.1 | Steven Fackler | MIT OR Apache-2.0 | app-macos | https://github.com/sfackler/foreign-types | | | b40930bbcf80744c 333ea3aaa3cadb81
+form_urlencoded | 1.2.3 | The rust-url developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/servo/rust-url | | | a60eea8175145316 20c7855c364d57ea
+FreeType | | David Turner, Robert Wilhelm and Werner Lemberg | FTL | app-linux | https://freetype.org | Portions of this software are copyright © The FreeType Project (https://freetype.org). All rights reserved. | | crates/licences/by-hand/freetype-FTL.txt
+freetype-sys | 0.20.1 | Coeuvre | MIT | app-linux | https://github.com/PistonDevelopers/freetype-sys.git | | | 4582cad13849700d 2e3bbb7d7c5c3963
+from_variants | 1.0.2 | Ted Driggs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/TedDriggs/from_variants | Neither the crate nor its repository holds a licence text or says whose copyright it is: its Cargo.toml only names the licence. This is that licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt
+futures | 0.3.34 | rust-lang | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+futures-channel | 0.3.34 | rust-lang | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+futures-core | 0.3.34 | rust-lang | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+futures-executor | 0.3.34 | rust-lang | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+futures-intrusive | 0.5.0 | Matthias Einwag | MIT OR Apache-2.0 | server-linux | https://github.com/Matthias247/futures-intrusive | | | 4618209e13998293 161c4bcb09e94e97
+futures-io | 0.3.34 | rust-lang | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+futures-lite | 2.7.0 | Stjepan Glavina, Contributors to futures-rs | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/futures-lite | | | a60eea8175145316 23f18e03dc49df91 6226d0632e2e1a80
+futures-sink | 0.3.34 | rust-lang | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+futures-task | 0.3.34 | rust-lang | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+futures-util | 0.3.34 | rust-lang | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/futures-rs | | | 275c491d6d116055 6652c868f35dfe5e
+G.711 | webrtc-a6e4448 | Steve Underwood | LicenseRef-public-domain | app-linux app-macos app-windows | https://webrtc.googlesource.com/src/+/refs/heads/main/modules/third_party/g711/ | In WebRTC. | | crates/licences/by-hand/webrtc/g711.txt
+G.722 | webrtc-a6e4448 | Steve Underwood, Carnegie Mellon University | LicenseRef-public-domain | app-linux app-macos app-windows | https://webrtc.googlesource.com/src/+/refs/heads/main/modules/third_party/g722/ | In WebRTC. | | crates/licences/by-hand/webrtc/g722.txt
+generic-array | 0.14.9 | Bartłomiej Kamiński, Aaron Trent | MIT | app-linux app-macos app-windows server-linux | https://github.com/fizyk20/generic-array.git | | | eb69613e00e596e1
+generic_singleton | 0.5.3 | Walter Smuts | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/WalterSmuts/generic_singleton | | | b40930bbcf80744c cb22dce3ea93e49e
+gethostname | 1.1.0 | Sebastian Wiesner | Apache-2.0 | app-linux | https://codeberg.org/swsnr/gethostname.rs.git | | | a60eea8175145316
+getrandom | 0.2.17 | The Rand Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-random/getrandom | | | aaff376532ea30a0 42fa16951ce7f24b
+getrandom | 0.3.4 | The Rand Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-random/getrandom | | | aaff376532ea30a0 29e9fe5074bd27e0
+getrandom | 0.4.4 | The Rand Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-random/getrandom | | | aaff376532ea30a0 523a42c25d245dde
+ghash | 0.6.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/universal-hashes | | | a9040321c3712d8f b8c6939380a400f5
+gif | 0.14.2 | The image-rs Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/image-rs/image-gif | | | a60eea8175145316 77257f3d2181236b
+gimli | 0.34.1 | gimli-rs | MIT OR Apache-2.0 | app-linux app-macos server-linux | https://github.com/gimli-rs/gimli | | | a60eea8175145316 7b63ecd5f1902af1
+gio-sys | 0.21.5 | The gtk-rs Project Developers | MIT | app-linux | https://github.com/gtk-rs/gtk-rs-core | | | f9c4c77baa382800
+glib | 0.21.5 | The gtk-rs Project Developers | MIT | app-linux | https://github.com/gtk-rs/gtk-rs-core | | | dae402989de65164 f9c4c77baa382800
+glib-sys | 0.21.5 | The gtk-rs Project Developers | MIT | app-linux | https://github.com/gtk-rs/gtk-rs-core | | | f9c4c77baa382800
+glow | 0.18.0 | Joshua Groves, Dzmitry Malyshau | MIT OR Apache-2.0 OR Zlib | app-linux | https://github.com/grovesNL/glow | | | a60eea8175145316 23f18e03dc49df91 b3ec01ad0869c5c5
+gobject-sys | 0.21.5 | The gtk-rs Project Developers | MIT | app-linux | https://github.com/gtk-rs/gtk-rs-core | | | f9c4c77baa382800
+goblin | 0.10.7 | m4b, seu, Will Glynn, Philip Craig and others | MIT | app-macos app-windows | https://github.com/m4b/goblin | | | 655e3ee7a4c27430
+gpu-allocator | 0.28.0 | Traverse Research | MIT OR Apache-2.0 | app-linux | https://github.com/Traverse-Research/gpu-allocator | | | 0178e21322b0e88a ba824ff61dc6c765
+gpui | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_http_client | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_platform | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_platform_apple | 0.3.0 | zed-industries | Apache-2.0 | app-macos | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_platform_linux | 0.3.0 | zed-industries | Apache-2.0 | app-linux | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_platform_macos | 0.3.0 | zed-industries | Apache-2.0 | app-macos | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_platform_windows | 0.3.0 | zed-industries | Apache-2.0 | app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_refineable | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_renderer_d3d11 | 0.3.0 | zed-industries | Apache-2.0 | app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_renderer_wgpu | 0.3.0 | zed-industries | Apache-2.0 | app-linux | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_scheduler | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_shared_string | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_sum_tree | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+gpui_util | 0.3.0 | zed-industries | Apache-2.0 | app-linux app-macos app-windows | https://github.com/zed-industries/gpui | | | 752daf2fb234ca4a
+group | 0.14.0 | Sean Bowe, Jack Grigg | MIT OR Apache-2.0 | server-linux | https://github.com/zkcrypto/group | | | 7429802d3e67e330 a60eea8175145316 23f18e03dc49df91
+half | 2.7.1 | Kathryn Long | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/VoidStarKat/half-rs | | | a6cba85bc92e0cff 508a77d2e7b51d98
+harfrust | 0.12.0 | harfbuzz | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/harfbuzz/harfrust | | | 3a7c3f0b887abb7c
+harfrust | 0.5.2 | harfbuzz | MIT | app-linux | https://github.com/harfbuzz/harfrust | | | crates/licences/by-hand/harfrust-MIT.txt
+hash32 | 0.3.1 | Jorge Aparicio | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/japaric/hash32 | | | a60eea8175145316 c986bcdb83103d4d
+hashbrown | 0.14.5 | Amanieu d'Antras | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/hashbrown | | | a60eea8175145316 ff8f68cb076caf8c
+hashbrown | 0.16.1 | Amanieu d'Antras | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang/hashbrown | | | a60eea8175145316 ff8f68cb076caf8c
+hashbrown | 0.17.2 | rust-lang | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang/hashbrown | | | a60eea8175145316 ff8f68cb076caf8c
+hashlink | 0.11.1 | djc | MIT OR Apache-2.0 | server-linux | https://github.com/djc/hashlink | | | 8173d5c29b4f956d f1fa5f9e9d8f7827
+hashlink | 0.12.3 | djc | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/djc/hashlink | | | 8173d5c29b4f956d f1fa5f9e9d8f7827
+heapless | 0.9.4 | Jorge Aparicio, Per Lindgren, Emil Fresk | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-embedded/heapless | | | a60eea8175145316 035e70219855119d
+hex | 0.4.3 | KokaKiwi | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/KokaKiwi/rust-hex | | | b40930bbcf80744c f7bdb3426d045cd5
+hkdf | 0.13.0 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/KDFs/ | | | a9040321c3712d8f d288f9c9b4590446
+hmac | 0.13.0 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/MACs | | | a9040321c3712d8f 9e0dfd2dd4173a53
+home | 0.5.12 | Brian Anderson | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/cargo | | | 8ada45cd9f843acf 23f18e03dc49df91
+http | 1.6.0 | Alex Crichton, Carl Lerche, Sean McArthur | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hyperium/http | | | 8bb1b50b0e5c9399 dc91f8200e4b2a1f
+http-body | 1.1.0 | Carl Lerche, Lucio Franco, Sean McArthur | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hyperium/http-body | | | 248378d0a3383c17
+http-body-util | 0.1.5 | Carl Lerche, Lucio Franco, Sean McArthur | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hyperium/http-body | | | 248378d0a3383c17
+httparse | 1.10.1 | Sean McArthur | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/seanmonstar/httparse | | | a60eea8175145316 1626f2c950cee975
+httpdate | 1.0.3 | Pyfisch | MIT OR Apache-2.0 | server-linux | https://github.com/pyfisch/httpdate | | | 4d10fe5f3aa176b0 934887691e05d69d
+hybrid-array | 0.4.16 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/hybrid-array | | | a9040321c3712d8f 70c9d40f1f9545c3
+hyper | 1.13.1 | Sean McArthur | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hyperium/hyper | | | 2d01890414494742
+hyper-rustls | 0.27.10 | rustls | Apache-2.0 OR ISC OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/hyper-rustls | | | a60eea8175145316 7cfafc877eccc46c 709e3175b4212f7b
+hyper-util | 0.1.22 | Sean McArthur | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hyperium/hyper-util | | | 9e0a97848ea543ae
+iana-time-zone | 0.1.65 | Andrew Straw, René Kijewski, Ryan Lopopolo | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/strawlab/iana-time-zone | | | 696759d65dfe558f da28ccc6b158fc2d
+icu_collections | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_locale_core | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_locale_fallback | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | app-linux app-macos app-windows | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_locale_fallback_data | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | app-linux app-macos app-windows | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_normalizer | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_normalizer_data | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_properties | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_properties_data | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_provider | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_segmenter | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | app-linux app-macos app-windows | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+icu_segmenter_data | 2.4.0 | The ICU4X Project Developers | Unicode-3.0 | app-linux app-macos app-windows | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+idna | 1.1.0 | The rust-url developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/servo/rust-url/ | | | a60eea8175145316 b38f11f6096706e6
+idna_adapter | 1.2.2 | The rust-url developers | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hsivonen/idna_adapter | | | a60eea8175145316 8b43ce8accd61e9d
+image | 0.25.10 | The image-rs Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/image-rs/image | | | a6cba85bc92e0cff c77a4cf9da729987
+image-webp | 0.2.5 | image-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/image-rs/image-webp | | | a6cba85bc92e0cff c77a4cf9da729987
+imagesize | 0.15.0 | Maid Dog | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/Roughsketch/imagesize | | | fa0d694967d5c279
+indexmap | 2.15.0 | indexmap-rs | Apache-2.0 OR MIT | app-linux app-macos app-windows server-linux | https://github.com/indexmap-rs/indexmap | | | a60eea8175145316 ecc269ef87fd38a1
+Inno Setup | | Jordan Russell, Martijn Laan | LicenseRef-Inno-Setup | app-windows | https://jrsoftware.org/isinfo.php | The installer. | | crates/licences/by-hand/inno-setup.txt
+inout | 0.2.6 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/utils | | | a9040321c3712d8f a07fcacc3c60de4d
+inventory | 0.3.25 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/dtolnay/inventory | | | 62c7a1e35f564068 23f18e03dc49df91
+ipnet | 2.12.3 | Kris Price | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/krisprice/ipnet | | | 87d9feb9238c6bd8 47dc9ff29128ddfb
+is-docker | 0.2.0 | Sean Larkin | MIT | app-linux | https://github.com/TheLarkInn/is-docker | | | 7377e48a67377f0b
+is-wsl | 0.4.0 | Sean Larkin | MIT | app-linux | https://github.com/TheLarkInn/is-wsl | | | 7377e48a67377f0b
+is_terminal_polyfill | 1.70.2 | polyfill-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/polyfill-rs/is_terminal_polyfill | | | b40930bbcf80744c 6efb0476a1cc0850
+itertools | 0.12.1 | bluss | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-itertools/itertools | | | a60eea8175145316 7576269ea71f767b
+itertools | 0.14.0 | bluss | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-itertools/itertools | | | a60eea8175145316 7576269ea71f767b
+itoa | 1.0.19 | David Tolnay | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/dtolnay/itoa | | | 62c7a1e35f564068 23f18e03dc49df91
+jiff | 0.2.46 | Andrew Gallant | Unlicense OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/BurntSushi/jiff | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+jiff | 1.1.1 | Andrew Gallant | Unlicense OR MIT | server-linux | https://github.com/BurntSushi/jiff | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+jiff-core | 0.1.8 | Andrew Gallant | Unlicense OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/BurntSushi/jiff | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+jiff-core | 1.1.1 | Andrew Gallant | Unlicense OR MIT | server-linux | https://github.com/BurntSushi/jiff | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+jiff-tzdb | 0.1.10 | Andrew Gallant | Unlicense OR MIT | agent-windows app-windows | https://github.com/BurntSushi/jiff | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+jiff-tzdb | 1.0.0 | Andrew Gallant | Unlicense OR MIT | server-linux | https://github.com/BurntSushi/jiff | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+jiff-tzdb-platform | 0.1.3 | Andrew Gallant | Unlicense OR MIT | agent-windows app-windows | https://github.com/BurntSushi/jiff | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+kbkdf | 0.1.0-rc.1 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/KDFs/ | Neither the crate nor its repository holds a licence text or says whose copyright it is: its Cargo.toml only names the licence. This is that licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt
+keyring-core | 1.1.0 | Daniel Brotsky | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/open-source-cooperative/keyring-core.git | | | 78ebc2ea2a1cec9c 157cc607717b1b37
+khronos-egl | 6.0.0 | Timothée Haudebourg, Sean Kerr | MIT OR Apache-2.0 | app-linux | https://github.com/timothee-haudebourg/khronos-egl | | | a60eea8175145316 23f18e03dc49df91
+kstring | 2.0.5 | cobalt-org | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/cobalt-org/kstring | | | b40930bbcf80744c 6efb0476a1cc0850
+kurbo | 0.13.1 | linebender | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/kurbo | | | c71d239df91726fc 23c23145f6eac25c
+lazy_static | 1.5.1 | Marvin Löbel | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang-nursery/lazy-static.rs | | | a60eea8175145316 23f18e03dc49df91
+lebe | 0.5.3 | johannesvollmer | BSD-3-Clause | app-linux app-macos app-windows | https://github.com/johannesvollmer/lebe | | | e5d7cead4e816915
+libaom | webrtc-a6e4448 | Alliance for Open Media | BSD-2-Clause | app-linux app-macos app-windows | https://aomedia.googlesource.com/aom | In WebRTC. | | crates/licences/by-hand/webrtc/libaom.txt
+libc | 0.2.191 | rust-lang | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/libc | | | 62c7a1e35f564068 123a331b5dbf04c3
+libc++ | webrtc-a6e4448 | The LLVM Project | Apache-2.0 WITH LLVM-exception | app-linux app-macos app-windows | https://libcxx.llvm.org | In WebRTC. | | crates/licences/by-hand/webrtc/libcpp.txt
+libc++abi | webrtc-a6e4448 | The LLVM Project | Apache-2.0 WITH LLVM-exception | app-linux | https://libcxxabi.llvm.org | In WebRTC. | | crates/licences/by-hand/webrtc/libcppabi.txt
+libfuse | 3.15.0 | Miklos Szeredi, Nikolaus Rath and others | LGPL-2.1-only | app-linux | https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0 | In the AppImage runtime; not in the .tar.gz. It lets YAPP start from the one file. | It's in the AppImage runtime, which changes one file of it, in patches/libfuse. Get the runtime's source at 20251108: https://github.com/AppImage/type2-runtime/tree/20251108 ¶ Put a patch of your own beside that one, and have scripts/common/install-dependencies.sh use it too. ¶ Run env ARCH=x86_64 scripts/docker/build-with-docker.sh, which needs Docker. You get a file called runtime-x86_64. ¶ Start YAPP's AppImage with --appimage-extract. It puts what's in it into a folder called squashfs-root. ¶ Run ARCH=x86_64 appimagetool --no-appstream --runtime-file runtime-x86_64 squashfs-root YAPP.AppImage. We use this appimagetool: https://github.com/AppImage/appimagetool/releases/tag/1.9.1 | crates/licences/by-hand/libfuse-LICENSE.txt crates/licences/by-hand/libfuse-LGPL-2.1.txt
+libjpeg-turbo | webrtc-a6e4448 | D. R. Commander, the Independent JPEG Group and others | LicenseRef-libjpeg-turbo | app-linux app-macos app-windows | https://libjpeg-turbo.org | In WebRTC. This software is based in part on the work of the Independent JPEG Group. | | crates/licences/by-hand/webrtc/libjpeg_turbo.txt
+libloading | 0.8.9 | Simonas Kazlauskas | ISC | app-linux app-macos app-windows | https://github.com/nagisa/rust_libloading/ | | | b29f8b01452350c2
+libm | 0.2.16 | Alex Crichton, Amanieu d'Antras, Jorge Aparicio, Trevor Gross | MIT | app-linux app-macos app-windows | https://github.com/rust-lang/compiler-builtins | | | 3823dda7cf046602
+libsqlite3-sys | 0.40.0 | The rusqlite developers | MIT | app-linux app-macos app-windows | https://github.com/rusqlite/rusqlite | | | c10c1f2733754647
+libSRTP | webrtc-a6e4448 | Cisco Systems | BSD-3-Clause | app-linux app-macos app-windows | https://github.com/cisco/libsrtp | In WebRTC. | | crates/licences/by-hand/webrtc/libsrtp.txt
+libvpx | webrtc-a6e4448 | The WebM Project authors | BSD-3-Clause | app-linux app-macos app-windows | https://www.webmproject.org | In WebRTC. | | crates/licences/by-hand/webrtc/libvpx.txt
+libwebrtc | 0.5.0 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | 074e6e32c86a4c0e 5ae9b4ee7ea3cdc1
+libyuv | webrtc-a6e4448 | The LibYuv Project authors | BSD-3-Clause | app-linux app-macos app-windows | https://chromium.googlesource.com/libyuv/libyuv | In WebRTC. | | crates/licences/by-hand/webrtc/libyuv.txt
+linebender_resource_handle | 0.1.1 | linebender | Apache-2.0 OR MIT | app-linux | https://github.com/linebender/raw_resource_handle | | | 91029dd59a52bfbb a6cba85bc92e0cff 508a77d2e7b51d98
+link-cplusplus | 1.0.12 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/dtolnay/link-cplusplus | | | 62c7a1e35f564068 23f18e03dc49df91
+link-section | 0.19.4 | Matt Mastracci | Apache-2.0 OR MIT | app-macos | https://github.com/mmastrac/linktime | | | a8ad31b1c3f40dca fd80a26fbb3f644a
+linux-raw-sys | 0.12.1 | Dan Gohman | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | agent-linux app-linux server-linux | https://github.com/sunfishcode/linux-raw-sys | | | 3290ae0fbc9ddb77 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
+liquid | 0.26.11 | cobalt-org | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/cobalt-org/liquid-rust | | | a008ffdce5e417cb b40930bbcf80744c 6efb0476a1cc0850
+liquid-core | 0.26.11 | cobalt-org | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/cobalt-org/liquid-rust | | | a60eea8175145316 6a5dfb0adf378502
+liquid-lib | 0.26.11 | cobalt-org | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/cobalt-org/liquid-rust | | | a008ffdce5e417cb
+litemap | 0.8.3 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+livekit | 0.13.0 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | 074e6e32c86a4c0e
+livekit-common | 0.2.2 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+livekit-data-stream | 0.3.2 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+livekit-datatrack | 0.3.2 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+livekit-net | 0.2.0 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+livekit-protocol | 0.11.0 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | c71d239df91726fc 6d0f7c5e0deb2843
+livekit-region | 0.1.2 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+livekit-rpc | 0.4.2 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+livekit-signaling | 0.4.1 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | crates/licences/by-hand/livekit-LICENSE.txt crates/licences/by-hand/livekit-NOTICE.txt
+LLVM libc | webrtc-a6e4448 | The LLVM Project | Apache-2.0 WITH LLVM-exception | app-linux | https://libc.llvm.org | In WebRTC. | | crates/licences/by-hand/webrtc/llvm-libc.txt
+lock_api | 0.4.14 | Amanieu d'Antras | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/Amanieu/parking_lot | | | a60eea8175145316 c9a75f18b9ab2927
+log | 0.4.35 | The Rust Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/log | | | a60eea8175145316 6485b8ed310d3f03
+Lucide | | Lucide Icons and Contributors, Cole Bemis | ISC AND MIT | app-linux app-macos app-windows | https://lucide.dev | The icons. Some are our own, drawn in the same style: assets/icons/README.md says which. | | apps/desktop-gpui/assets/icons/LICENSE
+lyon_geom | 1.0.20 | Nicolas Silva | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/nical/lyon | | | crates/licences/by-hand/lyon-MIT.txt
+lyon_path | 1.0.19 | Nicolas Silva | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/nical/lyon | | | crates/licences/by-hand/lyon-MIT.txt
+mach2 | 0.6.0 | JohnTitor | BSD-2-Clause OR MIT OR Apache-2.0 | app-macos | https://github.com/JohnTitor/mach2 | | | 62c7a1e35f564068 044983df14c97f2f 3f9f0f7e5a5911a8
+macro_rules_attribute | 0.2.3 | Daniel Henry-Mantilla | Apache-2.0 OR MIT OR Zlib | app-linux | https://github.com/danielhenrymantilla/macro_rules_attribute-rs | | | 388e98b08de12ba8 603fb27ef3266ea5 1c41c0e19caa2c20
+maplit | 1.0.2 | bluss | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/bluss/maplit | | | a60eea8175145316 7576269ea71f767b
+matchers | 0.2.0 | Eliza Weisman | MIT | app-linux app-macos app-windows server-linux | https://github.com/hawkw/matchers | | | a47129d738752a6a
+matchit | 0.8.4 | Ibraheem Ahmed | MIT AND BSD-3-Clause | server-linux | https://github.com/ibraheemdev/matchit | | | de701d0618d694fe 162ce11ad71338d0
+matrixmultiply | 0.3.11 | bluss, R. Janis Goldschmidt | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/bluss/matrixmultiply/ | | | a60eea8175145316 792d075c7bad6dac
+md-5 | 0.11.0 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/hashes | | | a9040321c3712d8f 831e0f43ad0bf014
+md5 | 0.8.1 | Daniel McKenna, Ivan Ukhov, Kamal Ahmad, Konstantin Stepanov and others | Apache-2.0 OR MIT | server-linux | https://github.com/stainless-steel/md5 | | | 2096783a9b939ae2
+MediaPipe Selfie Segmenter | | Google | Apache-2.0 | app-linux app-macos app-windows | https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Landscape | The model that finds the person in the camera's picture. Its model card names the licence and brings no text: this is the licence's usual one. | | LICENSES/Apache-2.0.txt
+memchr | 2.8.4 | Andrew Gallant, bluss | Unlicense OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/BurntSushi/memchr | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+memmap2 | 0.9.12 | Dan Burkert, Yevhenii Reizner, The Contributors | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/RazrFalcon/memmap2-rs | | | 04ea4849dba9dcae 0d25d03b5ab49576
+mime | 0.3.18 | Sean McArthur | MIT OR Apache-2.0 | server-linux | https://github.com/hyperium/mime | | | a60eea8175145316 8b87502eddb2d7fa
+minidump-common | 0.28.1 | Ted Mielczarek | MIT | app-macos app-windows | https://github.com/rust-minidump/rust-minidump | | | 06de63df29199a39
+minidump-writer | 0.15.0 | Martin Sirringhaus | MIT | app-macos app-windows | https://github.com/rust-minidump/minidump-writer | | | 3ee7c4b649b78368
+minimal-lexical | 0.2.1 | Alex Huszagh | MIT OR Apache-2.0 | server-linux | https://github.com/Alexhuszagh/minimal-lexical | | | 8173d5c29b4f956d 23f18e03dc49df91 dbe1fff0fb1314b6
+miniz_oxide | 0.8.9 | Frommi, oyvindln | MIT OR Zlib OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide | | | 4108245a1f2df9d4 a6cba85bc92e0cff 799e9ca9d179295e 0a54e647fe541046
+miniz_oxide | 0.9.1 | Frommi, oyvindln | MIT OR Zlib OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide | | | 4108245a1f2df9d4 a6cba85bc92e0cff 799e9ca9d179295e 0a54e647fe541046
+mio | 1.2.6 | Carl Lerche, Thomas de Zeeuw, Tokio Contributors | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/mio | | | 07919255c7e04793
+miow | 0.6.1 | Alex Crichton | MIT OR Apache-2.0 | app-windows | https://github.com/yoshuawuyts/miow | | | a60eea8175145316 378f5840b258e277
+moxcms | 0.8.2 | Radzivon Bartoshyk | BSD-3-Clause OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/awxkee/moxcms.git | | | 90bf2d659c430451 4b6c5ac5c550bea2
+multiversion | 0.8.1 | Caleb Zulawski | MIT OR Apache-2.0 | app-linux app-windows | https://github.com/calebzulawski/multiversion | | | c71d239df91726fc 3c92a19e541755a9
+naga | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+naga-types | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+NASM | webrtc-a6e4448 | The NASM authors | BSD-2-Clause | app-linux app-windows | https://www.nasm.us | In WebRTC. | | crates/licences/by-hand/webrtc/nasm.txt
+ndarray | 0.16.1 | bluss, Jim Turner | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-ndarray/ndarray | | | a60eea8175145316 1fd6747d2c8e80f9
+nix | 0.31.4 | nix-rust | MIT | agent-linux agent-macos app-linux app-macos | https://github.com/nix-rust/nix | | | 66e3ee1fa7f909ad
+nnnoiseless | 0.5.2 | Joe Neeman | BSD-3-Clause | app-linux app-macos app-windows | https://github.com/jneem/nnnoiseless | | | e97faf40f7ac3921 26e8aae6fb3622e2
+nom | 7.1.3 | Geal | MIT | server-linux | https://github.com/Geal/nom | | | 4dbda04344456f09
+nom | 8.0.0 | rust-bakery | MIT | app-linux app-macos app-windows | https://github.com/rust-bakery/nom | | | 4dbda04344456f09
+nom-language | 0.1.0 | rust-bakery | MIT | app-linux app-macos app-windows | https://github.com/rust-bakery/nom | | | crates/licences/by-hand/nom-MIT.txt
+notify-rust | 4.19.0 | Hendrik Sollich | MIT OR Apache-2.0 | app-linux | https://github.com/hoodie/notify-rust | | | b40930bbcf80744c d848c165548bd3f3
+nu-ansi-term | 0.50.3 | Ryan Scheel (Havvy), Josh Triplett, The Nushell Project Developers | MIT | app-linux app-macos app-windows server-linux | https://github.com/nushell/nu-ansi-term | | | cfdb7491dfa8800a
+num | 0.4.3 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux | https://github.com/rust-num/num | | | a60eea8175145316 6485b8ed310d3f03
+num-bigint | 0.4.8 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux | https://github.com/rust-num/num-bigint | | | a60eea8175145316 6485b8ed310d3f03
+num-bigint-dig | 0.9.1 | dignifiedquire, The Rust Project Developers | MIT OR Apache-2.0 | app-linux | https://github.com/dignifiedquire/num-bigint | | | a60eea8175145316 6485b8ed310d3f03
+num-complex | 0.4.6 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-num/num-complex | | | a60eea8175145316 6485b8ed310d3f03
+num-conv | 0.2.2 | Jacob Pratt | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/jhpratt/num-conv | | | a6cba85bc92e0cff e2e245f2b566d0bf
+num-integer | 0.1.47 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-num/num-integer | | | a60eea8175145316 6485b8ed310d3f03
+num-iter | 0.1.46 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux | https://github.com/rust-num/num-iter | | | a60eea8175145316 6485b8ed310d3f03
+num-rational | 0.4.2 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux | https://github.com/rust-num/num-rational | | | a60eea8175145316 6485b8ed310d3f03
+num-traits | 0.2.19 | The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-num/num-traits | | | a60eea8175145316 6485b8ed310d3f03
+num_cpus | 1.17.0 | Sean McArthur | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/seanmonstar/num_cpus | | | a60eea8175145316 1626f2c950cee975
+objc-sys | 0.3.5 | Mads Marquart | MIT | app-macos | https://github.com/madsmtm/objc2 | | | crates/licences/by-hand/objc2-before-0.6-MIT.txt
+objc2 | 0.5.3 | Steven Sheldon, Mads Marquart | MIT | app-macos | https://github.com/madsmtm/objc2 | | | crates/licences/by-hand/objc2-before-0.6-MIT.txt
+objc2 | 0.6.5 | Mads Marquart | MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-app-kit | 0.2.2 | madsmtm | MIT | app-macos | https://github.com/madsmtm/objc2 | | | crates/licences/by-hand/objc2-before-0.6-MIT.txt
+objc2-app-kit | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-audio-toolbox | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-av-foundation | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-avf-audio | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-core-audio | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-core-audio-types | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-core-foundation | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | agent-macos app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-core-graphics | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-core-media | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-core-text | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-core-video | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-encode | 4.1.0 | Mads Marquart | MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-exception-helper | 0.1.1 | Mads Marquart | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-foundation | 0.2.2 | madsmtm | MIT | app-macos | https://github.com/madsmtm/objc2 | | | crates/licences/by-hand/objc2-before-0.6-MIT.txt
+objc2-foundation | 0.3.2 | madsmtm | MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-metal | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-quartz-core | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-screen-capture-kit | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-security | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-system-configuration | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | agent-macos app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-uniform-type-identifiers | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-user-notifications | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+objc2-web-kit | 0.3.2 | madsmtm | Zlib OR Apache-2.0 OR MIT | app-macos | https://github.com/madsmtm/objc2 | Its repository says which licence it is and doesn't hold the text or say whose copyright it is. This is the licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt crates/licences/by-hand/objc2-LICENSE.txt
+object | 0.40.0 | gimli-rs | Apache-2.0 OR MIT | app-linux app-macos server-linux | https://github.com/gimli-rs/object | | | a60eea8175145316 0b74dfa0bcee5c42
+once_cell | 1.21.4 | Aleksey Kladov | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/matklad/once_cell | | | a60eea8175145316 23f18e03dc49df91
+once_cell_polyfill | 1.70.2 | polyfill-rs | MIT OR Apache-2.0 | agent-windows app-windows | https://github.com/polyfill-rs/once_cell_polyfill | | | b40930bbcf80744c 6efb0476a1cc0850
+oo7 | 0.7.3 | Bilal Elmoussaoui, Sophie Herold, Maximiliano Sandoval | MIT | app-linux | https://github.com/linux-credentials/oo7 | | | fb1def6675e300eb
+Ooura FFT | webrtc-a6e4448 | Takuya Ooura | LicenseRef-ooura | app-linux app-macos app-windows | https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html | In WebRTC. | | crates/licences/by-hand/webrtc/ooura.txt
+open | 5.4.5 | Sebastian Thiel | MIT | app-linux | https://github.com/Byron/open-rs | | | e63690624d604aa6
+OpenH264 | webrtc-a6e4448 | Cisco Systems | BSD-2-Clause | app-linux app-macos app-windows | https://www.openh264.org | In WebRTC. Writes H.264 video. | | crates/licences/by-hand/webrtc/openh264.txt
+openssl-probe | 0.2.2 | Alex Crichton | MIT OR Apache-2.0 | agent-linux app-linux server-linux | https://github.com/rustls/openssl-probe | | | a60eea8175145316 378f5840b258e277
+option-ext | 0.2.0 | Simon Ochsenreither | MPL-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/soc/option-ext.git | | | 3f3d9e0024b1921b
+Opus | webrtc-a6e4448 | Xiph.Org, Skype Limited, Octasic and others | BSD-3-Clause | app-linux app-macos app-windows | https://opus-codec.org | In WebRTC. | | crates/licences/by-hand/webrtc/opus.txt
+ordered-float | 5.5.1 | Jonathan Reem, Matt Brubeck | MIT | app-linux | https://github.com/reem/rust-ordered-float | | | f7715d38a3fa1b4a
+ordered-multimap | 0.7.3 | Scott Godwin | MIT | app-linux app-macos app-windows | https://github.com/sgodwincs/ordered-multimap-rs | | | 047c1d2f1c28c30c
+ordered-stream | 0.2.0 | Daniel De Graaf, Zeeshan Ali Khan | MIT OR Apache-2.0 | app-linux | https://github.com/danieldg/ordered-stream | | | a60eea8175145316 23f18e03dc49df91
+os_info | 3.15.0 | Jan Schulte, Stanislav Tkach | MIT | app-linux app-macos app-windows | https://github.com/stanislav-tkach/os_info | | | 44b62aa8f8a212f3
+p256 | 0.14.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/elliptic-curves | | | a9040321c3712d8f d8c4ab431f20da84
+p384 | 0.14.0 | RustCrypto Developers, Frank Denis | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/elliptic-curves | | | a9040321c3712d8f 02168781a5b59970
+p521 | 0.14.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/elliptic-curves | | | a9040321c3712d8f d8c4ab431f20da84
+parking | 2.2.1 | Stjepan Glavina, The Rust Project Developers | Apache-2.0 OR MIT | app-linux app-macos app-windows server-linux | https://github.com/smol-rs/parking | | | a60eea8175145316 23f18e03dc49df91 9a6d7a3c1b8edcc7
+parking_lot | 0.12.5 | Amanieu d'Antras | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/Amanieu/parking_lot | | | a60eea8175145316 c9a75f18b9ab2927
+parking_lot_core | 0.9.12 | Amanieu d'Antras | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/Amanieu/parking_lot | | | a60eea8175145316 c9a75f18b9ab2927
+password-hash | 0.6.1 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f d8c4ab431f20da84
+pathfinder_geometry | 0.5.1 | Patrick Walton | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/servo/pathfinder | | | crates/licences/by-hand/pathfinder-MIT.txt
+pathfinder_simd | 0.5.7 | Patrick Walton | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/servo/pathfinder | | | crates/licences/by-hand/pathfinder-MIT.txt
+pbjson | 0.9.0 | influxdata | MIT | app-linux app-macos app-windows | https://github.com/influxdata/pbjson | | | crates/licences/by-hand/pbjson-MIT.txt
+pbjson-types | 0.9.0 | influxdata | MIT | app-linux app-macos app-windows | https://github.com/influxdata/pbjson | | | crates/licences/by-hand/pbjson-MIT.txt
+pbkdf2 | 0.13.0 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux server-linux | https://github.com/RustCrypto/password-hashes | | | a9040321c3712d8f 8ea5cea8ddecc46a
+pem-rfc7468 | 1.0.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 4148e7b027fba018
+percent-encoding | 2.3.2 | The rust-url developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/servo/rust-url/ | | | a60eea8175145316 b38f11f6096706e6
+Perfetto | webrtc-a6e4448 | Google | Apache-2.0 | app-linux app-macos app-windows | https://perfetto.dev | In WebRTC. | | crates/licences/by-hand/webrtc/perfetto.txt
+pest | 2.9.7 | Dragoș Tiselice | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/pest-parser/pest | | | a60eea8175145316 23f18e03dc49df91
+pest_stack_guard | 1.0.1 | Tomas Tauber | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/pest-parser/pest_stack_guard | | | 9b40875025d726c3 23f18e03dc49df91
+PFFFT | webrtc-a6e4448 | Julien Pommier, University Corporation for Atmospheric Research | LicenseRef-FFTPACK | app-linux app-macos app-windows | https://bitbucket.org/jpommier/pffft | In WebRTC. | | crates/licences/by-hand/webrtc/pffft.txt
+phc | 0.6.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 57a4d75c1d095bb9
+phf | 0.13.1 | Steven Fackler | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-phf/rust-phf | | | 0ab4d106b6faac07
+phf_shared | 0.13.1 | Steven Fackler | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-phf/rust-phf | | | 0ab4d106b6faac07
+pico-args | 0.5.0 | Yevhenii Reizner | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/RazrFalcon/pico-args | | | be8e392dd41994a6
+pin-project | 1.2.0 | taiki-e | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/taiki-e/pin-project | | | a6cba85bc92e0cff 23f18e03dc49df91
+pin-project-lite | 0.2.19 | taiki-e | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/taiki-e/pin-project-lite | | | a6cba85bc92e0cff 23f18e03dc49df91
+piper | 0.2.5 | Stjepan Glavina, John Nunley | MIT OR Apache-2.0 | app-linux app-windows | https://github.com/smol-rs/piper | | | a60eea8175145316 23f18e03dc49df91
+pkcs1 | 0.8.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 57a4d75c1d095bb9
+pkcs5 | 0.8.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 57a4d75c1d095bb9
+pkcs8 | 0.11.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 73b9dc2e79c73089
+plain | 0.2.3 | jzr | MIT OR Apache-2.0 | app-macos app-windows | https://github.com/randomites/plain | | | a60eea8175145316 bc12b75fd8182981
+Plasma Wayland Protocols | 1.16.0 | Martin Gräßlin, Marco Martin | LGPL-2.1-or-later | app-linux | https://github.com/KDE/plasma-wayland-protocols/blob/3d8327f5c8727702c5b14730c32d70b30e2ae106/src/protocols/blur.xml | Only blur.xml of it, for the blur behind a window on KDE. | YAPP has it from the crate wayland-protocols-plasma, which makes code from it. Get that: https://crates.io/crates/wayland-protocols-plasma/0.3.12 ¶ Change plasma-wayland-protocols/src/protocols/blur.xml in it. ¶ Get YAPP's source at the tag of your version, which is desktop-v and its number, and what it takes to build it: https://github.com/EliasHanken/yapp/blob/main/docs/development.md ¶ In its Cargo.toml, under [patch.crates-io], add wayland-protocols-plasma with your folder as its path, like the lines there, and run cargo build -p yapp-gpui. | crates/licences/by-hand/plasma-LGPL-2.1.txt
+png | 0.18.1 | The image-rs Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/image-rs/image-png | | | a60eea8175145316 eaf40297c75da471
+polling | 3.12.0 | Stjepan Glavina, John Nunley | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/smol-rs/polling | | | a60eea8175145316 23f18e03dc49df91
+pollster | 0.4.0 | Joshua Barretto | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/zesterer/pollster | | | a60eea8175145316 cc02a53316678ca2
+poly1305 | 0.9.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/universal-hashes | | | a9040321c3712d8f b67acfaaf787b346
+polycool | 0.4.0 | linebender | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/kurbo | | | c71d239df91726fc 23c23145f6eac25c
+polyval | 0.7.3 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/universal-hashes | | | a9040321c3712d8f b8c6939380a400f5
+PortAudio | webrtc-a6e4448 | Ross Bencina and Phil Burk | LicenseRef-PortAudio | app-macos | https://www.portaudio.com | In WebRTC. | | crates/licences/by-hand/webrtc/portaudio.txt
+postcard | 1.2.0 | James Munns | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/jamesmunns/postcard | | | a60eea8175145316 177540cad091a40e
+potential_utf | 0.1.6 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+powerfmt | 0.2.1 | Jacob Pratt | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/jhpratt/powerfmt | | | 43900ba46b2ce1da 070dbc7dda03a292
+ppv-lite86 | 0.2.21 | The CryptoCorrosion Contributors | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/cryptocorrosion/cryptocorrosion | | | 0218327e7a480793 4cada0bd02ea3692
+presser | 0.3.1 | Embark, Gray Olson | MIT OR Apache-2.0 | app-linux | https://github.com/EmbarkStudios/presser | | | 8173d5c29b4f956d 090a294a492ab2f4
+primal-check | 0.3.4 | Huon Wilson | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/huonw/primal | | | a60eea8175145316 ec835b87c9b101e2
+primefield | 0.14.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/elliptic-curves | | | a9040321c3712d8f 4621bda86773a67b
+primeorder | 0.14.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/elliptic-curves | | | a9040321c3712d8f 233b95ccbf90dc67
+proc-macro2 | 1.0.107 | David Tolnay, Alex Crichton | MIT OR Apache-2.0 | app-linux | https://github.com/dtolnay/proc-macro2 | | | 62c7a1e35f564068 23f18e03dc49df91
+profiling | 1.0.18 | Philip Degarmo | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/aclysma/profiling | | | crates/licences/by-hand/profiling-MIT.txt
+prost | 0.11.9 | Dan Burkert, Lucio Franco, Tokio Contributors | Apache-2.0 | app-linux app-macos app-windows | https://github.com/tokio-rs/prost | | | a60eea8175145316
+prost | 0.14.6 | Dan Burkert, Lucio Franco, Casper Meijn, Tokio Contributors | Apache-2.0 | app-linux app-macos app-windows | https://github.com/tokio-rs/prost | | | a60eea8175145316
+Protocol Buffers | webrtc-a6e4448 | Google | BSD-3-Clause | app-linux app-macos app-windows | https://protobuf.dev | In WebRTC. | | crates/licences/by-hand/webrtc/protobuf.txt
+psm | 0.1.32 | Simonas Kazlauskas | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/stacker/ | | | 965a63a81d9a2fbe 3e3714aa69bd8746
+pxfm | 0.2.1 | Radzivon Bartoshyk | BSD-3-Clause OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/awxkee/pxfm | | | 90bf2d659c430451 4b6c5ac5c550bea2
+qoi | 0.4.1 | Ivan Smirnov | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/aldanor/qoi-rust | | | 8173d5c29b4f956d 45adbcb6d50e4b28
+qrcode | 0.15.0 | kennytm | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/kennytm/qrcode-rust | | | c71d239df91726fc 3c33ed359e50c860
+quick-error | 2.0.1 | Paul Colomiets, Colin Kiegel | MIT OR Apache-2.0 | app-linux app-macos app-windows | http://github.com/tailhook/quick-error | | | b40930bbcf80744c 058f01fe181608d0
+quote | 1.0.47 | David Tolnay | MIT OR Apache-2.0 | app-linux | https://github.com/dtolnay/quote | | | 62c7a1e35f564068 23f18e03dc49df91
+rand | 0.10.5 | The Rand Project Developers, The Rust Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-random/rand | | | b45e2cf53cd85e1c 35242e7a83f69875 209fbbe0ad52d923
+rand | 0.8.8 | The Rand Project Developers, The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 35242e7a83f69875 209fbbe0ad52d923
+rand | 0.9.5 | The Rand Project Developers, The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 35242e7a83f69875 209fbbe0ad52d923
+rand_chacha | 0.10.0 | The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors | MIT OR Apache-2.0 | server-linux | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 35242e7a83f69875 209fbbe0ad52d923
+rand_chacha | 0.3.1 | The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 aaff376532ea30a0 209fbbe0ad52d923
+rand_chacha | 0.9.0 | The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 35242e7a83f69875 209fbbe0ad52d923
+rand_core | 0.10.1 | The Rand Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-random/rand_core | | | 92b81db30f7ab6d6 6df43f6f4b5d4587 8b6e9feec03e7c9a
+rand_core | 0.6.4 | The Rand Project Developers, The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 6df43f6f4b5d4587 209fbbe0ad52d923
+rand_core | 0.9.5 | The Rand Project Developers, The Rust Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 6df43f6f4b5d4587 209fbbe0ad52d923
+rand_distr | 0.4.3 | The Rand Project Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-random/rand | | | 90eb64f0279b0d94 6df43f6f4b5d4587 a771e4354f6b3ad4
+range-map | 0.2.0 | Joe Neeman | MIT OR Apache-2.0 | app-macos app-windows | http://github.com/jneem/range-map | | | a60eea8175145316 6485b8ed310d3f03
+rangemap | 1.9.0 | Jeff Parsons | MIT OR Apache-2.0 | app-linux | https://github.com/jeffparsons/rangemap | | | c9633af852c73b4c 29a4c3823ee29ee5
+raw-window-handle | 0.6.2 | Osspial | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows | https://github.com/rust-windowing/raw-window-handle | | | a6cba85bc92e0cff 9c5a80639a57c1c9 ae895c8576e682f3
+rawpointer | 0.2.1 | bluss | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/bluss/rawpointer/ | | | a60eea8175145316 7576269ea71f767b
+rayon | 1.12.0 | rayon-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rayon-rs/rayon | | | a60eea8175145316 0621878e61f0d0fd
+rayon-core | 1.13.0 | rayon-rs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rayon-rs/rayon | | | a60eea8175145316 0621878e61f0d0fd
+read-fonts | 0.37.0 | googlefonts | MIT OR Apache-2.0 | app-linux | https://github.com/googlefonts/fontations | | | 021661359aa1fada 8a62fa27ffdccc3d
+read-fonts | 0.41.0 | googlefonts | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/googlefonts/fontations | | | eba684204073ed71 7b4c9a3946dfcea7
+realfft | 3.5.1 | HEnquist | MIT | app-linux app-macos app-windows | https://github.com/HEnquist/realfft | | | 080766c57f9e48f0
+ref-cast | 1.0.27 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/dtolnay/ref-cast | | | 62c7a1e35f564068 23f18e03dc49df91
+regex | 1.13.2 | The Rust Project Developers, Andrew Gallant | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/regex | | | a60eea8175145316 6485b8ed310d3f03
+regex-automata | 0.4.19 | The Rust Project Developers, Andrew Gallant | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang/regex | | | a60eea8175145316 6485b8ed310d3f03
+regex-lite | 0.1.9 | The Rust Project Developers, Andrew Gallant | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/regex | | | a60eea8175145316 6485b8ed310d3f03
+regex-syntax | 0.8.12 | The Rust Project Developers, Andrew Gallant | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang/regex | | | a60eea8175145316 6485b8ed310d3f03 74db5baf44a41b10
+renderdoc-sys | 1.1.0 | Eyal Kalderon | MIT OR Apache-2.0 | app-linux | https://github.com/ebkalderon/renderdoc-rs | | | a60eea8175145316 24b2f2eff5a7622e
+reqwest | 0.12.28 | Sean McArthur | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/seanmonstar/reqwest | | | 751963a8b88c0e3a 34f17d9067385431
+reqwest | 0.13.5 | Sean McArthur | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/seanmonstar/reqwest | | | 751963a8b88c0e3a 917c0fe02296eec6
+resvg | 0.49.0 | linebender | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/resvg | | | a6cba85bc92e0cff f5d934dc281b44e0
+rfc6979 | 0.6.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/signatures | | | 78779d420019e6b4 9aa4f92bfcde293e
+rgb | 0.8.53 | Kornel Lesiński, James Forster | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/kornelski/rust-rgb | | | 457b464bc0fba8a3
+ring | 0.17.14 | briansmith | Apache-2.0 AND ISC | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/briansmith/ring | | | b3d734001a94efff fc9308ca616a9770 f025ccfb7dfb6bdf 9eacbcb81be66084 a60eea8175145316 6ee2ed6c77710de9
+RNNoise | webrtc-a6e4448 | Mozilla, Jean-Marc Valin, Xiph.Org Foundation and others | BSD-3-Clause | app-linux app-macos app-windows | https://github.com/xiph/rnnoise | In WebRTC. | | crates/licences/by-hand/webrtc/rnnoise.txt
+roxmltree | 0.21.3 | Yevhenii Reizner | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/RazrFalcon/roxmltree | | | a60eea8175145316 fffe218c1e349e1d
+rsa | 0.10.0 | RustCrypto Developers, dignifiedquire | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/RSA | | | a60eea8175145316 23f18e03dc49df91
+rtrb | 0.3.6 | Stjepan Glavina, Matthias Geier | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/mgeier/rtrb | | | a60eea8175145316 23f18e03dc49df91
+rubato | 0.14.1 | HEnquist | MIT | app-linux app-macos app-windows | https://github.com/HEnquist/rubato | | | 8385bbba0704efc3
+rusqlite | 0.43.0 | The rusqlite developers | MIT | app-linux app-macos app-windows | https://github.com/rusqlite/rusqlite | | | c10c1f2733754647
+Rust's standard library | 1.100.0 | The Rust Project Developers | (MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/rust | | | c915251626198887
+rust-ini | 0.21.3 | Y. T. Chung | MIT | app-linux app-macos app-windows | https://github.com/zonyitoo/rust-ini | | | ccf6244964385d34
+rustc-demangle | 0.1.28 | Alex Crichton | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/rust-lang/rustc-demangle | | | a60eea8175145316 378f5840b258e277
+rustc-hash | 1.1.0 | The Rust Project Developers | Apache-2.0 OR MIT | app-linux | https://github.com/rust-lang-nursery/rustc-hash | | | a60eea8175145316 23f18e03dc49df91
+rustc-hash | 2.1.4 | The Rust Project Developers | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/rust-lang/rustc-hash | | | 62c7a1e35f564068 23f18e03dc49df91
+rustfft | 6.4.1 | Allen Welkie, Elliott Mahler | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/ejmahler/RustFFT | | | b40930bbcf80744c cb22dce3ea93e49e
+rusticata-macros | 4.1.0 | Pierre Chifflier | MIT OR Apache-2.0 | server-linux | https://github.com/rusticata/rusticata-macros.git | | | a60eea8175145316 a5c61b93b6ee1d10
+rustix | 1.1.6 | Dan Gohman, Jakub Konka | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | agent-linux agent-macos app-linux app-macos server-linux | https://github.com/bytecodealliance/rustix | | | 377c2e7c53250cc5 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
+rustix-openpty | 0.2.0 | Dan Gohman | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | app-linux app-macos | https://github.com/sunfishcode/rustix-openpty | | | 27292f8969032a60 a60eea8175145316 3b26cd02b9d9bf32 23f18e03dc49df91
+rustls | 0.23.49 | rustls | Apache-2.0 OR ISC OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/rustls | | | a60eea8175145316 7cfafc877eccc46c 709e3175b4212f7b
+rustls-native-certs | 0.8.5 | rustls | Apache-2.0 OR ISC OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/rustls-native-certs | | | 2775d45acac79b1b a60eea8175145316 7cfafc877eccc46c 709e3175b4212f7b
+rustls-pki-types | 1.16.0 | rustls | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/pki-types | | | 45fd05c4865e7c35 9117d922e6671255
+rustls-platform-verifier | 0.7.1 | rustls | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/rustls-platform-verifier | | | c71d239df91726fc 1c7cf76689c837a6
+rustls-webpki | 0.103.17 | rustls | ISC | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/webpki | | | 5b698ca13897be3a
+ryu | 1.0.23 | David Tolnay | Apache-2.0 OR BSL-1.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/dtolnay/ryu | | | 62c7a1e35f564068 c9bff75738922193
+safetensors | 0.6.2 | huggingface | Apache-2.0 | app-linux app-macos app-windows | https://github.com/huggingface/safetensors | | | c71d239df91726fc
+salsa20 | 0.11.0 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/stream-ciphers | | | a9040321c3712d8f 6bfc9e0412997fc0
+same-file | 1.0.6 | Andrew Gallant | Unlicense OR MIT | app-linux app-macos app-windows | https://github.com/BurntSushi/same-file | | | 01c266bced4a434d cb3c929a05e6cbc9 7e12e5df4bae12cb
+scan_fmt | 0.2.6 | wlentz | MIT | app-linux app-macos app-windows | https://github.com/wlentz/scan_fmt | | | 70e2036ea5aa85f8
+schannel | 0.1.31 | Steven Fackler, Steffen Butzer | MIT | agent-windows app-windows | https://github.com/steffengy/schannel-rs | | | 18f1de59396251e7
+schemars | 1.2.3 | Graham Esau | MIT | app-linux app-macos app-windows | https://github.com/GREsau/schemars | | | 1954992a2b32e8a2
+scoped-tls | 1.0.1 | Alex Crichton | MIT OR Apache-2.0 | app-linux | https://github.com/alexcrichton/scoped-tls | | | a60eea8175145316 378f5840b258e277
+scopeguard | 1.2.0 | bluss | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/bluss/scopeguard | | | a60eea8175145316 fb77f0a9c53e473a
+scroll | 0.13.0 | m4b, Ted Mielczarek | MIT | app-macos app-windows | https://github.com/m4b/scroll | | | 6e24b7455f0b9afe
+scrypt | 0.12.0 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/password-hashes | | | a9040321c3712d8f 57a4d75c1d095bb9
+seahash | 4.1.0 | ticki, Tom Almeida | MIT | app-linux app-macos app-windows | https://gitlab.redox-os.org/redox-os/seahash | Neither the crate nor its repository holds a licence text or says whose copyright it is: its Cargo.toml only names the licence. This is that licence's usual text, without that line. | | crates/licences/by-hand/standard-MIT.txt
+sec1 | 0.8.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 57a4d75c1d095bb9
+secret-service | 5.2.0 | Walther Chen | MIT OR Apache-2.0 | app-linux | https://github.com/hwchen/secret-service-rs.git | | | a60eea8175145316 074585dbaf488db5
+security-framework | 3.7.0 | Steven Fackler, Kornel | MIT OR Apache-2.0 | agent-macos app-macos | https://github.com/kornelski/rust-security-framework | | | a60eea8175145316 91e934255ba3b2f2 b40624ca3469425a
+security-framework-sys | 2.17.0 | Steven Fackler, Kornel | MIT OR Apache-2.0 | agent-macos app-macos | https://github.com/kornelski/rust-security-framework | | | a60eea8175145316 91e934255ba3b2f2
+self_cell | 1.3.0 | Lukas Bergdoll | Apache-2.0 OR GPL-2.0-only | app-linux | https://github.com/Voultapher/self_cell | | | c71d239df91726fc 8177f97513213526
+semver | 1.0.28 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/dtolnay/semver | | | 62c7a1e35f564068 23f18e03dc49df91
+serde | 1.0.230 | Erick Tryzelaar, David Tolnay | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/serde-rs/serde | | | 62c7a1e35f564068 23f18e03dc49df91
+serde_bytes | 0.11.19 | David Tolnay | MIT OR Apache-2.0 | app-linux | https://github.com/serde-rs/bytes | | | 62c7a1e35f564068 23f18e03dc49df91
+serde_cbor_2 | 0.13.0 | William Brown, James Hodgkinson | MIT OR Apache-2.0 | server-linux | https://github.com/kanidm/cbor | | | a60eea8175145316 e03e58ea9205f519
+serde_core | 1.0.230 | Erick Tryzelaar, David Tolnay | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/serde-rs/serde | | | 62c7a1e35f564068 23f18e03dc49df91
+serde_json | 1.0.157 | serde-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/serde-rs/json | | | 62c7a1e35f564068 23f18e03dc49df91
+serde_path_to_error | 0.1.20 | David Tolnay | MIT OR Apache-2.0 | server-linux | https://github.com/dtolnay/path-to-error | | | 62c7a1e35f564068 23f18e03dc49df91
+serde_spanned | 1.1.3 | toml-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/toml-rs/toml | | | 05c58f1374a0ba16 6efb0476a1cc0850
+serde_urlencoded | 0.7.1 | Anthony Ramine | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/nox/serde_urlencoded | | | 62c7a1e35f564068 b9eb266294324f67
+serde_with | 3.25.0 | Jonas Bushart, Marcin Kaźmierczak | MIT OR Apache-2.0 | server-linux | https://github.com/jonasbb/serde_with/ | | | a60eea8175145316 7576269ea71f767b
+sha1 | 0.10.7 | RustCrypto Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/hashes | | | a9040321c3712d8f b4eb00df6e2a4d22
+sha1 | 0.11.0 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/hashes | | | a9040321c3712d8f 831e0f43ad0bf014
+sha1_smol | 1.0.1 | Armin Ronacher | BSD-3-Clause | app-linux app-windows | https://github.com/mitsuhiko/sha1-smol | | | 613ce6df827bdbab 282a21b0710441c3
+sha2 | 0.11.3 | RustCrypto Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/hashes | | | a9040321c3712d8f 831e0f43ad0bf014
+sharded-slab | 0.1.7 | Eliza Weisman | MIT | app-linux app-macos app-windows server-linux | https://github.com/hawkw/sharded-slab | | | eafbfa606bc005ed
+signal-hook | 0.4.6 | Michal 'vorner' Vaner, Thomas Himmelstoss | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/vorner/signal-hook | | | a60eea8175145316 503558bfefe66ca1
+signal-hook-registry | 1.4.9 | Michal 'vorner' Vaner, Masaki Hara | MIT OR Apache-2.0 | agent-linux agent-macos app-linux app-macos server-linux | https://github.com/vorner/signal-hook | | | a60eea8175145316 503558bfefe66ca1
+signature | 3.0.0 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f 9aa4f92bfcde293e
+simd-adler32 | 0.3.10 | Marvin Countryman | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/mcountryman/simd-adler32 | | | 42a35170233e83e1
+simdutf8 | 0.1.5 | Hans Kratz | MIT OR Apache-2.0 | app-linux | https://github.com/rusticstuff/simdutf8 | | | a6cba85bc92e0cff 508a77d2e7b51d98
+simplecss | 0.2.2 | linebender | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/simplecss | | | 29b6467090ed36f9 a60eea8175145316 0b5f24524360e15b
+siphasher | 1.0.5 | Frank Denis | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/jedisct1/rust-siphash | | | c962ee4d1d05ddc1 c71d239df91726fc f9c4c77baa382800
+skrifa | 0.40.0 | googlefonts | MIT OR Apache-2.0 | app-linux | https://github.com/googlefonts/fontations | | | 021661359aa1fada 8a62fa27ffdccc3d
+skrifa | 0.44.0 | googlefonts | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/googlefonts/fontations | | | eba684204073ed71 7b4c9a3946dfcea7
+slab | 0.4.12 | Carl Lerche | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/slab | | | 8ce0830173fdac60
+slotmap | 1.1.1 | Orson Peters | Zlib | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/orlp/slotmap | | | 6cec81441b2ab2b5
+smallvec | 1.16.6 | The Servo Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/smallvec/smallvec | | | a60eea8175145316 0b28172679e0009b
+smol | 2.0.2 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux | https://github.com/smol-rs/smol | | | a60eea8175145316 23f18e03dc49df91
+smol_str | 0.2.2 | Aleksey Kladov | MIT OR Apache-2.0 | app-macos app-windows | https://github.com/rust-analyzer/smol_str | | | a60eea8175145316 23f18e03dc49df91
+smol_str | 0.3.7 | Aleksey Kladov, Lukas Wirth | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str | | | a60eea8175145316 23f18e03dc49df91
+socket2 | 0.6.7 | Alex Crichton, Thomas de Zeeuw | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rust-lang/socket2 | | | a60eea8175145316 378f5840b258e277
+spin | 0.10.1 | Mathijs van de Nes, John Ericson, Joshua Barretto | MIT | app-linux app-macos app-windows | https://github.com/mvdnes/spin-rs.git | | | 58545fed1565e42d
+spin | 0.9.9 | Mathijs van de Nes, John Ericson, Joshua Barretto | MIT | app-linux app-macos app-windows | https://github.com/mvdnes/spin-rs.git | | | 58545fed1565e42d
+spirv | 0.4.0+sdk-1.4.341.0 | Lei Zhang | Apache-2.0 | app-linux | https://github.com/gfx-rs/rspirv | | | crates/licences/by-hand/spirv-Apache-2.0.txt
+spki | 0.8.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 57a4d75c1d095bb9
+spl_sqrt_floor | webrtc-a6e4448 | Wilco Dijkstra | LicenseRef-public-domain | app-linux app-macos app-windows | https://webrtc.googlesource.com/src/+/refs/heads/main/common_audio/third_party/ | In WebRTC. | | crates/licences/by-hand/webrtc/spl_sqrt_floor.txt
+SQLite | 3.54.1 | D. Richard Hipp and others | LicenseRef-public-domain | app-linux app-macos app-windows | https://sqlite.org/copyright.html | | | crates/licences/by-hand/sqlite.txt
+sqlx | 0.9.1 | Ryan Leckey, Austin Bonander, Chloe Ross, Daniel Akhterov | MIT OR Apache-2.0 | server-linux | https://github.com/launchbadge/sqlx | | | c8f5453612253e8e 5abbdd842310c8f1
+sqlx-core | 0.9.1 | Ryan Leckey, Austin Bonander, Chloe Ross, Daniel Akhterov | MIT OR Apache-2.0 | server-linux | https://github.com/launchbadge/sqlx | | | c8f5453612253e8e 5abbdd842310c8f1
+sqlx-postgres | 0.9.1 | Ryan Leckey, Austin Bonander, Chloe Ross, Daniel Akhterov | MIT OR Apache-2.0 | server-linux | https://github.com/launchbadge/sqlx | | | c8f5453612253e8e 5abbdd842310c8f1
+stable_deref_trait | 1.2.1 | Robert Grosse | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/storyyeller/stable_deref_trait | | | a60eea8175145316 3c125f249fc6fb19
+stacker | 0.1.25 | Alex Crichton, Simonas Kazlauskas | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/rust-lang/stacker | | | a60eea8175145316 378f5840b258e277
+static_assertions | 1.1.0 | Nikolai Vazquez | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/nvzqz/static-assertions-rs | | | c71d239df91726fc ea084a2373ebc1f0
+strength_reduce | 0.2.4 | Elliott Mahler | MIT OR Apache-2.0 | app-linux app-macos app-windows | http://github.com/ejmahler/strength_reduce | | | b40930bbcf80744c cb22dce3ea93e49e
+strict-num | 0.1.1 | Yevhenii Reizner | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/RazrFalcon/strict-num | | | 3085885678bb161f
+string-interner | 0.15.0 | Robbepop | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/robbepop/string-interner | | | 1129d26272a056e3 7f304506d28acecc
+stringprep | 0.1.5 | Steven Fackler | MIT OR Apache-2.0 | server-linux | https://github.com/sfackler/rust-stringprep | | | b40930bbcf80744c a07450fd4496cb8b
+strsim | 0.11.1 | Danny Guo, maxbachmann | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rapidfuzz/strsim-rs | | | 1e697ce8d21401fb
+strum | 0.28.0 | Peter Glotfelty | MIT | app-linux app-macos app-windows | https://github.com/Peternator7/strum | | | 8bce3b45e49ecd14
+subtle | 2.6.1 | Isis Lovecruft, Henry de Valence | BSD-3-Clause | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/dalek-cryptography/subtle | | | cc0332a88c2ea21d
+svg_fmt | 0.4.5 | Nicolas Silva | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/nical/rust_debug | | | crates/licences/by-hand/svg_fmt-MIT.txt
+svgtypes | 0.16.2 | linebender | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/svgtypes | | | f49d7e15695022ed a60eea8175145316 bb7d16c928ad39fd
+swash | 0.2.10 | Chad Brokaw | Apache-2.0 OR MIT | app-linux | https://github.com/dfrg/swash | | | a60eea8175145316 74da489b69dcbd3a
+symphonia | 0.6.1 | Philip Deljanov | MPL-2.0 | app-linux app-macos app-windows | https://github.com/pdeljanov/Symphonia | | | 1f256ecad1928805
+symphonia-bundle-mp3 | 0.6.1 | Philip Deljanov | MPL-2.0 | app-linux app-macos app-windows | https://github.com/pdeljanov/Symphonia | | | 1f256ecad1928805
+symphonia-codec-vorbis | 0.6.1 | Philip Deljanov | MPL-2.0 | app-linux app-macos app-windows | https://github.com/pdeljanov/Symphonia | | | 1f256ecad1928805
+symphonia-common | 0.6.1 | Philip Deljanov | MPL-2.0 | app-linux app-macos app-windows | https://github.com/pdeljanov/Symphonia | | | 1f256ecad1928805
+symphonia-core | 0.6.1 | Philip Deljanov | MPL-2.0 | app-linux app-macos app-windows | https://github.com/pdeljanov/Symphonia | | | 1f256ecad1928805
+symphonia-metadata | 0.6.1 | Philip Deljanov | MPL-2.0 | app-linux app-macos app-windows | https://github.com/pdeljanov/Symphonia | | | 1f256ecad1928805
+syn | 3.0.10 | David Tolnay | MIT OR Apache-2.0 | app-linux | https://github.com/dtolnay/syn | | | 62c7a1e35f564068 23f18e03dc49df91
+sync_wrapper | 1.0.3 | Actyx AG | Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/Actyx/sync_wrapper | | | a6cba85bc92e0cff
+sys-locale | 0.3.2 | 1Password | MIT OR Apache-2.0 | app-linux | https://github.com/1Password/sys-locale | | | c71d239df91726fc 5cc390ab5e5e6507
+taffy | 0.16.1 | Alice Cecile, Johnathan Kelley, Nico Burns | MIT | app-linux app-macos app-windows | https://github.com/DioxusLabs/taffy | | | crates/licences/by-hand/taffy-MIT.txt
+tar | 0.4.47 | composefs | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/composefs/tar-rs | | | a60eea8175145316 8ca6b96cea9e67c6
+target-features | 0.1.6 | Caleb Zulawski | MIT OR Apache-2.0 | app-linux app-windows | https://github.com/calebzulawski/target-features | | | c71d239df91726fc 6cfe51b21bd30814
+tempfile | 3.27.0 | Steven Allen, The Rust Project Developers, Ashley Mannix, Jason White | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/Stebalien/tempfile | | | a60eea8175145316 8b427f5bc5017645
+Thinking Orbs | | Yogesh | MIT | app-linux app-macos app-windows | https://github.com/yogesharc/thinking-orbs | How the ball moves while the AI thinks, written again in Rust. | | apps/desktop-gpui/src/ball/LICENSE-thinking-orbs
+thiserror | 1.0.69 | David Tolnay | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/dtolnay/thiserror | | | 62c7a1e35f564068 23f18e03dc49df91
+thiserror | 2.0.21 | David Tolnay | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/dtolnay/thiserror | | | 62c7a1e35f564068 23f18e03dc49df91
+thread-priority | 3.1.1 | Victor Polevoy | MIT | app-linux app-macos app-windows | https://github.com/iddm/thread-priority | | | 186750c939ffa30d
+thread_local | 1.1.10 | Amanieu d'Antras | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/Amanieu/thread_local-rs | | | a60eea8175145316 c9a75f18b9ab2927
+tiff | 0.11.3 | The image-rs Developers | MIT | app-linux app-macos app-windows | https://github.com/image-rs/image-tiff | | | 20c097d0de27e2ad
+time | 0.3.55 | Jacob Pratt, Time contributors | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/time-rs/time | | | a6cba85bc92e0cff 2537228d9a1b44a5
+time-core | 0.1.9 | Jacob Pratt, Time contributors | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/time-rs/time | | | a6cba85bc92e0cff 2537228d9a1b44a5
+tiny-skia | 0.12.0 | Yevhenii Reizner | BSD-3-Clause | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/tiny-skia | | | 6d41e05f1d54fe72
+tiny-skia-path | 0.12.0 | Yevhenii Reizner | BSD-3-Clause | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/tiny-skia/tree/master/path | | | 6d41e05f1d54fe72
+tinystr | 0.8.5 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+tinyvec | 1.13.3 | Lokathor | Zlib OR Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/Lokathor/tinyvec | | | c71d239df91726fc fd80a26fbb3f644a 84b34dd7608f7fb9
+tokio | 1.54.2 | Tokio Contributors | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/tokio | | | 253cd04c6714889d
+tokio-rustls | 0.26.6 | rustls | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/rustls/tokio-rustls | | | cc117d90b498b32b e20fa2b8e0a2565f
+tokio-stream | 0.1.19 | Tokio Contributors | MIT | app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/tokio | | | 253cd04c6714889d
+tokio-tungstenite | 0.29.0 | Daniel Abramov, Alexey Galakhov | MIT | app-linux app-macos app-windows server-linux | https://github.com/snapview/tokio-tungstenite | | | fdd55e2b2da854b0
+tokio-tungstenite | 0.30.0 | Daniel Abramov, Alexey Galakhov | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/snapview/tokio-tungstenite | | | fdd55e2b2da854b0
+tokio-util | 0.7.20 | Tokio Contributors | MIT | app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/tokio | | | 253cd04c6714889d
+toml | 1.2.3+spec-1.1.0 | toml-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/toml-rs/toml | | | 05c58f1374a0ba16 6efb0476a1cc0850
+toml_datetime | 1.1.3+spec-1.1.0 | toml-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/toml-rs/toml | | | 05c58f1374a0ba16 6efb0476a1cc0850
+toml_parser | 1.1.7+spec-1.1.0 | toml-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/toml-rs/toml | | | 05c58f1374a0ba16 6efb0476a1cc0850
+toml_writer | 1.2.0+spec-1.1.0 | toml-rs | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/toml-rs/toml | | | 05c58f1374a0ba16 6efb0476a1cc0850
+tower | 0.5.3 | Tower Maintainers | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tower-rs/tower | | | 4249c8e6c5ebb85f
+tower-http | 0.6.11 | Tower Maintainers | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tower-rs/tower-http | | | 5049cf464977eff4
+tower-http | 0.7.1 | Tower Maintainers | MIT | server-linux | https://github.com/tower-rs/tower-http | | | 5049cf464977eff4
+tower-layer | 0.3.3 | Tower Maintainers | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tower-rs/tower | | | 4249c8e6c5ebb85f
+tower-service | 0.3.3 | Tower Maintainers | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tower-rs/tower | | | 4249c8e6c5ebb85f
+tracing | 0.1.44 | Eliza Weisman, Tokio Contributors | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/tracing | | | 898b1ae9821e98da
+tracing-core | 0.1.37 | Tokio Contributors | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/tracing | | | 898b1ae9821e98da 58545fed1565e42d
+tracing-log | 0.2.0 | Tokio Contributors | MIT | app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/tracing | | | 898b1ae9821e98da
+tracing-serde | 0.2.0 | Tokio Contributors | MIT | server-linux | https://github.com/tokio-rs/tracing | | | 898b1ae9821e98da
+tracing-subscriber | 0.3.23 | Eliza Weisman, David Barsky, Tokio Contributors | MIT | app-linux app-macos app-windows server-linux | https://github.com/tokio-rs/tracing | | | 898b1ae9821e98da
+tract-core | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-data | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-hir | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-linalg | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-nnef | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-onnx | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-onnx-opl | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-pulse | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+tract-pulse-opl | 0.22.6 | Mathieu Poumeyrol | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/snipsco/tract | | | f7ef673bf046d823 a60eea8175145316 23f18e03dc49df91
+transpose | 0.2.3 | Elliott Mahler | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/ejmahler/transpose | | | 0462c81f010f3236 275370a97013f37a
+try-lock | 0.2.5 | Sean McArthur | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/seanmonstar/try-lock | | | 8b62775bacdfa5ae
+ttf-parser | 0.25.1 | Caleb Maclennan, Laurenz Stampfl, Yevhenii Reizner, خالد حسني (Khaled Hosny) | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/harfbuzz/ttf-parser | | | a60eea8175145316 bb7d16c928ad39fd
+tungstenite | 0.29.0 | Alexey Galakhov, Daniel Abramov | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/snapview/tungstenite-rs | | | a60eea8175145316 7fea0ee51a4ca5d5
+tungstenite | 0.30.0 | Alexey Galakhov, Daniel Abramov | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/snapview/tungstenite-rs | | | a60eea8175145316 7fea0ee51a4ca5d5
+Twemoji | 14.0.1 | Twitter, Inc and other contributors, Mozilla Foundation | CC-BY-4.0 | app-windows | https://github.com/mozilla/twemoji-colr | The flags on Windows. We cut Mozilla's font down to the flags and changed how three of them are looked up: assets/fonts/README.md has every step. | | apps/desktop-gpui/assets/fonts/LICENSE.md LICENSES/CC-BY-4.0.txt
+typed-path | 0.13.0 | Chip Senkbeil | MIT OR Apache-2.0 | server-linux | https://github.com/chipsenkbeil/typed-path | | | 62c7a1e35f564068 23f18e03dc49df91
+typenum | 1.20.1 | paholg | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/paholg/typenum | | | 36bb253818ac1376 3c97f5b6ad4e73ad a825bd853ab71619
+ucd-trie | 0.1.8 | Andrew Gallant | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/BurntSushi/ucd-generate | | | a60eea8175145316 0f96a83840e146e4
+unicode-bidi | 0.3.18 | The Servo Project Developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/servo/unicode-bidi | | | 1ff3a7c8519b2954 edb20b474f6cbd4f a60eea8175145316 7b63ecd5f1902af1
+unicode-ident | 1.0.27 | David Tolnay | (MIT OR Apache-2.0) AND Unicode-3.0 | app-linux | https://github.com/dtolnay/unicode-ident | | | 62c7a1e35f564068 23f18e03dc49df91 f7db81051789b729
+unicode-linebreak | 0.1.5 | Axel Forsman | Apache-2.0 | app-linux | https://github.com/axelf4/unicode-linebreak | | | c71d239df91726fc
+unicode-normalization | 0.1.26 | kwantam, Manish Goregaokar | (MIT OR Apache-2.0) AND Unicode-3.0 | app-linux app-macos app-windows server-linux | https://github.com/unicode-rs/unicode-normalization | | | 23860c2a7b5d96b2 a60eea8175145316 7b63ecd5f1902af1 f7db81051789b729
+unicode-properties | 0.1.3 | Charles Lew, Manish Goregaokar | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-rs/unicode-properties | | | 23860c2a7b5d96b2 a60eea8175145316 7b63ecd5f1902af1
+unicode-script | 0.5.9 | Manish Goregaokar | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-rs/unicode-script | | | 512a9e571c08a0fc 15656cc11a8331f2
+unicode-security | 0.1.3 | Charles Lew, Manish Goregaokar | MIT OR Apache-2.0 | server-linux | https://github.com/unicode-rs/unicode-security | | | 23860c2a7b5d96b2 a60eea8175145316 7b63ecd5f1902af1
+unicode-segmentation | 1.14.0 | kwantam, Manish Goregaokar | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/unicode-rs/unicode-segmentation | | | 23860c2a7b5d96b2 a60eea8175145316 7b63ecd5f1902af1
+unicode-vo | 0.1.0 | Evgeniy Reizner | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/RazrFalcon/unicode-vo | | | a60eea8175145316 0b5f24524360e15b
+unicode-width | 0.2.3 | kwantam, Manish Goregaokar | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/unicode-rs/unicode-width | | | 23860c2a7b5d96b2 a60eea8175145316 7b63ecd5f1902af1
+universal-hash | 0.6.1 | RustCrypto Developers | MIT OR Apache-2.0 | server-linux | https://github.com/RustCrypto/traits | | | a9040321c3712d8f efa52eb70a774b62
+untrusted | 0.9.0 | Brian Smith | ISC | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/briansmith/untrusted | | | 7abd9b6960dcf7d4
+url | 2.5.9 | The rust-url developers | MIT OR Apache-2.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/servo/rust-url | | | a60eea8175145316 b38f11f6096706e6
+usvg | 0.49.0 | linebender | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/linebender/resvg | | | a6cba85bc92e0cff f5d934dc281b44e0
+utf8_iter | 1.1.0 | Henri Sivonen | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hsivonen/utf8_iter | | | c30152c94a6d75e0 c71d239df91726fc 3fa4ca83dcc92378
+utf8parse | 0.2.2 | Joe Wilm, Christian Duerr | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/alacritty/vte | | | 62c7a1e35f564068 e4c9b06fa850cb9b
+utf_types | 1.0.0 | Henri Sivonen | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/hsivonen/utf_types | | | 3210be7332b5bdf4 c71d239df91726fc 3fa4ca83dcc92378
+uuid | 1.29.3 | uuid-rs | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/uuid-rs/uuid | | | a60eea8175145316 436bc5a105d8e57d
+vte | 0.15.0 | Joe Wilm, Christian Duerr | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/alacritty/vte | | | 62c7a1e35f564068 e4c9b06fa850cb9b
+waker-fn | 1.2.0 | Stjepan Glavina | Apache-2.0 OR MIT | app-linux app-macos app-windows | https://github.com/smol-rs/waker-fn | | | a60eea8175145316 23f18e03dc49df91
+walkdir | 2.5.1 | Andrew Gallant | Unlicense OR MIT | app-linux app-macos app-windows | https://github.com/BurntSushi/walkdir | | | 01c266bced4a434d 0f96a83840e146e4 7e12e5df4bae12cb
+want | 0.3.2 | Sean McArthur | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/seanmonstar/want | | | 96d741569b18c610
+wayland-backend | 0.3.17 | Elinor Berger | MIT | app-linux | https://github.com/smithay/wayland-rs | | | 1cb6f4dee8c649f1
+wayland-client | 0.31.15 | Elinor Berger | MIT | app-linux | https://github.com/smithay/wayland-rs | | | 1cb6f4dee8c649f1
+wayland-cursor | 0.31.14 | Elinor Berger | MIT | app-linux | https://github.com/smithay/wayland-rs | | | 1cb6f4dee8c649f1
+wayland-protocols | 0.32.13 | Elinor Berger | MIT | app-linux | https://github.com/smithay/wayland-rs | | | 1cb6f4dee8c649f1 f1a2b233e8a9a71c
+wayland-protocols-plasma | 0.3.12 | Elinor Berger | MIT | app-linux | https://github.com/smithay/wayland-rs | Made from KDE's descriptions of its protocols. The one YAPP uses is a line of its own here: Plasma Wayland Protocols. | | 1cb6f4dee8c649f1 83aea173124d5107 e11af671c491efac a2010f343487d3f7 1ccf09bf2f598308 577bcdce29392adc 8f25018489d6fe0d
+wayland-protocols-wlr | 0.3.12 | Elinor Berger | MIT | app-linux | https://github.com/smithay/wayland-rs | | | 1cb6f4dee8c649f1
+wayland-sys | 0.31.11 | Elinor Berger | MIT | app-linux | https://github.com/smithay/wayland-rs | | | 1cb6f4dee8c649f1
+web-time | 1.1.0 | daxpedda | MIT OR Apache-2.0 | app-linux app-macos app-windows | https://github.com/daxpedda/web-time | | | 54a744942eb3fa63 f428305bbf2e70fb
+webauthn-attestation-ca | 0.6.3 | William Brown, Michael Farrell, James Hodgkinson | MPL-2.0 | server-linux | https://github.com/kanidm/webauthn-rs | | | crates/licences/by-hand/webauthn-rs-MPL-2.0.txt
+webauthn-rs | 0.6.3 | William Brown, Michael Farrell, James Hodgkinson | MPL-2.0 | server-linux | https://github.com/kanidm/webauthn-rs | | | crates/licences/by-hand/webauthn-rs-MPL-2.0.txt
+webauthn-rs-core | 0.6.3 | William Brown, Michael Farrell, James Hodgkinson | MPL-2.0 | server-linux | https://github.com/kanidm/webauthn-rs | | | crates/licences/by-hand/webauthn-rs-MPL-2.0.txt
+webauthn-rs-proto | 0.6.3 | William Brown, Michael Farrell, James Hodgkinson | MPL-2.0 | server-linux | https://github.com/kanidm/webauthn-rs | | | crates/licences/by-hand/webauthn-rs-MPL-2.0.txt
+WebRTC | webrtc-a6e4448 | The WebRTC project authors | BSD-3-Clause | app-linux app-macos app-windows | https://webrtc.org | Calls, cameras and shares, as built by LiveKit. | | crates/licences/by-hand/webrtc/webrtc.txt
+webrtc-sys | 0.4.0 | livekit | Apache-2.0 | app-linux app-macos app-windows | https://github.com/livekit/rust-sdks | | | d6aea75749fea86f 670cfb02946c9f4d
+WebView2 loader | | Microsoft | BSD-3-Clause | app-windows | https://www.nuget.org/packages/Microsoft.Web.WebView2 | Microsoft's own part that finds the web view a game is shown in. | | crates/licences/by-hand/webview2-loader.txt
+webview2-com | 0.39.1 | wravery | MIT | app-windows | https://github.com/wravery/webview2-rs | | | crates/licences/by-hand/webview2-rs-MIT.txt
+webview2-com-sys | 0.39.1 | wravery | MIT | app-windows | https://github.com/wravery/webview2-rs | | | crates/licences/by-hand/webview2-rs-MIT.txt
+weezl | 0.1.12 | The image-rs Developers | MIT OR Apache-2.0 | app-linux app-macos app-windows server-linux | https://github.com/image-rs/weezl | | | a60eea8175145316 776aa6f89099bf24
+wgpu | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+wgpu-core | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+wgpu-core-deps-linux-android-bsd | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+wgpu-hal | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+wgpu-naga-bridge | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+wgpu-sync | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+wgpu-types | 31.0.1 | gfx-rs | MIT OR Apache-2.0 | app-linux | https://github.com/gfx-rs/wgpu | | | a6cba85bc92e0cff f427ebe372a8ed23
+which | 8.0.7 | Harry Fei, Jacob Kiesel | MIT | app-windows | https://github.com/harryfei/which-rs.git | | | 0041560f5d419c30
+whoami | 2.1.3 | ardaku | Apache-2.0 OR BSL-1.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/ardaku/whoami | | | 62c7a1e35f564068 c9bff75738922193 508a77d2e7b51d98
+winapi-util | 0.1.11 | Andrew Gallant | Unlicense OR MIT | app-windows | https://github.com/BurntSushi/winapi-util | | | 01c266bced4a434d cb3c929a05e6cbc9 7e12e5df4bae12cb
+windows | 0.62.2 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-collections | 0.3.2 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-core | 0.62.2 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-future | 0.3.2 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-link | 0.101.0 | microsoft | MIT OR Apache-2.0 | agent-windows app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-link | 0.2.1 | microsoft | MIT OR Apache-2.0 | agent-windows app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-native-keyring-store | 1.1.0 | Daniel Brotsky | MIT OR Apache-2.0 | app-windows | https://github.com/open-source-cooperative/windows-native-keyring-store.git | | | 78ebc2ea2a1cec9c 157cc607717b1b37
+windows-numerics | 0.3.1 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-registry | 0.6.1 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-result | 0.4.1 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-strings | 0.5.1 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-sys | 0.101.0 | microsoft | MIT OR Apache-2.0 | agent-windows app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-sys | 0.52.0 | Microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-sys | 0.59.0 | Microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-sys | 0.61.2 | microsoft | MIT OR Apache-2.0 | agent-windows app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-targets | 0.52.6 | Microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows-threading | 0.2.1 | microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+windows_x86_64_msvc | 0.52.6 | Microsoft | MIT OR Apache-2.0 | app-windows | https://github.com/microsoft/windows-rs | | | c16f8dcf1a368b83 c2cfccb812fe4821
+winit | 0.30.13 | The winit contributors, Pierre Krieger | Apache-2.0 | app-macos app-windows | https://github.com/rust-windowing/winit | | | a8ad31b1c3f40dca
+winnow | 1.0.5 | winnow-rs | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/winnow-rs/winnow | | | cb5aedb296c5246d
+wnaf | 0.14.1 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/elliptic-curves | | | a9040321c3712d8f c1c9d5ca65122bab
+writeable | 0.6.4 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+wry | 0.58.2 | Tauri Programme within The Commons Conservancy | Apache-2.0 OR MIT | app-macos | https://github.com/tauri-apps/wry | | | a60eea8175145316 ef88893533af22ff f73041468536d0b5
+x11rb | 0.13.2 | Uli Schlachter, Eduardo Sánchez Muñoz, notgull | MIT OR Apache-2.0 | app-linux | https://github.com/psychon/x11rb | | | c71d239df91726fc a72561f47c1f6655
+x11rb-protocol | 0.13.2 | Uli Schlachter, Eduardo Sánchez Muñoz, notgull | MIT OR Apache-2.0 | app-linux | https://github.com/psychon/x11rb | | | c71d239df91726fc a72561f47c1f6655
+x509-cert | 0.3.2 | RustCrypto Developers | Apache-2.0 OR MIT | server-linux | https://github.com/RustCrypto/formats | | | a9040321c3712d8f 4148e7b027fba018
+xattr | 1.7.0 | Steven Allen | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/Stebalien/xattr | | | a60eea8175145316 8b427f5bc5017645
+xcursor | 0.3.12 | Samuele Esposito | MIT | app-linux | https://github.com/esposm03/xcursor-rs | | | 31dc8e96da19f1bb
+xkbcommon | 0.8.0 | Remi THEBAULT | MIT | app-linux | https://github.com/rust-x-bindings/xkbcommon-rs | | | aab1dc4d53ee52f6
+xkeysym | 0.2.1 | John Nunley | MIT OR Apache-2.0 OR Zlib | app-linux | https://github.com/notgull/xkeysym | | | 01809868579c8d9f 875e64a5df9f892e 319736510aa7dbd6
+xmlwriter | 0.1.0 | Evgeniy Reizner | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows | https://github.com/RazrFalcon/xmlwriter | | | 2cdce1ff4ca8f455
+YAPP | | The YAPP contributors | AGPL-3.0-only | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/EliasHanken/yapp | Parts that others build on, such as the kit for bots, are under Apache-2.0 or MIT instead: each part says so. | | LICENSE LICENSES/MIT.txt LICENSES/Apache-2.0.txt
+yazi | 0.2.2 | Chad Brokaw | Apache-2.0 OR MIT | app-linux | https://github.com/dfrg/yazi | | | a60eea8175145316 8811bcec8c5b5262
+yeslogic-fontconfig-sys | 6.0.2 | Austin Bonander, The Servo Project Developers, YesLogic Pty. Ltd. | MIT | app-linux | https://github.com/yeslogic/fontconfig-rs | | | 1946ace4922e9252
+yoke | 0.8.4 | Manish Goregaokar | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+zbus | 5.19.3 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | | 260e4ff3fc493695
+zbus | 6.12.0 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | | 260e4ff3fc493695
+zbus-lockstep | 0.5.2 | Luuk van der Duim, Tait Hoyem | MIT | app-linux | https://github.com/luukvanderduim/zbus-lockstep | | | 23f18e03dc49df91
+zbus-secret-service-keyring-store | 1.0.1 | Daniel Brotsky | MIT OR Apache-2.0 | app-linux | https://github.com/open-source-cooperative/zbus-secret-service-keyring-store.git | | | 78ebc2ea2a1cec9c 157cc607717b1b37
+zbus_names | 4.3.5 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | | 260e4ff3fc493695
+zbus_utils | 6.3.0 | Zeeshan Ali Khan, turbocooler | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | | 260e4ff3fc493695
+zbus_xml | 5.2.1 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | | 260e4ff3fc493695
+zcheapstr | 1.4.0 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zcheapstr/ | | | 59871bb1612f8a05
+zed-font-kit | 0.3.0 | Patrick Walton | MIT OR Apache-2.0 | app-linux app-macos | https://github.com/servo/font-kit | | | a60eea8175145316 23f18e03dc49df91
+zed-xim | 0.3.0 | Riey | MIT | app-linux | https://github.com/Riey/xim-rs | | | efa1224931b98468
+zed-xim-ctext | 0.3.0 | Riey | MIT | app-linux | https://github.com/Riey/xim-rs | | | crates/licences/by-hand/xim-MIT.txt
+zed-xim-parser | 0.3.0 | Riey | MIT | app-linux | https://github.com/Riey/xim-rs | | | crates/licences/by-hand/xim-MIT.txt
+zeno | 0.3.3 | Chad Brokaw | Apache-2.0 OR MIT | app-linux | https://github.com/dfrg/zeno | | | a60eea8175145316 74da489b69dcbd3a
+zerocopy | 0.8.66 | google | BSD-2-Clause OR Apache-2.0 OR MIT | app-linux app-macos app-windows server-linux | https://github.com/google/zerocopy | | | 1520f0253bb05bbf 83c1763356e822ad 24fa231567ace7e0
+zerofrom | 0.1.8 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+zeroize | 1.9.2 | The RustCrypto Project Developers | Apache-2.0 OR MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/RustCrypto/utils | | | c71d239df91726fc 8c7516d4b27b1e49
+zerotrie | 0.2.5 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+zerovec | 0.11.9 | The ICU4X Project Developers | Unicode-3.0 | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/unicode-org/icu4x | | | f367c1b8e1aa2624
+zgvariant | 2.1.0 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zgvariant/ | | | 8ff2b8d1240c1bb6
+zip | 9.9.0 | Mathijs van de Nes, Marli Frost, Ryan Levick, Chris Hennick | MIT | server-linux | https://github.com/zip-rs/zip2 | | | 58545fed1565e42d
+zlib | webrtc-a6e4448 | Jean-loup Gailly and Mark Adler | Zlib | app-linux app-macos app-windows | https://zlib.net | In WebRTC. | | crates/licences/by-hand/webrtc/zlib.txt
+zlib-rs | 0.6.9 | trifectatechfoundation | Zlib | server-linux | https://github.com/trifectatechfoundation/zlib-rs | | | ae078f5c300de754
+zmij | 1.0.23 | David Tolnay | MIT | agent-linux agent-macos agent-windows app-linux app-macos app-windows server-linux | https://github.com/dtolnay/zmij | | | 23f18e03dc49df91
+zocket | 0.3.0 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zocket | | | b4c00db7dba80e6f
+zruntime | 0.3.1 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zruntime | | | 37b53ea2c31ebb1b
+zune-core | 0.5.4 | etemesi254 | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows server-linux | https://github.com/etemesi254/zune-image | | | c71d239df91726fc d30047bca3b51663 d201d14804d3bcd3
+zune-inflate | 0.2.54 | etemesi254 | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows | https://github.com/etemesi254/zune-image | | | crates/licences/by-hand/zune-inflate-Zlib.txt crates/licences/by-hand/zune-inflate-LICENSE.txt
+zune-jpeg | 0.5.15 | caleb | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows server-linux | https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg | | | c71d239df91726fc d30047bca3b51663 d201d14804d3bcd3
+zvariant | 5.15.2 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | | 260e4ff3fc493695
+zvariant_utils | 4.2.1 | Zeeshan Ali Khan, turbocooler | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | | 23f18e03dc49df91

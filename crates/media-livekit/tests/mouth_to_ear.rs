@@ -183,6 +183,7 @@ impl Rooms {
             url: credential.url,
             token: credential.token,
             microphone: true,
+            share_max_kbps: None,
         }
     }
 }

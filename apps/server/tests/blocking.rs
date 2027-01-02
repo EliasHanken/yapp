@@ -3,7 +3,7 @@
 //! slice 1a).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;
@@ -587,6 +587,7 @@ mod hub {
             wants_panels: false,
             wants_later: false,
             wants_games_together: false,
+            wants_games_score: false,
             wants_live_lines: false,
         });
         // It has its list: from here on it's told of changes as they happen.

@@ -4,9 +4,7 @@
 //! learns a name they couldn't already see; and changing a card marks nothing unread.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use reqwest::StatusCode;
@@ -21,7 +19,7 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::reports::ReportsResponse;
-use yapp_protocol::version::{MESSAGE_CARDS, MODERATION};
+use yapp_protocol::version::{MESSAGE_CARDS, MESSAGE_CARDS_2, MODERATION};
 use yapp_server::app::Config;
 use yapp_server::apps::limits::Budget;
 
@@ -162,7 +160,7 @@ async fn a_card_over_a_limit_or_hiding_something_is_refused(pool: PgPool) {
     let bad = [
         json!([card(json!([]))]),
         json!([card(json!([divider])), card(json!([divider]))]),
-        json!([card(json!(vec![divider; 33]))]),
+        json!([card(json!(vec![divider; 41]))]),
         json!([card(json!([{ "type": "text", "text": "x".repeat(1001) }]))]),
         json!([card(
             json!([{ "type": "text", "text": "look\u{202E}here" }])
@@ -332,4 +330,51 @@ async fn a_report_keeps_what_the_card_said_too(pool: PgPool) {
         (&kept.people[..], &kept.channels[..]),
         (&[c.s.bob][..], &[c.s.a_general][..])
     );
+}
+
+/// `message_cards.v2`: the blocks of a panel, and before each the words for an app without them.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_chart_and_rows_reach_every_app(pool: PgPool) {
+    let c = Ctx::with_config(pool, roomy()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let bot = c
+        .bot_app(&alice, "com.example.builds", &["messages:write"], "")
+        .await
+        .token;
+    let me: BotSelfDto = c.get(&bot, "/v1/bot/me").await.json().await.unwrap();
+    assert!(me.features.iter().any(|f| f == MESSAGE_CARDS_2));
+    let row = json!({ "id": "all", "title": "2 of 214 failed", "tone": "bad" });
+    let chart = json!({ "type": "chart", "label": "Time", "unit": "s",
+        "from": "2027-01-01T10:00:00Z", "every_seconds": 60,
+        "series": [{ "name": "Tests", "values": [64, 58] }] });
+    let sent = card(json!([{ "type": "rows", "rows": [row] }, chart]));
+    let r = c.bot_posts(&bot, json!([sent])).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let posted: BotMessageDto = r.json().await.unwrap();
+    let got: Value = serde_json::from_str(&c.history_text(&bob).await).unwrap();
+    let shown = &got["messages"][0]["components"][0]["content"];
+    let kinds: Vec<_> = (shown.as_array().unwrap().iter())
+        .map(|node| (node["type"].as_str().unwrap(), node["stands_in"] == true))
+        .collect();
+    let expected = [
+        ("text", true),
+        ("rows", false),
+        ("text", true),
+        ("chart", false),
+    ];
+    assert_eq!(kinds, expected);
+    assert_eq!(shown[0]["text"], "2 of 214 failed · bad");
+    // What the bot read, sent back as it is, says all of it once.
+    let back = serde_json::to_value(&posted.components).unwrap();
+    let r = c.bot_edits(&bot, posted.id, back).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let again: BotMessageDto = r.json().await.unwrap();
+    assert_eq!(again.components, posted.components);
+    // Nothing to press gets in with a row.
+    let button = json!({ "custom_id": "go", "label": "Go" });
+    let row = json!({ "id": "a", "title": "Build", "button": button });
+    let pressed = card(json!([{ "type": "rows", "rows": [row] }]));
+    let r = c.bot_posts(&bot, json!([pressed])).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }

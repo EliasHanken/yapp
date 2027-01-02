@@ -124,7 +124,11 @@ since 0.0.6; 0.0.4 and 0.0.5 leave a share's sound alone, and only apps up to 0.
 - **What goes along is said before it's on,** under the bar's line and with the switch.
 - **Your own mute and deafen leave it alone:** they're about your voice and your ears. A mute for
   everyone stops it until that ends.
-- **Not built:** `share.sound.v1` and the ♪ for whoever watches, and Linux, which says so.
+- **The ♪ for whoever watches** (`share.sound.v1`) stands after the name on the share's tile, before you
+  open it and after, with "With sound" in words. It's there only while the sound is in the call: not while
+  it starts, nor while a mute for everyone holds it back. The second of two shares never has one. Without
+  the ♪ a share may still have sound, if the sharer's app or the server is from before this.
+- **Not built:** Linux, which says so.
 
 **macOS**
 

@@ -109,6 +109,7 @@ fn marked(look: Look, t: &Theme) -> gpui::Div {
         .absolute()
         .inset_0()
         .opacity(look.there)
+        .rounded(px(t.radius.md))
         .bg(c.accent_pill)
         .child(
             div()

@@ -1,0 +1,231 @@
+# A place for friends who play together (scripts/showcase.sh): the games there are, a tab with
+# the scores, and Game night. All of it is made up. How this file works is said at the top of
+# ../story.toml.
+
+roles = []
+
+[community]
+# Not "Arcade": places go by name, and Northside is the one to begin with.
+name = "The Arcade"
+
+[community.look]
+colour = "violet"
+shape = "steps"
+sign = "🕹️"
+banner = "drawn"
+
+[community.welcome]
+description = """
+Seven people, one couch, and a very long argument about who won.
+Everything here is for playing: a word a day, chess, and a duel whenever somebody says yes."""
+suggested = [
+  { channel = "games", to_do = "Play a game, and look at the Scores tab" },
+  { channel = "general", to_do = "Say hello, and what you're good at" },
+]
+
+[[people]]
+name = "mira"
+shown = "Mira"
+role = "owner"
+
+[[people]]
+name = "otis"
+shown = "Otis"
+role = "admin"
+colour = "amber"
+bio = "Keeps the scores. Is never in the lead, and that proves it's fair."
+
+[[people]]
+name = "yuki"
+shown = "Yuki"
+role = "moderator"
+colour = "rose"
+bio = "Three tries or I go to bed angry."
+status = "Thinking of five letters"
+
+[[people]]
+name = "dario"
+shown = "Dario"
+role = "member"
+colour = "green"
+bio = "Chess, slowly."
+status = "It's your move"
+presence = "idle"
+
+[[people]]
+name = "nell"
+shown = "Nell"
+role = "member"
+colour = "blue"
+bio = "I press the first column and see what happens."
+
+[[people]]
+name = "imran"
+shown = "Imran"
+role = "member"
+colour = "slate"
+bio = "Here for the quiz. Ask me about rivers."
+status = "Exams until Friday"
+presence = "do_not_disturb"
+
+[[people]]
+name = "freja"
+shown = "Freja"
+role = "member"
+colour = "teal"
+bio = "New here. Somebody said there was a couch."
+
+[[sections]]
+name = "Play"
+channels = ["general", "games"]
+
+[[sections]]
+name = "Rooms"
+channels = ["couch"]
+
+[[channels]]
+name = "general"
+topic = "Everything between two games"
+
+[[channels]]
+name = "games"
+topic = "Command K, then Play a game. Scores has a tab of its own."
+
+[[channels]]
+name = "couch"
+medium = "voice"
+
+[[sounds]]
+name = "Round over"
+emoji = "🔔"
+file = "bell.ogg"
+
+[event]
+at = "-3 17:30"
+in = "general"
+by = "otis"
+name = "Arcade night"
+text = "A quiz first, then duels until somebody has to work tomorrow. New people sit in the middle of the couch."
+starts = "+2 20:00"
+minutes = 120
+room = "couch"
+going = ["otis", "yuki", "nell"]
+interested = ["dario", "imran", "freja"]
+
+[[messages]]
+at = "-8 19:10"
+in = "general"
+by = "otis"
+text = "The doors are open. Games in #games, excuses in here."
+reactions = { "🕹️" = ["yuki", "nell", "dario", "mira"] }
+
+[[messages]]
+at = "-8 19:22"
+in = "general"
+by = "nell"
+text = "Do I have to be good at anything?"
+id = "good"
+
+[[messages]]
+at = "-8 19:24"
+in = "general"
+by = "otis"
+re = "good"
+text = "You have to be on time. So far that's enough to win."
+
+[[messages]]
+at = "-7 20:02"
+in = "games"
+by = "yuki"
+text = "How it works: Command K, Play a game, and there's Lantern with a new word every day. At the end it gives you a line. Write it here and Scores counts it."
+id = "how"
+reactions = { "👍" = ["nell", "imran", "mira"] }
+
+[[messages]]
+at = "-7 20:09"
+in = "games"
+by = "imran"
+re = "how"
+text = "And what if I don't find the word?"
+
+[[messages]]
+at = "-7 20:11"
+in = "games"
+by = "yuki"
+text = "Then you write that line too. We're a place of honour."
+reactions = { "😂" = ["imran", "nell"] }
+
+[[messages]]
+at = "-6 21:15"
+in = "games"
+by = "dario"
+text = "Chess, anyone? I promise to move before the weekend."
+
+[[messages]]
+at = "-6 21:20"
+in = "games"
+by = "nell"
+text = "You said that last time. I have that board on my wall now."
+reactions = { "♟️" = ["otis", "yuki"] }
+
+[[messages]]
+at = "-4 18:40"
+in = "games"
+by = "otis"
+text = "For a duel write /duel and wait for somebody brave. Four in a row wins. The middle is a good place to begin, and now Nell knows that too."
+thread = [
+  { at = "-4 18:52", by = "nell", text = "I was winning with the first column." },
+  { at = "-4 18:53", by = "otis", text = "You were winning against Dario, who was asleep." },
+]
+
+[[messages]]
+at = "-3 20:15"
+in = "general"
+by = "imran"
+text = "I'd like more questions about rivers in the quiz."
+
+[[messages]]
+at = "-3 20:16"
+in = "general"
+by = "yuki"
+text = "Nobody else would."
+reactions = { "🌊" = ["imran"] }
+
+[[messages]]
+at = "-2 18:10"
+in = "general"
+by = "freja"
+text = "Hi, I'm Freja, Nell brought me. I've never won anything, but I bring crisps."
+reactions = { "👋" = ["otis", "yuki", "nell", "dario", "mira"] }
+
+[[messages]]
+at = "-2 19:00"
+in = "general"
+by = "otis"
+text = ""
+poll = { question = "What do we begin with on arcade night?", options = ["The quiz", "Duels", "Everyone's word of the day"], votes = { otis = 0, imran = 0, nell = 1, yuki = 2, dario = 0, freja = 1 } }
+
+[[messages]]
+at = "-1 21:30"
+in = "games"
+by = "yuki"
+text = "Four tries. I don't want to talk about it."
+
+[[messages]]
+at = "-1 21:34"
+in = "games"
+by = "dario"
+text = "Two."
+reactions = { "😮" = ["yuki", "nell", "imran", "otis"] }
+
+[[messages]]
+at = "40 min ago"
+in = "general"
+by = "nell"
+text = "Who's around? I've been practising. Against myself, so I've won a lot."
+
+[[messages]]
+at = "12 min ago"
+in = "games"
+by = "otis"
+text = "@mira you haven't played today. The word is easy, they say. Those who found it."

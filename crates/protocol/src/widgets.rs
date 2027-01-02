@@ -36,6 +36,10 @@ pub enum WidgetNode {
         /// like the rest.
         #[serde(default, skip_serializing_if = "is_false")]
         small: bool,
+        /// It says in words what the chart or the rows after it show, for an app from before
+        /// `message_cards.v2`. One that draws those leaves this out. Only the server writes it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        stands_in: bool,
     },
     /// Items one under another; an item may itself be a list (nesting is limited).
     List { items: Vec<WidgetNode> },
@@ -75,12 +79,12 @@ pub enum WidgetNode {
     /// learn neither its name nor whether it's still there.
     Channel { id: ChannelId },
     /// People, things or tasks one under another, in columns the app lines up. Only on
-    /// panels ([`crate::panels`]): an app from before them would leave a hole in a card.
+    /// panels ([`crate::panels`]) and, without buttons, in cards (`message_cards.v2`).
     Rows { rows: Vec<PanelRow> },
     /// Text in letters of one width, on sheets that each reader turns for themselves. Only
-    /// on panels, as `Rows`.
+    /// on panels.
     Lines { sheets: Vec<Sheet> },
-    /// Numbers over time, drawn by the app. Only on panels, like `Rows`.
+    /// Numbers over time, drawn by the app. Only on panels and in cards, like `Rows`.
     Chart(Chart),
     /// A kind a newer server knows, or one an app can't read (`as_shown`), as it came: not
     /// shown. A bot may never send it.
@@ -98,7 +102,19 @@ impl WidgetNode {
         WidgetNode::Text {
             text: text.into(),
             small: false,
+            stands_in: false,
         }
+    }
+
+    /// Whether it's only there for an app that can't draw what comes after it.
+    pub fn stands_in(&self) -> bool {
+        matches!(
+            self,
+            WidgetNode::Text {
+                stands_in: true,
+                ..
+            }
+        )
     }
 
     /// Every kind above, as `type` names it.

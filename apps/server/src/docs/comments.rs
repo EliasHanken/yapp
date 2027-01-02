@@ -8,8 +8,12 @@
 //!   which old edits may go, brings it up to date first ([`bring_along`]). Once all of its words
 //!   are gone, a thread is about the page, and says what they were to those who may change it: to
 //!   whoever only reads, what was taken out of the page isn't there any more.
+//! - Whoever deletes their account may have asked for their comments to go with their messages
+//!   ([`take_out_departed`]).
 //! - The word filter, time-outs, lockdowns and the rules count as for a message. Bots have no way
 //!   in here.
+
+use std::collections::HashSet;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -504,6 +508,56 @@ async fn remove(
     state.hub.doc_comments(doc);
     let told: Vec<UserId> = told.into_iter().map(UserId::from_uuid).collect();
     mentions::announce(state, &told);
+    Ok(())
+}
+
+/// What a comment says once its author's account is gone and took it along, where others
+/// answered. It's without its author too: apps show it as from "Deleted account".
+const DELETED: &str = "Deleted";
+
+/// Take `author`'s comments out of `doc`: their account is gone and they asked for that. Whether
+/// they still saw the page doesn't matter, nor that it's in the bin. What others said stays, also
+/// under a thread that `author` began: its words go, and so does who it was. What others were told
+/// of these comments has their line in it, and goes too.
+pub(crate) async fn take_out_departed(
+    state: &AppState,
+    author: UserId,
+    doc: DocId,
+) -> Result<(), AppError> {
+    let mut tx = state.pool.begin().await?;
+    // So that nobody answers meanwhile. A page that's gone for good took its comments along.
+    match super::live::hold(&mut tx, doc).await {
+        Err(AppError::NotFound) => return Ok(()),
+        held => held?,
+    };
+    let told: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM doc_mentions m USING doc_comments c \
+         WHERE c.id = m.comment_id AND c.doc_id = $1 AND c.author_id = $2 RETURNING m.user_id",
+    )
+    .bind(doc.as_uuid())
+    .bind(author.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE doc_comments c SET text = $3, author_id = NULL \
+         WHERE c.doc_id = $1 AND c.author_id = $2 AND EXISTS (SELECT 1 FROM doc_comments a \
+         WHERE a.thread = c.id AND a.author_id IS DISTINCT FROM $2)",
+    )
+    .bind(doc.as_uuid())
+    .bind(author.as_uuid())
+    .bind(DELETED)
+    .execute(&mut *tx)
+    .await?;
+    // Each first one left has no answers but theirs.
+    sqlx::query("DELETE FROM doc_comments WHERE doc_id = $1 AND author_id = $2")
+        .bind(doc.as_uuid())
+        .bind(author.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    state.hub.doc_comments(doc);
+    let told: HashSet<UserId> = told.into_iter().map(UserId::from_uuid).collect();
+    mentions::announce(state, &told.into_iter().collect::<Vec<_>>());
     Ok(())
 }
 

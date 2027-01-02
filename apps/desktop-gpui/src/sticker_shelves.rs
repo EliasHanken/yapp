@@ -30,8 +30,10 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::grid::{Grid, GridKey, Went};
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
+use crate::ui::waiting::loading;
 
 const CELL: f32 = 76.0;
 
@@ -394,8 +396,8 @@ impl StickerShelves {
         let removable = self.header.editing && self.keeps(collection);
         let body = match stickers {
             Remote::Loading => div()
-                .text_color(c.muted)
-                .child("Loading…")
+                .id(("shelf-coming", i))
+                .child(loading("Loading…", &t))
                 .into_any_element(),
             Remote::Failed(e) => problem(e.clone(), &t)
                 .id(("shelf-problem", i))
@@ -406,7 +408,7 @@ impl StickerShelves {
                 self.matching(i).count(),
                 !self.query.is_empty(),
             ) {
-                Some(note) => div().text_color(c.muted).child(note).into_any_element(),
+                Some(says) => (note(says, &t).id(("shelf-note", i))).into_any_element(),
                 None => self.render_cells(i, before, removable, window, cx),
             },
         };
@@ -488,7 +490,7 @@ impl StickerShelves {
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover))
-                    .tooltip(Tooltip::builder(sticker.name.to_string(), t))
+                    .tip(Tooltip::builder(sticker.name.to_string(), t))
                     .child(face)
                     .when(!removable, |d| {
                         d.on_click(cx.listener(move |_, _, _, cx| {
@@ -524,6 +526,7 @@ impl StickerShelves {
 
 impl Render for StickerShelves {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let counts: Vec<usize> = (0..self.shelves.len())

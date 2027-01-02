@@ -6,7 +6,7 @@
 //! stop going out once their reporter goes quiet.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;
@@ -522,6 +522,7 @@ fn a_batch_that_went_out_lets_the_next_report_start_another() {
         wants_panels: false,
         wants_later: false,
         wants_games_together: false,
+        wants_games_score: false,
         wants_live_lines: false,
     });
     let arrival = Arrival::new(hub.seat_turn(), false, false);

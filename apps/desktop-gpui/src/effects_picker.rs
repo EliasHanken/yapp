@@ -416,7 +416,7 @@ impl EffectsPicker {
             .pb(px(2.0))
             .rounded(px(t.radius.md))
             .border_2()
-            .border_color(if chosen { c.accent } else { c.bg })
+            .border_color(if chosen { c.text } else { c.bg })
             .when(chosen, |d| d.bg(c.selected))
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
@@ -562,13 +562,13 @@ fn check(t: &Theme) -> Div {
         .right(px(3.0))
         .size(px(16.0))
         .rounded_full()
-        .bg(c.accent_strong)
+        .bg(c.act)
         .border_1()
-        .border_color(c.on_strong)
+        .border_color(c.on_act)
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(Icon::Check, 10.0, c.on_strong))
+        .child(icon(Icon::Check, 10.0, c.on_act))
 }
 
 /// A room, as far as it's `seen`, from 0 to 1.
@@ -601,7 +601,7 @@ fn you(t: &Theme) -> Div {
             .w(px(width))
             .h(px(height))
             .rounded(px(round))
-            .bg(t.colors.accent)
+            .bg(t.colors.soft)
     };
     div()
         .absolute()
@@ -612,6 +612,7 @@ fn you(t: &Theme) -> Div {
 
 impl Render for EffectsPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let choices = self.choices();
         self.grid.holds(choices.len());

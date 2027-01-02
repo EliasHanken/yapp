@@ -145,6 +145,12 @@ impl Own {
         })
     }
 
+    /// The talks of an agent that we start, which go on with the next order: a careful one's, and a
+    /// Builder's.
+    pub fn sessions(&self) -> [PathBuf; 2] {
+        ["session", "session-builder"].map(|file| self.0.join(file))
+    }
+
     /// Make the folder, or make it private again.
     pub fn make(&self) -> Result<()> {
         create_private_dir(self.all())?;

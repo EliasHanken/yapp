@@ -20,7 +20,9 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 pub(super) struct ExportSection {
     export: Remote<Option<ExportDto>>,
@@ -256,11 +258,15 @@ impl SettingsPanel {
         let c = t.colors;
         let state = &self.your_data;
         let line = match &state.export {
-            Remote::Loading => "Loading…".to_owned(),
-            Remote::Failed(e) => e.clone(),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
+            Remote::Failed(e) => problem(e.clone(), &t)
+                .text_color(c.muted)
+                .into_any_element(),
+            // Also one that failed, as it did so earlier.
             Remote::Loaded(export) => {
                 let docs = self.client.server_has_docs();
-                export_line(export.as_ref(), state.saved.as_deref(), docs, &self.tz)
+                let line = export_line(export.as_ref(), state.saved.as_deref(), docs, &self.tz);
+                note(line, &t).into_any_element()
             }
         };
         let problem = state
@@ -275,7 +281,7 @@ impl SettingsPanel {
         };
         let saved = state.saved.clone();
         section(&t, "Your data")
-            .child(div().text_color(c.muted).child(line))
+            .child(line)
             .when(may_ask, |d| {
                 let label = if state.busy {
                     "Asking…"
@@ -329,8 +335,48 @@ fn reveal_label() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{everything_on, panel};
     use super::*;
+    use crate::a11y_tree;
+    use crate::settings::SettingsTab;
     use time::macros::datetime;
+
+    #[gpui::test]
+    fn how_the_export_stands_is_read_and_only_not_knowing_it_said_at_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Account);
+        everything_on(&view, cx, &rt, &client);
+        let mut shown = |export| {
+            let line = view.update(cx, |p, cx| {
+                p.your_data.export = export;
+                cx.notify();
+                match &p.your_data.export {
+                    Remote::Failed(why) => why.clone(),
+                    Remote::Loaded(e) => {
+                        let docs = p.client.server_has_docs();
+                        export_line(e.as_ref(), None, docs, &p.tz)
+                    }
+                    Remote::Loading => unreachable!(),
+                }
+            });
+            (a11y_tree::tree(cx), line)
+        };
+        // One that failed earlier is no news each time you open the page.
+        let failed = ExportDto::Failed {
+            requested_at: datetime!(2026-12-18 10:00:00 UTC),
+        };
+        for export in [None, Some(failed)] {
+            let (tree, line) = shown(Remote::Loaded(export));
+            tree.explains(&[&line]);
+            let said = tree.said();
+            assert!(said.iter().all(|(_, words)| *words != line), "{said:?}");
+        }
+        let (tree, line) = shown(Remote::Failed("Can't reach the server.".into()));
+        let said = tree.said();
+        assert!(said.contains(&("Assertive", &line)), "{said:?}");
+        assert_eq!(tree.times_said(&line), 1);
+    }
 
     #[test]
     fn being_back_online_reads_the_export_again() {

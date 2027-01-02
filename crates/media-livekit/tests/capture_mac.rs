@@ -1,8 +1,10 @@
 //! ScreenCaptureKit for real (macOS): the test opens a window of its own, shares it
 //! through [`ScreenCaptureKit`], and checks that its frames reach a video track at the
-//! window's size, and that closing the window ends the share by itself.
+//! window's size, that closing the window ends the share by itself, and that its last picture
+//! may not be sent again while it's minimised or hidden. And that one with text that stands still
+//! is sent anew, and sharper, once more of it can be used.
 //!
-//! It only ever captures that one window, found through this process's own shareable
+//! It only ever captures windows of its own, found through this process's own shareable
 //! content, which needs no Screen Recording permission. It puts a window on screen, so it
 //! runs only when asked:
 //!
@@ -52,20 +54,20 @@ mod mac {
 
     use futures_util::StreamExt as _;
     use livekit::prelude::*;
-    use livekit::webrtc::prelude::{RtcVideoSource, VideoResolution};
+    use livekit::webrtc::prelude::{RtcVideoSource, VideoBuffer as _, VideoResolution};
     use livekit::webrtc::video_source::native::NativeVideoSource;
     use livekit::webrtc::video_stream::native::NativeVideoStream;
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSWindow,
-        NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSTextField,
+        NSWindow, NSWindowStyleMask,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_foundation::{NSDate, NSRunLoop, NSString};
     use yapp_client_core::call::{CaptureEnd, ShareTarget};
     use yapp_media_livekit::capture::mac::ScreenCaptureKit;
-    use yapp_media_livekit::capture::{FrameOut, ScreenSource};
+    use yapp_media_livekit::capture::{Capture, FrameOut, FrameSize, ScreenSource};
 
     /// The window, in points.
     const POINTS: (f64, f64) = (640.0, 360.0);
@@ -74,10 +76,28 @@ mod mac {
     #[derive(Default)]
     struct Shared {
         close_window: AtomicBool,
+        /// Nothing in the window changes.
+        still: AtomicBool,
+        ask: Mutex<Option<Ask>>,
         done: AtomicBool,
         failed: AtomicBool,
         window_id: AtomicU32,
+        /// The one with text, in which nothing ever changes.
+        page_id: AtomicU32,
+        /// Put that one away, or bring it back.
+        page_away: AtomicBool,
         scale: Mutex<f64>,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Ask {
+        Minimise,
+        Restore,
+        HideApp,
+        ShowApp,
+        /// What many apps do when their window is closed.
+        PutAway,
+        BringBack,
     }
 
     pub fn run() {
@@ -92,6 +112,9 @@ mod mac {
             .window_id
             .store(opened.windowNumber() as u32, Ordering::SeqCst);
         *shared.scale.lock().unwrap() = opened.backingScaleFactor();
+        let page = open_page(mtm);
+        (shared.page_id).store(page.windowNumber() as u32, Ordering::SeqCst);
+        let mut page_away = false;
 
         let test = {
             let shared = shared.clone();
@@ -112,7 +135,28 @@ mod mac {
                 // Closed and let go, as an app closes a window for good.
                 window.close();
             }
-            if let Some(window) = &window {
+            if page_away != shared.page_away.load(Ordering::SeqCst) {
+                page_away = !page_away;
+                match page_away {
+                    true => page.orderOut(None),
+                    false => page.orderFrontRegardless(),
+                }
+            }
+            if let Some(window) = &window
+                && let Some(ask) = shared.ask.lock().unwrap().take()
+            {
+                match ask {
+                    Ask::Minimise => window.miniaturize(None),
+                    Ask::Restore => window.deminiaturize(None),
+                    Ask::HideApp => app.hide(None),
+                    Ask::ShowApp => app.unhideWithoutActivation(),
+                    Ask::PutAway => window.orderOut(None),
+                    Ask::BringBack => window.orderFrontRegardless(),
+                }
+            }
+            if let Some(window) = &window
+                && !shared.still.load(Ordering::SeqCst)
+            {
                 tick += 1;
                 let v = f64::from(tick % 60) / 60.0;
                 window.setBackgroundColor(Some(&NSColor::colorWithRed_green_blue_alpha(
@@ -142,7 +186,7 @@ mod mac {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
                 frame,
-                NSWindowStyleMask::Titled,
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Miniaturizable,
                 NSBackingStoreType::Buffered,
                 false,
             );
@@ -151,6 +195,160 @@ mod mac {
             window.orderFrontRegardless();
             window
         }
+    }
+
+    /// The page in points: larger than 1080 lines on every Mac.
+    const PAGE: (f64, f64) = (2560.0, 1440.0);
+
+    /// Small text all over, mostly outside of the screen: a window is captured whole.
+    fn open_page(mtm: MainThreadMarker) -> Retained<NSWindow> {
+        let at = CGPoint::new(300.0 - PAGE.0, 200.0 - PAGE.1);
+        // SAFETY: as for `open_window`.
+        let window = unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                mtm.alloc(),
+                CGRect::new(at, CGSize::new(PAGE.0, PAGE.1)),
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            window.setReleasedWhenClosed(false);
+            window
+        };
+        window.setBackgroundColor(Some(&NSColor::whiteColor()));
+        window.setIgnoresMouseEvents(true);
+        let words = "Each word of this stands still, and has to be easy to read. ".repeat(600);
+        let text = NSTextField::wrappingLabelWithString(&NSString::from_str(&words), mtm);
+        text.setTextColor(Some(&NSColor::blackColor()));
+        text.setFrame(CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(PAGE.0, PAGE.1),
+        ));
+        window.contentView().unwrap().addSubview(&text);
+        window.orderFrontRegardless();
+        window.display();
+        window
+    }
+
+    /// How light each dot of a picture is.
+    struct Picture {
+        size: FrameSize,
+        light: Vec<u8>,
+    }
+
+    impl Picture {
+        /// How much its dots differ from those of `other`, scaled to its size.
+        fn from(&self, other: &Picture) -> f64 {
+            let (w, h) = (self.size.width as usize, self.size.height as usize);
+            let (ow, oh) = (other.size.width as usize, other.size.height as usize);
+            let all = (0..w * h).map(|at| {
+                let (x, y) = (at % w * ow / w, at / w * oh / h);
+                f64::from(self.light[at].abs_diff(other.light[y * ow + x]))
+            });
+            all.sum::<f64>() / (w * h) as f64
+        }
+    }
+
+    struct Captured {
+        out: FrameOut,
+        frames: NativeVideoStream,
+        _capture: Capture,
+    }
+
+    impl Captured {
+        fn start(window: u64, most: FrameSize) -> Captured {
+            let opened = ScreenCaptureKit
+                .open(ShareTarget::Window(window), true, &|| true)
+                .expect("our own window opens without Screen Recording");
+            let resolution = VideoResolution {
+                width: most.width,
+                height: most.height,
+            };
+            let source = NativeVideoSource::new(resolution, true);
+            let track = LocalVideoTrack::create_video_track(
+                "screen",
+                RtcVideoSource::Native(source.clone()),
+            );
+            let frames = NativeVideoStream::new(track.rtc_track());
+            let out = FrameOut::new(source, most, |_| {});
+            let _capture = opened.start(out.clone()).expect("capture starts");
+            Captured {
+                out,
+                frames,
+                _capture,
+            }
+        }
+
+        /// All pictures until none came for a second, and when each did.
+        async fn all(&mut self) -> Vec<(Duration, Picture)> {
+            let (from, mut all) = (Instant::now(), Vec::new());
+            while let Ok(Some(frame)) =
+                tokio::time::timeout(Duration::from_secs(1), self.frames.next()).await
+            {
+                let picture = frame.buffer.to_i420();
+                let size = FrameSize {
+                    width: picture.width(),
+                    height: picture.height(),
+                };
+                let (stride, width) = (picture.strides().0 as usize, size.width as usize);
+                let rows = picture.data().0.chunks(stride);
+                let light = rows.flat_map(|row| &row[..width]).copied().collect();
+                all.push((from.elapsed(), Picture { size, light }));
+                assert!(
+                    from.elapsed() < Duration::from_secs(10),
+                    "it doesn't stand still"
+                );
+            }
+            all
+        }
+    }
+
+    /// Nothing in the page changes, so each picture is one that ScreenCaptureKit sent because it
+    /// was told another size.
+    async fn resizes(shared: &Shared) {
+        let page = u64::from(shared.page_id.load(Ordering::SeqCst));
+        let of = |width, height| FrameSize { width, height };
+        let (small, large) = (of(1920, 1080), of(2560, 1440));
+        let last = |what: &str, all: Vec<(Duration, Picture)>| {
+            let each = all.iter().map(|(at, p)| (at.as_millis(), p.size.height));
+            let each: Vec<_> = each.collect();
+            eprintln!("capture_mac: text that stands still, {what}: (ms, lines) {each:?}");
+            all.into_iter().last().expect("a picture came").1
+        };
+        let mut captured = Captured::start(page, small);
+        let before = last("1080 lines", captured.all().await);
+        assert_eq!(before.size, small);
+        captured.out.resize(large, 60);
+        let larger = last("then 1440", captured.all().await);
+        assert_eq!(larger.size, large);
+
+        let mut anew = Captured::start(page, large);
+        let fresh = last("1440 from the start", anew.all().await);
+        drop(anew);
+        let (scaled, sent) = (fresh.from(&before), fresh.from(&larger));
+        eprintln!("capture_mac: off by {sent:.2} from that, scaled up it would be {scaled:.2}");
+        assert!(
+            sent < 1.0 && scaled > 10.0,
+            "as sharp as one that began large"
+        );
+
+        captured.out.resize(small, 30);
+        assert_eq!(last("then 1080", captured.all().await).size, small);
+        for size in [large, small, large] {
+            captured.out.resize(size, 60);
+        }
+        let ends = last("up, down and up at once", captured.all().await);
+        assert_eq!(ends.size, large);
+
+        // What was put away isn't sent again because of it.
+        shared.page_away.store(true, Ordering::SeqCst);
+        captured.all().await;
+        captured.out.resize(small, 60);
+        assert!(captured.all().await.is_empty(), "it's put away");
+        assert!(!captured.out.rests());
+        shared.page_away.store(false, Ordering::SeqCst);
+        assert_eq!(last("back", captured.all().await).size, small);
+        assert!(captured.out.rests());
     }
 
     fn test(shared: &Shared) {
@@ -163,6 +361,7 @@ mod mac {
             let scale = *shared.scale.lock().unwrap();
             // A window has a size for ScreenCaptureKit once it's on screen.
             std::thread::sleep(Duration::from_millis(500));
+            resizes(shared).await;
             let opened = ScreenCaptureKit
                 .open(ShareTarget::Window(window), true, &|| true)
                 .expect("our own window opens without Screen Recording");
@@ -189,6 +388,7 @@ mod mac {
             let out = FrameOut::new(source, size, move |why| {
                 let _ = ended_tx.send(why);
             });
+            let rests = out.clone();
             let capture = opened.start(out).expect("capture starts");
 
             let started = Instant::now();
@@ -219,6 +419,45 @@ mod mac {
             }
             eprintln!("capture_mac: {count} frames in 2 s");
             assert!(count > 10, "frames keep coming while the window changes");
+
+            // One that keeps changing may hand over a picture just as it goes.
+            for (still, how) in [(false, "changing"), (true, "still")] {
+                shared.still.store(still, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                for (ask, in_sight) in [
+                    (Ask::Minimise, false),
+                    (Ask::Restore, true),
+                    (Ask::HideApp, false),
+                    (Ask::ShowApp, true),
+                    (Ask::PutAway, false),
+                    (Ask::BringBack, true),
+                ] {
+                    assert_eq!(rests.rests(), !in_sight, "before {ask:?}, {how}");
+                    // What's left of before. A window that keeps changing always has more.
+                    let draining = Instant::now();
+                    while draining.elapsed() < Duration::from_millis(200)
+                        && let Ok(Some(_)) =
+                            tokio::time::timeout(Duration::from_millis(50), frames.next()).await
+                    {}
+                    *shared.ask.lock().unwrap() = Some(ask);
+                    let asked = Instant::now();
+                    let (mut came, mut said) = (Vec::new(), None);
+                    while asked.elapsed() < Duration::from_secs(3) {
+                        let next = tokio::time::timeout(Duration::from_millis(20), frames.next());
+                        if let Ok(Some(_)) = next.await {
+                            came.push(asked.elapsed().as_millis());
+                        }
+                        if said.is_none() && rests.rests() == in_sight {
+                            said = Some(asked.elapsed());
+                        }
+                    }
+                    let (count, last) = (came.len(), came.last());
+                    eprintln!(
+                        "capture_mac: {how}, {ask:?}: known after {said:?}; {count} frames, the last after {last:?} ms"
+                    );
+                    assert_eq!(rests.rests(), in_sight, "after {ask:?}, {how}");
+                }
+            }
 
             shared.close_window.store(true, Ordering::SeqCst);
             let why = tokio::time::timeout(Duration::from_secs(5), ended.recv())

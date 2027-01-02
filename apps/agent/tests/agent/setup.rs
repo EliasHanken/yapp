@@ -13,6 +13,7 @@ use sqlx::PgPool;
 use yapp_agent::config::Config;
 use yapp_agent::own::Own;
 use yapp_bot::{BotToken, Client};
+use yapp_domain::ChannelId;
 use yapp_server::app::{AppState, Config as Settings, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{seed_basic_with_hash, server_pool};
@@ -82,6 +83,17 @@ impl Env {
 
     pub fn at(&self) -> String {
         format!("http://{}", self.server.addr)
+    }
+
+    /// The same, for what goes between the two.
+    pub fn address(&self) -> std::net::SocketAddr {
+        self.server.addr
+    }
+
+    /// How many agents do something in the channel, by what people are told.
+    pub fn agents_at_work(&self) -> usize {
+        let general = ChannelId::from_uuid(self.general.parse().unwrap());
+        self.server.state().hub.agents_doing_in(general).len()
     }
 
     /// A new code for the agent that's there.
@@ -158,6 +170,27 @@ impl Env {
         panic!("it never said {part}: {last:?}");
     }
 
+    /// Alice's agent `name` as she sees it, with what she may choose.
+    #[cfg(target_os = "macos")]
+    pub async fn offer(&self, name: &str) -> Value {
+        let at = format!(
+            "http://{}/v1/workspaces/{}/agents",
+            self.server.addr, self.ws
+        );
+        let all = send("GET", &at, &self.session, None).await;
+        let mut all = all["agents"].as_array().unwrap().iter();
+        let its = all.find(|one| one["bot"]["username"] == name);
+        its.unwrap().clone()
+    }
+
+    /// Alice deletes `page`.
+    pub async fn deletes(&self, page: &str) {
+        let at = format!("http://{}/v1/docs/{page}", self.server.addr);
+        let http = panel_helper::http::client(Duration::from_secs(20)).unwrap();
+        let answer = http.delete(at).bearer_auth(&self.session).send().await;
+        assert!(answer.unwrap().status().is_success());
+    }
+
     /// Alice says who sees `page`: everybody in the community, or those of `people` by their ids.
     pub async fn is_seen_by(&self, page: &str, everyone: bool, people: &[String]) {
         let at = format!("http://{}/v1/docs/{page}/access", self.server.addr);
@@ -194,7 +227,7 @@ impl Env {
             version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"members:read\"]\n";
         let app = self.ask("/v1/apps", &json!({ "manifest": manifest })).await;
         let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0",
-            "scopes": ["members:read"] });
+            "scopes": ["members:read"], "proof": { "password": PW } });
         let apps = format!("/v1/workspaces/{}/apps", self.ws);
         self.ask(&apps, &install).await["token"].clone()
     }
@@ -499,7 +532,9 @@ fn the_address_and_the_programs_are_looked_at_first() {
     let said = words(&run.output().unwrap());
     assert!(said.contains("On the PATH of this terminal is"), "{said}");
     let within = shop.join("yapp-agent");
-    fs::copy(OURS, &within).unwrap();
+    // By a program of its own, for the same reason as in `makes_program`.
+    let copied = Command::new("cp").arg(OURS).arg(&within).status().unwrap();
+    assert!(copied.success());
     refused(
         &within,
         &shop,

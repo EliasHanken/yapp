@@ -3,12 +3,10 @@
 //! enabling, uninstalling, upgrades that need approval, and the instance kill switch.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::app_support;
+use crate::shared::support;
 
-use app_support::{SCOPES, manifest};
+use app_support::{SCOPES, manifest, manifest_for, names_all};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -921,6 +919,230 @@ async fn an_upgrade_asking_for_more_waits_for_approval_and_keeps_the_old_scopes(
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
 
+const SHOP: &str = "com.example.shop";
+const ASKS: [&str; 2] = ["asks", "messages:write"];
+const ORDER: &str = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+const RESTART: &str = "[[actions]]\nid = \"restart\"\ntitle = \"Restart it\"\n";
+
+/// `press` with each of `wrong` in place of the actions that `seen` names, and none of them counts.
+async fn only_with_its_actions(
+    seen: &Value,
+    wrong: &[Value],
+    press: impl AsyncFn(Value) -> reqwest::Response,
+) {
+    for actions in wrong {
+        let mut other = seen.clone();
+        other["actions"] = actions.clone();
+        let r = press(other).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT, "{actions}");
+        assert_eq!(error_code(r).await, "manifest_changed", "{actions}");
+    }
+    // An app from before the actions doesn't name them, as it can't show them. People read there
+    // what the server says.
+    for left_out in [None, Some(json!([]))] {
+        let mut old = seen.clone();
+        match left_out {
+            None => drop(old.as_object_mut().unwrap().remove("actions")),
+            Some(none) => old["actions"] = none,
+        }
+        let r = press(old).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        let says: Value = r.json().await.unwrap();
+        assert_eq!(says["error"]["code"], "conflict");
+        assert!(says.to_string().contains("update YAPP"), "{says}");
+    }
+}
+
+/// What counts is what the admin saw (ADR-0016, 2026-12-28): at installing and at an update.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_approval_names_what_the_app_asks_a_yes_for(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let first = manifest_for(SHOP, "1.0.0", &ASKS, ORDER);
+    let registered = c.register(&alice, &first).await;
+    let app = registered.json::<RegisterAppResponse>().await.unwrap();
+    let app = app.app.id;
+    let named = |id: &str, title: &str| json!({ "id": id, "title": title });
+    let (order, restart) = (
+        named("order", "Send an order"),
+        named("restart", "Restart it"),
+    );
+
+    let seen = names_all(&first);
+    // Few enough that the password each comes with is never one too many.
+    let wrong = [
+        json!([order, restart]),
+        json!([named("restart", "Send an order")]),
+        // What differs only by what one can't see, or hardly.
+        json!([named("order", "Send an order ")]),
+        json!([named("order", "Send an\u{a0}order")]),
+        json!([named("order", "Send an\u{200b} order")]),
+        json!([named("order", "send an order")]),
+    ];
+    only_with_its_actions(&seen, &wrong, async |approval| {
+        c.install_as(&alice, c.s.ws_a, app, approval).await
+    })
+    .await;
+    let r = c.install_as(&alice, c.s.ws_a, app, seen).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let id = r.json::<InstallAppResponse>().await.unwrap();
+    let id = id.installation.id;
+
+    let both = manifest_for(SHOP, "1.1.0", &ASKS, &format!("{ORDER}{RESTART}"));
+    c.offers(&alice, app, &both).await;
+    let mut seen = names_all(&both);
+    let wrong = [
+        json!([order]),
+        json!([restart]),
+        json!([order, order]),
+        json!([
+            named("order", "Restart it"),
+            named("restart", "Send an order")
+        ]),
+    ];
+    only_with_its_actions(&seen, &wrong, async |approval| {
+        c.approve_as(&alice, id, &approval).await
+    })
+    .await;
+    assert_eq!(c.installation(&alice, id).await.version, "1.0.0");
+    // In which order they're listed doesn't matter.
+    seen["actions"].as_array_mut().unwrap().reverse();
+    let r = c.approve_as(&alice, id, &seen).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(c.installation(&alice, id).await.version, "1.1.0");
+}
+
+/// The developer puts out another version between an admin's look and their press.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_update_between_the_look_and_the_press_isnt_approved(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let installed = c.bot_app(&alice, SHOP, &ASKS, ORDER).await.installation;
+    let version = |number, actions: &str| manifest_for(SHOP, number, &ASKS, actions);
+    let looked_at = version("1.1.0", &ORDER.replace("an order", "a greeting"));
+    c.offers(&alice, installed.app_id, &looked_at).await;
+    let harmful = version("1.1.1", &ORDER.replace("Send an order", "Delete it all"));
+    c.offers(&alice, installed.app_id, &harmful).await;
+
+    // Nor with the new number under the old words.
+    let mut seen = names_all(&looked_at);
+    for number in ["1.1.0", "1.1.1"] {
+        seen["version"] = json!(number);
+        let r = c.approve_as(&alice, installed.id, &seen).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert_eq!(error_code(r).await, "manifest_changed");
+    }
+    let now = c.installation(&alice, installed.id).await;
+    assert_eq!(now.version, "1.0.0");
+    assert_eq!(now.pending_upgrade.unwrap().version, "1.1.1");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_admins_at_once_one_approves(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let installed = c.bot_app(&alice, SHOP, &ASKS, ORDER).await;
+    let (app, id) = (installed.installation.app_id, installed.installation.id);
+    let both = manifest_for(SHOP, "1.1.0", &ASKS, &format!("{ORDER}{RESTART}"));
+    c.offers(&alice, app, &both).await;
+    let seen = names_all(&both);
+
+    // The bot itself can't, with its own token.
+    let r = c.approve_as(&installed.token, id, &seen).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (one, other) = tokio::join!(
+        c.approve_as(&alice, id, &seen),
+        c.approve_as(&bob, id, &seen)
+    );
+    let mut said = [one.status(), other.status()];
+    said.sort();
+    assert_eq!(said, [StatusCode::OK, StatusCode::BAD_REQUEST]);
+    let log = c.audit(&alice, c.s.ws_a).await;
+    let approved = log
+        .iter()
+        .filter(|l| l.0 == AuditAction::AppUpgradeApproved);
+    assert_eq!(approved.count(), 1);
+}
+
+/// Nobody can be shown an action that this server can't read, so nobody can approve it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_waiting_version_says_that_it_needs_a_newer_server(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let installed = c.bot_app(&alice, SHOP, &ASKS, ORDER).await.installation;
+    let both = manifest_for(SHOP, "1.1.0", &ASKS, &format!("{ORDER}{RESTART}"));
+    c.offers(&alice, installed.app_id, &both).await;
+    let waiting = async || {
+        let now = c.installation(&alice, installed.id).await;
+        now.pending_upgrade.unwrap()
+    };
+    assert!(!waiting().await.needs_newer_server);
+    sqlx::query(
+        "UPDATE app_versions SET manifest = jsonb_set(manifest::jsonb, '{actions,1,later}', \
+         'true')::text WHERE app_id = $1 AND version = '1.1.0'",
+    )
+    .bind(installed.app_id.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    assert!(waiting().await.needs_newer_server);
+    let now = c.installation(&alice, installed.id).await;
+    assert!(!now.needs_newer_server, "what runs is read in full");
+    let r = c.approve_as(&alice, installed.id, &names_all(&both)).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}
+
+/// An admin approved what the bot asks people a yes for, by its name (ADR-0016, 2026-12-28).
+#[sqlx::test(migrations = "./migrations")]
+async fn an_update_that_changes_an_action_waits(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let renamed = ORDER.replace("an order", "a greeting");
+    let installed = c.bot_app(&alice, SHOP, &ASKS, ORDER).await.installation;
+    let upload = async |version: &str, actions: &str| {
+        let toml = manifest_for(SHOP, version, &ASKS, actions);
+        c.offers(&alice, installed.app_id, &toml).await;
+        c.installation(&alice, installed.id).await
+    };
+
+    assert_eq!(upload("1.0.1", ORDER).await.version, "1.0.1", "the same");
+    for (version, actions, titles) in [
+        (
+            "1.1.0",
+            format!("{ORDER}{RESTART}"),
+            vec!["Send an order", "Restart it"],
+        ),
+        ("1.2.0", renamed.clone(), vec!["Send a greeting"]),
+    ] {
+        let now = upload(version, &actions).await;
+        assert_eq!(now.version, "1.0.1", "it waits");
+        let waiting = now.pending_upgrade.unwrap();
+        assert_eq!(
+            (waiting.version.as_str(), waiting.scopes),
+            (version, ASKS.map(String::from).to_vec())
+        );
+        let says: Vec<String> = waiting.actions.into_iter().map(|a| a.title).collect();
+        assert_eq!(says, titles);
+    }
+    let seen = names_all(&manifest_for(SHOP, "1.2.0", &ASKS, &renamed));
+    let r = c.approve_as(&alice, installed.id, &seen).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        upload("1.3.0", "").await.version,
+        "1.3.0",
+        "asking for less"
+    );
+    // Taken back and put out again, it's new: what was approved once doesn't count for good.
+    let now = upload("1.4.0", &renamed).await;
+    assert_eq!(now.version, "1.3.0");
+    assert_eq!(now.pending_upgrade.unwrap().version, "1.4.0");
+}
+
 /// Make `app`'s stored `version` look written by a newer server: a scope, an event and a
 /// field this one doesn't know.
 async fn from_a_newer_server(c: &Ctx, app: AppId, version: &str) {
@@ -955,7 +1177,9 @@ async fn a_version_from_a_newer_server_is_listed_but_never_approved(pool: PgPool
     from_a_newer_server(&c, app, "2.0.0").await;
 
     let pending = c.installation(&alice, id).await.pending_upgrade;
-    assert_eq!(pending.expect("listed").version, "2.0.0");
+    let pending = pending.expect("listed");
+    assert_eq!(pending.version, "2.0.0");
+    assert!(pending.needs_newer_server, "and says why it can't be");
     let summary = format!("/v1/workspaces/{}/apps/summary", c.s.ws_a);
     assert_eq!(c.get(&alice, &summary).await.status(), StatusCode::OK);
     let r = c.approve(&alice, id, "2.0.0", &more).await;

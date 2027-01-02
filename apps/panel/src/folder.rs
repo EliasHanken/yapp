@@ -1,5 +1,6 @@
 //! `panel.toml`, which the maker's AI writes beside its program: what starts it, and how
-//! often. For a bot that answers it's `bot.toml`: that's started when someone writes to it.
+//! often. For a bot that answers it's `bot.toml`: that's started when someone writes to it. A
+//! panel with a game beside it says under `[game]` what starts the game's program, which stays.
 
 use std::path::Path;
 use std::time::Duration;
@@ -14,6 +15,7 @@ pub const FILE: &str = "panel.toml";
 pub const BOT_FILE: &str = "bot.toml";
 const EXAMPLE: &str = "run = [\"python3\", \"panel.py\"]\nevery = \"1m\"";
 const BOT_EXAMPLE: &str = "run = [\"python3\", \"bot.py\"]";
+const GAME_EXAMPLE: &str = "[game]\nrun = [\"python3\", \"game.py\"]";
 const DAY: u64 = 24 * 60 * 60;
 
 /// What `panel.toml` or `bot.toml` says.
@@ -24,6 +26,8 @@ pub struct Panel {
     pub run: Vec<String>,
     /// How often it's asked for a page, besides presses.
     pub every: Option<Duration>,
+    /// What starts the program of a game that goes with it.
+    pub game: Option<Vec<String>>,
 }
 
 impl Panel {
@@ -55,7 +59,7 @@ impl Panel {
             .map_err(|e: toml::de::Error| anyhow!("{e}"))?;
         let run = table.remove("run");
         let (example, known) = match kind {
-            Kind::Panel => (EXAMPLE, "There are `run` and `every`."),
+            Kind::Panel => (EXAMPLE, "There are `run`, `every` and `[game]`."),
             Kind::Bot => (BOT_EXAMPLE, "There's only `run`."),
         };
         let run = run.ok_or_else(|| anyhow!("It doesn't say what to start. Add:\n\n{example}"))?;
@@ -67,7 +71,14 @@ impl Panel {
             bail!("A bot is started when someone writes to it: leave out `every`.");
         }
         if table.contains_key("stays") {
-            bail!("`stays` isn't there yet: the program is started anew each time. Use `every`.");
+            bail!(
+                "`stays` isn't for a panel: its program is started anew each time. Use `every`. A \
+                 game's program stays, and has a part of its own:\n\n{GAME_EXAMPLE}"
+            );
+        }
+        let game = table.remove("game").map(game).transpose()?;
+        if game.is_some() && kind == Kind::Bot {
+            bail!("A game goes with a panel, not with a bot: leave out `[game]`.");
         }
         if let Some(key) = table.keys().next() {
             bail!("`{key}` isn't known here. {known}");
@@ -76,8 +87,19 @@ impl Panel {
             kind,
             run: program(run)?,
             every,
+            game,
         })
     }
+}
+
+/// What `[game]` starts.
+fn game(part: Value) -> Result<Vec<String>> {
+    let how = || anyhow!("`game` is a part of its own, with only `run` in it:\n\n{GAME_EXAMPLE}");
+    let Value::Table(mut part) = part else {
+        bail!(how());
+    };
+    let run = part.remove("run").filter(|_| part.is_empty());
+    program(run.ok_or_else(how)?).context("In `[game]`")
 }
 
 /// Why `folder` can't be used by somebody who picks it in YAPP: there's nothing of theirs in it.
@@ -216,9 +238,26 @@ mod tests {
             let said = wrong(&format!("run = ['x']\nevery = {every}"));
             assert!(said.contains("from \"10s\" to \"1d\""), "{every}: {said}");
         }
-        assert!(wrong("run = ['x']\nstays = true").contains("isn't there yet"));
+        assert!(wrong("run = ['x']\nstays = true").contains(GAME_EXAMPLE));
         assert!(wrong("run = ['x']\nevry = '1m'").contains("`evry` isn't known"));
         assert!(wrong("run = [").contains("line 1"));
+    }
+
+    #[test]
+    fn a_game_beside_it_has_a_program_of_its_own() {
+        let both = format!("{EXAMPLE}\n\n{GAME_EXAMPLE}");
+        let panel = Panel::parse(&both, Kind::Panel).unwrap();
+        assert_eq!(panel.run, ["python3", "panel.py"]);
+        assert_eq!(panel.game.unwrap(), ["python3", "game.py"]);
+        assert_eq!(Panel::parse(EXAMPLE, Kind::Panel).unwrap().game, None);
+        for part in ["game = 'x'", "[game]", "[game]\nrun = ['x']\nevery = '1m'"] {
+            let said = wrong(&format!("run = ['x']\n{part}"));
+            assert!(said.contains(GAME_EXAMPLE), "{part}: {said}");
+        }
+        let list = Panel::parse("run = ['x']\n[game]\nrun = 'x y'", Kind::Panel).unwrap_err();
+        assert!(format!("{list:#}").contains(r#"In `[game]`: `run` is a list"#));
+        let bot = Panel::parse(&format!("run = ['x']\n{GAME_EXAMPLE}"), Kind::Bot).unwrap_err();
+        assert!(bot.to_string().contains("not with a bot"), "{bot}");
     }
 
     #[test]

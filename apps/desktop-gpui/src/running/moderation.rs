@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _,
+    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
 };
 use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::in_view::in_view;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -278,7 +279,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => div().child(note("No one is banned.", &t)),
             Remote::Loaded(list) => {
@@ -299,7 +300,7 @@ impl RunPanel {
                             .child(
                                 person_row(
                                     &ban.user,
-                                    None,
+                                    self.client.is_agent(id),
                                     None,
                                     Some(self.client.status_of(id)),
                                     &self.images,
@@ -316,6 +317,7 @@ impl RunPanel {
                                             &t,
                                         )
                                         .aria_label(format!("Unban {}", shown_name(&ban.user)))
+                                        .debug_selector(|| "unban".to_owned())
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.unban(id, cx)),
                                         ),
@@ -323,7 +325,11 @@ impl RunPanel {
                                 }),
                             )
                             .when(!why.is_empty(), |d| {
-                                d.child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
+                                d.child(
+                                    note(why, &t)
+                                        .id(entry_id("ban-why", id))
+                                        .pl(Theme::space(8)),
+                                )
                             });
                         in_view(entry_id("ban-part", id), row).into_any_element()
                     })
@@ -339,7 +345,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match log {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(log) if log.entries.is_empty() => div().child(note(
                 "Nothing yet. Removals, bans, role changes, deleted messages and join links show \
@@ -378,9 +384,14 @@ impl RunPanel {
             let chosen = self.log_kinds;
             segmented("log-kinds", "Show", &t).children(LOG_KINDS.iter().enumerate().map(
                 |(i, (label, _))| {
-                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
-                    )
+                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t)
+                        .debug_selector(move || format!("log-kind-{label}"))
+                        // Five of them: in a small window a longer word gets more of the room.
+                        .flex_auto()
+                        .px(Theme::space(2))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
+                        )
                 },
             ))
         });
@@ -435,6 +446,15 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} gave the webhook {} a new URL", entry.detail)
         }
         AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
+        // Neither has an actor where an update ended it, for a ban from before.
+        AuditAction::WebhookEnded if entry.actor.is_none() => format!(
+            "The address of the webhook {} ended, as whoever made it is banned: it needs a new one",
+            entry.detail
+        ),
+        AuditAction::WebhookEnded => format!(
+            "{actor} ended the address of the webhook {}: it needs a new one",
+            entry.detail
+        ),
         // Voice: the detail of a move is "out of <room>" or "into <room>".
         AuditAction::VoiceMoved => format!("{actor} moved {target} {}", entry.detail),
         AuditAction::VoiceDisconnected => {
@@ -589,6 +609,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::MessageDeleted => {
             format!("{actor} deleted a message by {target} in {}", entry.detail)
         }
+        // Their account is gone, or they run the server, which the log doesn't say.
+        AuditAction::InviteCreated if entry.actor.is_none() => "Someone made a join link".into(),
         AuditAction::InviteCreated => format!("{actor} made a join link"),
         AuditAction::EmojiAdded => format!("{actor} added the emoji {}", entry.detail),
         AuditAction::EmojiRemoved => format!("{actor} removed the emoji {}", entry.detail),
@@ -621,6 +643,15 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppDisabled => format!("{actor} disabled {target}"),
         AuditAction::AppEnabled => format!("{actor} enabled {target}"),
         AuditAction::AppTokenRotated => format!("{actor} gave {target} a new token"),
+        AuditAction::AppTokenEnded if entry.actor.is_none() => format!(
+            "{target}'s token ended, as whoever made it is banned: it's silent until it has a new one"
+        ),
+        AuditAction::AppTokenEnded if same => {
+            format!("{target} gave up its token: it's silent until it has a new one")
+        }
+        AuditAction::AppTokenEnded => {
+            format!("{actor} ended {target}'s token: it's silent until it has a new one")
+        }
         AuditAction::AppLinked => format!("{actor} linked {target} to a computer"),
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
@@ -634,6 +665,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
                 entry.detail
             )
         }
+        AuditAction::AskAnswered => format!("{actor} answered {target}: {}", entry.detail),
         AuditAction::AppPaused => format!("{target} was paused by its developer"),
         AuditAction::AppResumed => format!("{target} was resumed by its developer"),
         AuditAction::ReportResolved => match entry.detail.as_str() {
@@ -705,6 +737,35 @@ mod tests {
             detail: detail.into(),
             at: OffsetDateTime::UNIX_EPOCH,
         }
+    }
+
+    /// An update ended them, for a ban from before: nobody is named, a deleted account least of
+    /// all.
+    #[test]
+    fn what_an_update_ended_names_nobody() {
+        let ended = |action, target, detail| AuditEntryDto {
+            actor: None,
+            ..entry(action, Some(target), detail)
+        };
+        let token = ended(AuditAction::AppTokenEnded, "Poll", "Poll");
+        assert_eq!(
+            describe(&token),
+            "Poll's token ended, as whoever made it is banned: it's silent until it has a new one"
+        );
+        let by_itself = AuditEntryDto {
+            actor: token.target.clone(),
+            ..token.clone()
+        };
+        assert_eq!(
+            describe(&by_itself),
+            "Poll gave up its token: it's silent until it has a new one"
+        );
+        let hook = ended(AuditAction::WebhookEnded, "Builds", "Builds in #general");
+        assert_eq!(
+            describe(&hook),
+            "The address of the webhook Builds in #general ended, as whoever made it is banned: \
+             it needs a new one"
+        );
     }
 
     #[test]
@@ -900,6 +961,10 @@ mod tests {
                 entry(AppVoiceStopped, Some("Poll"), "lounge"),
                 "Alice stopped letting Poll play sound in lounge",
             ),
+            (
+                entry(AskAnswered, Some("Poll"), "yes: Send an order (0f1e)"),
+                "Alice answered Poll: yes: Send an order (0f1e)",
+            ),
         ];
         for (e, want) in apps {
             assert_eq!(describe(&e), want, "{:?}", e.action);
@@ -920,6 +985,10 @@ mod tests {
         let mut gone = entry(MemberRemoved, Some("Bob"), "");
         gone.actor = None;
         assert_eq!(describe(&gone), "A deleted account removed Bob");
+        // Or whoever runs the server: the log doesn't say that it's them.
+        let mut untold = entry(InviteCreated, None, "");
+        untold.actor = None;
+        assert_eq!(describe(&untold), "Someone made a join link");
     }
 
     #[test]

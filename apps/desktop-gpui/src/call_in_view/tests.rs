@@ -9,8 +9,10 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 
 use super::*;
 use crate::a11y_tree;
+use crate::at_rest;
 use crate::palette::Command;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+use crate::ui::sheet::AROUND;
 
 const PICTURE: &str = "call-in-view";
 
@@ -18,6 +20,7 @@ fn share() -> ShareDto {
     ShareDto {
         kind: Some(ShareKind::Screen),
         since: time::OffsetDateTime::UNIX_EPOCH,
+        sound: false,
     }
 }
 
@@ -576,7 +579,7 @@ fn each_page_makes_room_for_it(cx: &mut TestAppContext) {
         // Under its header, which is as wide as ever.
         let whole = call.at("the-page");
         assert!(at.top() >= whole.top() + px(header), "{page}");
-        assert_eq!(whole.right(), px(1300.0), "{page}");
+        assert_eq!(whole.right(), px(1300.0 - AROUND), "{page}");
 
         // Away with the keys: they're on the page, which is as wide as before.
         call.o
@@ -616,7 +619,7 @@ fn each_page_makes_room_for_it(cx: &mut TestAppContext) {
 fn the_first_window_has_room_for_it(cx: &mut TestAppContext) {
     for (page, opens) in PAGES {
         let mut call = with_pages(cx, 1);
-        call.o.cx.simulate_resize(size(px(1200.0), px(800.0)));
+        call.o.cx.simulate_resize(size(px(1240.0), px(840.0)));
         call.o.shell(opens);
         let has = !matches!(page, "Friends" | "Requests");
         assert_eq!(call.shows(PICTURE), has, "{page}");
@@ -634,7 +637,11 @@ fn a_narrow_page_keeps_its_room(cx: &mut TestAppContext) {
         call.o.cx.simulate_resize(size(px(1000.0), px(900.0)));
         call.o.shell(opens);
         assert!(!call.shows(PICTURE), "{page}");
-        assert_eq!(call.at("beside-call").right(), px(1000.0), "{page}");
+        assert_eq!(
+            call.at("beside-call").right(),
+            px(1000.0 - AROUND),
+            "{page}"
+        );
         call.o.shell(|s, _, _| s.call_card_pictured = None);
         call.sends(ada);
         assert!(call.shows("live-call-picture"), "{page}: the box has it");
@@ -914,4 +921,22 @@ fn it_lies_beside_the_edge_of_the_page(cx: &mut TestAppContext) {
     let at = call.at(PICTURE);
     let corner = point(at.right() + px(FROM_EDGE), at.top() - px(FROM_EDGE));
     assert_eq!(corner, messages.top_right());
+}
+
+/// Home with what waits for you, Events, Friends, Requests and Docs, beside the picture of your
+/// call.
+#[gpui::test]
+fn each_page_rests_while_nothing_comes(cx: &mut TestAppContext) {
+    let mut call = with_pages(cx, 1);
+    at_rest::watch(&call.o.shell, call.o.cx);
+    let mut wrong = Vec::new();
+    for (page, opens) in PAGES {
+        call.o.shell(opens);
+        let may = match page {
+            "Docs" => &[at_rest::TIME_IN_CALL, at_rest::SINCE_WHEN][..],
+            _ => &[at_rest::TIME_IN_CALL],
+        };
+        wrong.extend(at_rest::wrongs(call.o.cx, page, may));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -3,18 +3,10 @@
 //! not have it any more.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/agents.rs"]
-mod agent_support;
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/bot_gateway.rs"]
-mod bot_ws;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::agent_support;
+use crate::shared::app_support;
+use crate::shared::bot_gateway as bot_ws;
+use crate::shared::support;
 
 use std::time::Duration;
 
@@ -31,9 +23,11 @@ use yapp_protocol::bot_gateway::close;
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, AuditLogResponse, CreateChannelResponse, LoginResponse};
+use yapp_protocol::keys::KeysResponse;
 use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
+use yapp_server::recovery::by_operator;
 use yapp_server::two_factor;
 
 impl Agents {
@@ -49,7 +43,7 @@ impl Agents {
     }
 
     /// `agent` changes `message` in `channel` to `text`.
-    async fn change(
+    async fn change_message(
         &self,
         agent: &Linked,
         channel: ChannelId,
@@ -154,7 +148,13 @@ async fn who_may_not_have_an_agent_makes_none(pool: PgPool) {
 /// Off unless the operator switched on both docs and AI tools: no routes, and not listed.
 #[sqlx::test]
 async fn agents_need_docs_and_ai_tools_switched_on(pool: PgPool) {
-    let theirs = ["agents.v1", "agents.write.v1", "agents.tab.v1"];
+    let theirs = [
+        "agents.v1",
+        "agents.write.v1",
+        "agents.tab.v1",
+        "agents.doing.v1",
+        "agents.ways.v1",
+    ];
     let features = [&["docs.v1", "mcp.v1"], &theirs[..]].concat();
     let mut c = Ctx::with_config(pool, config()).await;
     for (docs, mcp) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -218,16 +218,19 @@ async fn an_agents_app_is_nobodys_to_change(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let id = agent.dto.installation_id;
     let app = a.c.installation(&a.alice, id).await.app_id;
+    a.c.names(app, "Lantern").await;
+    let games = a.c.installation(&a.alice, id).await.games;
+    assert_eq!(games, [], "nothing is offered that would be refused");
     // Its owner too, who is its app's developer.
     for token in [&a.alice, &a.bob] {
-        for what in ["token", "writes"] {
+        for what in ["token", "writes", "games"] {
             let r = a.c.act(token, id, what).await;
             refused(r, StatusCode::CONFLICT, "conflict").await;
         }
     }
     let shared = a.c.patch_app(&a.bob, app, json!({ "shared": true })).await;
     refused(shared, StatusCode::CONFLICT, "conflict").await;
-    let hook = json!({ "url": "https://example.com/hook" });
+    let hook = json!({ "url": "https://example.com/hook", "proof": { "password": support::PW } });
     let hook = a
         .ask(
             Method::PUT,
@@ -311,6 +314,8 @@ async fn an_agent_asks_for_its_owners_password_and_code(pool: PgPool) {
 enum Way {
     NewPassword,
     RecoveryCode,
+    /// One made with `yapp-server admin recovery-code`.
+    OperatorsCode,
     /// `yapp-server admin two-factor-off`.
     Operator,
 }
@@ -334,22 +339,25 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
             assert_eq!(r.status(), StatusCode::NO_CONTENT);
             new
         }
-        Way::RecoveryCode => {
-            let ask = a.c.http.post(a.c.url("/v1/account/recovery-codes"));
-            let ask = ask
-                .bearer_auth(&token)
-                .header("yapp-features", "onboarding.v1");
-            let body = json!({ "password": support::PW });
-            let codes: Value = ok(ask.json(&body).send().await.unwrap()).await;
-            let path = "/v1/account/recovery-codes/confirm";
-            let ask = a.c.http.post(a.c.url(path)).bearer_auth(&token);
-            let ask = ask.header("yapp-features", "onboarding.v1");
-            let r = ask.json(&json!({ "batch": codes["batch"] })).send().await;
-            assert!(r.unwrap().status().is_success());
-            let body = json!({
-                "username": "cy", "recovery_code": codes["recovery_codes"][0],
-                "new_password": new,
-            });
+        Way::RecoveryCode | Way::OperatorsCode => {
+            let code = if let Way::OperatorsCode = way {
+                let cy = Username::parse("cy").unwrap();
+                by_operator::make(&a.c.pool, &cy).await.unwrap().shown
+            } else {
+                let ask = async |path: &str, body: Value| {
+                    let ask = a.c.http.post(a.c.url(path)).bearer_auth(&token);
+                    let ask = ask.header("yapp-features", "onboarding.v1").json(&body);
+                    let r = ask.send().await.unwrap();
+                    assert!(r.status().is_success(), "{path}");
+                    r
+                };
+                let password = json!({ "password": support::PW });
+                let codes: Value = ok(ask("/v1/account/recovery-codes", password).await).await;
+                let batch = json!({ "batch": codes["batch"] });
+                ask("/v1/account/recovery-codes/confirm", batch).await;
+                codes["recovery_codes"][0].as_str().unwrap().to_owned()
+            };
+            let body = json!({ "username": "cy", "recovery_code": code, "new_password": new });
             let ask = a.c.http.post(a.c.url("/v1/account/recover")).json(&body);
             let _: Value = ok(ask.send().await.unwrap()).await;
             new
@@ -372,15 +380,14 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
     assert_eq!(a.c.bot_me(&others.token).await.status(), StatusCode::OK);
 
-    let token = match way {
-        Way::Operator => token,
-        _ => {
-            let body = json!({ "username": "cy", "password": password });
-            let ask = a.c.http.post(a.c.url("/v1/sessions")).json(&body);
-            let session: LoginResponse = ok(ask.send().await.unwrap()).await;
-            session.token
-        }
-    };
+    // The operator's way and a recovery code sign every device out.
+    let old = a.c.get(&token, "/v1/workspaces").await.status();
+    let over = !matches!(way, Way::NewPassword);
+    assert_eq!(old == StatusCode::UNAUTHORIZED, over, "{way:?}");
+    let body = json!({ "username": "cy", "password": password });
+    let ask = a.c.http.post(a.c.url("/v1/sessions")).json(&body);
+    let session: LoginResponse = ok(ask.send().await.unwrap()).await;
+    let token = session.token;
     let seen = a.seen(&token, agent.bot()).await;
     assert_eq!((seen.owner.id, seen.places.len()), (cy, 1));
     let link: LinkCodeDto = ok(a.code_for(&token, agent.bot(), password).await).await;
@@ -392,6 +399,83 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
     assert_eq!(a.pages(&anew, &[page]).await, ["Plan"]);
 }
 
+/// Whoever is banned has no agent left there, linked or not, and what it had open ends at once.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_takes_their_agents_out(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let (cy, token) = a.c.joined("cy", a.ws(), "admin").await;
+    let agent = a.linked(&token, "Claude").await;
+    let unused = a.made(&token, "Forge").await;
+    let others = a.linked(&a.bob, "Atlas").await;
+    let mut open = bot_ws::gateway(&a.c, &agent.token).await;
+
+    let path = a.c.url(&format!("/v1/workspaces/{}/bans/{cy}", a.ws()));
+    let ask = a.c.http.put(path).bearer_auth(&a.alice);
+    let r = ask.json(&json!({ "reason": "" })).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(bot_ws::closed_with(&mut open).await, close::REVOKED);
+    let r = a.c.bot_me(&agent.token).await;
+    refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    let r = a.trade(&unused.link.code).await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    assert_eq!(a.c.bot_me(&others.token).await.status(), StatusCode::OK);
+}
+
+/// Your agents are among the bots that can sign in, each with an end of its own: ending all of them
+/// ends exactly what the list shows.
+#[sqlx::test]
+async fn your_agents_are_among_what_can_sign_in(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let (one, two) = (
+        a.linked(&a.alice, "claude").await,
+        a.linked(&a.alice, "codex").await,
+    );
+    let bobs = a.linked(&a.bob, "gemini").await;
+    let path = "/v1/account/keys";
+    let listed = async || {
+        let keys: KeysResponse = ok(a.c.get(&a.alice, path).await).await;
+        let bots = keys.bots.into_iter();
+        bots.map(|b| (b.installation_id, b.agent, b.computer))
+            .collect::<Vec<_>>()
+    };
+    let shown = |agent: &Linked| (agent.dto.installation_id, true, Some("ATTIC".to_owned()));
+    let works = async |agent: &Linked| a.c.bot_me(&agent.token).await.status() == StatusCode::OK;
+    let end = async |token: &str, which: &str| {
+        let path = format!("{path}{which}");
+        a.ask(Method::DELETE, token, &path, None).await.status()
+    };
+    assert_eq!(listed().await, [shown(&two), shown(&one)]);
+
+    let its = format!("/bots/{}", one.dto.installation_id);
+    assert_eq!(end(&a.bob, &its).await, StatusCode::NOT_FOUND);
+    assert_eq!(end(&a.alice, &its).await, StatusCode::NO_CONTENT);
+    assert_eq!((works(&one).await, works(&two).await), (false, true));
+    assert_eq!(listed().await, [shown(&two)]);
+
+    assert_eq!(end(&a.alice, "").await, StatusCode::NO_CONTENT);
+    assert_eq!((works(&two).await, works(&bobs).await), (false, true));
+    assert_eq!(listed().await, []);
+}
+
+/// An admin removes an agent in the moment its owner changes their password: both happen.
+#[sqlx::test]
+async fn a_new_password_as_an_admin_removes_the_agent(pool: PgPool) {
+    let c = Ctx::on_pool(yapp_server::testing::server_pool_of(&pool, 12), config()).await;
+    let a = Agents::on(c).await;
+    let agent = a.linked(&a.alice, "claude").await;
+    let id = agent.dto.installation_id;
+    let _: LinkCodeDto = ok(a.code_for(&a.alice, agent.bot(), support::PW).await).await;
+    let token = "SELECT 1 FROM bot_tokens WHERE installation_id = ANY($1) FOR UPDATE";
+    let held = a.c.hold(token, &[id.as_uuid()]).await;
+    let removing = format!("/v1/installations/{id}");
+    let new = json!({ "current_password": support::PW, "new_password": "another password" });
+    let changing = a.c.post_json(&a.alice, "/v1/account/password", &new);
+    let removing = a.ask(Method::DELETE, &a.bob, &removing, None);
+    let (gone, changed) = a.c.one_behind_the_other(held, removing, changing).await;
+    assert_eq!(gone.status(), StatusCode::NO_CONTENT);
+    assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+}
+
 #[sqlx::test]
 async fn a_new_password_takes_your_agents_their_computers(pool: PgPool) {
     agents_lose_their_computers(&Agents::new(pool).await, Way::NewPassword).await;
@@ -400,6 +484,11 @@ async fn a_new_password_takes_your_agents_their_computers(pool: PgPool) {
 #[sqlx::test]
 async fn a_recovery_code_takes_your_agents_their_computers(pool: PgPool) {
     agents_lose_their_computers(&Agents::new(pool).await, Way::RecoveryCode).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_recovery_code_from_the_operator_unlinks_your_agents(pool: PgPool) {
+    agents_lose_their_computers(&Agents::new(pool).await, Way::OperatorsCode).await;
 }
 
 /// A code is used at the very moment the password changes: whichever comes first, no computer has
@@ -468,12 +557,13 @@ async fn only_its_owner_links_a_computer(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let path = format!("/v1/installations/{}/link", agent.dto.installation_id);
     // Alice owns the workspace, and manages its apps.
-    let r = a.c.post_json(&a.alice, &path, &json!({})).await;
+    let proof = json!({ "proof": { "password": support::PW } });
+    let r = a.c.post_json(&a.alice, &path, &proof).await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
     let r = a.c.get(&a.alice, &path).await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
-    // Nor does bob by the door for other apps, which asks for no password.
-    let r = a.c.post_json(&a.bob, &path, &json!({})).await;
+    // Nor does bob by the door for other apps.
+    let r = a.c.post_json(&a.bob, &path, &proof).await;
     refused(r, StatusCode::CONFLICT, "conflict").await;
     let r = a.code_for(&a.alice, agent.bot(), support::PW).await;
     refused(r, StatusCode::FORBIDDEN, "forbidden").await;
@@ -897,12 +987,13 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
     // Exactly: one that isn't found here isn't asked for below either.
-    assert_eq!(routes.len(), 36, "{routes:#?}");
+    assert_eq!(routes.len(), 44, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
         let upgrades = path.ends_with("/gateway") || path.ends_with("/games");
-        if upgrades {
+        // That one takes its token from it: below, as the last.
+        if upgrades || path.ends_with("/token") {
             continue;
         }
         let r = a
@@ -923,12 +1014,15 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             "PATCH channels/{id}/messages/{id}",
             "GET docs",
             "POST docs",
+            "PUT offer",
             "GET docs/{id}",
             "GET docs/{id}/readers",
             "GET channels/{id}/readers",
             "POST channels/{id}/tabs",
             "PUT channels/{id}/tabs/x",
             "POST channels/{id}/tabs/x/end",
+            "PUT channels/{id}/doing/x",
+            "DELETE channels/{id}/doing/x",
             "POST docs/{id}/edits",
             "POST docs/{id}/pictures",
         ]
@@ -943,6 +1037,10 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403),
         other => panic!("{other:?}"),
     }
+    let r = a.c.delete(&agent.token, "/v1/bot/token").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = a.c.bot_me(&agent.token).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// How the message about its work stays one: it changes its own, where it is, and nothing else.
@@ -955,27 +1053,27 @@ async fn an_agent_changes_only_its_own_messages(pool: PgPool) {
     let working = a.posted(&agent, here, "Working").await;
     let alices = a.c.said(&a.alice, here, "mine").await;
 
-    let changed: BotMessageDto = ok(a.change(&agent, here, working, "Done").await).await;
+    let changed: BotMessageDto = ok(a.change_message(&agent, here, working, "Done").await).await;
     assert_eq!((changed.id, &*changed.body), (working, "Done"));
     assert!(changed.edited_at.is_some(), "people see that it changed");
 
     let forbidden = StatusCode::FORBIDDEN;
-    let r = a.change(&agent, here, alices, "hijacked").await;
+    let r = a.change_message(&agent, here, alices, "hijacked").await;
     refused(r, forbidden, "forbidden").await;
-    let r = a.change(&other, here, working, "hijacked").await;
+    let r = a.change_message(&other, here, working, "hijacked").await;
     refused(r, forbidden, "forbidden").await;
     // Nor through another channel, or one that it isn't in.
     let new = json!({ "name": "elsewhere", "kind": "public" });
     let path = format!("/v1/workspaces/{}/channels", a.ws());
     let new: CreateChannelResponse = ok(a.c.post_json(&a.alice, &path, &new).await).await;
     let elsewhere = new.channel.id;
-    let r = a.change(&agent, elsewhere, working, "x").await;
+    let r = a.change_message(&agent, elsewhere, working, "x").await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
-    let r = a.change(&agent, private, working, "x").await;
+    let r = a.change_message(&agent, private, working, "x").await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
     // It's no way around how long a message may be.
     let long = "a".repeat(MAX_BODY_CHARS + 1);
-    let r = a.change(&agent, here, working, &long).await;
+    let r = a.change_message(&agent, here, working, &long).await;
     refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;
     // And what it said can't be taken away.
     let path = format!("/v1/bot/channels/{here}/messages/{working}");
@@ -998,17 +1096,17 @@ async fn an_agents_change_takes_what_its_message_takes(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let id = a.posted(&agent, here, "Working").await;
     for text in ["Reads", "Runs"] {
-        let _: BotMessageDto = ok(a.change(&agent, here, id, text).await).await;
+        let _: BotMessageDto = ok(a.change_message(&agent, here, id, text).await).await;
     }
     let scopes = "UPDATE app_versions SET scopes = $1";
     let only = |scopes: &[&str]| scopes.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let without = sqlx::query(scopes).bind(only(&["messages:read"]));
     assert!(without.execute(&a.c.pool).await.unwrap().rows_affected() > 0);
-    let r = a.change(&agent, here, id, "Done").await;
+    let r = a.change_message(&agent, here, id, "Done").await;
     refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
     let with = sqlx::query(scopes).bind(only(&["messages:read", "messages:write"]));
     with.execute(&a.c.pool).await.unwrap();
-    let r = a.change(&agent, here, id, "Done").await;
+    let r = a.change_message(&agent, here, id, "Done").await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -1057,12 +1155,14 @@ async fn what_an_agent_changes_notifies_nobody(pool: PgPool) {
     };
     let quiet = a.posted(&agent, here, "Working").await;
     for text in ["Working for @alice", "Working", "For @alice and @bob"] {
-        let _: BotMessageDto = ok(a.change(&agent, here, quiet, text).await).await;
+        let _: BotMessageDto = ok(a.change_message(&agent, here, quiet, text).await).await;
         assert!(called().await.is_empty(), "{text}");
     }
     let loud = a.posted(&agent, here, "@alice look").await;
     assert_eq!(called().await, ["alice"]);
-    let r = a.change(&agent, here, loud, "@alice look, it's done").await;
+    let r = a
+        .change_message(&agent, here, loud, "@alice look, it's done")
+        .await;
     let _: BotMessageDto = ok(r).await;
     assert_eq!(called().await, ["alice"]);
 }
@@ -1121,6 +1221,21 @@ async fn an_agent_can_do_none_of_these(pool: PgPool) {
 
 /// Docs on the bot API are for agents: any other bot finds nothing there, whatever it asked for,
 /// and none can ask for more.
+/// It can't have the scope (ADR-0016's amendment of 2026-12-28).
+#[sqlx::test]
+async fn an_agent_isnt_told_that_bots_may_ask_for_a_yes(pool: PgPool) {
+    let asks = true;
+    let a = Agents::with(pool, Config { asks, ..config() }).await;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    let bot =
+        a.c.bot_app(&a.alice, "example.board", &["messages:read"], "");
+    for (token, is_told) in [(&agent.token, false), (&bot.await.token, true)] {
+        let me: Value = ok(a.c.bot_me(token).await).await;
+        let features = me["features"].as_array().unwrap();
+        assert_eq!(features.contains(&json!("asks.v1")), is_told);
+    }
+}
+
 #[sqlx::test]
 async fn other_bots_have_no_docs(pool: PgPool) {
     let a = Agents::new(pool).await;

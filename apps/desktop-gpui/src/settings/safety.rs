@@ -2,8 +2,8 @@
 //! who hit a rate limit lately (spotting abuse, or a limit set too low).
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_domain::UserId;
 use yapp_protocol::http::{RateLimitKind, UserDto};
@@ -17,6 +17,7 @@ use crate::theme::Theme;
 use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::note::note;
+use crate::ui::waiting::loading;
 
 impl SettingsPanel {
     pub(super) fn load_blocked(&mut self, cx: &mut Context<Self>) {
@@ -109,9 +110,8 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let list = match &self.blocked {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(load_failed(
                 e.clone(),
                 retry_button("blocked-retry", &t).on_click(
@@ -142,7 +142,7 @@ impl SettingsPanel {
         let c = t.colors;
         let list =
             match &self.rate_limits {
-                None | Some(Remote::Loading) => div().text_color(c.muted).child("Loading…"),
+                None | Some(Remote::Loading) => div().child(loading("Loading…", &t)),
                 Some(Remote::Failed(e)) => div().child(load_failed(
                     e.clone(),
                     retry_button("rate-limits-retry", &t).on_click(cx.listener(
@@ -153,27 +153,37 @@ impl SettingsPanel {
                 Some(Remote::Loaded(hits)) if hits.is_empty() => {
                     div().child(note("No one has hit a limit since the server started.", &t))
                 }
-                Some(Remote::Loaded(hits)) => div()
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(2))
-                    .children(hits.iter().map(|h| {
-                        let times = match h.count {
-                            1 => "once".to_owned(),
-                            n => format!("{n} times"),
-                        };
-                        let when = self.local_time(h.last_at.unix_timestamp());
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap(Theme::space(3))
-                            .child(div().flex_1().child(format!(
+                Some(Remote::Loaded(hits)) => {
+                    div().flex().flex_col().gap(Theme::space(2)).children(
+                        hits.iter().enumerate().map(|(ix, h)| {
+                            let times = match h.count {
+                                1 => "once".to_owned(),
+                                n => format!("{n} times"),
+                            };
+                            let when = self.local_time(h.last_at.unix_timestamp());
+                            let what = format!(
                                 "{} hit the {} limit {times}",
                                 h.user.display_name,
                                 limit_name(h.limit)
-                            )))
-                            .child(div().flex_none().text_color(c.muted).child(when))
-                    })),
+                            );
+                            div()
+                                .id(("rate-limit", ix))
+                                .role(Role::Note)
+                                .aria_label(SharedString::from(format!("{what}, {when}")))
+                                .flex()
+                                .justify_between()
+                                .gap(Theme::space(3))
+                                .child(div().flex_1().min_w_0().child(what))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "rate-limit-when".to_owned())
+                                        .flex_none()
+                                        .text_color(c.muted)
+                                        .child(when),
+                                )
+                        }),
+                    )
+                }
             };
         div()
             .flex()

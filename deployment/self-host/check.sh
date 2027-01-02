@@ -89,6 +89,17 @@ for state in active inactive; do
     expect "ufw is $state" "$state" "$(ufw_is_on && echo active || echo inactive)"
 done
 
+# Ubuntu 26.04's `install` (uutils 0.10) fails on /dev/stdin when the file is there already, which
+# it is whenever setup runs again, and at each update.
+real_install=$(command -v install)
+printf '#!/bin/sh\nfor last; do :; done\ncase " $* " in *" /dev/stdin "*) [ ! -e "$last" ] || exit 1 ;; esac\nexec %s "$@"\n' \
+    "$real_install" > "$scratch/bin/install"; chmod +x "$scratch/bin/install"
+echo one | put -m 0640 "$scratch/written"; echo two | put -m 0640 "$scratch/written"
+expect "a file is written over the one that's there" two "$(cat "$scratch/written")"
+expect "with the rights it's to have" "-rw-r-----" "$(ls -l "$scratch/written" | cut -c1-10)"
+expect "and one that can't be written is said" failed "$(echo x | put -m 0640 "$scratch/none/x" 2>/dev/null || echo failed)"
+expect "nothing else hands \`install\` its text that way" "" "$(grep -n 'install .*/dev/stdin' yappctl)"
+
 # What it relies on in the scripts it shares with our own server.
 expect_has "a release holds it" 'cp -R deployment/hetzner deployment/self-host "$stage/deployment/"' \
     "$(cat ../../.github/workflows/server-release.yml)"

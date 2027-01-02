@@ -4,11 +4,15 @@ For someone who has rented a small Linux server and wants YAPP on it. You type a
 everything: the certificate, the database, calls and a backup every night. YAPP is pre-alpha: don't run it where a
 security flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
 
-**How well tried is this?** On 2026-12-27 and 30, with servers up to 0.0.13, on empty Ubuntu 24.04 and 26.04 machines (x86-64, containers with systemd):
-setting up, stopping half-way and going on, updating, going back, and restoring a backup on the same machine and on
-a new one. The certificates came from a test authority, not from Let's Encrypt. Not tried: a rented server with a
-public name, ARM, and a real call. Please [open an issue](https://github.com/EliasHanken/yapp/issues) about
-anything that doesn't match.
+**How well tried is this?** On 2026-12-27 and 30 and 2027-01-02, the last with server 0.0.15, on empty Ubuntu 24.04 and
+26.04 machines (x86-64, containers with systemd): setting up, stopping half-way and going on, updating, going back, and
+restoring a backup on the same machine and on a new one. The certificates came from a test authority, not from Let's
+Encrypt. Not tried: a rented server with a public name, ARM, and a real call. Please
+[open an issue](https://github.com/EliasHanken/yapp/issues) about anything that doesn't match.
+
+**From which version:** server 0.0.15. While an older one is the newest, setup says so and changes nothing. **On Ubuntu
+26.04, 0.0.15 can't be set up a second time,** such as after stopping half-way, and can't take a backup from another
+machine: it says `install: No such file or directory`. The next version can, and `sudo yappctl update` gets there.
 
 ## Before you start
 

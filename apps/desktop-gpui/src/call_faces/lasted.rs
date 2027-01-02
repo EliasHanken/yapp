@@ -15,7 +15,7 @@ use yapp_domain::ChannelId;
 use crate::lit_faces::Face;
 use crate::shell::Shell;
 use crate::small_moves::time;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -76,6 +76,7 @@ impl Shell {
                         window.visibility().is_visible()
                     });
                     if seen == Some(true) {
+                        crate::wake::rings();
                         shell.update(cx, |shell, cx| shell.a_second_went(cx));
                     }
                 }
@@ -121,7 +122,7 @@ impl Shell {
                 .aria_value(SharedString::from(format!(
                     "You've been in it for {minutes}"
                 )))
-                .tooltip(Tooltip::builder("How long you've been in the call", t))
+                .tip(Tooltip::builder("How long you've been in the call", t))
                 .flex_none()
                 .pr(px(4.0))
                 .text_size(px(t.size.caption))

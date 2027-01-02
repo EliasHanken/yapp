@@ -11,11 +11,11 @@ use tokio::io::{AsyncWriteExt as _, BufReader};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
 use crate::claude::Version;
-use crate::folder::Around;
-use crate::guard::{Guard, Verdict};
+use crate::folder::{self, Around};
+use crate::guard::{Apart, Guard, Rests, Verdict};
 use crate::mcp::{REVISION, answer, error, told};
 use crate::own::Own;
-use crate::settings::{HOOK, SERVER};
+use crate::settings::{FILE, HOOK, SERVER};
 
 /// What the hook heard, a line for each.
 pub fn heard(own: &Own) -> std::path::PathBuf {
@@ -23,17 +23,22 @@ pub fn heard(own: &Own) -> std::path::PathBuf {
 }
 
 /// Serve the check whose own folder this is, until its console closes.
-pub async fn run(own: &Own) -> Result<()> {
+pub async fn run(own: &Own, builds: bool) -> Result<()> {
     let around = Around::here(own.all())?;
     let here = std::env::current_dir().and_then(|here| here.canonicalize());
+    let folder = here.context("Can't tell the folder")?;
     let mut hook = Hook {
         guard: Guard {
+            builds,
+            top_git: folder::top_git(&folder),
+            apart: Apart::default(),
+            rests: Rests::default(),
             secret: std::fs::read_to_string(own.secret())?,
-            folder: here.context("Can't tell the folder")?,
+            folder,
             home: around.home,
             wrong: None,
             version: None,
-            connected: false,
+            connected: builds,
             auto: None,
             gits: None,
             more: &[],
@@ -87,10 +92,11 @@ impl Hook {
         if !self.guard.is_the_hook(asked) {
             return Ok(told(&Verdict::NotTheHook.answer().to_string(), true));
         }
-        let is_step = asked["event"] == "PreToolUse";
-        let verdict = match is_step {
-            true => self.guard.look(asked),
-            false => Verdict::GoesOn,
+        let verdict = match asked["event"].as_str() {
+            Some("PreToolUse") => self.guard.look(asked),
+            // A Builder's alone, as nobody here asks about a console in Auto.
+            Some(FILE) => self.guard.look_at_file(asked, false),
+            _ => Verdict::GoesOn,
         };
         let goes_on = verdict == Verdict::GoesOn;
         let line = json!({ "event": asked["event"], "id": asked["id"], "tool": asked["tool"],

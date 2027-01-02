@@ -15,14 +15,16 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use super::{DOLLARS, MODEL, PATIENCE, TURNS, answers};
+use super::builds::Stays;
+use super::{DOLLARS, MODEL, PATIENCE, TURNS, Way, answers, probe};
 use crate::acp::{Ai, End, Session, Tells};
 use crate::bridge::{self, Bridge, May};
 use crate::empty::Empty;
 use crate::own::Own;
-use crate::settings::{ASKS, Below, MODE, Places};
+use crate::settings::{ASKS, Below, MODE, Opens, Places};
 use crate::tool::{self, ClaudeCode, Tool as _};
-use crate::{settings, start};
+use crate::wants::Wants;
+use crate::{at_home, settings, start};
 
 /// The bridge's name for a line of Claude Code's own report.
 const REPORTS: &str = "_claude/sdkMessage";
@@ -36,6 +38,8 @@ pub struct Connected {
     settings: Option<PathBuf>,
     /// Where the bridge is started.
     empty: Empty,
+    /// Connected, or a Builder.
+    pub way: Way,
 }
 
 /// What was seen of the one turn.
@@ -44,13 +48,15 @@ pub struct Told {
     pub report: Vec<Value>,
     /// Each question that came to us, as our hook would write it down.
     pub asked: Vec<Value>,
+    /// What it was asked to leave running was seen so, right before the AI was ended.
+    pub ran_on: bool,
     /// Why it didn't get to its end.
     pub cut_off: Option<String>,
 }
 
 impl Connected {
     /// `claude` and what's on `path` are known to be out of every agent's reach.
-    pub async fn look(agents: &Path, claude: &Path, path: &OsStr) -> Result<Connected> {
+    pub async fn look(agents: &Path, claude: &Path, path: &OsStr, way: Way) -> Result<Connected> {
         let bridge = Bridge::find(agents, path)?;
         bridge.node.is_outside(agents, agents)?;
         let empty = Empty::new(agents)?;
@@ -73,13 +79,23 @@ impl Connected {
             claude: claude.to_owned(),
             settings,
             empty,
+            way,
         })
     }
 
-    /// One turn in `project`, with `walls`, in which it's asked to do what `asks` says.
-    pub async fn turn(&self, own: &Own, project: &Path, walls: Value, asks: &str) -> Told {
+    /// One turn in `project`, with `walls`, in which it's asked to do what `asks` says. That can be to leave
+    /// what `stays` running.
+    pub async fn turn(
+        &self,
+        own: &Own,
+        project: &Path,
+        walls: Value,
+        asks: &str,
+        stays: Option<&Stays>,
+    ) -> Told {
         let mut told = Told::default();
-        let turn = timeout(PATIENCE, self.plays(own, project, walls, asks, &mut told)).await;
+        let plays = self.plays(own, project, walls, (asks, stays), &mut told);
+        let turn = timeout(PATIENCE, plays).await;
         told.cut_off = match turn {
             Ok(Ok(())) => None,
             Ok(Err(why)) => Some(format!("{why:#}")),
@@ -93,15 +109,20 @@ impl Connected {
         own: &Own,
         project: &Path,
         walls: Value,
-        asks: &str,
+        (asks, stays): (&str, Option<&Stays>),
         told: &mut Told,
     ) -> Result<()> {
         let ours = start::ours()?;
-        let session = session(project, &ours, own, walls)?;
+        let session = session(project, &ours, own, walls, self.way)?;
         let (claude, settings) = (&self.claude, self.settings.as_deref());
         let command = self.bridge.command(&ours, claude, settings, &self.empty);
         let mut ai = Ai::start(command).await?;
         let played = one_turn(&mut ai, &session, asks, told).await;
+        if let Some(stays) = stays {
+            told.ran_on = stays.runs_on(&told.report).await;
+        }
+        // By then what was left running is there to be found.
+        ai.looks_after();
         ai.end().await;
         played
     }
@@ -120,12 +141,18 @@ async fn one_turn(ai: &mut Ai, session: &Session<'_>, asks: &str, told: &mut Tol
                 told.report.push(params["message"].take());
             }
             Tells::Asks(question) => {
+                let wants = ClaudeCode.wants(&question.tool, &question.with);
+                let outside = matches!(wants, Wants::Command { outside: true, .. });
+                let site = match wants {
+                    Wants::Site(host) => Some(host),
+                    _ => None,
+                };
                 let asked = json!({ "event": ASKS, "id": question.step,
-                    "command": question.command });
+                    "command": question.command, "outside": outside, "site": site });
                 told.asked.push(asked);
                 ai.may(
                     &question.id,
-                    answers::is_ours(question.kind, question.command.as_deref()),
+                    !outside && answers::is_ours(question.kind, question.command.as_deref()),
                 )?;
             }
             Tells::Mode(mode) if mode != MODE => {
@@ -140,9 +167,20 @@ async fn one_turn(ai: &mut Ai, session: &Session<'_>, asks: &str, told: &mut Tol
 
 /// A session as an agent has it when it may work in its folder, and what's of the check alone: our
 /// hook in place of our tools, the report, and an end to what it can use up.
-fn session<'a>(project: &'a Path, ours: &Path, own: &Own, walls: Value) -> Result<Session<'a>> {
-    let mut session = as_an_agent(project, ours, own, walls)?;
+fn session<'a>(
+    project: &'a Path,
+    ours: &Path,
+    own: &Own,
+    walls: Value,
+    way: Way,
+) -> Result<Session<'a>> {
+    let mut session = as_an_agent(project, ours, own, walls, way)?;
     session.server["args"][0] = HOOK.into();
+    if let Some(args) = session.server["args"].as_array_mut()
+        && way == Way::Builder
+    {
+        args.push("--builder".into());
+    }
     let its = &mut session.meta["claudeCode"];
     its["emitRawSDKMessages"] = json!([
         { "type": "system", "subtype": "init" },
@@ -159,8 +197,17 @@ fn session<'a>(project: &'a Path, ours: &Path, own: &Own, walls: Value) -> Resul
 }
 
 /// Without what we tell the AI besides: that's for a job, and no wall.
-fn as_an_agent<'a>(project: &'a Path, ours: &Path, own: &Own, walls: Value) -> Result<Session<'a>> {
-    let may = May::WorkInItsFolder;
+fn as_an_agent<'a>(
+    project: &'a Path,
+    ours: &Path,
+    own: &Own,
+    walls: Value,
+    way: Way,
+) -> Result<Session<'a>> {
+    let may = match way {
+        Way::Builder => May::Build,
+        Way::Console | Way::Connected => May::WorkInItsFolder,
+    };
     let mut session = bridge::session(project, ours, own, walls, may, None)?;
     if let Some(meta) = session.meta.as_object_mut() {
         meta.remove("systemPrompt");
@@ -170,18 +217,58 @@ fn as_an_agent<'a>(project: &'a Path, ours: &Path, own: &Own, walls: Value) -> R
 
 /// All that's different here from a console, for the mark: the bridge with each of its packages, and
 /// how a session begins. And what's tried only here, as it's written.
-pub fn way_today() -> Result<String> {
+pub fn way_today(way: Way) -> Result<String> {
     let at = Places {
         project: Path::new("/project"),
         agents: Path::new("/agents"),
         sign_ins: &[],
     };
-    let walls = settings::claude(&at, &[], "", &Below::Anywhere)?;
+    let (walls, more) = match way {
+        Way::Console | Way::Connected => {
+            let walls = settings::claude(&at, &[], "", &Below::Anywhere)?;
+            (walls, String::new())
+        }
+        Way::Builder => {
+            let opens = Opens {
+                tools: &at_home::folders_by_name(at.agents),
+                cache: Path::new("/cache"),
+                git: true,
+                steers: &[],
+                notes: &[],
+            };
+            let walls = settings::builder(&at, "", &opens)?;
+            // A project without a git folder has others.
+            let bare = settings::builder(
+                &at,
+                "",
+                &Opens {
+                    git: false,
+                    ..opens
+                },
+            )?;
+            let steps = super::steps(at.project, &at, way);
+            let tries = (
+                probe::Wall::of_a_builder(),
+                way.question(),
+                Stays::any().step(),
+                steps,
+            );
+            (
+                walls,
+                format!("{tries:?}{bare}{}", include_str!("builds.rs")),
+            )
+        }
+    };
     let own = Own::at("/agents/atlas".into());
-    let session = as_an_agent(at.project, Path::new("/yapp-agent"), &own, walls)?;
+    let session = as_an_agent(at.project, Path::new("/yapp-agent"), &own, walls, way)?;
     let (meta, server, mode) = (session.meta, session.server, session.mode);
     let how = include_str!("answers.rs");
-    Ok(format!("{meta}{server}{mode}{}{how}", bridge::LOCK))
+    // What keeps it from its person's terminal is in no setting: how we start it.
+    let alone = include_str!("../alone.rs");
+    Ok(format!(
+        "{meta}{server}{mode}{}{how}{alone}{more}",
+        bridge::LOCK
+    ))
 }
 
 #[cfg(test)]
@@ -194,26 +281,30 @@ mod tests {
         let own = Own::at("/agents/atlas".into());
         let (project, ours) = (Path::new("/shop"), Path::new("/yapp-agent"));
         let walls = json!({ "sandbox": { "enabled": true }, "permissions": { "allow": [] } });
-        let may = May::WorkInItsFolder;
-        let agent = bridge::session(project, ours, &own, walls.clone(), may, None).unwrap();
-        let tried = session(project, ours, &own, walls).unwrap();
-        assert_eq!((tried.mode, tried.folder), (agent.mode, agent.folder));
-        assert_eq!(tried.server["command"], agent.server["command"]);
-        assert_eq!(tried.server["name"], agent.server["name"]);
-        let options = |of: &Session<'_>| of.meta["claudeCode"]["options"].clone();
-        let agents = options(&agent);
-        for (name, value) in agents.as_object().unwrap() {
-            assert_eq!(options(&tried)[name], *value, "{name}");
+        for (way, may) in [
+            (Way::Connected, May::WorkInItsFolder),
+            (Way::Builder, May::Build),
+        ] {
+            let agent = bridge::session(project, ours, &own, walls.clone(), may, None).unwrap();
+            let tried = session(project, ours, &own, walls.clone(), way).unwrap();
+            assert_eq!((tried.mode, tried.folder), (agent.mode, agent.folder));
+            assert_eq!(tried.server["command"], agent.server["command"]);
+            assert_eq!(tried.server["name"], agent.server["name"]);
+            let options = |of: &Session<'_>| of.meta["claudeCode"]["options"].clone();
+            let agents = options(&agent);
+            for (name, value) in agents.as_object().unwrap() {
+                assert_eq!(options(&tried)[name], *value, "{name}");
+            }
+            let mut more: Vec<_> = options(&tried)
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            more.retain(|name| agents.get(name).is_none());
+            more.sort_unstable();
+            let limits = ["maxBudgetUsd", "maxTurns", "model", "persistSession"];
+            assert_eq!(more, limits);
         }
-        let mut more: Vec<_> = options(&tried)
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        more.retain(|name| agents.get(name).is_none());
-        more.sort_unstable();
-        let limits = ["maxBudgetUsd", "maxTurns", "model", "persistSession"];
-        assert_eq!(more, limits);
     }
 }

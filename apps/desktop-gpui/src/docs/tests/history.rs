@@ -850,3 +850,11 @@ fn in_sight_the_version_stays_so_as_someone_starts_to_write(cx: &mut TestAppCont
     f.keys("home");
     assert!(f.versions()[0].starts_with("Being written now"));
 }
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn the_history_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    f.can_be_walked("the history");
+}

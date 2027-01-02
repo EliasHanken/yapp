@@ -11,17 +11,15 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div,
-    prelude::FluentBuilder, px,
+    App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder,
+    px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::RememberedPeople;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{
-    ChannelId, Level, Power, ProfileColour, Role, Standing, Status, UserId, WorkspaceId,
-};
+use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 use yapp_protocol::reports::ReportGroupDto;
 use yapp_protocol::roles::RoleDto;
@@ -46,9 +44,13 @@ use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::list::FACE;
 use crate::ui::note::note;
-use crate::ui::problem::{outcome, problem};
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 use crate::workspace_apps::WorkspaceApps;
+
+#[cfg(test)]
+pub(crate) use invite_who::SOMEONE_NEW;
 
 /// Said when the channel a link was to open in is gone.
 const LANDING_GONE: &str =
@@ -61,6 +63,7 @@ mod event_settings;
 mod game_settings;
 mod github;
 mod invite_form;
+mod invite_who;
 mod listed;
 pub(crate) mod look;
 mod moderation;
@@ -563,7 +566,6 @@ impl RunPanel {
             self.target.standing.may(Power::ManageInvites),
             self.target.standing.may(Power::ManageEmoji),
         );
-        let owner = self.target.standing.level() == Level::Owner;
         if invites {
             self.refresh_landing_choices(cx);
         }
@@ -587,16 +589,7 @@ impl RunPanel {
                 true => Some(emoji::load(&client, workspace).await),
                 false => None,
             };
-            let sign_up = match owner {
-                // Not offered when the server can't say: making one would fail.
-                true => client
-                    .may_make_sign_up_links(workspace)
-                    .await
-                    .inspect_err(|e| log::warn!("asking about sign-up links: {e}"))
-                    .unwrap_or(false),
-                false => false,
-            };
-            (members, roles, in_channel, invites, emoji, sign_up)
+            (members, roles, in_channel, invites, emoji)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -605,14 +598,19 @@ impl RunPanel {
                     return;
                 }
                 match result {
-                    Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
+                    Ok((members, roles, in_channel, invites, emoji)) => {
                         if people_ask == this.people_asks {
                             this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
                         }
                         if channel_ask == this.channel_asks {
                             this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         }
-                        this.invite_form.set_allowed(sign_up);
+                        if let Some(listed) = &invites {
+                            let owner_may = listed.as_ref().ok().map(|l| l.owner_makes_accounts);
+                            this.invite_form.listed(owner_may);
+                            this.ask_who_may(cx);
+                        }
+                        let invites = invites.map(|listed| listed.map(|l| l.invites));
                         standing::fill(&mut this.invites, invites);
                         standing::fill(&mut this.emoji, emoji);
                     }
@@ -782,38 +780,6 @@ impl RunPanel {
         });
     }
 
-    /// Make the link the form describes and put it on the clipboard (it is never shown
-    /// or kept).
-    fn copy_invite_link(&mut self, cx: &mut Context<Self>) {
-        // The channel may have gone since it was picked: never make a link to nowhere.
-        if !self.refresh_landing_choices(cx) {
-            cx.notify();
-            return;
-        }
-        let (client, ws) = (self.client.clone(), self.target.workspace);
-        let invite = self.invite_form.request();
-        let note = invite_form::copied_note(&invite);
-        let job = self
-            .rt
-            .spawn(async move { client.create_workspace_invite(ws, &invite).await });
-        self._tasks.push(cx.spawn(async move |this, cx| {
-            let created = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.invite_note = Some(match created {
-                    Ok(Ok(created)) => {
-                        let local = crate::settings::local_link_note(&created.link);
-                        cx.write_to_clipboard(ClipboardItem::new_string(created.link));
-                        Ok(format!("{note}{local}"))
-                    }
-                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
-                    Err(e) => Err(e.to_string()),
-                });
-                this.load(cx);
-                cx.notify();
-            });
-        }));
-    }
-
     /// Whether you may undo what `maker` made here: yours, or that of someone below you or
     /// whose account is gone.
     fn may_undo(&self, maker: Option<UserId>) -> bool {
@@ -851,7 +817,7 @@ impl RunPanel {
         let c = t.colors;
         let now_s = now_ms() / 1000;
         let list = match invites {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No open links.")
@@ -862,10 +828,13 @@ impl RunPanel {
                     .enumerate()
                     .map(|(i, inv)| {
                         let invite = inv.clone();
-                        let kind = if inv.creates_accounts {
-                            "Account invite"
-                        } else {
-                            "Join link"
+                        let kind = match inv.creates_accounts {
+                            true => invite_who::SOMEONE_NEW,
+                            false => invite_who::WITH_AN_ACCOUNT,
+                        };
+                        let whose = match inv.creates_accounts {
+                            true => "someone new",
+                            false => "people with an account",
                         };
                         let maker = inv
                             .created_by
@@ -878,15 +847,19 @@ impl RunPanel {
                             inv.max_uses,
                             expires_label(inv.expires_at.unix_timestamp() - now_s)
                         );
+                        let revoke = format!("Revoke the link for {whose}, {detail}");
                         div()
                             .flex()
                             .items_center()
                             .gap(Theme::space(3))
                             .child(
+                                // In a small window the details go under what it is.
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .gap(Theme::space(2))
+                                    .flex_wrap()
+                                    .gap_x(Theme::space(2))
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
                                     .child(div().text_color(c.muted).child(detail)),
                             )
@@ -898,6 +871,8 @@ impl RunPanel {
                                         "Revoke",
                                         &t,
                                     )
+                                    .debug_selector(|| "revoke-link".to_owned())
+                                    .aria_label(SharedString::from(revoke))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| this.revoke_link(&invite, cx),
                                     ))
@@ -909,47 +884,14 @@ impl RunPanel {
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
             }
         };
-        let note = self.invite_note.clone().map(|r| outcome(r, &t));
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap(Theme::space(3))
-                .when(self.invite_form.offers_sign_up(), |d| {
-                    d.child(self.sign_up_switch(cx))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .child(div().text_color(c.muted).child("Opens in"))
-                        .child(self.landing_picker.clone()),
-                )
-                .child(
-                    div().flex().child(
-                        button::primary_button("copy-join-link", "Copy invite link", true, &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_invite_link(cx))),
-                    ),
-                )
-                .children(note)
+                .gap(Theme::space(4))
+                .child(self.render_making_a_link(cx))
                 .child(list),
         )
-    }
-
-    /// "Let people without an account sign up": the owner's, where the server allows it.
-    fn sign_up_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        check_row(
-            "invite-sign-up",
-            "Let people without an account sign up",
-            "Anyone with the link can make an account on this server.",
-            self.invite_form.sign_up(),
-            &self.theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.invite_form.toggle_sign_up();
-            cx.notify();
-        }))
     }
 }
 
@@ -1048,7 +990,7 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 /// known, with their roles if shown and their status, which bots have none of; actions are added as further children.
 pub(crate) fn person_row(
     user: &UserDto,
-    colour: Option<ProfileColour>,
+    agent: bool,
     roles: Option<gpui::AnyElement>,
     shown: Option<Status>,
     images: &ProfileImages,
@@ -1060,10 +1002,15 @@ pub(crate) fn person_row(
     let picture = user
         .avatar
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));
-    let picture = avatar::avatar_in(user, picture, ROW_AVATAR, colour);
+    let picture = match user.avatar {
+        None if agent => avatar::agents_ball(user.id, ROW_AVATAR, &c),
+        _ => avatar::avatar(user, picture, ROW_AVATAR),
+    };
     div().flex().items_center().gap(Theme::space(3)).child(
+        // As wide as what's left beside the buttons after it: long names are cut, not those.
         div()
             .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -1073,12 +1020,16 @@ pub(crate) fn person_row(
             })
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(user.display_name.clone()),
             )
             .when(user.bot, |d| d.child(crate::ui::pill::bot_tag(official, t)))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_color(c.muted)
                     .child(format!("@{}", user.username)),
             )
@@ -1285,6 +1236,9 @@ impl Paged for RunPanel {
         if left != tab {
             self.frame.turn_to(tab);
             self.error = None;
+            if tab == RunPage::Invites {
+                self.ask_again_who_may(cx);
+            }
         }
         self.setup_turned(left, tab, cx);
         cx.notify();
@@ -1410,9 +1364,8 @@ impl Render for RunPanel {
             let below = div().flex().flex_col().gap(Theme::space(2)).children(below);
             below.into_any_element()
         });
-        let name = format!("Run {}", self.target.workspace_name);
         let name = match pages::helps_run(self.target.standing, &self.client) {
-            true => name,
+            true => pages::settings_of(&self.target.workspace_name),
             false => self.target.workspace_name.clone(),
         };
         let shown = Shown {

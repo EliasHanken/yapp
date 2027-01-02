@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
@@ -30,6 +31,7 @@ mod watching;
 use super::announce::{Announcer, Answer, Claim, Outcome, Refusal};
 use super::camera::{RecentSpeakers, TileSize};
 use super::listening::Listening;
+use super::one_call;
 use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
@@ -71,6 +73,7 @@ const SHARE_START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Stopping one stops capture and takes the track out of the call.
 const SHARE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a stopped share waits for the server to take it back, before the next may start.
+/// Past that the server still hears of the stop first ([`Announcer`]).
 const TAKE_BACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long starting a share of `target` may take.
@@ -82,9 +85,20 @@ fn start_timeout(target: ShareTarget) -> Duration {
     }
 }
 
+/// A share the call receives.
+#[derive(Clone, Copy)]
+struct Received {
+    /// Since when it has been on, once known: another time is another share.
+    since: Option<OffsetDateTime>,
+    /// How loud its sound was last to play.
+    volume: ShareVolume,
+}
+
 /// A call that is up, and what it was last told.
 struct Live {
     room: ChannelId,
+    /// How many lines of your share it was told to send at most.
+    share_up_to: u32,
     /// Which stay there it's for ([`crate::voice::Voices::stay`]): the next gets a call of its own.
     stay: u64,
     call: Box<dyn Call>,
@@ -113,8 +127,8 @@ struct Live {
     shares: [LiveShare; 2],
     /// How often the first came to show something else since it started.
     switched: u64,
-    /// Which shares it receives, and how loud each one's sound was last to play.
-    watching: HashMap<ShareId, ShareVolume>,
+    /// Which shares it receives.
+    watching: HashMap<ShareId, Received>,
     /// The sound it plays that someone shares without a picture, and how loud.
     listening: Option<(Listening, ShareVolume)>,
     /// How it draws your own shares for you, where it does.
@@ -127,6 +141,8 @@ struct Live {
     camera_previewing: Option<SelfView>,
     /// The revision of your camera effect it was last given ([`effects::revision`]).
     look_rev: Option<u64>,
+    /// Goes last, once it has hung up: then another client's call may open the microphone.
+    _line: one_call::Line,
 }
 
 /// One of your shares in a call that is up.
@@ -826,6 +842,13 @@ impl Driver {
             let _ = reply.send(Err(ShareError::Busy));
             return;
         }
+        // The system's picker doesn't say what was picked, so that can't be told.
+        let others = (ShareSlot::BOTH.into_iter()).filter(|other| *other != slot);
+        let mut shown = others.filter_map(|other| live.shares[other.index()].shows());
+        if target != ShareTarget::SystemPicker && shown.any(|other| other == target) {
+            let _ = reply.send(Err(ShareError::AlreadyShared));
+            return;
+        }
         if asks == Asks::Switch {
             return self.switch_share(slot, target, reply);
         }
@@ -991,8 +1014,9 @@ impl Driver {
     /// ([`close_share`] follows that): mute, your camera and the rest go on meanwhile.
     ///
     /// It's over once the server took it back too: until then whoever watches it would see
-    /// and hear the next one as this one, without having opened it. Not while the server is
-    /// out of reach, which may last as long as the call.
+    /// and hear the next one as this one, without having opened it. That isn't waited for
+    /// longer than [`TAKE_BACK_TIMEOUT`], nor at all while the server is out of reach, which
+    /// may last as long as the call; it then hears of the stop before the next one.
     fn stop_share(&mut self, slot: ShareSlot, why: ShareStop) {
         let Some(live) = self.live.as_mut() else {
             return;
@@ -1065,19 +1089,18 @@ impl Driver {
         let Some(live) = self.live.as_mut().filter(|live| live.stay == stay) else {
             return;
         };
-        let gone: Vec<ShareId> = live
-            .watching
-            .keys()
-            .filter(|of| !watchable.contains_key(of))
-            .copied()
-            .collect();
-        for of in gone {
+        for of in no_longer_watched(&live.watching, &watchable) {
             live.watching.remove(&of);
             live.call.unwatch(&of.user.to_string(), of.slot);
             sh.calls.frames.close(of);
+            sh.calls.narrow.forget(of);
+        }
+        let up_to = company::your_share_up_to(sh);
+        if known && std::mem::replace(&mut live.share_up_to, up_to) != up_to {
+            live.call.share_up_to(up_to);
         }
         if !known {
-            for (of, volume) in &mut live.watching {
+            for (of, Received { volume, .. }) in &mut live.watching {
                 if std::mem::replace(volume, ShareVolume::SILENT) != ShareVolume::SILENT {
                     let silent = ShareVolume::SILENT;
                     live.call.set_share_volume(&of.user.to_string(), silent);
@@ -1094,9 +1117,9 @@ impl Driver {
                 true => share_volume::chosen(sh, of.user),
                 false => ShareVolume::SILENT,
             };
-            let before = live.watching.insert(of, volume);
+            let before = live.watching.insert(of, Received { since, volume });
             // The sound is the first's: opening the second leaves it as it is.
-            if before != Some(volume) && of.slot == ShareSlot::First {
+            if before.map(|b| b.volume) != Some(volume) && of.slot == ShareSlot::First {
                 live.call.set_share_volume(&of.user.to_string(), volume);
             }
             if before.is_some() {
@@ -1184,27 +1207,38 @@ impl Driver {
         let sh = &self.sh;
         let live = self.live.as_ref();
         let want = match live.and_then(|live| live.shares[slot.index()].shows()) {
-            Some(target) => Claim::Sharing(target.kind()),
+            Some(target) => Claim::Sharing {
+                kind: target.kind(),
+                sound: sh.calls.share_has_sound(slot),
+            },
             None => Claim::NotSharing,
         };
         // Only the device holding the seat knows what the server shows of its share.
-        let server = (sh.voice.here().is_some() && sh.voice.seats_known()).then(|| {
-            match sh.voice.of(sh.user.id).and_then(|seat| seat.share(slot)) {
-                Some(share) => Claim::Sharing(share.kind),
-                None => Claim::NotSharing,
-            }
+        let shown = (sh.voice.here().is_some() && sh.voice.seats_known())
+            .then(|| sh.voice.of(sh.user.id).and_then(|seat| seat.share(slot)));
+        let server = shown.map(|share| match share {
+            Some(share) => Claim::Sharing {
+                kind: share.kind,
+                sound: share.sound,
+            },
+            None => Claim::NotSharing,
         });
         let telling = &mut self.telling_shares[slot.index()];
         let claim = telling.announcer.next(want, server, Instant::now());
         telling.note_shown();
+        if let Some(share) = shown.flatten()
+            && telling.announcer.shows_the_last()
+        {
+            sh.calls.share_is_over(slot, share.since);
+        }
         let Some(claim) = claim else {
             return;
         };
         let sh = self.sh.clone();
         telling.announcing = Some(Box::pin(async move {
             let said = match claim {
-                Claim::Sharing(kind) => {
-                    let req = StartShareRequest { kind };
+                Claim::Sharing { kind, sound } => {
+                    let req = StartShareRequest { kind, sound };
                     sh.api.share_is_on(slot, &req).await
                 }
                 Claim::NotSharing => sh.api.stop_share(slot).await,
@@ -1212,6 +1246,21 @@ impl Driver {
             answer_of(said)
         }));
     }
+}
+
+/// Of the shares the call receives, those that aren't among the `watchable` any more. Also one
+/// whose next was opened before the call was told that it's over: it lets go of that first.
+fn no_longer_watched(
+    received: &HashMap<ShareId, Received>,
+    watchable: &share::Watching,
+) -> Vec<ShareId> {
+    let goes_on = |of: &ShareId, known: &Received| {
+        let now = watchable.get(of);
+        now.is_some_and(|since| share::same(known.since, *since))
+    };
+    let all = received.iter();
+    let over = all.filter(|(of, known)| !goes_on(of, known));
+    over.map(|(of, _)| *of).collect()
 }
 
 /// How the server's answer to telling it about a share reads.
@@ -1253,12 +1302,26 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 /// Where the engine hands the frames of the share `of`, from now on: the app is told of them.
-fn frames_of(sh: &Shared, of: ShareId) -> ShareFrames {
+fn frames_of(sh: &Arc<Shared>, of: ShareId) -> ShareFrames {
     let watch = sh.calls.frames.open(of);
     let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
-    ShareFrames::new(move |frame| {
+    let narrow = sh.calls.narrow.clone();
+    let frames = ShareFrames::new(move |frame| {
+        if narrow.came(of, &frame) {
+            let _ = events.send(ClientEvent::ShareMadeSmaller { share: of });
+        }
         if slots.put(of, watch, frame) {
             let _ = events.send(ClientEvent::ShareFrame { share: of });
+        }
+    });
+    // The call holds on to this, and must not to the client.
+    let sh = Arc::downgrade(sh);
+    frames.heard_stopping(move || {
+        let Some(sh) = sh.upgrade() else { return };
+        let asked = sh.calls.shown_up_to(of).is_some();
+        if (sh.calls.narrow).stopped(of, asked, std::time::Instant::now()) {
+            tracing::info!("a large shared screen kept stopping: asking for a smaller one");
+            sh.calls.command(CallCommand::Follow);
         }
     })
 }
@@ -1313,6 +1376,10 @@ async fn connect(
     if sh.voice.joining() == Some(room) {
         return Err(NoCall::Joining);
     }
+    // You're in a call of another server's, or its client is about to hear that you left.
+    let Some(line) = sh.calls.one_call().line(sh).await else {
+        return Err(NoCall::Moved);
+    };
     let started = Instant::now();
     // Known before anyone is heard: someone you've blocked is muted from the start.
     let (pass, ()) = tokio::join!(voice::media_grant(sh), blocks_read(sh));
@@ -1345,6 +1412,7 @@ async fn connect(
         url: pass.url,
         token: pass.token,
         microphone: pass.sources.contains(&MediaSource::Microphone),
+        share_max_kbps: pass.share_max_kbps,
     };
     let connecting = engine.connect(pass, controls, volumes.clone(), devices.clone(), events);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
@@ -1364,6 +1432,7 @@ async fn connect(
             switch_failed(sh, DeviceKind::Output, output.err().map(|e| e.to_string()));
             Ok(Live {
                 room,
+                share_up_to: super::share::USUAL_LINES,
                 stay,
                 call,
                 events: receiver,
@@ -1386,6 +1455,7 @@ async fn connect(
                 cameras: HashMap::new(),
                 camera_previewing: None,
                 look_rev: None,
+                _line: line,
             })
         }
         Ok(Err(e @ CallError::Devices(_))) => {
@@ -1572,7 +1642,7 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
 
 /// Whether you hear nothing of the call: by choice, or while you record.
 pub(crate) fn deafened(sh: &Shared) -> bool {
-    sh.voice.choice().self_deaf || sh.calls.quiet.now() == Some(CallQuiet::Everything)
+    sh.voice.choice().self_deaf || sh.calls.one_call().quiet().now() == Some(CallQuiet::Everything)
 }
 
 /// Done once it's known whom you've blocked: at once, but for the first call on a new
@@ -1784,6 +1854,32 @@ impl Retry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_is_let_go_when_its_closed_and_when_the_next_one_is_opened() {
+        let began = |second| Some(OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second));
+        let of = ShareId::from(UserId::new());
+        let lets_go = |known, now: Option<Option<OffsetDateTime>>| {
+            let volume = ShareVolume::FULL;
+            let received = HashMap::from([(
+                of,
+                Received {
+                    since: known,
+                    volume,
+                },
+            )]);
+            let watchable = now.map(|since| (of, since)).into_iter().collect();
+            no_longer_watched(&received, &watchable) == [of]
+        };
+        assert!(lets_go(began(1), None), "closed, or over");
+        assert!(!lets_go(began(1), Some(began(1))));
+        assert!(lets_go(began(1), Some(began(2))), "the next one");
+        assert!(!lets_go(None, Some(began(1))), "known only now");
+        assert!(
+            !lets_go(began(1), Some(None)),
+            "its sharer is on the way back"
+        );
+    }
 
     #[test]
     fn retries_wait_longer_each_time_up_to_a_cap() {

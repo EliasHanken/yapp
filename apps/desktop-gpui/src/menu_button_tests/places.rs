@@ -13,15 +13,15 @@ use yapp_protocol::scheduled::ScheduledMessageDto;
 use yapp_protocol::sections::SectionDto;
 
 use super::{click, middle_of, open_now, problem_with, toggles};
+use crate::at_rest;
 use crate::call_controls::shell_tests::in_call;
 use crate::call_menu::shell_tests::with_devices;
 use crate::channel_events::testing::an_event;
-use crate::send_menu::SendPage;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 
 /// #general with a message of Kim's that names Kim, a poll and an event of yours, one message
 /// of yours waiting to be sent, and a section you may arrange. The Details are open.
-fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
+pub(crate) fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
     let mut home = workspace("Home", Role::Owner, &["general", "design"]);
     let section = SectionId::new();
     home.sections = vec![SectionDto {
@@ -110,12 +110,9 @@ fn in_a_channel(cx: &mut TestAppContext) {
     for button in [
         "workspace-name".to_owned(),
         format!("section-menu-{section}"),
-        "composer-actions-button".into(),
         "composer-add".into(),
-        "composer-format".into(),
         "composer-emoji".into(),
         "composer-scheduled".into(),
-        "send-options".into(),
         format!("poll-more-{poll}"),
         format!("event-more-{event}"),
         format!("play-more-{card}"),
@@ -134,6 +131,31 @@ fn in_a_channel(cx: &mut TestAppContext) {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A menu, a list or a card from a button rests once it's there, and when it's gone.
+#[gpui::test]
+fn what_a_button_opens_rests(cx: &mut TestAppContext) {
+    let (mut o, section) = general(cx);
+    at_rest::watch(&o.shell, o.cx);
+    let (poll, event) = (message_of(&mut o, 1), message_of(&mut o, 2));
+    let mut wrong = Vec::new();
+    for button in [
+        "workspace-name".to_owned(),
+        format!("section-menu-{section}"),
+        "composer-add".into(),
+        "composer-emoji".into(),
+        "composer-scheduled".into(),
+        format!("poll-more-{poll}"),
+        format!("event-more-{event}"),
+    ] {
+        let at = middle_of(o.cx, &button);
+        click(o.cx, at);
+        wrong.extend(at_rest::wrongs(o.cx, &format!("{button}, open"), &[]));
+        click(o.cx, at);
+        wrong.extend(at_rest::wrongs(o.cx, &format!("{button}, closed"), &[]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[gpui::test]
 fn one_press_on_another_button_closes_the_first_and_opens_the_second(cx: &mut TestAppContext) {
     let (mut o, _) = general(cx);
@@ -141,12 +163,9 @@ fn one_press_on_another_button_closes_the_first_and_opens_the_second(cx: &mut Te
     let (poll, event) = (format!("poll-more-{poll}"), format!("event-more-{event}"));
     let mut wrong = Vec::new();
     for (first, second) in [
-        ("composer-add", "send-options"),
-        // Two pages of the same menu.
-        ("composer-scheduled", "send-options"),
-        ("send-options", "composer-scheduled"),
+        ("composer-add", "composer-scheduled"),
         (poll.as_str(), event.as_str()),
-        ("workspace-name", "send-options"),
+        ("workspace-name", "composer-scheduled"),
     ] {
         let (a, b) = (middle_of(o.cx, first), middle_of(o.cx, second));
         click(o.cx, b);
@@ -194,23 +213,9 @@ fn someone_in_a_voice_room(cx: &mut TestAppContext) {
     o.cx.simulate_mouse_down(at, right, Default::default());
     o.cx.simulate_mouse_up(at, right, Default::default());
     assert_ne!(open_now(o.cx), before);
-    click(o.cx, at);
+    // Beside the menu: its corner is at the pointer, and a press there is on the menu.
+    click(o.cx, at - gpui::point(gpui::px(40.0), gpui::px(0.0)));
     assert_eq!(open_now(o.cx), before);
-}
-
-/// ⌘J's "Send later" opens the menu of Send's options on another page than their button does.
-#[gpui::test]
-fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
-    let (mut o, _) = general(cx);
-    let button = middle_of(o.cx, "send-options");
-    let before = open_now(o.cx);
-    o.shell(|s, window, cx| s.toggle_send_menu(SendPage::Later, None, window, cx));
-    o.cx.run_until_parked();
-    assert_ne!(open_now(o.cx), before);
-    click(o.cx, button);
-    assert_eq!(open_now(o.cx), before);
-    click(o.cx, button);
-    assert_ne!(open_now(o.cx), before, "the next press opens them");
 }
 
 /// Only a left press goes on to click the button, so only that one is kept.
@@ -218,7 +223,7 @@ fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
 fn a_right_press_on_the_button_does_not_cost_the_next_left_one(cx: &mut TestAppContext) {
     let (o, _) = general(cx);
     let mut wrong = Vec::new();
-    for button in ["composer-actions-button", "composer-add", "send-options"] {
+    for button in ["composer-add", "composer-scheduled"] {
         let at = middle_of(o.cx, button);
         click(o.cx, at);
         let wanted = open_now(o.cx);

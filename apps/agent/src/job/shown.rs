@@ -7,6 +7,7 @@ use yapp_domain::DocId;
 
 use super::{By, Ended, How, Job, Outcome, Theirs, Why};
 use crate::command::{Does, Program, Use};
+use crate::plans::ends_with_steps;
 
 /// The most steps that are shown. The others are counted.
 const STEPS: usize = 6;
@@ -76,6 +77,7 @@ fn steps(job: &Job) -> Vec<String> {
     let line = |step: &super::Step| {
         let title = step.title.as_str();
         match step.how {
+            _ if step.failed => format!("✗ {title} (didn't work)"),
             How::Past => format!("✓ {title}"),
             How::Now => format!("**… {title}**"),
             How::Open => format!("○ {title}"),
@@ -89,7 +91,7 @@ fn steps(job: &Job) -> Vec<String> {
 }
 
 fn foot(job: &Job, took: Duration, beside: Beside) -> String {
-    let past = job.steps.iter().filter(|step| step.how == How::Past);
+    let past = job.steps.iter().filter(|step| step.is_done());
     let mut parts = Vec::new();
     if !job.steps.is_empty() {
         parts.push(format!("{} of {}", past.count(), job.steps.len()));
@@ -238,6 +240,71 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> Str
 /// Under a [`result`] that's cut.
 pub const ON_THE_PAGE: &str = "The whole of it is on the page.";
 
+/// A Build that it may not do.
+pub const CANT_BUILD: &str = "I can only read for now, so I build nothing. My computer says why.";
+
+/// Under each plan, and under nothing else that it says. An answer could end with a mere "Shall I?", and
+/// would be taken for a plan that was forgotten ([`Plans::sees`](crate::plans::Plans::sees)).
+pub const SHALL_I: &str = "Shall I build this?";
+/// Under what was to be a plan. All of it was read, so whoever answers it with Build gives an order like
+/// any other.
+const NO_PLAN: &str =
+    "I can't build from this, as it doesn't end with its steps. Ask me for a plan again.";
+/// Under a plan that's cut. Nobody read its end, and the AI still knows it, so a Build that answers this
+/// starts nothing ([`Plans::sees`](crate::plans::Plans::sees)).
+pub const CUT: &str =
+    "I can't build from this, as it's too long to show whole. Ask me for a shorter plan.";
+/// To a Build that answers something else, or a plan that isn't as it was.
+pub const ASK_ANEW: &str = "That isn't a plan that I can build from: it was changed or deleted, or it \
+    isn't mine, or not for you. I started nothing. Ask me for a plan again.";
+
+/// What's said of a plan, and whether one can build from it.
+pub fn plan(said: &Theirs, is_whole: bool) -> (String, bool) {
+    let (under, is_one) = match ends_with_steps(said.as_str()) {
+        _ if !is_whole => (CUT, false),
+        true => (SHALL_I, true),
+        false => (NO_PLAN, false),
+    };
+    (format!("{}\n\n{under}", said.as_str()), is_one)
+}
+
+/// What an agent has in place of what it should.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instead {
+    /// Somebody chose that with their order. Else it should have had its usual one.
+    pub was_chosen: bool,
+    pub is_usual: bool,
+}
+
+impl Instead {
+    fn takes(self) -> &'static str {
+        if self.is_usual {
+            "my usual one"
+        } else {
+            "another one"
+        }
+    }
+}
+
+/// The model that it works with isn't the one that somebody chose, or its usual one. Everybody in the
+/// channel reads this, and what there is to choose from is for its owner alone, so it names none.
+pub fn another_model(instead: Instead) -> String {
+    let wanted = match instead.was_chosen {
+        true => "the model you chose",
+        false => "my usual model",
+    };
+    format!("I can't take {wanted}, so I take {}.", instead.takes())
+}
+
+/// The same of how hard it thinks.
+pub fn another_effort(instead: Instead) -> String {
+    let wanted = match instead.was_chosen {
+        true => "at the level you chose",
+        false => "at my usual level",
+    };
+    format!("I can't think {wanted}, so I take {}.", instead.takes())
+}
+
 /// What the AI is told of what it says.
 pub const SEEN: &str = "Your person sees it.";
 
@@ -257,7 +324,7 @@ pub fn cant_go_on(why: &str) -> String {
 /// What's said of `why` in place of a result.
 pub fn why(why: Why) -> String {
     match why {
-        Why::Instead(said) => said,
+        Why::Instead(said) | Why::Itself(said) => said,
         Why::Unsafe(why) => format!("I can't go on. {why} What I made so far is still there."),
     }
 }
@@ -265,13 +332,20 @@ pub fn why(why: Why) -> String {
 pub const DIED: &str = "the AI on my computer ended in the middle.";
 pub const WONT_START: &str = "the AI on my computer doesn't start. It says there why.";
 pub const REFUSED: &str = "the AI won't do this one.";
+/// Its folder can't be looked through in time. Another try may do.
+pub const FOLDER_TOO_BIG: &str = "looking through my folder for new git folders takes too long. My \
+    computer says what helps. Or write to me again in a minute.";
 pub const TOO_LONG: &str = "this was too long for one go. Write to me and I take it up from here.";
 /// Of the kind that no result silences, like the next one.
 pub const LEFT_ITS_WALLS: &str = "The AI on my computer switched to a way of working that I don't \
     allow, so I ended it.";
-/// What a job that goes on after [`refuses_all`] comes to.
-pub const REFUSED_ALL: &str = "Something wasn't right on my computer, so my program refused my steps. \
+/// What a job comes to after [`refuses_all`], also if its last step was over by then.
+pub const REFUSED_ALL: &str = "Something isn't right on my computer, so my program refuses my steps now. \
     The channel says what.";
+
+/// At the end of a job, where names came along that no wall holds.
+pub const CAME_ALONG: &str = "Files that can steer your tools are new in my folder or changed, such as notes \
+    for AIs or an editor's settings. My computer says which. Look at them before you open the folder.";
 
 /// To the message of a job that was going on when the program ended.
 pub fn cut_off(ago: Duration) -> String {
@@ -311,7 +385,7 @@ pub fn asks(owner: &str) -> String {
     )
 }
 
-/// The question itself, at the computer: what it `does` as far as we know it, what the AI says that
+/// The question itself, at the computer, of a command that can reach what `reaches` says: what it `does` as far as we know it, what the AI says that
 /// it's for, and what it can reach. Then `command` as it would run. If all that it does is told, that
 /// comes beside the question instead, for those who want to see it.
 pub fn asks_here(
@@ -319,6 +393,7 @@ pub fn asks_here(
     does: &Does,
     what_for: Option<&str>,
     command: &Marked,
+    reaches: &str,
 ) -> (String, Option<String>) {
     let name = quoted(name);
     let (wants, is_all) = wants(does);
@@ -329,15 +404,8 @@ pub fn asks_here(
             in_its_words(what_for)
         );
     }
-    said += REACHES;
-    let lines = match command.lines {
-        1 => "1 line".to_owned(),
-        lines => format!("{lines} lines"),
-    };
-    let rows = format!(
-        "The command has {lines}. Each begins with | here, and goes on with +:\n\n{}",
-        command.rows.join("\n")
-    );
+    said += reaches;
+    let rows = command.told();
     match is_all {
         true => (said, Some(rows)),
         false => (format!("{said}\n{rows}\n"), None),
@@ -346,7 +414,7 @@ pub fn asks_here(
 
 /// What holds for every command, whatever it says of itself. None is asked about before each of these
 /// walls was tried on this computer, and held.
-const REACHES: &str = "It can change only its folder and temporary files, and that can't be undone \
+pub const REACHES: &str = "It can change only its folder and temporary files, and that can't be undone \
     from here. It has no internet, and can't read your other files in your home folder.";
 
 /// What it does, after "wants to", and whether that's all of it.
@@ -469,7 +537,7 @@ fn used_to(to: &Use) -> String {
 }
 
 /// The first few of `all`, and whether nothing of them is left out.
-fn names(all: &[String]) -> (String, bool) {
+pub(super) fn names(all: &[String]) -> (String, bool) {
     const SHOWN: usize = 4;
     let first: Vec<_> = all.iter().take(SHOWN).map(|name| quoted(name)).collect();
     let first = first.join(", ");
@@ -527,7 +595,7 @@ pub fn titled(title: &str) -> String {
 
 /// What it says of something of its own, on one line of its own words. Not in rows like a command's or a
 /// title's: it could be taken for more of that.
-fn in_its_words(text: &str) -> String {
+pub(super) fn in_its_words(text: &str) -> String {
     let rows = titled(text);
     let rows = rows.lines().filter_map(|row| row.get(2..));
     rows.map(|row| format!("> {row}"))
@@ -601,12 +669,38 @@ pub struct Marked {
 
 /// What's on a screen at once, with our own words. More would push its beginning away.
 const ROWS: usize = 16;
-/// So that no terminal breaks a row by itself, where no mark would stand.
+/// How much of it stands in a row, in a window as wide as most.
 const COLUMNS: usize = 72;
+/// The longest that one character is shown as: `\u{10ffff}`.
+const LONGEST: usize = 10;
+
+/// How much of it fits in a row of a window that's `wide`, or 0 where nobody knows. So that no terminal
+/// breaks a row by itself, where no mark would stand. Nothing where not even one character fits.
+fn fits(wide: u16) -> Option<usize> {
+    if wide == 0 {
+        return Some(COLUMNS);
+    }
+    // Beside our mark and its space. The last column stays free: some break a row once it's full.
+    let left = usize::from(wide).saturating_sub(3);
+    (left >= LONGEST).then(|| left.min(COLUMNS))
+}
+
+/// How wide the window is where questions are asked.
+fn window() -> u16 {
+    #[cfg(unix)]
+    let wide = rustix::termios::tcgetwinsize(std::io::stderr()).map_or(0, |size| size.ws_col);
+    #[cfg(not(unix))]
+    let wide = 0;
+    wide
+}
 
 impl Marked {
-    /// Nothing if it's too long to be read.
+    /// For the window as it is now. Nothing if it's too long to be read there.
     pub fn new(command: &str) -> Option<Marked> {
+        Marked::in_rows_of(fits(window())?, command)
+    }
+
+    fn in_rows_of(columns: usize, command: &str) -> Option<Marked> {
         let mut rows = Vec::new();
         let mut lines = 0;
         for line in command.split('\n') {
@@ -617,7 +711,7 @@ impl Marked {
                 // One that isn't ASCII can take the room of two.
                 let takes = shown.chars().map(|c| if c.is_ascii() { 1 } else { 2 });
                 let takes: usize = takes.sum();
-                if wide + takes > COLUMNS {
+                if wide + takes > columns {
                     rows.push(std::mem::replace(&mut row, String::from("+ ")));
                     wide = 0;
                 }
@@ -630,6 +724,22 @@ impl Marked {
             }
         }
         Some(Marked { rows, lines })
+    }
+
+    pub(super) fn rows(&self) -> String {
+        self.rows.join("\n")
+    }
+
+    /// The rows, and how many lines they are.
+    pub(super) fn told(&self) -> String {
+        let lines = match self.lines {
+            1 => "1 line".to_owned(),
+            lines => format!("{lines} lines"),
+        };
+        format!(
+            "The command has {lines}. Each begins with | here, and goes on with +:\n\n{}",
+            self.rows()
+        )
     }
 }
 
@@ -656,13 +766,22 @@ pub fn how_it_is(job: Option<&Job>, took: Duration, beside: Beside, silent: Dura
         return "Nothing runs. Write to me what you'd like.".to_owned();
     };
     let of = |how: How| job.steps.iter().filter(move |step| step.how == how);
-    let past: Vec<_> = of(How::Past).map(|step| step.title.as_str()).collect();
+    let (failed, past): (Vec<_>, Vec<_>) = of(How::Past).partition(|step| step.failed);
+    let titles = |steps: &[&super::Step]| {
+        let titles = steps.iter().map(|step| step.title.as_str());
+        titles.collect::<Vec<_>>().join(", ")
+    };
     let mut lines = vec![promise(job)];
     if !past.is_empty() {
-        lines.push(format!("Behind me: {}", past.join(", ")));
+        lines.push(format!("Behind me: {}", titles(&past)));
     }
-    if let Some(now) = of(How::Now).next() {
-        lines.push(format!("Now: {}", now.title.as_str()));
+    if !failed.is_empty() {
+        lines.push(format!("Didn't work: {}", titles(&failed)));
+    }
+    // With helpers there can be several.
+    let now: Vec<_> = of(How::Now).collect();
+    if !now.is_empty() {
+        lines.push(format!("Now: {}", titles(&now)));
     }
     if let Some(ready) = &job.ready {
         lines.push(format!("Ready to look at: {}", ready.as_str()));
@@ -693,6 +812,8 @@ pub const NOTHING_RUNS: &str = "Nothing runs, so there's nothing to stop.";
 pub const STOPPED_EARLY: &str = "Stopped.";
 pub const PASSED_ON: &str = "That's passed on from elsewhere, so I don't take it as your word.";
 pub const CHANGED: &str = "That message was changed, so I leave it. Write it again as a new one.";
+pub const MAYBE_DONE: &str = "My work ended right when this came, and I can't tell whether it still \
+    got in. Look at what I made, and write it again if it's missing.";
 pub const OLD: &str = "That's a while ago, so I leave it. Write it again if you want it.";
 pub const UNSIGNED: &str = "I take signed orders only, and this one has no signature.";
 pub const UNKEPT: &str = "I couldn't write that order down on my computer, so I leave it. Its disk \
@@ -722,7 +843,7 @@ mod tests {
     #[test]
     fn the_work_is_a_promise_and_a_plan() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 3 })).unwrap();
+        job.is_at(&json!({ "step": 3 }), false, &[]).unwrap();
         let beside = Beside {
             helpers: 2,
             ..Beside::default()
@@ -751,7 +872,7 @@ mod tests {
         let titles: Vec<_> = (1..=11).map(|n| format!("Part {n}")).collect();
         job.plans(titles.iter().map(|title| (title.as_str(), How::Open)), &[]);
         for (at, first, last) in [(1, 1, 6), (5, 4, 9), (11, 6, 11)] {
-            job.is_at(&json!({ "step": at })).unwrap();
+            job.is_at(&json!({ "step": at }), false, &[]).unwrap();
             let lines = steps(&job);
             assert_eq!(lines.len(), STEPS + 1);
             assert!(lines[0].contains(&format!("Part {first}")), "{lines:?}");
@@ -759,7 +880,7 @@ mod tests {
             assert_eq!(lines[6], "and 5 more");
         }
         for not in [json!({}), json!({ "step": 0 }), json!({ "step": 12 })] {
-            job.is_at(&not).unwrap_err();
+            job.is_at(&not, false, &[]).unwrap_err();
         }
     }
 
@@ -806,7 +927,7 @@ mod tests {
     #[test]
     fn a_step_that_wasnt_allowed_gets_no_tick() {
         let mut job = trip();
-        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step })).unwrap();
+        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step }), false, &[]).unwrap();
         at(&mut job, 2);
         job.is_refused();
         at(&mut job, 3);
@@ -831,10 +952,54 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_didnt_work_isnt_shown_as_done() {
+        let mut job = trip();
+        let with = json!({ "step": 2, "instead": "✓ Ask everybody" });
+        job.is_at(&with, false, &[]).unwrap();
+        let is = [
+            "✓ The trains",
+            "✗ Which days fit everybody (didn't work)",
+            "**… Ask everybody**",
+            "○ Places to stay",
+            "○ What it costs",
+        ];
+        assert_eq!(steps(&job), is);
+        let says = work(&job, MINUTES, Beside::default());
+        assert!(says.ends_with("\n1 of 5 · 6 minutes"), "{says}");
+        let says = how_it_is(Some(&job), MINUTES, Beside::default(), Duration::ZERO);
+        let is = "Behind me: The trains\nDidn't work: Which days fit everybody\nNow: Ask everybody";
+        assert!(says.contains(is), "{says}");
+    }
+
+    #[test]
+    fn a_narrow_window_breaks_no_row_by_itself() {
+        let long = format!("ls{}; rm -r .", " ".repeat(60));
+        for wide in [40, 24] {
+            let columns = fits(wide).unwrap();
+            let rows = Marked::in_rows_of(columns, &long).unwrap().rows;
+            assert!(rows.len() > 1, "{rows:#?}");
+            assert!(rows.iter().all(|row| row.len() < usize::from(wide)));
+            assert!(rows[1..].iter().all(|row| row.starts_with("+ ")));
+        }
+        let hidden = Marked::in_rows_of(fits(13).unwrap(), "a\u{10ffff}b").unwrap();
+        assert_eq!(hidden.rows(), "| a\n+ \\u{10ffff}\n+ b");
+        // More rows are too many sooner.
+        let longer = "x".repeat(800);
+        assert!(Marked::in_rows_of(fits(80).unwrap(), &longer).is_some());
+        assert!(Marked::in_rows_of(fits(40).unwrap(), &longer).is_none());
+
+        assert_eq!(fits(0), Some(COLUMNS), "nobody knows");
+        assert_eq!(fits(200), Some(COLUMNS));
+        assert_eq!(fits(75), Some(COLUMNS));
+        assert_eq!(fits(74), Some(COLUMNS - 1));
+        assert_eq!(fits(12), None);
+    }
+
+    #[test]
     fn nothing_of_a_command_hides_in_its_question() {
         let asked = |command: &str| {
             let command = Marked::new(command)?;
-            Some(asks_here("Atlas", &Does::Unclear, None, &command).0)
+            Some(asks_here("Atlas", &Does::Unclear, None, &command, REACHES).0)
         };
         let one = asked("make it").unwrap();
         assert!(one.contains("The command has 1 line."), "{one}");
@@ -891,7 +1056,7 @@ mod tests {
     #[test]
     fn a_question_says_in_plain_words_what_it_does() {
         let command = Marked::new("the command").unwrap();
-        let asks = |does: &Does, what_for| asks_here("Skipper", does, what_for, &command);
+        let asks = |does: &Does, what_for| asks_here("Skipper", does, what_for, &command, REACHES);
         let files =
             |names: &[&str]| -> Vec<String> { names.iter().map(|one| (*one).to_owned()).collect() };
         let partly = |changes: &[&str], programs: &[&str], unclear: &[&str]| Does::Partly {
@@ -1079,7 +1244,7 @@ mod tests {
     #[test]
     fn how_we_are_doing_is_known_here() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 2 })).unwrap();
+        job.is_at(&json!({ "step": 2 }), false, &[]).unwrap();
         let beside = Beside {
             asks: true,
             ..Beside::default()

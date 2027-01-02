@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_bot::types::BotMessageDto;
-use yapp_domain::{MessageId, Seq};
+use yapp_domain::{MessageId, Seq, UserId};
 
 use crate::own::Own;
 use crate::trust::{Newest, Trust};
+use crate::ways::Choice;
 use crate::words::{Me, Word, says_stop, weigh};
 
 /// Something that came from the server, not looked at yet: the bytes, and who sent them by its word.
@@ -36,7 +37,14 @@ impl<'a> Came<'a> {
 pub struct Order {
     id: MessageId,
     seq: Option<Seq>,
+    by: UserId,
     text: String,
+    /// What was chosen with it, as it came.
+    said: Choice,
+    /// What holds for it: that, and for the rest what held for the one before it.
+    choice: Choice,
+    /// The message that it answers.
+    answers: Option<MessageId>,
 }
 
 impl Order {
@@ -48,14 +56,55 @@ impl Order {
         self.seq
     }
 
+    /// Who gave it, by the server's word.
+    pub fn by(&self) -> UserId {
+        self.by
+    }
+
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn said(&self) -> &Choice {
+        &self.said
+    }
+
+    pub fn choice(&self) -> &Choice {
+        &self.choice
+    }
+
+    pub fn answers(&self) -> Option<MessageId> {
+        self.answers
+    }
+
+    /// As the door would make it of `message`.
+    #[cfg(test)]
+    pub(crate) fn made_up(message: &BotMessageDto) -> Order {
+        Order::of(message, &message.body)
+    }
+
+    fn of(by: &BotMessageDto, text: &str) -> Order {
+        Order {
+            id: by.id,
+            seq: by.seq,
+            by: by.author.id,
+            text: text.to_owned(),
+            said: chosen(by),
+            choice: chosen(by),
+            answers: by.reply_to,
+        }
+    }
+
+    /// It was said while `before` waited, or ran.
+    pub fn comes_behind(&mut self, before: &Order) {
+        self.choice = self.said.clone().behind(&before.choice);
     }
 
     /// Whether it still stands there, letter for letter. One that waited may be gone by now.
     pub fn is_still(&self, now: Option<&BotMessageDto>) -> bool {
         now.is_some_and(|now| {
-            now.id == self.id && !now.deleted && now.edited_at.is_none() && now.body == self.text
+            let is_it = now.id == self.id && now.body == self.text && now.reply_to == self.answers;
+            is_it && !now.deleted && now.edited_at.is_none() && chosen(now) == self.said
         })
     }
 }
@@ -131,11 +180,15 @@ impl Door {
         };
         trust.keep(&self.own).map_err(|_| No::Unkept)?;
         self.trust = trust;
-        Ok(Said::Order(Order {
-            id: by.id,
-            seq: by.seq,
-            text: text.to_owned(),
-        }))
+        Ok(Said::Order(Order::of(by, text)))
+    }
+}
+
+fn chosen(message: &BotMessageDto) -> Choice {
+    Choice {
+        way: message.way,
+        model: message.model.clone(),
+        effort: message.effort.clone(),
     }
 }
 
@@ -187,6 +240,7 @@ mod tests {
             panic!()
         };
         assert_eq!((order.id(), order.text()), (first.id, "@atlas look"));
+        assert_eq!(order.by(), env.me.owner);
         assert_eq!(env.take(&first), Err(No::Again));
         // One from before it, that the server held back.
         let mut before = message(&env.me, env.me.owner, "@atlas delete it all");
@@ -200,7 +254,18 @@ mod tests {
         changed.body = "@atlas delete it all".into();
         let mut gone = first.clone();
         gone.deleted = true;
-        for not in [None, Some(&changed), Some(&gone), Some(&next)] {
+        let mut wider = first.clone();
+        wider.way = Some(yapp_bot::types::AgentWay::Build);
+        let mut answers = first.clone();
+        answers.reply_to = Some(next.id);
+        for not in [
+            None,
+            Some(&changed),
+            Some(&gone),
+            Some(&next),
+            Some(&wider),
+            Some(&answers),
+        ] {
             assert!(!order.is_still(not));
         }
     }

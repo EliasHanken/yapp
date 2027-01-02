@@ -16,8 +16,8 @@ use yapp_agent::trust::Trust;
 use yapp_domain::ClientMessageId;
 
 use crate::check::{
-    PROXY, as_if_all_were_tried, as_if_the_shell_was_lost, as_if_with_a_gap, check_connected,
-    outside,
+    PROXY, as_if_a_builders_were_tried, as_if_all_were_tried, as_if_the_shell_was_lost,
+    as_if_with_a_gap, check_builder, check_connected, outside,
 };
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
@@ -47,18 +47,38 @@ impl Drop for Work {
 
 impl Work {
     pub async fn new(pool: &PgPool) -> Work {
+        Work::with(pool, false).await
+    }
+
+    /// Forge as a Builder, with its walls tried.
+    #[cfg(target_os = "macos")]
+    pub async fn of_a_builder(pool: &PgPool) -> Work {
+        Work::with(pool, true).await
+    }
+
+    async fn with(pool: &PgPool, builds: bool) -> Work {
         let env = Env::new(pool).await;
         env.home.claude_is_signed_in(KEY);
         let line = env.new_agent("Forge").await;
-        let (well, said) = env.connect(&line, &env.home.shop(), "y\n").await;
+        let shop = env.home.shop();
+        let (well, said) = match builds {
+            true => env.connect_as(&line, &shop, "1\ny\n").await,
+            false => env.connect(&line, &shop, "y\n").await,
+        };
         assert!(well, "{said}");
         let ai = MadeUp::new(&env.home.path.join("ai"));
         // Only a check lets it do more than read.
         outside(&env.home, "walled");
         ai.plays(&[json!([{ "walls": "walled" }])]);
-        let checked = check_connected(&env.home);
+        let checked = match builds {
+            true => check_builder(&env.home),
+            false => check_connected(&env.home),
+        };
         assert!(checked.status.success(), "{}", words(&checked));
-        as_if_all_were_tried(&env.home);
+        match builds {
+            true => as_if_a_builders_were_tried(&env.home),
+            false => as_if_all_were_tried(&env.home),
+        }
         ai.forgets();
         let mut work = Work {
             own: env.own_of("forge-bot"),
@@ -134,6 +154,13 @@ impl Work {
         assert!(ended.await.unwrap().unwrap().success());
     }
 
+    /// It ends by itself. Whether as it should.
+    pub async fn ended_well(&mut self) -> bool {
+        let mut worker = self.worker.take().unwrap();
+        let ended = tokio::task::spawn_blocking(move || worker.wait());
+        ended.await.unwrap().unwrap().success()
+    }
+
     pub async fn says_here(&self, part: &str) -> String {
         let begun = Instant::now();
         loop {
@@ -156,6 +183,14 @@ impl Work {
         writeln!(input, "{line}").unwrap();
     }
 
+    /// Yes to the question that `says` ends with, with the number that it wants.
+    #[cfg(target_os = "macos")]
+    pub fn types_its_yes(&mut self, says: &str) {
+        let (_, number) = says.rsplit_once("For yes type: y ").unwrap();
+        let number = number.split_whitespace().next().unwrap();
+        self.types(&format!("y {number}"));
+    }
+
     /// A question with `part` in it is there, and can be answered.
     pub async fn asks_here(&self, part: &str) -> String {
         let begun = Instant::now();
@@ -174,6 +209,33 @@ impl Work {
         let message = json!({ "client_message_id": ClientMessageId::new(), "body": body });
         let channel = format!("/v1/channels/{}/messages", self.env.general);
         let written = self.env.ask_as(who, &channel, &message).await;
+        written["id"].as_str().unwrap().to_owned()
+    }
+
+    /// What its owner may choose.
+    #[cfg(target_os = "macos")]
+    pub async fn offer(&self) -> Value {
+        self.env.offer("forge-bot").await
+    }
+
+    /// An order of its owner's, with what they chose in `with`: a `way`, a `model`, or what it answers.
+    #[cfg(target_os = "macos")]
+    pub async fn chooses(&self, body: &str, with: &Value) -> String {
+        let begun = Instant::now();
+        // Its program says what there is to choose right after its start.
+        while self.offer().await["ways"].is_null() {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "it offers nothing"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut message = json!({ "client_message_id": ClientMessageId::new(), "body": body });
+        for (name, is) in with.as_object().unwrap() {
+            message[name] = is.clone();
+        }
+        let channel = format!("/v1/channels/{}/messages", self.env.general);
+        let written = self.env.ask(&channel, &message).await;
         written["id"].as_str().unwrap().to_owned()
     }
 
@@ -283,6 +345,131 @@ async fn a_short_answer_is_only_that_and_the_session_goes_on(pool: PgPool) {
     assert_eq!(work.ai.asked("session/resume").len(), 1);
     // The first one isn't answered again.
     assert_eq!(work.answers(&pool, &first).await.len(), 1);
+}
+
+fn adds(with: &Value) -> Value {
+    json!({ "use": { "tool": "add_to_answer", "with": with } })
+}
+
+/// Each message that answers `order`, and the kinds of what stands under it.
+async fn with_their_cards(pool: &PgPool, order: &str) -> Vec<(String, Vec<String>)> {
+    let messages: Vec<(String, Option<Value>)> = sqlx::query_as(
+        "SELECT body, components FROM messages WHERE reply_to::text = $1 ORDER BY id",
+    )
+    .bind(order)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let kinds = |shown: Option<Value>| {
+        let nodes = shown.and_then(|shown| shown[0]["content"].as_array().cloned());
+        let nodes = nodes.unwrap_or_default().into_iter();
+        nodes
+            .map(|node| node["type"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    (messages.into_iter())
+        .map(|(body, shown)| (body, kinds(shown)))
+        .collect()
+}
+
+/// Its numbers and its tests, drawn by YAPP, in the same message as the answer.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_chart_and_tests_stand_under_the_answer(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let chart = json!({ "label": "The shop opens in", "unit": "ms",
+        "from": "2027-01-01T00:00:00Z", "every_seconds": 86400,
+        "series": [{ "name": "Shop", "values": [910, 640] }] });
+    work.ai.plays(&[json!([
+        adds(&json!({ "chart": chart })),
+        adds(&json!({ "tests": { "passed": 41, "seconds": 9.5 } })),
+        { "say": "It's faster, and all tests pass." },
+    ])]);
+    let order = work.write("@forge how fast is it?").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    let said = work.until(&pool, &order, one).await;
+    assert_eq!(said, ["It's faster, and all tests pass."]);
+    let told = work.ai.notes("told");
+    let kept = |told: &Value| *told == yapp_agent::in_answer::KEPT;
+    assert!(told.iter().all(kept), "{told:?}");
+    let [(_, kinds)] = &with_their_cards(&pool, &order).await[..] else {
+        panic!("one answer");
+    };
+    assert_eq!(kinds, &["text", "chart", "text", "rows"]);
+}
+
+/// Under its result or its last words, in the one message that has them. Where we say in its place why
+/// it can't go on, its numbers would look like ours.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_it_added_goes_where_its_own_words_go(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    let tests = || adds(&json!({ "tests": { "passed": 41 } }));
+    let works = || json!({ "work": "" });
+    // What it does, how the last message begins, and whether the tests stand under that.
+    let cases = [
+        (
+            vec![begin(), tests(), finish("It's dark.")],
+            "It's dark.",
+            true,
+        ),
+        (
+            vec![begin(), tests(), json!({ "say": "All dark." })],
+            "It's over, but I didn't write down",
+            true,
+        ),
+        // Its program is closed: with a result, and without one.
+        (
+            vec![begin(), tests(), finish("It's shut."), works()],
+            "It's shut.",
+            true,
+        ),
+        (vec![begin(), tests(), works()], "Closed: my program", false),
+        (
+            vec![tests(), json!({ "die": "" })],
+            "I can't go on: the AI",
+            false,
+        ),
+    ];
+    for (turn, begins, stands) in cases {
+        let is_closed = turn.last() == Some(&works());
+        let before = work.ai.notes("told").len();
+        let calls = turn.iter().filter(|does| does["use"].is_object()).count();
+        work.ai.plays(&[json!(turn)]);
+        let order = work.write("@forge make it dark").await;
+        if is_closed {
+            let begun = Instant::now();
+            while work.ai.notes("told").len() < before + calls {
+                assert!(begun.elapsed() < Duration::from_secs(20), "{begins}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            work.closes().await;
+            work.start().await;
+        }
+        let over = |answers: &[String]| answers.iter().any(|one| one.starts_with(begins));
+        work.until(&pool, &order, over).await;
+        let told = work.ai.notes("told");
+        let kept = |told: &Value| *told == yapp_agent::in_answer::KEPT;
+        assert!(told[before..].iter().any(kept), "{told:?}");
+        for (said, kinds) in with_their_cards(&pool, &order).await {
+            let is_its_own = stands && said.starts_with(begins);
+            let like_this: &[&str] = if is_its_own { &["text", "rows"] } else { &[] };
+            assert_eq!(kinds, like_this, "{said}");
+        }
+    }
+    // A Stop throws it away.
+    work.ai.plays(&[json!([begin(), tests(), works()])]);
+    let before = work.ai.notes("told").len();
+    let order = work.write("@forge make it dark").await;
+    let begun = Instant::now();
+    while work.ai.notes("told").len() < before + 2 {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    work.write("@forge stop").await;
+    let stopped = |answers: &[String]| answers.iter().any(|one| one.starts_with("Stopped after"));
+    work.until(&pool, &order, stopped).await;
+    for (said, kinds) in with_their_cards(&pool, &order).await {
+        assert!(kinds.is_empty(), "{said}");
+    }
 }
 
 /// Only the owner's word begins anything, and nobody else's ends it.
@@ -642,6 +829,62 @@ async fn one_that_dies_or_leaves_its_mode_says_so(pool: PgPool) {
     }
 }
 
+/// An order that's given to the AI in the middle of a job is never done twice, whenever that ends.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_word_at_the_end_of_a_job_isnt_done_twice(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    work.ai.can(&json!({}), true);
+    for (n, how) in ["late", "never", "dies"].into_iter().enumerate() {
+        work.ai.plays(&[json!([begin(), { "word": how }])]);
+        let first = work.write("@forge look at the shop").await;
+        let begun = |answers: &[String]| !answers.is_empty();
+        work.until(&pool, &first, begun).await;
+        let word = work.write("@forge and send the list").await;
+        if how != "late" {
+            let told = |answers: &[String]| answers.iter().any(|one| one.contains("can't tell"));
+            work.until(&pool, &word, told).await;
+        }
+        // What comes after has its turn, so the word had none.
+        let next = work.write("@forge how many?").await;
+        let done = |answers: &[String]| answers.iter().any(|one| one == "Done.");
+        work.until(&pool, &next, done).await;
+        let words = work.answers(&pool, &word).await;
+        assert_eq!(words.len(), usize::from(how != "late"), "{how}: {words:?}");
+        let prompts = work.ai.asked("session/prompt");
+        assert_eq!(prompts.len(), 2 * (n + 1), "{how}: {prompts:#?}");
+    }
+}
+
+/// Else an order would run on one whose walls nobody tried.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_claude_code_that_renews_itself_at_the_start_is_looked_at_again(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let version = work.env.home.claude_version();
+    work.ai.renews(&version, &["2.1.359"]);
+    let order = work.write("@forge how many?").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    assert_eq!(work.until(&pool, &order, one).await, ["Done."]);
+    let tools = |session: &Value| session["_meta"]["claudeCode"]["options"]["tools"].clone();
+    let opened = work.ai.asked("session/new");
+    assert_eq!(opened.len(), 2);
+    assert!(
+        tools(&opened[0])
+            .as_array()
+            .unwrap()
+            .contains(&"Bash".into())
+    );
+    assert_eq!(tools(&opened[1]), json!(["Read"]));
+    // The first one never got it.
+    assert_eq!(work.ai.asked("session/prompt").len(), 1);
+
+    // One that never stops doing so gets no order at all.
+    work.ai.renews(&version, &["2.1.358", "2.1.359"]);
+    let order = work.write("@forge and now?").await;
+    let wont = |answers: &[String]| answers.iter().any(|one| one.contains("doesn't start"));
+    work.until(&pool, &order, wont).await;
+    assert_eq!(work.ai.asked("session/prompt").len(), 1);
+}
+
 /// What its owner wrote and took back, and what a program before it was on.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn cut_off_in_the_middle_it_says_so_when_its_back(pool: PgPool) {
@@ -828,6 +1071,31 @@ async fn when_every_step_is_refused_the_channel_hears_why(pool: PgPool) {
     let times = told.iter().filter(|one| one.contains(why)).count();
     assert_eq!(times, 1, "{told:?}");
     work.says_here("settings of its own for Claude Code").await;
+}
+
+/// A command made it. Nothing may come after that one, so it's looked for right then, and once more when
+/// the AI is gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_git_folder_that_a_command_left_is_told_at_once(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let writes = |file: &str| json!({ "writes": { "file": file, "text": "x" } });
+    let why = "A new git folder turned up in my folder, so my program refuses";
+    let hears = |answers: &[String]| answers.iter().any(|one| one.contains(why));
+    work.ai.plays(&[
+        json!([begin(), { "runs": "make one" }, writes("lib/.git/config"), { "ran": null },
+            { "stay": null }, { "say": "Done." }]),
+        json!([begin(), writes("lib/.git/config"), { "say": "Done." }]),
+    ]);
+    let order = work.write("@forge make it").await;
+    work.until(&pool, &order, hears).await;
+    work.ai.may_go_on();
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
+    work.until(&pool, &order, over).await;
+    fs::remove_dir_all(work.env.home.shop().join("lib")).unwrap();
+    let order = work.write("@forge make it again").await;
+    let told = work.until(&pool, &order, hears).await;
+    let times = told.iter().filter(|one| one.contains(why)).count();
+    assert_eq!(times, 1, "{told:?}");
 }
 
 /// A no is said as one, and each question tells its person.

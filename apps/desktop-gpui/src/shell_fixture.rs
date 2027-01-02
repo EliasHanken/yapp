@@ -23,7 +23,7 @@ use crate::shell::Shell;
 
 /// Narrower than a window may be: the page has 268 of it. That's less than any gets now, and
 /// what it leaves out in so little room still holds.
-pub(crate) const TIGHT: f32 = crate::NARROWEST_WINDOW - 236.0;
+pub(crate) const TIGHT: f32 = crate::NARROWEST_WINDOW - 212.0;
 
 /// An open shell; keep it all for the length of the test.
 pub(crate) struct Opened<'a> {
@@ -380,6 +380,7 @@ pub(crate) fn message(channel: ChannelId, n: i64, author: &UserDto, body: &str) 
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         link_cards: None,
     }

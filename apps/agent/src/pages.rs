@@ -124,6 +124,8 @@ pub struct Got {
     /// What the AI is told.
     pub text: String,
     pub picture: Option<DocPictureId>,
+    /// The page that was made.
+    pub made: Option<DocId>,
     /// Of [`What::Whose`]: what its owner is told, and who sees it, if the server said that.
     pub inside: Option<Inside>,
     pub told: Option<Told>,
@@ -134,6 +136,7 @@ impl From<String> for Got {
         Got {
             text,
             picture: None,
+            made: None,
             inside: None,
             told: None,
         }
@@ -299,9 +302,15 @@ pub async fn serve(
             by: By::Ai(&made),
         };
         let told = match what {
-            What::List(from) => list(client, from, goes_on).await,
-            What::Read(page, from) => read(client, page, from, goes_on).await,
-            What::Change(page, changes) => change(gate, page, changes, &mut lost, goes_on).await,
+            What::List(from) => list(client, from, goes_on).await.map(Got::from),
+            What::Read(page, from) => {
+                let told = read(client, page, from, goes_on).await;
+                told.map(Got::from)
+            }
+            What::Change(page, changes) => {
+                let told = change(gate, page, changes, &mut lost, goes_on).await;
+                told.map(Got::from)
+            }
             What::Make(page) => make(gate, page, &mut lost, goes_on).await,
             What::Whose(page) => {
                 let told = whose(client, page, &sent, goes_on).await;
@@ -314,7 +323,7 @@ pub async fn serve(
                 }
                 continue;
             }
-            What::Channel => said::read(client, me, goes_on).await,
+            What::Channel => said::read(client, me, goes_on).await.map(Got::from),
             What::Picture(_) if pictures.len() >= PICTURES_AT_ONCE => {
                 Err("Two pictures are on their way already. Wait for one of them.".to_owned())
             }
@@ -343,7 +352,6 @@ pub async fn serve(
                 continue;
             }
         };
-        let told = told.map(Got::from);
         let told = Heard::Page(id, told, sent.again());
         if heard.send(told).await.is_err() {
             return;
@@ -581,15 +589,19 @@ async fn make(
     page: NewPage,
     lost: &mut Lost,
     goes_on: impl Fn() -> bool,
-) -> Result<String, String> {
+) -> Result<Got, String> {
     let (page, was_lost) = lost.as_before(page);
     let request = page.request();
     match gate.sends_page(&request, page.told.as_ref(), goes_on).await {
-        Ok(made) => Ok(format!(
-            "The page is there: {} {}.",
-            made.id,
-            Value::from(made.title)
-        )),
+        Ok(made) => Ok(Got {
+            made: Some(made.id),
+            ..format!(
+                "The page is there: {} {}.",
+                made.id,
+                Value::from(made.title)
+            )
+            .into()
+        }),
         Err(left)
             if was_lost
                 || matches!(
@@ -631,6 +643,7 @@ async fn add_picture(
                 picture_address(kept.id)
             ),
             picture: Some(kept.id),
+            made: None,
             inside: None,
             told: None,
         }),
@@ -1107,6 +1120,7 @@ mod tests {
             channel: ChannelId::new(),
             partner: None,
             pages_in: None,
+            shows_charts: true,
         };
         let gate = Gate {
             client: &client,

@@ -7,7 +7,10 @@ use std::str::FromStr;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use time::OffsetDateTime;
-use yapp_domain::{COMMAND_NAME_CHARS, MAX_BODY_CHARS, MAX_DISPLAY_NAME_CHARS, only_whats_drawn};
+use yapp_domain::{
+    COMMAND_NAME_CHARS, MAX_ACTION_TITLE_CHARS, MAX_BODY_CHARS, MAX_DISPLAY_NAME_CHARS, NotAsItIs,
+    is_command_name, line_as_it_is, lines_as_they_are,
+};
 
 use super::{AskAfter, AskAnswerers, AskCardDto, AskDoer, CanUndo, Exactly, Undo};
 
@@ -23,8 +26,10 @@ pub const MAX_ASK_YES_CHARS: usize = 24;
 pub const MAX_ASK_HOW_CHARS: usize = 200;
 pub const MAX_ASK_WHY_CHARS: usize = 300;
 /// Of an action's id and title: what a manifest takes.
-pub const MAX_ASK_ACTION_CHARS: usize = 32;
-pub const MAX_ASK_ACTION_TITLE_CHARS: usize = 60;
+pub const MAX_ASK_ACTION_CHARS: usize = COMMAND_NAME_CHARS;
+pub const MAX_ASK_ACTION_TITLE_CHARS: usize = MAX_ACTION_TITLE_CHARS;
+/// Of the line with an answer, and of the bot's last one. Neither is on the card.
+pub const MAX_ASK_SAYS_CHARS: usize = 200;
 
 /// Why a card has no fingerprint, so that nobody can say yes to it. It names the field, as it's
 /// called on the wire, and never says what's in it.
@@ -110,7 +115,8 @@ impl AskCardDto {
         to_hash.line(7, "title", title, MAX_ASK_TITLE_CHARS)?;
         to_hash.line(8, "to", to, MAX_ASK_TO_CHARS)?;
         to_hash.add(9, b"text");
-        check("exactly", text, text.split('\n'), MAX_ASK_TEXT_CHARS)?;
+        let max = MAX_ASK_TEXT_CHARS;
+        named("exactly", max, lines_as_they_are(text, max))?;
         to_hash.add(10, text.as_bytes());
         to_hash.line(11, "yes", yes, MAX_ASK_YES_CHARS)?;
         to_hash.add(12, can);
@@ -129,7 +135,7 @@ impl AskCardDto {
                 AskAfter::Press { user: _ } => to_hash.add(19, b"press"),
             }
         }
-        if !is_action(action) {
+        if !is_command_name(action) {
             return Err(AskCardError::Action);
         }
         to_hash.add(21, action.as_bytes());
@@ -157,43 +163,25 @@ impl Fields {
         max: usize,
     ) -> Result<(), AskCardError> {
         if let Some(text) = text.into() {
-            check(name, text, [text.as_str()], max)?;
+            check_line(name, text, max)?;
             self.add(number, text.as_bytes());
         }
         Ok(())
     }
 }
 
-/// Can `text`, which is these `lines`, be shown as it is? Hidden characters are those that
-/// [`only_whats_drawn`] leaves out, so a joiner inside an emoji or a Persian word may stay.
-/// Letters that look like others aren't found.
-fn check<'a>(
-    name: &'static str,
-    text: &str,
-    lines: impl IntoIterator<Item = &'a str>,
-    max: usize,
-) -> Result<(), AskCardError> {
-    if text.chars().all(is_blank) {
-        return Err(AskCardError::Empty(name));
-    }
-    if text.chars().count() > max {
-        return Err(AskCardError::TooLong(name, max));
-    }
-    if lines.into_iter().any(|line| only_whats_drawn(line) != line) {
-        return Err(AskCardError::Hidden(name));
-    }
-    Ok(())
+/// Can `text`, called `name` on the wire, be shown on one line as it is?
+pub fn check_line(name: &'static str, text: &str, max: usize) -> Result<(), AskCardError> {
+    named(name, max, line_as_it_is(text, max))
 }
 
-/// Can `id` be an action's, by the manifest's rule for one?
-fn is_action(id: &str) -> bool {
-    (1..=MAX_ASK_ACTION_CHARS).contains(&id.len())
-        && (id.bytes()).all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
-}
-
-/// White space, or the Braille sign without a dot, which is drawn as one.
-fn is_blank(c: char) -> bool {
-    c.is_whitespace() || c == '\u{2800}'
+/// What the domain says of a text, with the field's name.
+fn named(name: &'static str, max: usize, shown: Result<(), NotAsItIs>) -> Result<(), AskCardError> {
+    shown.map_err(|why| match why {
+        NotAsItIs::Empty => AskCardError::Empty(name),
+        NotAsItIs::TooLong => AskCardError::TooLong(name, max),
+        NotAsItIs::Hidden => AskCardError::Hidden(name),
+    })
 }
 
 fn whole_seconds(until: OffsetDateTime) -> Result<u64, AskCardError> {

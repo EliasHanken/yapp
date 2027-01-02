@@ -21,6 +21,9 @@ pub struct Found {
     pub is_bot: bool,
     /// The program and what it's started with.
     pub run: Vec<String>,
+    /// The program of a game beside it, which is started too and stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<Vec<String>>,
     pub link: Option<FoundLink>,
     /// This computer's name, as the server gets it with a link. Empty from an older helper.
     #[serde(default)]
@@ -42,6 +45,9 @@ pub struct Go {
     pub is_bot: bool,
     /// What the person said yes to: nothing else is started.
     pub run: Vec<String>,
+    /// The same for the game's program: an older app asks about none, and gets none started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<Vec<String>>,
     pub server: String,
     pub installation: String,
     /// To link the folder first.

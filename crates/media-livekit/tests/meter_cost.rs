@@ -13,7 +13,7 @@
 //! ```sh
 //! YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
 //!   YAPP_TEST_LIVEKIT_SECRET=secret \
-//!   cargo test --release -p yapp-media-livekit --test meter_cost -- --ignored --nocapture
+//!   cargo test --release -p yapp-media-livekit --test media_livekit meter_cost:: -- --ignored --nocapture
 //! ```
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

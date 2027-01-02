@@ -5,16 +5,9 @@
 //! restart (`support/media.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/media.rs"]
-mod media;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod roles;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/voice.rs"]
-mod voice;
+use crate::shared::media;
+use crate::shared::support;
+use crate::shared::voice;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -882,6 +875,7 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
     let sharing = ShareDto {
         kind: Some(ShareKind::Window),
         since: began,
+        sound: true,
     };
     let night = night.restarts(LONG, &[]).await;
     let mut ws = night.c.gateway_with(&night.bob, APP).await;
@@ -892,7 +886,12 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
     );
     let back: JoinVoiceResponse = back.await.json().await.unwrap();
     assert_eq!(back.states[0].sharing, Some(sharing));
-    assert_eq!(back.states[0].second_share, Some(sharing));
+    let second = ShareDto {
+        sound: false,
+        ..sharing
+    };
+    let why = "the second never has sound";
+    assert_eq!(back.states[0].second_share, Some(second), "{why}");
     // Never told without it: his app would say it again, as a new one.
     let first = state_where(&mut ws, night.c.s.bob, "his seat", |_| true).await;
     assert_eq!(first.sharing, Some(sharing));

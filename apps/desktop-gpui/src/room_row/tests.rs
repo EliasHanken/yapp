@@ -30,6 +30,7 @@ pub(crate) fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto
         sharing: sharing.map(|kind| ShareDto {
             kind: Some(kind),
             since: time::OffsetDateTime::UNIX_EPOCH,
+            sound: false,
         }),
         camera: false,
         muted_by_staff: false,

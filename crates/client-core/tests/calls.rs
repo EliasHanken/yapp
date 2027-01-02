@@ -22,6 +22,7 @@ mod expecting;
 mod fresh_start;
 mod hosted;
 mod late_join;
+mod one_call;
 mod person_volume;
 mod restart;
 mod sounds;
@@ -628,6 +629,24 @@ async fn env_with(pool: PgPool, media: FakeMediaServer) -> (Env, Arc<FakeMediaSe
         ..support::server_config()
     };
     (Env::with_config(pool, config).await, media)
+}
+
+/// The engine is what keeps to it: the media server isn't told.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_knows_how_much_the_server_lets_a_share_use(pool: PgPool) {
+    let config = yapp_server::app::Config {
+        media: Some(Arc::new(FakeMediaServer::default())),
+        most_share_mbit: 12,
+        ..support::server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let most = engine.calls.lock().unwrap()[0].pass.share_max_kbps;
+    assert_eq!(most, Some(12_000));
 }
 
 /// `user` signed in on a device called `device`, whose calls go to `engine`.

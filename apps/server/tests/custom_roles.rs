@@ -4,16 +4,8 @@
 //! change is audited; and an app from before them is answered as it was.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod roles;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::Duration;
 
@@ -1396,7 +1388,8 @@ async fn a_role_taken_meanwhile_counts_when_adding_something(pool: PgPool) {
                     c.send_png(kim, Method::POST, &path).await
                 }
                 "webhook" => {
-                    let body = json!({ "name": "Deploys", "channel_id": c.s.a_general });
+                    let body = json!({ "name": "Deploys", "channel_id": c.s.a_general,
+                        "proof": { "password": support::PW } });
                     c.post_json(&kim.token, &at("webhooks"), &body).await
                 }
                 "word" => {

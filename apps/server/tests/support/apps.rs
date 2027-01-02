@@ -5,7 +5,8 @@
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_app_manifest::Manifest;
+use yapp_domain::{AppId, GameId, InstallationId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     InstallAppResponse, InstallationDto, ListInstallationsResponse, RegisterAppResponse,
 };
@@ -31,9 +32,18 @@ pub fn manifest_for(id: &str, version: &str, scopes: &[&str], more: &str) -> Str
 
 pub const SCOPES: [&str; 2] = ["messages:read", "messages:write"];
 
+/// An approval of the manifest `toml` that names all it asks for, as the app sends one.
+pub fn names_all(toml: &str) -> Value {
+    let manifest = Manifest::from_toml(toml).unwrap();
+    let scopes = Vec::from_iter(manifest.scopes().iter().map(|s| s.as_str()));
+    let actions = manifest.actions().iter();
+    let actions = Vec::from_iter(actions.map(|a| json!({ "id": a.id, "title": a.title })));
+    json!({ "version": manifest.version().to_string(), "scopes": scopes, "actions": actions })
+}
+
 impl Ctx {
     /// Register the app `id` as `token`'s person, asking for `scopes` (and `more`), and
-    /// install it into `ws_a` with all of them approved.
+    /// install it into `ws_a` with all that it asks for approved.
     pub async fn bot_app(
         &self,
         token: &str,
@@ -41,16 +51,20 @@ impl Ctx {
         scopes: &[&str],
         more: &str,
     ) -> InstallAppResponse {
-        let r = self
-            .register(token, &manifest_for(id, "1.0.0", scopes, more))
-            .await;
+        let toml = manifest_for(id, "1.0.0", scopes, more);
+        let r = self.register(token, &toml).await;
         assert_eq!(r.status(), StatusCode::OK, "register {id}");
         let app: RegisterAppResponse = r.json().await.unwrap();
-        let r = self
-            .install(token, self.s.ws_a, app.app.id, "1.0.0", scopes)
-            .await;
+        let (ws, seen) = (self.s.ws_a, names_all(&toml));
+        let r = self.install_as(token, ws, app.app.id, seen).await;
         assert_eq!(r.status(), StatusCode::OK, "install {id}");
         r.json().await.unwrap()
+    }
+
+    /// [`Self::upload`], which the server takes.
+    pub async fn offers(&self, token: &str, app: AppId, toml: &str) {
+        let r = self.upload(token, app, toml).await;
+        assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
     }
 
     /// Register an app from `toml` as `token`'s person, made an instance admin first, so
@@ -116,12 +130,22 @@ impl Ctx {
         version: &str,
         scopes: &[&str],
     ) -> reqwest::Response {
-        self.post_json(
-            token,
-            &format!("/v1/workspaces/{ws}/apps"),
-            &json!({ "app_id": app, "version": version, "scopes": scopes }),
-        )
-        .await
+        let named = json!({ "version": version, "scopes": scopes });
+        self.install_as(token, ws, app, named).await
+    }
+
+    /// Install `app` with `approval`, whatever that names.
+    pub async fn install_as(
+        &self,
+        token: &str,
+        ws: WorkspaceId,
+        app: AppId,
+        mut approval: Value,
+    ) -> reqwest::Response {
+        approval["app_id"] = json!(app);
+        approval["proof"] = json!({ "password": super::support::PW });
+        self.post_json(token, &format!("/v1/workspaces/{ws}/apps"), &approval)
+            .await
     }
 
     /// Install `app` at 1.0.0 with [`SCOPES`] into `ws` as `token`'s person.
@@ -144,8 +168,31 @@ impl Ctx {
             .expect("installed")
     }
 
+    /// Whoever runs the server adds the game `name`, whose program is `app`.
+    pub async fn names(&self, app: AppId, name: &str) -> GameId {
+        let id = GameId::new();
+        sqlx::query(
+            "INSERT INTO games (id, name, maker, version, licence, kind, by_keyboard, package, \
+                 size, digest, app_id) \
+             VALUES ($1, $2, 'Ada', '1', 'MIT', 'web', true, $1, 1, $3, $4)",
+        )
+        .bind(id.as_uuid())
+        .bind(name)
+        .bind("0f".repeat(32))
+        .bind(app.as_uuid())
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        id
+    }
+
     pub async fn act(&self, token: &str, id: InstallationId, what: &str) -> reqwest::Response {
-        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &json!({}))
+        let body = match what {
+            "token" | "link" => json!({ "proof": { "password": super::support::PW } }),
+            "games" => json!({ "games": [] }),
+            _ => json!({}),
+        };
+        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &body)
             .await
     }
 
@@ -156,12 +203,34 @@ impl Ctx {
         version: &str,
         scopes: &[&str],
     ) -> reqwest::Response {
-        self.post_json(
-            token,
-            &format!("/v1/installations/{id}/approve"),
-            &json!({ "version": version, "scopes": scopes }),
-        )
-        .await
+        let named = json!({ "version": version, "scopes": scopes });
+        self.approve_as(token, id, &named).await
+    }
+
+    /// Approve what waits for `id` with `approval`, whatever that names.
+    pub async fn approve_as(
+        &self,
+        token: &str,
+        id: InstallationId,
+        approval: &Value,
+    ) -> reqwest::Response {
+        self.post_json(token, &format!("/v1/installations/{id}/approve"), approval)
+            .await
+    }
+
+    /// Make `message` one of a bot that asks for a yes, answered by `person` with the line "Go on".
+    pub async fn answered_ask(&self, message: MessageId, person: UserId) {
+        let sql = "INSERT INTO app_asks (id, message_id, channel_id, workspace_id, app_id, \
+             installation_id, client_ask_id, action, action_title, asked, fingerprint, card, state, \
+             until, answer, answered_by, answered_at, answer_says) \
+             SELECT m.id, m.id, m.channel_id, c.workspace_id, m.id, m.id, m.id, 'order', \
+             'Send an order', '', '', '{\"title\": \"forty blue mugs\"}', 'no', now(), 'no', $2, \
+             now(), 'Go on' FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = $1";
+        let made = sqlx::query(sql)
+            .bind(message.as_uuid())
+            .bind(person.as_uuid());
+        let made = made.execute(&self.pool).await.unwrap();
+        assert_eq!(made.rows_affected(), 1);
     }
 
     pub async fn bot_me(&self, bot_token: &str) -> reqwest::Response {

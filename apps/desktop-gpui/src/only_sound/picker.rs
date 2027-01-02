@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::watchers::{Doing, Watchers, name_of};
 
@@ -160,6 +161,14 @@ impl SoundPickerDialog {
         self.grid.light(self.picked_at().unwrap_or(0));
     }
 
+    /// The system couldn't list what plays.
+    #[cfg(test)]
+    pub(super) fn pretend_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+        self._load = None;
+        self.listed(Listing::Failed(why.into()));
+        cx.notify();
+    }
+
     /// Look which programs play now.
     fn look(&mut self, cx: &mut Context<Self>) {
         cx.notify();
@@ -276,7 +285,7 @@ impl SoundPickerDialog {
                 .py(px(6.0))
                 .rounded(px(t.radius.sm))
                 .border_1()
-                .border_color(if picked { c.accent } else { c.bg })
+                .border_color(if picked { c.text } else { c.bg })
                 .when(picked, |d| d.bg(c.selected))
                 .hover(|s| s.bg(c.hover))
                 .cursor_pointer()
@@ -286,7 +295,7 @@ impl SoundPickerDialog {
                 .child(icon(
                     Icon::Sounds,
                     15.0,
-                    if picked { c.accent } else { c.muted },
+                    if picked { c.text } else { c.muted },
                 ))
                 .child(div().flex_1().min_w_0().truncate().child(name));
             self.grid.cell(ix, row, window, &t).into_any_element()
@@ -346,6 +355,7 @@ impl Focusable for SoundPickerDialog {
 
 impl Render for SoundPickerDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         self.grid.holds(self.listing.programs().len());
@@ -373,6 +383,9 @@ impl Render for SoundPickerDialog {
             },
         };
         let status = status.map(|(text, colour)| {
+            if matches!(self.listing, Listing::Failed(_)) {
+                return problem(text, &t);
+            }
             let said = SharedString::from(text.clone());
             let status = div().id("sound-picker-status").role(Role::Status);
             status.aria_label(said).child(words(text, colour))

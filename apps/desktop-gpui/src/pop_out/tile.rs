@@ -742,6 +742,7 @@ impl Render for Tile {
             .text_color(c.text)
             .text_size(px(t.size.body))
             .font(crate::ui_font::ui_font())
+            .child(crate::ui::grows::leaving())
             .child(picture)
             .child(name)
             .children(buttons)

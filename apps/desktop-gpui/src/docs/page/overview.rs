@@ -56,6 +56,7 @@ use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
+use crate::ui::waiting::loading;
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 pub(crate) const FIND_CONTEXT: &str = "FindDoc";
@@ -63,6 +64,9 @@ pub(crate) const FIND_CONTEXT: &str = "FindDoc";
 /// How long "3 min" may be wrong.
 const EVERY: Duration = Duration::from_secs(30);
 const FIELD: f32 = 210.0;
+/// A list this wide has room for the field's words beside all else in its header. In one less
+/// wide it's a button.
+const FIELD_FROM: f32 = 560.0;
 /// What a line that couldn't be loaded takes, with its button.
 const FAILED: f32 = 44.0;
 const UNDER_ALL: f32 = 8.0;
@@ -287,6 +291,7 @@ impl DocsPage {
             self.overview.ticks = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(EVERY).await;
+                    crate::wake::rings();
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
                         return;
                     }
@@ -327,7 +332,7 @@ impl DocsPage {
             // Its header stays as wide as it is beside your call's picture.
             let call = if this.beside_page() { ROOM_WIDE } else { 0.0 };
             let less = Room::of(room.width - px(call));
-            this.render_overview_in(Room::of(room.width), less, window, cx)
+            this.render_overview_in(room.width, less, window, cx)
         }));
         div()
             .relative()
@@ -339,7 +344,7 @@ impl DocsPage {
 
     fn render_overview_in(
         &mut self,
-        room: Room,
+        wide: Pixels,
         less: Room,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -372,7 +377,7 @@ impl DocsPage {
             .on_action(cx.listener(|this, _: &RenameDoc, window, cx| {
                 this.rename_at_keys(window, cx);
             }))
-            .child(self.render_top(room, window, cx))
+            .child(self.render_top(wide, window, cx))
             .child(beside_call(
                 self.beside_page(),
                 (div().flex_1().min_h_0().flex().flex_col())
@@ -385,12 +390,13 @@ impl DocsPage {
 
     /// The name of the page, after the way back if you came from For you. Then the field, folders or
     /// latest, the bin, and New.
-    fn render_top(&self, room: Room, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_top(&self, wide: Pixels, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let has_way = self.for_you != ForYou::No;
+        let room = Room::of(wide);
         // The way back takes the room of the field.
         let narrow = match room {
             Room::Narrow => true,
-            Room::Middle => has_way,
+            Room::Middle => has_way || wide < px(FIELD_FROM),
             Room::Wide => false,
         };
         let has_field = !narrow || self.overview.is_finding() || self.overview.shows_field;
@@ -590,7 +596,9 @@ impl DocsPage {
             let entries = &section.entries[from - rows.start..to - rows.start];
             let entries: Vec<AnyElement> = entries
                 .iter()
-                .map(|entry| self.render_entry(entry, (room, cargo.as_ref()), now, window, cx))
+                .map(|entry| {
+                    self.render_entry((nth, entry), (room, cargo.as_ref()), now, window, cx)
+                })
                 .collect();
             let space = |rows: std::ops::Range<usize>| div().flex_none().h(px(heights.of(rows)));
             let place = self.place.as_ref().filter(|_| section.is_top);
@@ -674,7 +682,8 @@ impl DocsPage {
 
     fn render_entry(
         &self,
-        entry: &Entry,
+        // Of which section it is, the first being 0.
+        (section, entry): (usize, &Entry),
         (room, cargo): (Room, Option<&Cargo>),
         now: OffsetDateTime,
         window: &Window,
@@ -688,6 +697,10 @@ impl DocsPage {
             .flex()
             .items_center();
         match entry {
+            // By its section, so that two on their way at once would be told apart.
+            Entry::Coming => (line.id(("docs-coming", section)))
+                .child(loading("Loading…", &t))
+                .into_any_element(),
             Entry::Quiet(words) => {
                 (line.text_color(t.colors.muted).child(*words)).into_any_element()
             }
@@ -850,7 +863,7 @@ fn heights(sections: &[Section]) -> Heights {
     let of = |entry: &Entry| match entry {
         Entry::Failed(..) | Entry::NotSearched(..) => FAILED,
         Entry::Doc(listed) if listed.piece.is_some() => list::TWO_LINES,
-        Entry::Quiet(_) | Entry::Said(_) | Entry::Doc(_) => list::ROW,
+        Entry::Quiet(_) | Entry::Coming | Entry::Said(_) | Entry::Doc(_) => list::ROW,
     };
     Heights::new(
         sections

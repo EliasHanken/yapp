@@ -13,11 +13,13 @@ use yapp_agent::claude::Version;
 use yapp_agent::folder::Around;
 use yapp_agent::job_page::Made;
 use yapp_agent::keep::Place;
+#[cfg(unix)]
+use yapp_agent::level::{self, Level};
 use yapp_agent::line::Line;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
-use yapp_agent::{alone, check, claude, config, tab, tools, worker};
+use yapp_agent::{allows, alone, check, claude, config, tab, tools, worker};
 use yapp_agent::{connect, draw, look, mcp, place, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
@@ -134,6 +136,74 @@ enum Todo {
         /// Try them for the agents that you connected, which `run` starts.
         #[arg(long, hide = true)]
         connected: bool,
+        /// Try them for those of these that are Builders. Their walls are others.
+        #[arg(long, hide = true, conflicts_with = "connected")]
+        builder: bool,
+    },
+    /// How much an agent that you connected may do on this computer. End it first.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Level {
+        agent: String,
+        /// It works freely in its folder, and asks you here before anything outside it.
+        #[arg(long, required_unless_present = "careful")]
+        builder: bool,
+        /// Its folder alone, and no internet.
+        #[arg(long, conflicts_with = "builder")]
+        careful: bool,
+    },
+    /// The models that you can choose from in YAPP with an order, the usual one first. Name none, and
+    /// it says which there are. End the agent before you change them.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Models {
+        agent: String,
+        /// As they're called here, such as "opus haiku".
+        ids: Vec<String>,
+        /// Nothing to choose: it takes your AI tool's own.
+        #[arg(long, conflicts_with = "ids")]
+        none: bool,
+    },
+    /// How hard one of those models may think at most. An order can ask for that or less. Name no level,
+    /// and it says which there are. End the agent before you change it.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Effort {
+        agent: String,
+        /// Its id, such as "opus".
+        model: String,
+        /// The most there may be, such as "high".
+        most: Option<String>,
+        /// What it takes when you choose nothing. Without it, the most.
+        #[arg(long, requires = "most")]
+        usual: Option<String>,
+        /// Nothing to choose: it thinks as your AI tool has it.
+        #[arg(long, conflicts_with = "most")]
+        none: bool,
+    },
+    /// Which of those models is Fast, for what's small, and which is Deep, for what's hard. Name
+    /// neither, and it asks you. End the agent first.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Picks {
+        agent: String,
+        #[arg(long)]
+        fast: Option<String>,
+        #[arg(long)]
+        deep: Option<String>,
+        /// Neither.
+        #[arg(long, conflicts_with_all = ["fast", "deep"])]
+        none: bool,
+    },
+    /// What you call this computer, for you alone to read in YAPP. End the agent first.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Computer {
+        agent: String,
+        #[arg(required_unless_present = "none")]
+        name: Option<String>,
+        #[arg(long, conflicts_with = "name")]
+        none: bool,
     },
     /// Before you run, commit or push what an agent made: list what could start a program or steer
     /// a tool for you. Git folders further down, links that lead out, and changes in files such as
@@ -152,6 +222,8 @@ enum Todo {
     CheckHook {
         #[arg(long)]
         agent: PathBuf,
+        #[arg(long)]
+        builder: bool,
     },
     /// For `check`: a program with a made-up secret, for as long as somebody holds its input.
     #[cfg(unix)]
@@ -294,10 +366,82 @@ async fn run(todo: Todo) -> Result<ExitCode> {
         #[cfg(unix)]
         Todo::Alone { program, args } => alone::becomes(&program, &args)?,
         #[cfg(unix)]
-        Todo::Check { connected } => {
-            let way = match connected {
-                true => Way::Connected,
-                false => Way::Console,
+        Todo::Level {
+            agent,
+            builder,
+            careful: _,
+        } => {
+            let level = match builder {
+                true => Level::Builder,
+                false => Level::Careful,
+            };
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            level::choose(&Own::of_all()?, &agent, level, &mut talk)?;
+        }
+        #[cfg(unix)]
+        Todo::Models { agent, ids, none } => {
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            allows::models(&Own::of_all()?, &agent, &ids, none, &mut talk)?;
+        }
+        #[cfg(unix)]
+        Todo::Effort {
+            agent,
+            model,
+            most,
+            usual,
+            none,
+        } => {
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            let said = allows::SaidOfEffort {
+                agent: &agent,
+                model: &model,
+                most: most.as_deref(),
+                usual: usual.as_deref(),
+                none,
+            };
+            allows::effort(&Own::of_all()?, &said, &mut talk)?;
+        }
+        #[cfg(unix)]
+        Todo::Picks {
+            agent,
+            fast,
+            deep,
+            none,
+        } => {
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            let said = allows::Picks { fast, deep };
+            allows::picks(&Own::of_all()?, &agent, said, none, &mut talk)?;
+        }
+        #[cfg(unix)]
+        Todo::Computer {
+            agent,
+            name,
+            none: _,
+        } => {
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            allows::computer(&Own::of_all()?, &agent, name.as_deref(), &mut talk)?;
+        }
+        #[cfg(unix)]
+        Todo::Check { connected, builder } => {
+            let way = match (connected, builder) {
+                (_, true) => Way::Builder,
+                (true, false) => Way::Connected,
+                (false, false) => Way::Console,
             };
             return check::run(way, &Own::of_all()?, &mut stdout()).await;
         }
@@ -313,7 +457,7 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             }
         }
         #[cfg(unix)]
-        Todo::CheckHook { agent } => check::hook::run(&Own::at(agent)).await?,
+        Todo::CheckHook { agent, builder } => check::hook::run(&Own::at(agent), builder).await?,
         #[cfg(unix)]
         Todo::StandIn => {
             std::io::copy(&mut stdin().lock(), &mut std::io::sink())?;

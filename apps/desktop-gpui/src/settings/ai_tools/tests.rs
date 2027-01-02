@@ -201,6 +201,9 @@ enum Field {
 #[gpui::test]
 fn the_page_says_what_ai_tools_read_and_loads(cx: &mut TestAppContext) {
     let mut m = mine(cx);
+    m.tree();
+    m.cx.executor().advance_clock(crate::ui::waiting::SLOW);
+    m.cx.run_until_parked();
     let tree = m.tree();
     assert!(INTRO.contains("direct messages are never shared"));
     assert_eq!(tree.labelled(INTRO).role, "Note");
@@ -214,11 +217,7 @@ fn a_list_that_doesnt_load_says_why_with_try_again_in_a_tab_shown(cx: &mut TestA
         p.list_answered(Err(ClientError::Network("refused".into())), cx)
     });
     let tree = m.tree();
-    assert_eq!(
-        tree.labelled("Can't reach the server. Is the server running?")
-            .role,
-        "Alert"
-    );
+    assert_eq!(tree.labelled("Can't reach the server.").role, "Alert");
     assert_eq!(tree.labelled("Try again").role, "Button");
     assert!(
         m.read(|p| p.offered()),
@@ -375,7 +374,7 @@ fn a_lost_answer_clears_the_password_and_checks_the_list(cx: &mut TestAppContext
     assert_eq!(
         m.alert().as_deref(),
         Some(
-            "Can't reach the server. Is the server running? It may have been made anyway: \
+            "Can't reach the server. It may have been made anyway: \
              check Your tokens below."
         )
     );
@@ -653,20 +652,17 @@ fn member_token(name: &str) -> MemberAiTokenDto {
 #[gpui::test]
 fn the_admin_page_loads_and_says_why_it_couldnt(cx: &mut TestAppContext) {
     let mut a = admin(cx);
+    a.tree();
+    a.cx.executor().advance_clock(crate::ui::waiting::SLOW);
+    a.cx.run_until_parked();
     let tree = a.tree();
     assert_eq!(tree.labelled(WHAT_IT_ALLOWS).role, "Note");
     assert!(WHAT_IT_ALLOWS.contains("Direct messages are never included"));
     assert_eq!(tree.labelled("Loading AI tools…").role, "Status");
 
-    a.show(Remote::Failed(
-        "Can't reach the server. Is the server running?".into(),
-    ));
+    a.show(Remote::Failed("Can't reach the server.".into()));
     let tree = a.tree();
-    assert_eq!(
-        tree.labelled("Can't reach the server. Is the server running?")
-            .role,
-        "Alert"
-    );
+    assert_eq!(tree.labelled("Can't reach the server.").role, "Alert");
     assert_eq!(tree.labelled("Try again").role, "Button");
 }
 

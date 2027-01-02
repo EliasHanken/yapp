@@ -47,9 +47,10 @@ use tokio::task::JoinHandle;
 use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
 use yapp_protocol::share::ShareSlot;
 
+use super::open_shares::OpenShares;
 use super::repairs::Repairs;
 use super::slot_of;
-use super::stall::{self, Stall, Totals};
+use super::stall::{self, Ask, Stall, Totals};
 use crate::asides::is_aside;
 use crate::camera::LAYERS;
 use crate::capture::preview::next_due;
@@ -71,6 +72,8 @@ const PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 #[derive(Default)]
 pub(crate) struct Watchers {
     watched: Mutex<HashMap<Key, Watch>>,
+    /// Which of someone's shares that is.
+    opened: OpenShares,
 }
 
 /// What is watched: someone's video of one source (their share, or their camera), so a
@@ -128,8 +131,16 @@ impl Drop for Reader {
 }
 
 impl Watchers {
+    pub(crate) fn new(opened: OpenShares) -> Self {
+        Watchers {
+            opened,
+            ..Watchers::default()
+        }
+    }
+
     /// Receive `identity`'s video from `source`, now if they send it and whenever they
-    /// do next: resumed if it was watched before, subscribed to if not.
+    /// do next: resumed if it was watched before, subscribed to if not. A share only as long
+    /// as it's the same one ([`OpenShares`]).
     /// `size`: the size it's drawn at, for a simulcast track (a camera); `None` for one
     /// sent in one layer.
     pub(crate) fn watch(
@@ -146,7 +157,13 @@ impl Watchers {
             drawn: size.map(Drawn::new),
             reader: None,
         };
+        if let Some(slot) = slot_of(source) {
+            self.opened.open(identity, slot);
+        }
         for share in tracks_of(room, identity, source) {
+            if !self.opened.lets_in(&share, identity) {
+                continue;
+            }
             match share.track() {
                 Some(RemoteTrack::Video(video)) => {
                     watch.reader = Some(read(&video, &share, &watch));
@@ -167,6 +184,9 @@ impl Watchers {
             reader.watched.store(false, Ordering::SeqCst);
         }
         drop(watch);
+        if let Some(slot) = slot_of(source) {
+            self.opened.close(identity, slot);
+        }
         for share in tracks_of(room, identity, source) {
             receiving::set(&share, false);
         }
@@ -217,6 +237,7 @@ impl Watchers {
         };
         if let Some(watch) = self.lock().get(&key)
             && as_it_says(kind, source)
+            && self.opened.lets_in(publication, by.identity().as_str())
         {
             ask(publication, watch.size());
         }
@@ -254,11 +275,11 @@ impl Watchers {
         let mut watched = self.lock();
         match watched.get_mut(&key) {
             // A track that replaces one being read drops (stops) the old reader.
-            Some(watch) => {
+            Some(watch) if self.opened.lets_in(publication, by.identity().as_str()) => {
                 watch.reader = Some(read(video, publication, watch));
             }
-            // Unwatched while it was on its way.
-            None => receiving::set(publication, false),
+            // Unwatched while it was on its way, or the next one is watched by now.
+            _ => receiving::set(publication, false),
         }
     }
 
@@ -271,7 +292,10 @@ impl Watchers {
         let Some(key) = key(by.identity().as_str(), publication.source()) else {
             return;
         };
-        if let Some(watch) = self.lock().get_mut(&key) {
+        // Word of the last share may come when the next is open.
+        if let Some(watch) = self.lock().get_mut(&key)
+            && !self.opened.is_another(publication, by.identity().as_str())
+        {
             watch.reader = None;
         }
     }
@@ -279,6 +303,7 @@ impl Watchers {
     /// The call is over.
     pub(crate) fn clear(&self) {
         self.lock().clear();
+        self.opened.clear();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Watch>> {
@@ -401,18 +426,20 @@ fn read(track: &RemoteVideoTrack, publication: &RemoteTrackPublication, watch: &
                 _ = check.tick() => {
                     let Some(totals) = totals(&track).await else { continue };
                     let now = std::time::Instant::now();
-                    let stalled = stall.check(now, totals);
+                    let ask = stall.check(now, totals);
                     let mut change =
                         repairs.check(now, totals.packets_received, totals.packets_lost);
-                    if stalled {
+                    // They cost more of the line, and with nothing lost they repair nothing.
+                    if ask == Some(Ask::Missing) {
                         change = repairs.stalled().or(change);
                     }
                     if let Some(on) = change {
                         tracing::debug!(on, "repairs for a watched share");
                         repair(&publication, on, drawn.as_ref());
                     }
-                    if stalled {
-                        tracing::debug!("a watched share stalled: asking for a keyframe");
+                    if let Some(why) = ask {
+                        tracing::debug!(?why, "a watched share stalled: asking for a keyframe");
+                        frames.stopped();
                         ask_keyframe(&publication, &still_watched, drawn.as_ref()).await;
                     }
                 }

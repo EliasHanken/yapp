@@ -2,6 +2,8 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod at_rest;
+mod beside;
 mod from_for_you;
 mod history;
 mod in_the_bin;
@@ -69,6 +71,8 @@ struct Kept {
     /// The same for the lists of pages, and how many were asked for.
     slow_lists: Option<tokio::sync::watch::Sender<()>>,
     lists_asked: usize,
+    /// The same for the pages themselves.
+    slow_pages: Option<tokio::sync::watch::Sender<()>>,
     /// What was searched for in the text of pages, whether that fails, and the same for its
     /// answers.
     searched: Vec<String>,
@@ -82,6 +86,8 @@ struct Kept {
     typing: bool,
     /// Who sees and changes a doc, once that's been set.
     access: Option<SetDocAccessRequest>,
+    /// The workspace's roles beside its built-in ones and Raiders.
+    more_roles: Vec<yapp_protocol::roles::RoleDto>,
     /// What's said about each doc.
     threads: Vec<DocThreadDto>,
     /// Those who are asked about and can’t see any.
@@ -286,7 +292,8 @@ impl Kept {
         }
         if let ["workspaces", _, listed] = parts[..] {
             let raiders = a_role("Raiders", &[]);
-            let roles = built_ins().into_iter().chain([raiders]).collect();
+            let roles = built_ins().into_iter().chain([raiders]);
+            let roles = roles.chain(self.more_roles.clone()).collect();
             let members = vec![a_member("Tom", yapp_domain::Role::Member, &[])];
             return match listed {
                 "roles" => json(200, &ListRolesResponse { roles }),
@@ -486,7 +493,8 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
         let slow = match is_list {
             true => kept.slow_lists.as_ref(),
             false if is_search => kept.slow_searches.as_ref(),
-            false => kept.slow.as_ref().filter(|_| asked.method != "GET"),
+            false if asked.method == "GET" => kept.slow_pages.as_ref(),
+            false => kept.slow.as_ref(),
         };
         let slow = slow.map(|slow| slow.subscribe());
         async move {
@@ -1399,4 +1407,32 @@ fn at_the_top_everyone_changes_a_page_unless_its_said(cx: &mut TestAppContext) {
     assert!(set, "{:#?}", f.named());
     let changers = kept.lock().unwrap().access.as_ref().unwrap().changers;
     assert_eq!(changers, DocChangers::Managers);
+}
+
+impl Fx<'_> {
+    /// Everything that can be pressed in the window now, which shows `what`, is reached by key.
+    fn can_be_walked(&mut self, what: &str) {
+        self.o.cx.update(|window, _| window.activate_window());
+        self.o.cx.run_until_parked();
+        let wrong = crate::reach_tests::pages::wrongs(self.o.cx);
+        assert!(wrong.is_empty(), "{what}: {wrong:#?}");
+    }
+}
+
+#[gpui::test]
+fn docs_and_a_page_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.can_be_walked("the list");
+    f.click("doc-House rules");
+    f.sees("Heading", "Be kind");
+    f.can_be_walked("a page");
+}
+
+#[gpui::test]
+fn a_page_you_write_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.makes("Page");
+    f.can_be_walked("a new page");
 }

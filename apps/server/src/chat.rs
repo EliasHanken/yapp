@@ -182,6 +182,7 @@ pub(crate) async fn publish_delete(
     if deleted.changed {
         let (frame, audience) = crate::threads::updated(deleted.tombstone.clone());
         state.hub.publish_to(channel, &frame, audience);
+        crate::apps::agents::doing::order_deleted(state, channel, deleted.tombstone.id);
         crate::link_cards::noticed(state, &deleted.tombstone);
     }
     crate::inbox::announce(state, &deleted.inboxes);

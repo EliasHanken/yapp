@@ -11,7 +11,8 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, ImageSource, Img, IntoElement, ObjectFit,
-    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
+    ParentElement as _, RenderImage, SharedString, Styled as _, StyledImage as _, div, hsla, img,
+    px, white,
 };
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -19,8 +20,9 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{LookPictureId, ProfileColour, ProfileImageId, Status, UserId, spread};
 use yapp_protocol::http::UserDto;
 
-use crate::theme::Theme;
-use crate::theme::contrast::{Need, legible_on};
+use crate::ball::{Pattern, ball};
+use crate::theme::contrast::{Need, legible_on, over};
+use crate::theme::{Theme, ThemeColors};
 
 mod banner;
 mod cut;
@@ -54,10 +56,24 @@ pub fn initials(name: &str) -> String {
     }
 }
 
-/// The hue (0–1) of someone's initials background: spread evenly over people, and the
-/// same on every device.
-pub fn hue(user: UserId) -> f32 {
-    (spread(user.as_uuid()) % 360) as f32 / 360.0
+/// The hues (in degrees) of people who chose no colour: as far apart as they can be told
+/// from each other, and none of the yellow-greens, which go muddy when they're quiet.
+const OWN_HUES: [f32; 12] = [
+    354.0, 20.0, 40.0, 120.0, 150.0, 174.0, 196.0, 214.0, 236.0, 264.0, 292.0, 324.0,
+];
+
+/// Each of those hues comes lighter and deeper, so two people share one half as often.
+const OWN_DEPTHS: [f32; 2] = [0.09, 0.19];
+
+/// The paint of someone who chose none, from their id: the same on every device. Quieter
+/// than a colour someone chose, as it says nothing of them.
+fn own_paint(user: UserId) -> Paint {
+    let nth = spread(user.as_uuid()) as usize % (OWN_HUES.len() * OWN_DEPTHS.len());
+    Paint {
+        hue: OWN_HUES[nth % OWN_HUES.len()] / 360.0,
+        chroma: 0.7,
+        darken: OWN_DEPTHS[nth / OWN_HUES.len()],
+    }
 }
 
 /// What someone's picture fallback and banner band are painted in: a hue (0–1), how much
@@ -73,14 +89,10 @@ pub struct Paint {
 }
 
 impl Paint {
-    /// `user`'s paint: the colour they chose, or the one from their id ([`hue`]) when
-    /// they chose none or one this app doesn't know.
+    /// `user`'s paint: the colour they chose, or the one from their id ([`own_paint`])
+    /// when they chose none or one this app doesn't know.
     pub fn of(user: UserId, colour: Option<ProfileColour>) -> Paint {
-        colour.and_then(paint_of).unwrap_or(Paint {
-            hue: hue(user),
-            chroma: 1.0,
-            darken: 0.0,
-        })
+        colour.and_then(paint_of).unwrap_or_else(|| own_paint(user))
     }
 
     /// Whatever colour they chose isn't known yet: grey, which nobody has.
@@ -109,7 +121,8 @@ impl Paint {
     /// Their name in this colour, readable as words wherever a message is drawn.
     pub fn name(self, t: &Theme) -> Hsla {
         let c = t.colors;
-        let surfaces = [c.bg, c.hover, c.mention_me, c.panel];
+        let on_page = |token| over(token, c.bg).into();
+        let surfaces = [c.bg, on_page(c.hover), on_page(c.mention_me), c.panel];
         legible_on(t, self.fill(), &surfaces, Need::Words)
     }
 
@@ -160,9 +173,9 @@ pub fn colour_name(colour: ProfileColour) -> &'static str {
     }
 }
 
-/// The corner radius of an avatar `size` across: YAPP's rounded square.
+/// The corner radius of an avatar `size` across: a circle.
 pub fn corner(size: f32) -> f32 {
-    size * 0.3
+    size * 0.5
 }
 
 /// The size of the initials on an avatar `size` across.
@@ -224,7 +237,7 @@ impl Ring {
 /// status becomes known.
 pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>) -> Div {
     let Ring { gap, width } = Ring::for_size(size);
-    // The ring's corners run parallel to the picture's, keeping YAPP's rounded square.
+    // The ring's corners run parallel to the picture's, as round as it is.
     div()
         .flex_none()
         .p(px(gap))
@@ -340,11 +353,12 @@ impl ProfileImages {
         if let Some(made) = self.pictures.get(&key) {
             return made.shown();
         }
-        if let Some(made) = shared::made(key) {
+        let shared_key = (client.account_key(), key.0, key.1);
+        if let Some(made) = shared::made(shared_key) {
             self.pictures.insert(key, Made::Ready(made.clone()));
             return Some(made);
         }
-        let stand_in = shared::stand_in(key);
+        let stand_in = shared::stand_in(shared_key);
         self.pictures.insert(key, Made::Loading(stand_in.clone()));
         let job = rt.spawn(make_picture(client.clone(), key.0, key.1));
         cx.spawn(async move |this, cx| {
@@ -356,7 +370,7 @@ impl ProfileImages {
                 let state = match image {
                     Some(image) => {
                         let image = Arc::new(image);
-                        shared::keep(key, &image);
+                        shared::keep(shared_key, &image);
                         Made::Ready(image)
                     }
                     None => Made::Failed(cx.background_executor().now()),
@@ -499,6 +513,30 @@ pub(crate) fn chosen_colour(client: &ClientHandle, user: UserId) -> Option<Profi
     mine.then(|| client.my_colour()).flatten()
 }
 
+/// `user`'s `picture` at `size`, where no view of the chat draws it: an agent's ball, or initials,
+/// for who has none.
+pub(crate) fn avatar_of(
+    client: &ClientHandle,
+    user: &UserDto,
+    picture: Option<Arc<RenderImage>>,
+    size: f32,
+    c: &ThemeColors,
+) -> AnyElement {
+    if user.avatar.is_none() && user.bot && client.is_agent(user.id) {
+        return agents_ball(user.id, size, c);
+    }
+    avatar_in(user, picture, size, chosen_colour(client, user.id))
+}
+
+/// The picture of an agent that has none: its ball, which stands still.
+pub(crate) fn agents_ball(agent: UserId, size: f32, c: &ThemeColors) -> AnyElement {
+    let id = SharedString::from(format!("picture-of-{agent}"));
+    let dots = ball(id, Pattern::of(agent), None, size - 2.0, c).still();
+    let round = div().flex_none().size(px(size)).rounded_full();
+    let round = round.border_1().border_color(c.line);
+    round.child(dots).into_any_element()
+}
+
 impl Shell {
     /// `user`'s avatar at `size`, fetching their picture if needed.
     pub(crate) fn render_avatar(
@@ -513,6 +551,10 @@ impl Shell {
                     &mut s.profile_images
                 })
         });
+        // One with a picture of its own keeps that, also while it's fetched.
+        if user.avatar.is_none() && user.bot && self.is_an_agent(user.id) {
+            return agents_ball(user.id, size, &self.theme.colors);
+        }
         avatar_in(user, picture, size, chosen_colour(&self.client, user.id))
     }
 
@@ -613,14 +655,7 @@ mod tests {
     fn a_chosen_colour_replaces_the_one_from_the_id() {
         let id = UserId::new();
         let own = Paint::of(id, None);
-        assert_eq!(
-            own,
-            Paint {
-                hue: hue(id),
-                chroma: 1.0,
-                darken: 0.0
-            }
-        );
+        assert!(own.chroma < 1.0, "quieter than a colour someone chose");
         assert_eq!(
             Paint::of(id, Some(ProfileColour::Unknown)),
             own,
@@ -650,6 +685,20 @@ mod tests {
         );
     }
 
+    /// How well initials read on `paint` in a list, where the picture of someone who's away is
+    /// fainter.
+    fn when_away(paint: Paint) -> f32 {
+        use crate::theme::contrast::{over, ratio};
+        let mut least = f32::MAX;
+        for t in [false, true].map(Theme::load) {
+            for ground in [t.colors.bg, t.colors.sidebar] {
+                let left = |color: Hsla| over(color.opacity(crate::ui::list::faded(&t)), ground);
+                least = least.min(ratio(left(white()), left(paint.fill())));
+            }
+        }
+        least
+    }
+
     #[test]
     fn initials_stay_readable_on_every_colour() {
         use crate::theme::contrast::ratio;
@@ -658,6 +707,8 @@ mod tests {
             let fill = Paint::of(id, Some(colour)).fill();
             let contrast = ratio(fill.into(), white().into());
             assert!(contrast >= 3.0, "{colour:?}: {contrast}");
+            let away = when_away(Paint::of(id, Some(colour)));
+            assert!(away >= 3.0, "{colour:?}, away: {away}");
         }
     }
 
@@ -745,13 +796,23 @@ mod tests {
     }
 
     #[test]
-    fn hues_are_stable_and_spread() {
+    fn people_without_a_colour_keep_theirs_and_share_it_with_few() {
+        use crate::theme::contrast::ratio;
+
         let id = UserId::new();
-        assert_eq!(hue(id), hue(id));
-        let hues: Vec<f32> = (0..64).map(|_| hue(UserId::new())).collect();
-        assert!(hues.iter().all(|h| (0.0..1.0).contains(h)));
-        let spread = hues.iter().cloned().fold(f32::MIN, f32::max)
-            - hues.iter().cloned().fold(f32::MAX, f32::min);
-        assert!(spread > 0.5, "64 people shouldn't share one color family");
+        assert_eq!(own_paint(id), own_paint(id));
+        let mut seen: Vec<Paint> = Vec::new();
+        for paint in (0..2_000).map(|_| own_paint(UserId::new())) {
+            if !seen.contains(&paint) {
+                seen.push(paint);
+            }
+        }
+        assert_eq!(seen.len(), OWN_HUES.len() * OWN_DEPTHS.len());
+        for paint in seen {
+            let away = when_away(paint);
+            assert!(away >= 3.0, "{paint:?}, away: {away}");
+            let contrast = ratio(paint.fill().into(), white().into());
+            assert!(contrast >= 4.5, "{paint:?}: {contrast}");
+        }
     }
 }

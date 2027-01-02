@@ -266,7 +266,7 @@ fn someone_who_mutes_or_connects_again_keeps_their_volume() {
     assert!(hear("ann", &said) < 6.0, "another call starts afresh");
 }
 
-fn plays_at(percent: u8) -> Arc<AtomicU8> {
+pub(super) fn plays_at(percent: u8) -> Arc<AtomicU8> {
     Arc::new(AtomicU8::new(percent))
 }
 

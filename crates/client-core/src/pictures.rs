@@ -15,6 +15,7 @@ use yapp_domain::{ChannelId, ClientMessageId, UserId};
 use yapp_protocol::http::{GifChange, PostMessageRequest};
 
 use crate::api::{ApiError, Upload};
+use crate::cache::Before;
 use crate::client::{ClientHandle, checked_body};
 use crate::error::{ClientError, Result};
 
@@ -179,7 +180,7 @@ impl ClientHandle {
                 .upload_bytes(channel, Upload::File(&picture.name), picture.bytes.clone())
                 .await?;
             // Text held for Undo Send goes first: a picture isn't queued behind it.
-            self.let_holds_go(channel).await?;
+            self.let_holds_go(Before::of(channel, None, false)).await?;
             Ok(uploaded)
         };
         let attachments =
@@ -203,6 +204,9 @@ impl ClientHandle {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         };
         // The word filter refuses files, never holds them for a moderator.
         let message = match self.shared.api.post_message(channel, &request).await {

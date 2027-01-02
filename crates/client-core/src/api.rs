@@ -8,7 +8,6 @@ use crate::error::{ClientError, UploadKind};
 use crate::games::sent::{SentPackage, Way};
 use crate::search::SearchScope;
 use crate::trying_out::{self, TryingOut};
-use bytes::Bytes;
 use reqwest::header::ACCEPT_ENCODING;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
@@ -1518,11 +1517,9 @@ impl Api {
     pub(crate) async fn workspace_invites(
         &self,
         workspace: WorkspaceId,
-    ) -> Result<Vec<InviteDto>, ApiError> {
-        let body: ListInvitesResponse = self
-            .get_json(&format!("/v1/workspaces/{workspace}/invites"))
-            .await?;
-        Ok(body.invites)
+    ) -> Result<ListInvitesResponse, ApiError> {
+        self.get_json(&format!("/v1/workspaces/{workspace}/invites"))
+            .await
     }
 
     pub(crate) async fn revoke_workspace_invite(
@@ -1549,7 +1546,7 @@ impl Api {
         &self,
         channel: ChannelId,
         what: Upload<'_>,
-        bytes: Bytes,
+        body: reqwest::Body,
     ) -> Result<AttachmentDto, ApiError> {
         let query = match what {
             Upload::File(name) => vec![("name", name.to_owned())],
@@ -1568,7 +1565,7 @@ impl Api {
             .query(&query)
             .bearer_auth(self.token.expose())
             .timeout(TRANSFER_TIMEOUT)
-            .body(bytes)
+            .body(body)
             .send()
             .await
             .map_err(transport)?;

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use panel_helper::{check, for_app, run, terminal_safe};
+use panel_helper::{check, for_app, run, stand_in, terminal_safe};
 use url::Url;
 use yapp_helper_program::talk;
 use yapp_server_address::read_with_path;
@@ -48,6 +48,13 @@ enum Todo {
         #[arg(long)]
         json: bool,
     },
+    /// Play the web game in this folder in your own browser, without a server. Each tab is another
+    /// player. What the game does wrong is said, with what to change.
+    Play {
+        /// The folder with the game's index.html (default: this one).
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+    },
     /// For YAPP itself: read this folder, start nothing, and say what's in it.
     #[command(name = talk::LOOK, hide = true)]
     AppLook { folder: PathBuf },
@@ -86,6 +93,7 @@ async fn run_it(todo: Todo) -> ExitCode {
             link,
         } => run::run(&folder, server.as_ref().zip(link.as_deref())).await,
         Todo::Check { folder, say, json } => check::run(&folder, &say, json).await,
+        Todo::Play { folder } => stand_in::run(&folder).await,
         Todo::AppLook { folder } => return for_app::look(&folder),
         Todo::AppRun { folder } => return for_app::run(&folder).await,
     };

@@ -8,14 +8,15 @@ use toml::{Table, Value};
 use crate::developer::skeleton;
 use crate::names::{check_key, check_name, one_line};
 use yapp_domain::command_option::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_HINT_CHARS, MAX_OPTIONS};
+use yapp_domain::{NotAsItIs, line_as_it_is, with_plain_gaps};
 
 use crate::{
-    Command, CommandOption, ConfigField, ConfigType, EventType, FORMAT, FieldError, HOST_API,
-    Limits, Manifest, ManifestErrors, ManifestId, OptionKind, Problem, Scope, Version, VersionReq,
-    Widget, WidgetSlot, bounds,
+    Action, Command, CommandOption, ConfigField, ConfigType, EventType, FORMAT, FieldError,
+    HOST_API, Limits, Manifest, ManifestErrors, ManifestId, OptionKind, Problem, Scope, Version,
+    VersionReq, Widget, WidgetSlot, bounds,
 };
 
-const TOP: [&str; 12] = [
+const TOP: [&str; 13] = [
     "manifest",
     "id",
     "name",
@@ -26,6 +27,7 @@ const TOP: [&str; 12] = [
     "events",
     "commands",
     "widgets",
+    "actions",
     "config",
     "limits",
 ];
@@ -91,7 +93,16 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
         Scope::parse,
         Problem::UnknownScope,
     );
-    let granted: BTreeSet<Scope> = scopes.iter().map(|(_, s)| *s).collect();
+    let mut granted: BTreeSet<Scope> = scopes.iter().map(|(_, s)| *s).collect();
+    // Its card is a message. As stored, it's left without the right to ask.
+    if let Some((path, _)) = scopes.iter().find(|(_, s)| *s == Scope::Asks)
+        && !granted.contains(&Scope::MessagesWrite)
+    {
+        r.fail(path, Problem::NeedsScope(Scope::MessagesWrite));
+        if lenient {
+            granted.remove(&Scope::Asks);
+        }
+    }
     let events = r.names(
         table,
         "events",
@@ -112,10 +123,11 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
     r.needs(&granted, "commands", !commands.is_empty(), Scope::Commands);
     let mut widgets = r.widgets(table);
     r.needs(&granted, "widgets", !widgets.is_empty(), Scope::Widgets);
+    let mut actions = r.actions(table);
+    r.needs(&granted, "actions", !actions.is_empty(), Scope::Asks);
     let mut config = r.config(table);
     let mut limits = r.limits(table);
 
-    let mut granted = granted;
     let mut needs_newer_host = false;
     if lenient {
         let (fatal, rest): (Vec<_>, Vec<_>) = (r.errors.drain(..))
@@ -131,11 +143,15 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
         if !granted.contains(&Scope::Widgets) {
             widgets.clear();
         }
+        if !granted.contains(&Scope::Asks) {
+            actions.clear();
+        }
         if needs_newer_host {
             granted.clear();
             events.clear();
             commands.clear();
             widgets.clear();
+            actions.clear();
             config.clear();
             limits = Limits::default();
         }
@@ -153,6 +169,7 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
             events,
             commands,
             widgets,
+            actions,
             config,
             limits,
             needs_newer_host,
@@ -605,6 +622,39 @@ impl Reader {
             }
         }
         widgets
+    }
+
+    fn actions(&mut self, table: &Table) -> Vec<Action> {
+        let mut ids = HashSet::new();
+        let mut titles = HashSet::new();
+        let mut actions = Vec::new();
+        for (path, t) in self.tables(table, "actions", bounds::ACTIONS) {
+            let mark = self.errors.len();
+            self.known(t, &path, &["id", "title"]);
+            let id = self.parsed(t, &path, "id", bounds::KEY_CHARS, named(check_name));
+            self.unique(&mut ids, &path, "id", &id);
+            let title = self.text(t, &path, "title", bounds::ACTION_TITLE_CHARS, true);
+            // It goes on the card of each ask, which refuses these: no ask could ever be made.
+            let max = bounds::ACTION_TITLE_CHARS;
+            if let Some(Err(why)) = title.as_ref().map(|t| line_as_it_is(t, max)) {
+                let problem = match why {
+                    NotAsItIs::Empty => Problem::Empty,
+                    NotAsItIs::TooLong => Problem::TooLong { max },
+                    NotAsItIs::Hidden => Problem::ControlCharacters,
+                };
+                self.fail(&at(&path, "title"), problem);
+            }
+            // Two that read the same couldn't be told apart in the list an admin approves.
+            let read_as = (title.as_ref()).map(|title| with_plain_gaps(title).to_lowercase());
+            self.unique(&mut titles, &path, "title", &read_as);
+            if self.skip_unread(mark) {
+                continue;
+            }
+            if let (Some(id), Some(title)) = (id, title) {
+                actions.push(Action { id, title });
+            }
+        }
+        actions
     }
 
     fn config(&mut self, table: &Table) -> Vec<ConfigField> {

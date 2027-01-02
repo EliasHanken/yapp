@@ -1,10 +1,10 @@
-//! Rows on a panel (`WidgetNode::Rows`): what each is about, how it's going and its button,
-//! in columns that line up. The order is the bot's; a row that changes place glides there
-//! (`small_moves/glide.rs`). Your own row has a mark no bot can draw.
+//! Rows on a panel and in a message's card (`WidgetNode::Rows`): what each is about, how it's
+//! going and its button, in columns that line up. The order is the bot's; a row that changes
+//! place glides there (`small_moves/glide.rs`). Your own row has a mark no bot can draw.
 //!
-//! A list is one Tab stop: the arrows walk its rows, → goes to a row's button. The keys hold
-//! on to a row by its id, not its place, and a press is for the row it began on
-//! (`presses.rs`).
+//! On a panel a list is one Tab stop: the arrows walk its rows, → goes to a row's button. The
+//! keys hold on to a row by its id, not its place, and a press is for the row it began on
+//! (`presses.rs`). In a card a list is only read.
 
 use gpui::{
     AnyElement, App, Context, FocusHandle, Font, FontWeight, InteractiveElement as _, IntoElement,
@@ -26,7 +26,7 @@ use crate::shell::Shell;
 use crate::small_moves::glide::Gliding;
 use crate::theme::{Theme, ThemeColors};
 use crate::ui::grid::{self, Grid, GridKey, Step};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::ui_font::{number_font, width_of};
 
 /// A row's button with the keys is in this: the arrows leave it, Enter presses it.
@@ -156,6 +156,18 @@ struct Shown<'a> {
     running: Option<Running>,
 }
 
+/// How a row is drawn where it is.
+struct RowLook<'a> {
+    columns: &'a Columns,
+    /// The start of its elements' ids.
+    key: String,
+    button: Option<AnyElement>,
+    /// Long words are cut after two lines.
+    cut: bool,
+    /// The keys are on it.
+    ringed: bool,
+}
+
 impl Shown<'_> {
     fn has_bar(&self) -> bool {
         self.running.is_some() || self.row.bar.is_some()
@@ -261,14 +273,23 @@ impl Shell {
                 _ => list.told = None,
             }
         }
-        let columns = self.columns(&shown, window);
+        let columns = self.columns(&shown, self.page_room(), self.little_room(), window);
         let gliding = Gliding::default();
         let mut drawn = Vec::with_capacity(rows.len());
         for (i, row) in shown.into_iter().enumerate() {
             let id = SharedString::from(format!("panel-row-{}", row.row.id));
             let said = SharedString::from(row.said.clone());
             let yours = row.yours;
-            let inside = self.draw_panel_row(on, i, row, &columns, window, cx);
+            let (button, has) = self.row_button(on, i, &row, window, cx);
+            let look = RowLook {
+                columns: &columns,
+                key: format!("panel-row-{}", row.row.id),
+                button,
+                // The row the keys are on shows all it says: a tooltip takes a pointer.
+                cut: has.is_none(),
+                ringed: has == Some(Has::Row),
+            };
+            let inside = self.draw_row(i, row, look, cx);
             let Some(list) = self.panels.open.as_ref().and_then(|open| open.rows.get(n)) else {
                 break;
             };
@@ -302,6 +323,61 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The list of these `rows` in a card, `room` wide, for a message in `channel`. `key` begins
+    /// its elements' ids. There's nothing to press in it, and its words are never cut: a card's
+    /// rows aren't Tab stops, and only the row with the keys would show all.
+    pub(crate) fn render_card_rows(
+        &mut self,
+        channel: ChannelId,
+        key: &str,
+        rows: &[PanelRow],
+        room: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let people: Vec<_> = rows.iter().filter_map(|row| row.person).collect();
+        self.ask_who_they_are(channel, &people, cx);
+        if rows.iter().any(|row| row.at.is_some()) {
+            self.keep_times_fresh(cx);
+        }
+        // Without what a card has no place for, whatever a newer server lets by.
+        let rows: Vec<PanelRow> = (rows.iter().cloned())
+            .map(|row| PanelRow {
+                runs: None,
+                button: None,
+                ..row
+            })
+            .collect();
+        let shown: Vec<Shown<'_>> = rows
+            .iter()
+            .map(|row| self.shown_row(channel, row))
+            .collect();
+        let columns = self.columns(&shown, room, false, window);
+        let mut drawn = Vec::with_capacity(rows.len());
+        for (i, row) in shown.into_iter().enumerate() {
+            let key = format!("{key}-row-{}", row.row.id);
+            let place = div().id(SharedString::from(key.clone()));
+            let place = place.role(Role::ListItem);
+            let place = place.aria_label(SharedString::from(row.said.clone()));
+            let place = place.when(row.yours, |d| d.aria_description(YOUR_ROW));
+            let look = RowLook {
+                columns: &columns,
+                key,
+                button: None,
+                cut: false,
+                ringed: false,
+            };
+            drawn.push(place.child(self.draw_row(i, row, look, cx)));
+        }
+        div()
+            .id(SharedString::from(format!("{key}-rows")))
+            .role(Role::List)
+            .flex()
+            .flex_col()
+            .children(drawn)
+            .into_any_element()
+    }
+
     fn shown_row<'a>(&self, channel: ChannelId, row: &'a PanelRow) -> Shown<'a> {
         let reader = self.node_reader(channel);
         let running = reader.running(row);
@@ -321,7 +397,7 @@ impl Shell {
         }
     }
 
-    fn columns(&self, rows: &[Shown<'_>], window: &Window) -> Columns {
+    fn columns(&self, rows: &[Shown<'_>], room: f32, narrow: bool, window: &Window) -> Columns {
         let size = self.theme.size;
         let text = window.text_system();
         let font = number_font();
@@ -368,7 +444,6 @@ impl Shell {
             Some(wide(&button.label, size.small, FontWeight::MEDIUM) + px(AROUND_BUTTON))
         }));
         let even_bars = (rows.iter()).any(|r| r.has_bar() && r.row.button.is_some());
-        let room = self.page_room();
         Columns {
             lead,
             numbers,
@@ -376,22 +451,19 @@ impl Shell {
             after: after.map(|after| after.min(px(room * MOST_AFTER))),
             button,
             even_bars,
-            narrow: self.little_room(),
+            narrow,
         }
     }
 
-    /// What's drawn of a row, the `i`th of its list.
-    fn draw_panel_row(
-        &mut self,
+    /// The button of a panel's row, the `i`th of its list, and what of the row has the keys.
+    fn row_button(
+        &self,
         on: ListOn<'_>,
         i: usize,
-        shown: Shown<'_>,
-        columns: &Columns,
+        shown: &Shown<'_>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
+    ) -> (Option<AnyElement>, Option<Has>) {
         let row = shown.row;
         let ListOn {
             channel,
@@ -399,30 +471,10 @@ impl Shell {
             off,
             n,
         } = on;
-        let named = |part: &str| {
-            let name = format!("panel-row-{}-{part}", row.id);
-            move || name
-        };
         let list = self.panels.open.as_ref().and_then(|open| open.rows.get(n));
         let has = list.filter(|list| list.grid.lit() == Some(i));
         let button_keys = has.map(|list| list.button.clone());
         let has = has.and_then(|list| list.has_keys(window));
-
-        let lead = columns.lead.map(|width| {
-            let slot = div().debug_selector(named("lead")).flex_none().w(width);
-            let slot = slot
-                .text_color(c.muted)
-                .when(columns.numbers, |d| d.text_right());
-            slot.children(row.lead.clone())
-        });
-        let picture = columns.picture.map(|width| {
-            let slot = div().flex_none().w(width).flex().justify_center();
-            slot.children(match (&shown.person, row.icon.and_then(glyph)) {
-                (Some(person), _) => Some(self.render_avatar(person, PICTURE, cx)),
-                (None, Some(shown)) => Some(icon(shown, ICON, c.muted).into_any_element()),
-                (None, None) => None,
-            })
-        });
         let button = (row.button.as_ref()).map(|button| {
             let me = self.client.user_id();
             let button = BotButton {
@@ -444,8 +496,49 @@ impl Shell {
                 reach: Reach::ByItsRow(button_keys),
             };
             (self.render_row_button(button, n, cx))
-                .debug_selector(named("button"))
+                .debug_selector(|| format!("panel-row-{}-button", row.id))
                 .into_any_element()
+        });
+        (button, has)
+    }
+
+    /// What's drawn of a row, the `i`th of its list.
+    fn draw_row(
+        &mut self,
+        i: usize,
+        shown: Shown<'_>,
+        look: RowLook<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let row = shown.row;
+        let RowLook {
+            columns,
+            key,
+            button,
+            cut,
+            ringed,
+        } = look;
+        let named = |part: &str| {
+            let name = format!("{key}-{part}");
+            move || name
+        };
+
+        let lead = columns.lead.map(|width| {
+            let slot = div().debug_selector(named("lead")).flex_none().w(width);
+            let slot = slot
+                .text_color(c.muted)
+                .when(columns.numbers, |d| d.text_right());
+            slot.children(row.lead.clone())
+        });
+        let picture = columns.picture.map(|width| {
+            let slot = div().flex_none().w(width).flex().justify_center();
+            slot.children(match (&shown.person, row.icon.and_then(glyph)) {
+                (Some(person), _) => Some(self.render_avatar(person, PICTURE, cx)),
+                (None, Some(shown)) => Some(icon(shown, ICON, c.muted).into_any_element()),
+                (None, None) => None,
+            })
         });
         let (beside, under) = match columns.narrow {
             true => (None, button),
@@ -470,10 +563,8 @@ impl Shell {
         let still = row.bar.map(|full| f32::from(full.min(100)) / 100.0);
         let share = shown.running.as_ref().map(|now| now.share).or(still);
         let next = shown.running.as_ref().and_then(|now| now.next);
-        // The row the keys are on shows all it says: a tooltip takes a pointer.
-        let cut = has.is_none();
         let about = div()
-            .id(SharedString::from(format!("panel-row-{}-about", row.id)))
+            .id(SharedString::from(format!("{key}-about")))
             .flex_1()
             .min_w_0()
             .flex()
@@ -489,7 +580,7 @@ impl Shell {
                             .when(cut, two_lines)
                             .child(shown.name.clone()),
                     )
-                    .when(shown.yours, |d| d.child(you(&row.id, &t))),
+                    .when(shown.yours, |d| d.child(you(&key, &t))),
             )
             .children(row.note.clone().map(|note| {
                 let note = div().mt(px(2.0)).child(note);
@@ -500,7 +591,7 @@ impl Shell {
                 let fill = match row.tone {
                     Some(RowTone::Warning) => c.warning,
                     Some(RowTone::Bad) => c.danger,
-                    _ => c.accent,
+                    _ => c.text,
                 };
                 bar(share, fill, &t)
                     .mt(px(5.0))
@@ -509,7 +600,7 @@ impl Shell {
                     .children(next.map(|next| moving::seen(next, cx)))
             }))
             .children(under.map(|button| div().mt(px(6.0)).child(button)))
-            .when(cut && long, |d| d.tooltip(Tooltip::builder(whole, t)));
+            .when(cut && long, |d| d.tip(Tooltip::builder(whole, t)));
         let after = columns.after.map(|width| {
             let shape = row.tone.and_then(shape);
             let ink = row.tone.map_or(c.text, |tone| ink(tone, &c));
@@ -555,7 +646,7 @@ impl Shell {
                 let slot = div().flex_none().w(width).flex().justify_end();
                 slot.children(button)
             }))
-            .children(list_ring(has == Some(Has::Row), &t))
+            .children(list_ring(ringed, &t))
             .into_any_element()
     }
 
@@ -677,10 +768,10 @@ fn yours(name: impl FnOnce() -> String, t: &Theme) -> [gpui::Div; 2] {
 }
 
 /// The word on it, in a filled shape.
-fn you(id: &str, t: &Theme) -> impl IntoElement {
+fn you(key: &str, t: &Theme) -> impl IntoElement {
     let c = t.colors;
     div()
-        .id(SharedString::from(format!("panel-row-{id}-mark")))
+        .id(SharedString::from(format!("{key}-mark")))
         .role(Role::Note)
         .aria_label(YOUR_ROW)
         .flex_none()
@@ -691,7 +782,7 @@ fn you(id: &str, t: &Theme) -> impl IntoElement {
         .text_color(c.on_strong)
         .text_size(px(t.size.caption))
         .font_weight(FontWeight::SEMIBOLD)
-        .tooltip(Tooltip::builder(
+        .tip(Tooltip::builder(
             "Your row. YAPP marks it, not the bot.",
             *t,
         ))

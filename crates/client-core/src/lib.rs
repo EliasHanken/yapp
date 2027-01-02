@@ -4,13 +4,17 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
+mod account_key;
+pub mod agent_doing;
 mod agents;
 pub mod ai_tokens;
 mod alone;
 mod api;
+mod app_settings;
 mod appearance;
 mod apps;
 pub mod ask;
+mod asks_in;
 mod at_once;
 mod backlog;
 mod bot_voice;
@@ -27,6 +31,7 @@ pub mod chart;
 mod client;
 pub mod commands;
 pub mod composer;
+mod counted;
 pub mod crash_reports;
 mod custom_emoji;
 mod declines;
@@ -58,6 +63,7 @@ mod input_sensitivity;
 pub mod interactions;
 mod kept_files;
 mod kept_here;
+pub mod keys;
 pub mod known_servers;
 mod landing;
 mod left_at;
@@ -132,7 +138,11 @@ mod welcome;
 mod whereabouts;
 mod word_filter;
 
+pub use account_key::AccountKey;
+pub use agent_doing::AgentDoing;
+pub use agents::AgentChoice;
 pub use alone::{AloneBecause, AloneTimes, LeftAlone};
+pub use app_settings::AppSettings;
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;
@@ -152,7 +162,7 @@ pub use games::{
     GameList, GameNow, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS, held as games_held,
     inside as game_inside, talk as game_talk,
 };
-pub use hidden_notes::{StuckFile, name_of, names_of};
+pub use hidden_notes::{GoingUp, StuckFile, name_of, names_of};
 pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};

@@ -2,7 +2,7 @@
 //! that negotiated `typing.v1`, at most once every couple of seconds per person.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::time::Duration;

@@ -13,13 +13,14 @@ const APP: [&str; 7] = [
     "apps/term",
     "crates",
 ];
-/// Tools for whoever works on YAPP, a file that only tests use, and what runs a person's own shell
+/// Tools for whoever works on YAPP, files that only tests use, and what runs a person's own shell
 /// on macOS and Linux.
-const NOT_IT: [&str; 6] = [
+const NOT_IT: [&str; 7] = [
     "crates/lab/",
     "crates/play-pack/",
     "crates/quiet-start/",
     "crates/media-livekit/src/camera/effects/edge_check/",
+    "crates/media-livekit/src/camera/effects/windows_ml/cost.rs",
     "apps/term/src/unix/",
     "apps/term/src/guard.rs",
 ];
@@ -53,8 +54,8 @@ fn look_in(folder: &Path, root: &Path, found: &mut Vec<String>) {
             continue;
         }
         if path.is_dir() {
-            if !["tests", "examples", "benches"]
-                .contains(&&*path.file_name().unwrap().to_string_lossy())
+            let folder = path.file_name().unwrap().to_string_lossy();
+            if !["tests", "examples", "benches"].contains(&&*folder) && !folder.ends_with("_tests")
             {
                 look_in(&path, root, found);
             }

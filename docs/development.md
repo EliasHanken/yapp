@@ -5,21 +5,25 @@ Then how a normal day of changes goes. Every option is in [running.md](running.m
 work together is in [CONTRIBUTING.md](../CONTRIBUTING.md), and what's where in the code is in
 [architecture.md](architecture.md#where-to-look).
 
-**How well tried is this?** The commands are the ones our scripts and CI use. But nobody
-has walked this page from a clean computer yet, on any system. If you do, please open an issue
-with whatever didn't match.
+**How well tried is this?** The commands are the ones our scripts and CI use. On Linux the page
+was followed once from an empty computer, in a container. On Windows it was followed on a PC that
+had Git, Rust and Visual Studio already, and without Docker. Nobody has followed it on macOS, or on
+an empty Windows PC. If you do, please open an issue with whatever didn't match.
 
 | | What we know |
 |---|---|
 | **macOS**, Apple silicon | Built and used every day |
-| **Windows 11**, x86-64 | Set up once from new on one PC ([notes](benchmarks/raw/win-markus/results.md)), and used there; CI builds and tests it too |
-| **Linux**, Ubuntu 24.04 | CI builds and tests it and opens the app's window; nobody has used it on a real desktop yet |
+| **Windows 11**, x86-64 | Set up once from new on one PC ([notes](benchmarks/raw/win-markus/results.md)), and used there; followed on a second one, with Windows 11 Home and [without Docker](#windows-without-docker), up to the open app (2027-01-01); CI builds and tests it too |
+| **Linux**, Ubuntu 24.04 | Followed from an empty 24.04 in a container, up to the open app on a drawn screen (2027-01-01); CI builds and tests it and opens the app's window; nobody has used it on a real desktop yet |
 
 Windows on ARM can't build the app: there's no libwebrtc for it.
 
 **Room and time.** Keep at least 25 GB free, which is what one CI run needs; build folders
 grow from there. The first build is the slow one: about 14 minutes for the tests and a release
-build on a fast Windows PC (Ryzen 7 9800X3D). After that, only what you changed is built.
+build on a fast Windows PC (Ryzen 7 9800X3D). On Linux with 4 cores, the build in step 2 took 7
+minutes and 8 GB. On a laptop with Windows (Ryzen 5 4500U, 8 GB of memory), three things at a
+time, it took 19 minutes, and the disk had 13 GB less once the app was open. After that, only what
+you changed is built.
 
 ## 1. Install the tools
 
@@ -43,15 +47,22 @@ winget install Docker.DockerDesktop
 winget install Microsoft.VisualStudio.2022.BuildTools
 ```
 
-- In the **Visual Studio Installer**, tick **Desktop development with C++**.
+- The last line installs no compiler yet. Open the **Visual Studio Installer** from the Start menu,
+  press **Modify** and tick **Desktop development with C++**. Visual Studio 2022 Community with the
+  same box ticked works too.
 - If rustup asks, choose the **MSVC** toolchain.
-- Start Docker Desktop.
+- Docker Desktop needs WSL 2. If `wsl --status` says it isn't installed, run
+  `wsl --install --no-distribution` as administrator and restart the PC. Docker asks for
+  [8 GB of memory](https://docs.docker.com/desktop/setup/install/windows-install/). You can also do
+  [without Docker](#windows-without-docker).
+- Start Docker Desktop, and wait until it says it runs.
+- With 8 GB of memory, build fewer things at a time: `export CARGO_BUILD_JOBS=3` in Git Bash.
 - Clone to a short path such as `C:\dev\yapp`. Some of libwebrtc's paths are long, and
   Windows stops at 260 characters unless long paths are turned on.
 
-**From here on, use Git Bash**, which came with Git: open it from the Start menu. Our scripts
-are bash scripts, and in Git Bash every command below is the same as on macOS and Linux. Not
-WSL: it would build the Linux app.
+**From here on, use Git Bash**, which came with Git: open it from the Start menu once
+everything is installed, or it won't find the new programs. Our scripts are bash scripts, and in Git
+Bash every command below is the same as on macOS and Linux. Not WSL: it would build the Linux app.
 
 If you prefer PowerShell, `cargo` and `docker` work there as they are. Two things differ:
 
@@ -59,6 +70,25 @@ If you prefer PowerShell, `cargo` and `docker` work there as they are. Two thing
 |---|---|
 | `export NAME=value` | `$env:NAME = "value"` |
 | `scripts/x.sh` | `& "C:\Program Files\Git\bin\bash.exe" scripts/x.sh` |
+
+#### Windows without Docker
+
+The sandbox can use a PostgreSQL that runs without Docker. Get the **zip archive** of version 18 for
+Windows x86-64, which PostgreSQL's [download page](https://www.postgresql.org/download/windows/)
+links to, and unpack it in `C:\dev`, so that you have `C:\dev\pgsql\bin`. It installs nothing. Then,
+in Git Bash:
+
+```sh
+export YAPP_PG_BIN=/c/dev/pgsql/bin      # in every terminal you run the sandbox from
+cd /c/dev
+echo yapp-dev-only > pg-password.txt
+"$YAPP_PG_BIN/initdb" -D pgdata -U yapp --pwfile=pg-password.txt -A scram-sha-256 -E UTF8 --locale=C
+"$YAPP_PG_BIN/pg_ctl" -D pgdata -l pg.log -o "-p 55532 -h 127.0.0.1" start
+```
+
+In step 2, leave out the `docker compose` line. After a restart of the PC, run the
+`export`, `cd` and `pg_ctl` lines again. To stop it, run `"$YAPP_PG_BIN/pg_ctl" -D pgdata stop` in
+`C:\dev`. `scripts/test-postgres.sh` still needs Docker.
 
 ### Linux (Ubuntu 24.04)
 
@@ -70,6 +100,14 @@ sudo apt install git curl jq unzip build-essential pkg-config libssl-dev \
   libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
   libvulkan1 mesa-vulkan-drivers libasound2-dev libglib2.0-dev libx11-dev libxext-dev \
   libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev libdrm-dev libgbm-dev
+```
+
+Docker answers only to `root` at first. Let yourself in, then sign out of Ubuntu and in again.
+Whoever is in this group can do everything that `root` can
+([Docker's page on it](https://docs.docker.com/engine/install/linux-postinstall/)):
+
+```sh
+sudo usermod -aG docker $USER
 ```
 
 You also need **clang 21 or newer**, and Ubuntu 24.04 has 18. Install `clang-21` from
@@ -97,7 +135,8 @@ cargo build -p yapp-server -p yapp-cli -p yapp-gpui         # the slow one
 scripts/sandbox.sh up                                       # server, demo people, app
 ```
 
-YAPP opens, signed in as `alice`, in a workspace called Dev Collective. This is your
+YAPP opens, signed in as `alice`. It asks for her password to make recovery codes: press
+**Later**, or type `password-alice-dev`. Then you're in a workspace called Dev Collective. This is your
 **sandbox**: its own server, database and demo people, on your computer only. Break what you
 like, and `scripts/sandbox.sh reset` deletes it.
 
@@ -107,9 +146,11 @@ Want somebody to talk to? `scripts/sandbox.sh app bob` opens a second window as 
 
 | What you see | What to do |
 |---|---|
-| `There's no libwebrtc in …` | Run `scripts/libwebrtc.sh`. |
+| `There's no libwebrtc in …`, or `libwebrtc isn't the checked copy` | Run `scripts/libwebrtc.sh`. Did you build libwebrtc yourself? Then set `LK_CUSTOM_WEBRTC` to its folder and `YAPP_OWN_WEBRTC=1`. |
 | `Cannot connect to the Docker daemon`, or `No such container: yapp-dev-postgres-1` | Start Docker, then run the `docker compose` line again. |
+| Windows: `docker: command not found` | Docker isn't installed, or this Git Bash was open before it was: open a new one. |
 | Windows: an error about `link.exe` | The C++ tools are missing or too old. Install Build Tools 2022 and tick **Desktop development with C++**. |
+| Linux: `permission denied while trying to connect to the docker API` | You aren't in the `docker` group yet, or didn't sign out and in again: see [Linux](#linux-ubuntu-2404). |
 | Linux: `clang++ is required …`, or `… is clang 18, but …` | Install clang 21 and set `CXX=clang++-21`. |
 | macOS: it asks for your keychain password after each build | Only outside the sandbox. Start the app with `YAPP_TOKEN_STORE=file`. |
 
@@ -127,21 +168,27 @@ scripts/sandbox.sh up         # the same, and the server too
 scripts/sandbox.sh down       # stop everything
 ```
 
+The first `scripts/sandbox.sh app` takes minutes too (4 on Linux with 4 cores, 13 on the laptop
+with Windows): for the app alone, cargo builds most libraries once more. The same goes for the first
+test and the first `cargo check`.
+
 ### Run one test
 
-Tests of the server and the client make their own databases, so Postgres has to run and this
-has to be set:
+Tests of the server and the client make their own databases. `scripts/test-postgres.sh` starts
+a Postgres for this folder alone, in Docker, and runs your command with it. It's gone by
+itself 15 minutes after the last command, or at once with `scripts/test-postgres.sh --stop`.
+It takes up to 650 MB of memory, and each folder has its own.
 
 ```sh
-export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
+scripts/test-postgres.sh cargo test -p yapp-server --test server gateway::          # the server: tests/gateway.rs
+scripts/test-postgres.sh cargo test -p yapp-client-core --test client_core inbox::  # the client: tests/inbox.rs
+scripts/test-postgres.sh cargo test -p yapp-server --lib                            # only what's inside src/
+cargo test -p yapp-gpui unread                                                      # the app: tests with "unread" in their name
 ```
 
-```sh
-cargo test -p yapp-gpui unread                               # the app: tests with "unread" in their name
-cargo test -p yapp-server --test server gateway::            # the server: tests/gateway.rs
-cargo test -p yapp-client-core --test client_core inbox::    # the client: tests/inbox.rs
-cargo test -p yapp-server --lib                              # only what's inside src/
-```
+Two folders, or two people's agents, can then run the same tests at once. On one Postgres they
+take each other's databases away. To use one of your own, set `DATABASE_URL`, such as
+`postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp` for the one from `compose.dev.yaml`.
 
 The app's own tests need no database.
 
@@ -188,6 +235,7 @@ again on your pull request:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
+python3 scripts/licences.py --check
 cargo test --workspace
 ```
 

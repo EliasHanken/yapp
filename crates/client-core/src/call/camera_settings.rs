@@ -69,7 +69,8 @@ pub struct CameraSettings {
     pub show_others: bool,
     /// Turning your camera on always opens the preview first.
     pub preview_first: bool,
-    /// You turned your camera on from the preview once, so you know what it shows.
+    /// You turned your camera on from the preview once. Only an older YAPP goes by it: this one
+    /// asks [`ClientHandle::camera_previews_first`].
     pub previewed: bool,
 }
 
@@ -157,6 +158,13 @@ pub(crate) fn settings(sh: &Shared) -> CameraSettings {
     };
     let mut calls = sh.calls.lock();
     calls.camera_settings.get_or_insert(settings).clone()
+}
+
+/// Whether the account's own data says that it had its preview, whatever the whole app's does.
+pub(super) fn account_previewed(sh: &Shared) -> bool {
+    let own = sh.cache.account_pref(PREF).ok().flatten();
+    let own = own.and_then(|own| serde_json::from_str::<CameraSettings>(&own).ok());
+    own.is_some_and(|own| own.previewed)
 }
 
 #[cfg(test)]

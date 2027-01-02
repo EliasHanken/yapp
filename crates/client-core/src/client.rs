@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use reqwest::Body;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
@@ -20,18 +21,20 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
-    GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, LoginResponse, MemberDto,
-    MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
+    GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, ListInvitesResponse,
+    LoginResponse, MemberDto, MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
 use yapp_protocol::roles::WentRoleDto;
 use yapp_protocol::version::app_features;
 
+use crate::account_key::AccountKey;
 use crate::alone::AloneTimes;
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
+use crate::app_settings::AppSettings;
 use crate::cache::{
     Cache, DirectView, MessageView, Mute, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
-use crate::call::CallEngine;
+use crate::call::{CallEngine, OneCall};
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
@@ -56,6 +59,9 @@ pub struct ClientConfig {
     /// that said nothing since the last check is dropped as dead, so a server or
     /// network that stops answering shows as offline within two checks.
     pub link_check: Duration,
+    /// The settings of the whole app, which all its clients share. Without them, each account
+    /// keeps its own.
+    pub app_settings: Option<AppSettings>,
     /// Where the saved session lives. [`ClientConfig::new`] uses a file.
     pub token_store: TokenStore,
     /// Names this client in the User-Agent, which labels its sessions in the session
@@ -67,6 +73,9 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// What all clients of an app share, so that one of them at a time has a call. Without it,
+    /// this one's calls go on beside any others.
+    pub one_call: Option<OneCall>,
     /// Makes text of speech on this computer ([`crate::speech`]). Without one, asking a bot aloud
     /// says that it isn't there.
     pub speech: Option<crate::speech::Speech>,
@@ -84,10 +93,12 @@ impl ClientConfig {
             data_dir,
             request_timeout: Duration::from_secs(10),
             link_check: Duration::from_secs(10),
+            app_settings: None,
             token_store: TokenStore::File,
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            one_call: None,
             speech: None,
             features: app_features(),
             alone: AloneTimes::default(),
@@ -383,6 +394,11 @@ pub enum ClientEvent {
     ShareFrame {
         share: crate::call::ShareId,
     },
+    /// The picture of a share you watch is smaller from now on, as your connection didn't carry
+    /// the large one: it kept stopping. Said once, until you open that share again.
+    ShareMadeSmaller {
+        share: crate::call::ShareId,
+    },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
     /// Your camera effect changed, or why it isn't running as chosen (see
@@ -501,6 +517,11 @@ pub enum ClientEvent {
     /// What a friend is doing changed, or what they see of you (`doing.v1`). Read it with
     /// [`ClientHandle::doing_of`] and [`ClientHandle::my_doing`].
     DoingChanged,
+    /// What an agent does for a job in this channel changed, or is over (`agents.doing.v1`). Read it
+    /// with [`ClientHandle::agent_doing`].
+    AgentDoingChanged {
+        channel_id: ChannelId,
+    },
     /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
     /// or on another device, or the list was read for the first time. Read them with
     /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
@@ -826,6 +847,7 @@ impl ClientHandle {
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
         let passkeys_removed = resp.passkeys_removed;
+        let bots_and_webhooks_ended = resp.bots_and_webhooks_ended;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -849,6 +871,10 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle.shared.bots_and_webhooks_ended.store(
+            bots_and_webhooks_ended,
+            std::sync::atomic::Ordering::Release,
+        );
         handle
             .shared
             .passkeys
@@ -936,7 +962,15 @@ impl ClientHandle {
         let open_here = open_here::beside_others(&folder, saved.user.id);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache_was_here = cache_file.exists() && !kept_here::is_marked(&folder, saved.user.id);
-        let cache = Cache::open(&cache_file)?;
+        let mut cache = Cache::open(&cache_file)?;
+        let known_servers = KnownServers::in_dir(&config.data_dir);
+        if let Some(app_settings) = &config.app_settings {
+            // From the server used last, and not from one just signed in to.
+            if cache_was_here && known_servers.is_last_used(&config.server_origin) {
+                app_settings.copy_from(&cache);
+            }
+            cache = cache.with_app_settings(app_settings.clone());
+        }
         let api = Api::new(
             http,
             config.server_origin.clone(),
@@ -951,10 +985,11 @@ impl ClientHandle {
             config.link_check,
             cache_file,
             Some(session_storage(config)),
-            Some(KnownServers::in_dir(&config.data_dir)),
+            Some(known_servers),
             false,
         );
         shared.hold_open(open_here);
+        crate::call::went_on_with::with(&shared);
         if beside_another {
             shared.voice.beside_another();
         }
@@ -971,6 +1006,7 @@ impl ClientHandle {
             crate::spawning::spawn(crate::inbox::run(shared.clone())),
             crate::spawning::spawn(crate::channel_events::run(shared.clone())),
             crate::spawning::spawn(crate::games::seats::run(shared.clone())),
+            crate::spawning::spawn(crate::games::scores::run(shared.clone())),
             crate::spawning::spawn(crate::profile_extras::local_time_loop(shared.clone())),
             crate::spawning::spawn(crate::alone::run(
                 shared.clone(),
@@ -985,6 +1021,9 @@ impl ClientHandle {
         if let Some(speech) = config.speech.clone() {
             let language = crate::ask::language(&shared.cache);
             shared.calls.asks.set_speech(speech, language.as_deref());
+        }
+        if let Some(one_call) = config.one_call.clone() {
+            shared.calls.share_one_call(one_call);
         }
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
@@ -1028,6 +1067,7 @@ impl ClientHandle {
         let blocks = crate::moderation::Blocks::restored(&cache);
         let extras = crate::profile_extras::Mine::restored(&cache, user.id);
         Arc::new(Shared {
+            account: AccountKey::new(api.base(), user.id),
             open_here: Default::default(),
             cache_was_here: Default::default(),
             api,
@@ -1060,6 +1100,7 @@ impl ClientHandle {
             looks: Default::default(),
             waves: Default::default(),
             doings: Default::default(),
+            agent_doings: Default::default(),
             link_cards: Default::default(),
             repositories: Default::default(),
             kept_out: Default::default(),
@@ -1079,6 +1120,7 @@ impl ClientHandle {
             room_bells: Default::default(),
             games: Default::default(),
             game_seats: Default::default(),
+            game_scores: Default::default(),
             play_cards: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
@@ -1102,9 +1144,13 @@ impl ClientHandle {
             server_doc_access: Default::default(),
             server_doc_search: Default::default(),
             server_agents: Default::default(),
+            agents: Default::default(),
             server_agents_write: Default::default(),
+            server_agents_ways: Default::default(),
+            server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
+            server_deletes_comments: Default::default(),
             server_two_factor: Default::default(),
             server_doc_pictures: Default::default(),
             passkeys,
@@ -1141,6 +1187,7 @@ impl ClientHandle {
             landing: Default::default(),
             deletion_cancelled: Default::default(),
             two_factor_turned_off: Default::default(),
+            bots_and_webhooks_ended: Default::default(),
             recovery_code_made: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
@@ -1217,6 +1264,11 @@ impl ClientHandle {
     /// Your id (cheap: for checks per message).
     pub fn user_id(&self) -> UserId {
         self.shared.user.id
+    }
+
+    /// Whose this client is: what the whole app keeps of it goes by this, never by an id alone.
+    pub fn account_key(&self) -> AccountKey {
+        self.shared.account
     }
 
     /// Your username (it never changes), which mentions of you use.
@@ -1402,6 +1454,18 @@ impl ClientHandle {
         attachments: Vec<AttachmentDto>,
         options: SendOptions,
     ) -> Result<Queued> {
+        self.queue(channel, text, attachments, options, None).await
+    }
+
+    /// [`Self::send_with`], with what you chose for the agent that it's an order to.
+    pub(crate) async fn queue(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        attachments: Vec<AttachmentDto>,
+        options: SendOptions,
+        choice: Option<crate::agents::AgentChoice>,
+    ) -> Result<Queued> {
         let body = checked_body(text, &attachments)?;
         let hold = options.hold.filter(|_| attachments.is_empty());
         // Read together: the hold ends at the same moment by both clocks.
@@ -1417,6 +1481,7 @@ impl ClientHandle {
             also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
             held_until_ms,
+            choice,
             post_title: None,
         };
         let message = self.enqueue(channel, draft).await?;
@@ -1462,7 +1527,7 @@ impl ClientHandle {
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        self.upload_file(channel, path, &[]).await
+        self.upload_file(channel, path, &[], Body::from).await
     }
 
     pub(crate) async fn upload_file(
@@ -1470,12 +1535,14 @@ impl ClientHandle {
         channel: ChannelId,
         path: &Path,
         approved: &[StuckFile],
+        goes_as: impl FnOnce(Bytes) -> Body,
     ) -> Result<AttachmentDto> {
         let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
         let bytes = read_to_send(path, approved).await?;
-        self.upload_bytes(channel, Upload::File(&name), bytes).await
+        self.upload_as(channel, Upload::File(&name), bytes, goes_as)
+            .await
     }
 
     /// Whether `size` bytes can be uploaded as a file, as far as the server said. Refused
@@ -1519,13 +1586,24 @@ impl ClientHandle {
         what: Upload<'_>,
         bytes: Vec<u8>,
     ) -> Result<AttachmentDto> {
+        self.upload_as(channel, what, bytes, Body::from).await
+    }
+
+    /// [`Self::upload_bytes`], sent as what `goes_as` makes of them.
+    async fn upload_as(
+        &self,
+        channel: ChannelId,
+        what: Upload<'_>,
+        bytes: Vec<u8>,
+        goes_as: impl FnOnce(Bytes) -> Body,
+    ) -> Result<AttachmentDto> {
         self.check_size(what.kind(), bytes.len() as u64)?;
         // Shared from here on: sending and keeping it takes no second copy in memory.
         let bytes = Bytes::from(bytes);
         let uploaded = match self
             .shared
             .api
-            .upload_attachment(channel, what, bytes.clone())
+            .upload_attachment(channel, what, goes_as(bytes.clone()))
             .await
             .map_err(ClientError::from)
         {
@@ -1853,6 +1931,7 @@ impl ClientHandle {
             also_in_channel: false,
             silent: false,
             held_until_ms: None,
+            choice: None,
             post_title: None,
         };
         self.enqueue(channel, draft).await
@@ -2341,8 +2420,9 @@ impl ClientHandle {
         })
     }
 
-    /// Usable invites into `workspace` (owner and admins).
-    pub async fn workspace_invites(&self, workspace: WorkspaceId) -> Result<Vec<InviteDto>> {
+    /// Usable invites into `workspace` (owner and admins), and whether its owner may make
+    /// sign-up links there.
+    pub async fn workspace_invites(&self, workspace: WorkspaceId) -> Result<ListInvitesResponse> {
         Ok(self.shared.api.workspace_invites(workspace).await?)
     }
 
@@ -2610,7 +2690,9 @@ impl ClientHandle {
     }
 
     /// Ask for this account to be deleted, with its `password` and its `username` typed
-    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards.
+    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards, and
+    /// `delete_comments` with them its comments in docs: only if whoever asks was told so,
+    /// where [`ClientHandle::server_deletes_comments`].
     /// Every session ends at once, this one too: call [`ClientHandle::logout`] next to
     /// delete what this device holds. The account goes at the time returned, unless
     /// someone signs in to it before then. Refused while it owns a workspace or apps,
@@ -2620,11 +2702,13 @@ impl ClientHandle {
         password: &str,
         username: &str,
         delete_messages: bool,
+        delete_comments: bool,
     ) -> Result<OffsetDateTime> {
         let req = yapp_protocol::account::DeleteAccountRequest {
             password: password.to_owned(),
             username: username.trim().to_owned(),
             delete_messages,
+            delete_comments,
         };
         let resp = self
             .shared
@@ -2747,6 +2831,7 @@ impl ClientHandle {
     /// Ends every task and waits for it, so each of them has to end once `cancel` is
     /// cancelled, whatever it's in the middle of (tests/closing.rs).
     async fn stop(&self) {
+        self.shared.calls.one_call().closes(&self.shared);
         crate::call::ready::leaving(&self.shared);
         self.shared.cancel.cancel();
         let tasks: Vec<_> =

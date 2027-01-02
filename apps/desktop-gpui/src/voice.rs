@@ -29,8 +29,10 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::in_view::in_view;
 use crate::ui::menu::{ShowMenu, UnderButton};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::problem::problem;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice_host::{self, Carried, PersonDrag};
 
 const ROSTER_AVATAR: f32 = 18.0;
@@ -74,9 +76,9 @@ pub(crate) fn speaking_glow(level: f32, colour: gpui::Hsla) -> gpui::BoxShadow {
 }
 
 /// The colour a face's speaking ring and glow light in: their own colour (`paint`), or
-/// the accent when they chose none.
+/// the green of what's live when they chose none.
 pub(crate) fn ring_colour(paint: Option<crate::avatar::Paint>, t: &Theme) -> gpui::Hsla {
-    paint.map_or(t.colors.accent, |p| p.ring(t))
+    paint.map_or(t.colors.success, |p| p.ring(t))
 }
 
 /// `picture` (an avatar `size` across), ringed in `colour` ([`ring_colour`]) with a glow
@@ -427,7 +429,9 @@ impl Shell {
                 .flex_col()
                 .gap(px(2.0))
                 .pl(Theme::space(6))
-                .children(rows)
+                .children(
+                    (rows.into_iter().enumerate()).map(|(i, row)| in_view(("in-room", i), row)),
+                )
                 .into_any_element();
             rosters.insert(channel, roster);
         }
@@ -718,9 +722,7 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .when(!explain, |d| d.truncate())
-                    .when_some(community.clone(), |d, at| {
-                        d.tooltip(Tooltip::builder(at, t))
-                    })
+                    .when_some(community.clone(), |d, at| d.tip(Tooltip::builder(at, t)))
                     .when_some(back, |d, back| {
                         d.role(Role::Button)
                             .aria_label(back)
@@ -828,7 +830,7 @@ impl Shell {
                     .map(reachable)
                     .when(used, |d| d.track_focus(&self.call_details.bars))
                     .debug_selector(|| "voice-signal".into())
-                    .tooltip(Tooltip::builder(s.label, t))
+                    .tip(Tooltip::builder(s.label, t))
                     .flex()
                     .items_end()
                     .gap(px(2.0))
@@ -885,7 +887,7 @@ impl Shell {
             .gap(Theme::space(2))
             .pt(px(2.0))
             .text_size(px(t.size.caption))
-            .child(div().text_color(c.warning).child(line))
+            .child(problem(line, &t).text_color(c.warning))
             .child(
                 form::link("voice-retell", "Try again", c.accent_text, &t).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -1010,10 +1012,10 @@ mod tests {
     use crate::avatar::Paint;
 
     #[test]
-    fn a_speaking_ring_is_the_accent_without_a_colour_and_theirs_with_one() {
+    fn a_speaking_ring_is_green_without_a_colour_and_theirs_with_one() {
         for dark in [false, true] {
             let t = Theme::load(dark);
-            assert_eq!(ring_colour(None, &t), t.colors.accent, "as today");
+            assert_eq!(ring_colour(None, &t), t.colors.success, "live");
             let teal = Paint::chosen(Some(ProfileColour::Teal));
             assert_eq!(ring_colour(teal, &t), teal.expect("teal").ring(&t));
         }
@@ -1253,6 +1255,7 @@ mod tests {
             sharing: Some(ShareDto {
                 kind,
                 since: time::OffsetDateTime::UNIX_EPOCH,
+                sound: false,
             }),
             ..state(mute, false)
         };
