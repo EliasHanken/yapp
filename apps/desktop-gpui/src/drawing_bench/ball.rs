@@ -42,7 +42,11 @@ impl Render for Sheet {
         };
         let cells: Vec<_> = match self.patterns {
             Some(state) => (Pattern::ALL.into_iter())
-                .map(|pattern| cell(format!("{pattern:?}"), pattern, state))
+                .map(|pattern| {
+                    let rests = Pattern::FULL.contains(&pattern);
+                    let only = if rests { "" } else { ", at work only" };
+                    cell(format!("{pattern:?}{only}"), pattern, state)
+                })
                 .collect(),
             None => (State::ALL.into_iter())
                 .map(|state| cell(format!("{state:?}"), Pattern::Even, state))
@@ -85,7 +89,8 @@ pub fn run(folder: &Path, fixture: Option<&Path>) -> Result<(), String> {
     for (name, dark, patterns) in [
         ("states-dark", true, None),
         ("states-light", false, None),
-        ("patterns", true, Some(State::Idle)),
+        ("patterns-dark", true, Some(State::Idle)),
+        ("patterns-light", false, Some(State::Idle)),
         ("patterns-editing", true, Some(State::Editing)),
     ] {
         let mut cx = with_pictures();

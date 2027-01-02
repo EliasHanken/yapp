@@ -109,7 +109,7 @@ async fn everything_that_takes_a_password_waits_for_a_slot(pool: PgPool) {
     let codes = yapp_server::recovery::renew(&c.pool, c.s.alice, PW)
         .await
         .unwrap();
-    yapp_server::recovery::confirm(&c.pool, c.s.alice, codes.batch)
+    yapp_server::recovery::confirm_for(&c.pool, c.s.alice, codes.batch)
         .await
         .unwrap();
     let new_password = "a brand new long password";

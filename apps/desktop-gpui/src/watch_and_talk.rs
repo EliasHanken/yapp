@@ -78,6 +78,11 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Closer to a share, a press takes hold of it: two quick ones don't send you back.
+        if self.closer.take_hold(press.position) {
+            self.large_press = Default::default();
+            return cx.notify();
+        }
         self.large_pressed_in_a_row(press.click_count, cx);
     }
 
@@ -165,6 +170,7 @@ impl Shell {
     /// was over it, and ⇧⌘J's list goes with the message box it's over.
     pub(crate) fn settle_watching(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_is = window.viewport_size().map(f32::from);
+        self.settle_closer(cx);
         self.only_picture &= self.watching_large() || !self.client.voice_complete();
         let seen = self.thread_in_sight();
         let was_seen = std::mem::replace(&mut self.thread_was_seen, seen);

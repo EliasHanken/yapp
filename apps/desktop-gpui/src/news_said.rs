@@ -81,6 +81,13 @@ impl News {
         self.caught_up = (*state == ConnectionState::Online).then(caught_up);
     }
 
+    /// Whether the message with this number in `channel` is new since this connection came
+    /// online. One without a number is yours and on its way, or in a thread.
+    pub(crate) fn is_news(&self, channel: ChannelId, number: Option<Seq>) -> bool {
+        number.is_none()
+            || (self.caught_up.as_ref()).is_some_and(|had| number > had.get(&channel).copied())
+    }
+
     /// The line, for a screen reader alone.
     pub(crate) fn render(&self) -> Option<impl IntoElement + use<>> {
         let (words, live) = self.line.clone()?;
@@ -227,14 +234,12 @@ impl Shell {
             }
         };
         self.news.up_to = came.first().and_then(|m| m.seq).or(self.news.up_to);
-        let caught_up = self.news.caught_up.as_ref()?;
-        let caught_up = caught_up.get(&channel).copied().unwrap_or(Seq::ZERO);
         let place = self.notice_place(channel)?;
         let (me, username) = (self.client.user_id(), self.client.username());
         let mut news = came;
         news.retain(|m| {
             let arrival = arrival(m, username, self.is_collapsed(m));
-            m.seq > Some(caught_up) && rules::is_said(&place, &arrival, me)
+            self.news.is_news(channel, m.seq) && rules::is_said(&place, &arrival, me)
         });
         let newest = news.first()?;
         let many = badge(news.len() as u32).unwrap_or_default();

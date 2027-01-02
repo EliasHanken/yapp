@@ -150,7 +150,7 @@ pub(super) async fn new_token(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
-    let token = installs::set_token(&mut tx, installation).await?;
+    let token = installs::set_token(&mut tx, installation, None).await?;
     tx.commit().await?;
     Ok(token)
 }

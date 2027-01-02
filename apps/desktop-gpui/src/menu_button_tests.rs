@@ -96,7 +96,13 @@ fn what_closes_on_a_press_outside_keeps_that_press() {
             let name = path.to_string_lossy().replace('\\', "/");
             // One press on More puts the call's sounds away and shows More's own menu: the
             // sounds are opened from that, not from the button.
-            let skipped = ["src/ui/menu.rs", "_tests.rs", "src/soundboard.rs"];
+            // The actions have no button: a key and menus open them.
+            let skipped = [
+                "src/ui/menu.rs",
+                "_tests.rs",
+                "src/soundboard.rs",
+                "src/composer_palette.rs",
+            ];
             if !name.ends_with(".rs") || skipped.iter().any(|s| name.ends_with(s)) {
                 continue;
             }

@@ -54,7 +54,7 @@ impl Room {
         let app = json!({ "manifest": manifest });
         let app = done(&env, &alice, Method::POST, "/v1/apps", app).await;
         let install = json!({
-            "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets"]
+            "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets"], "proof": { "password": support::PW }
         });
         let path = format!("/v1/workspaces/{}/apps", env.s.ws_a);
         let installed = done(&env, &alice, Method::POST, &path, install).await;
