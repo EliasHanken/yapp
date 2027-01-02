@@ -51,8 +51,7 @@ webrtc-sys (C++ glue and its cxx bridges):
   it from the first one on (`crates/media-livekit/src/arriving.rs`).
 - `webrtc.cpp`: libwebrtc's log comes from `LS_INFO` up, not `LS_VERBOSE`. With that it
   writes every packet of a data channel out as text, what's in it too, whether or not
-  anybody reads the log: a data channel was about seven times slower for it
-  (`crates/media-livekit/examples/direct_speed.rs`).
+  anybody reads the log: a data channel was about seven times slower for it.
 - `capture_frames_processed` (`capture_processing`) and `playout_frames_mixed`
   (`playout_processing`): how many 10 ms frames were captured and mixed so far in the
   process. On Windows the threads that do so can end while the device module says they
