@@ -249,6 +249,7 @@ impl Shell {
             return cx.notify();
         }
         self.ai_field.stops.told.insert(job, now);
+        self.ai_field.sent.stops(agent);
         self.drop_problem_in(ComposeTarget::Channel);
         let client = self.client.clone();
         let says = format!("@{username} stop");

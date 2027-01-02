@@ -78,6 +78,12 @@ impl Sent {
         Some((asked, new))
     }
 
+    /// `agent` was told to stop: what it hasn't taken up by now isn't said to be on its way.
+    pub(super) fn stops(&mut self, agent: UserId) {
+        let asked = self.0.iter_mut().filter(|asked| asked.agent == agent);
+        asked.for_each(|asked| (asked.taken, asked.went) = (true, true));
+    }
+
     fn by(&mut self, order: MessageId, agent: UserId) -> Option<&mut Asked> {
         let is_it = |asked: &&mut Asked| {
             let known = asked.row.as_ref().and_then(|row| row.order);
@@ -126,7 +132,8 @@ impl Shell {
             return work;
         };
         let agent = asked.agent;
-        asked.taken |= work.contains(&agent);
+        // You took it back: nobody will take it up.
+        asked.taken |= work.contains(&agent) || row.deleted;
         let since = asked.row.as_ref().map_or(now, |row| row.since);
         let passed = now.saturating_duration_since(since);
         if new {

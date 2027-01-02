@@ -889,3 +889,34 @@ fn no_ball_flies_over_a_dialog(cx: &mut TestAppContext) {
     covers(&mut o, false);
     assert!(!sets_out(&mut o, 60), "nor later");
 }
+
+/// What you take back, or stop, isn't said to have been sent any more.
+#[gpui::test]
+fn what_was_sent_goes_with_its_message_and_with_a_stop(cx: &mut TestAppContext) {
+    let (mut o, channel, bot) = asks_atlas(cx);
+    let order = sends(&mut o, channel, 1, "make a start page");
+    crate::motion::frames::a_second(o.cx);
+    assert!(says(&mut o, "Sent to Atlas"));
+    let deleted = MessageDto {
+        deleted: true,
+        body: String::new(),
+        rev: 1,
+        ..order
+    };
+    arrives(&mut o, deleted);
+    crate::motion::frames::a_second(o.cx);
+    assert!(!says(&mut o, "Sent to Atlas"));
+    assert!(o.cx.debug_bounds("work-taken-up").is_none());
+
+    let first = sends(&mut o, channel, 2, "make a start page");
+    does(&mut o, &first, &bot, Some(AgentDoingKind::Thinking));
+    sends(&mut o, channel, 3, "and a chart");
+    crate::motion::frames::a_second(o.cx);
+    assert!(says(&mut o, "Sent to Atlas"), "it waits behind the first");
+    let online = yapp_client_core::ConnectionState::Online;
+    o.shell(|s, _, _| s.client.pretend_connection(online));
+    let stop = o.cx.debug_bounds("send").expect("Stop");
+    o.cx.simulate_click(stop.center(), gpui::Modifiers::default());
+    crate::motion::frames::a_second(o.cx);
+    assert!(!says(&mut o, "Sent to Atlas"));
+}
