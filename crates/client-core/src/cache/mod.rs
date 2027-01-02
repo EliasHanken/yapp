@@ -3142,18 +3142,21 @@ mod forget_tests {
     /// One from an older YAPP doesn't have them all: what's there goes all the same.
     #[tokio::test]
     async fn a_cache_without_some_of_the_tables_is_emptied_too() {
-        let no_messages = "DROP TABLE messages; DROP TABLE messages_fts;";
-        for lacks in ["DROP TABLE doc_pages;", no_messages] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("c.sqlite3");
-            Cache::open(&path).unwrap().close().await;
+        let dir = tempfile::tempdir().unwrap();
+        let newer = dir.path().join("newer.sqlite3");
+        Cache::open(&newer).unwrap().close().await;
+        let older = dir.path().join("older.sqlite3");
+        for (path, is_so) in [
+            (newer, "DROP TABLE doc_pages;"),
+            (older, "CREATE TABLE prefs (key TEXT, value TEXT);"),
+        ] {
             let conn = rusqlite::Connection::open(&path).unwrap();
             let has = "INSERT INTO prefs (key, value) VALUES ('recent_emoji', '[]');";
-            conn.execute_batch(&format!("{lacks} {has}")).unwrap();
+            conn.execute_batch(&format!("{is_so} {has}")).unwrap();
             Cache::empty(&path).unwrap();
             let left = "SELECT count(*) FROM prefs";
             let left: i64 = conn.query_row(left, [], |r| r.get(0)).unwrap();
-            assert_eq!(left, 0, "after {lacks}");
+            assert_eq!(left, 0, "{is_so}");
         }
     }
 }
