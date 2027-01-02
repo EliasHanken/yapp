@@ -113,13 +113,17 @@ webrtc-sys (C++ glue and its cxx bridges):
   `YAPP_VOICE_NETEQ_TUNING=1`** is set when the process makes its first factory (read
   once, there): `peer_connection_factory.cpp`'s `YappAudioFieldTrials` then answers
   `WebRTC-Audio-NetEqDelayManagerConfig` with
-  `forget_factor:0.98,resample_interval_ms:200` in the factory's environment, the one
-  place YAPP sets a field trial. NetEq buffers received audio only: video, screen share
+  `forget_factor:0.98,resample_interval_ms:200` in the factory's environment. NetEq buffers received audio only: video, screen share
   and sending are untouched, and every other trial answers as before. The why, and what
   it may cost, is in the code's comment; it stays off until the rig's netem profiles
   show it helps (`crates/media-livekit/src/neteq.rs`). The factory also says what its
   trials give a key (`field_trial`), so a test checks it both ways
   (`crates/media-livekit/src/call.rs`).
+- A camera keeps all its layers when its pictures get smaller: `peer_connection_factory.cpp`'s
+  `YappCameraFieldTrials` turns `WebRTC-LegacySimulcastLayerLimit` off. A sender that can't
+  keep up halves its pictures, and libwebrtc then left out the smallest layer, so LiveKit sent
+  the largest to every small tile. `livekit_keeps_the_layer_said_before_the_track_is_here` in
+  `crates/media-livekit/src/call/camera_layer_tests.rs`.
 - `peer_connection.{rs,cpp}`: `RtcConfiguration::audio_jitter_buffer_fast_accelerate`,
   passed to libwebrtc's RTCConfiguration field of that name (NetEq time-stretches
   harder when far over its target). Off unless set; our calls set it while the tuning

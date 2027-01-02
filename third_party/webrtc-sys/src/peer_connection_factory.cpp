@@ -106,7 +106,7 @@ class EnableFlexFecFieldTrials final : public webrtc::FieldTrialsView {
 
 // YAPP patch: the audio jitter buffer's tuning (Fast voice slice 4,
 // docs/plans/2026-12-20-fast-voice.md, "Low-latency mode"; numbers in
-// docs/benchmarks/voice.md). The one place YAPP sets a field trial. Off unless
+// docs/benchmarks/voice.md). Off unless
 // YAPP_VOICE_NETEQ_TUNING=1 is set when the process makes its first factory (read
 // once, here; crates/media-livekit/src/neteq.rs asks the factory rather than read it
 // again): built, and off until the rig's netem profiles show it helps. NetEq is the
@@ -146,6 +146,21 @@ class YappAudioFieldTrials final : public webrtc::FieldTrialsView {
 
   std::unique_ptr<webrtc::FieldTrialsView> CreateCopy() const override {
     return std::make_unique<YappAudioFieldTrials>();
+  }
+};
+
+// YAPP patch: a camera keeps all its layers when its pictures get smaller. A sender that
+// can't keep up halves them, and libwebrtc then has fewer layers for the smaller picture and
+// leaves out the smallest. LiveKit has nothing to send to whoever asked for that one and
+// sends the largest instead, for as long as it lasts: more than ten times the data.
+class YappCameraFieldTrials final : public webrtc::FieldTrialsView {
+ public:
+  std::string Lookup(absl::string_view key) const override {
+    return key == "WebRTC-LegacySimulcastLayerLimit" ? "Disabled" : "";
+  }
+
+  std::unique_ptr<webrtc::FieldTrialsView> CreateCopy() const override {
+    return std::make_unique<YappCameraFieldTrials>();
   }
 };
 
@@ -189,6 +204,7 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
   // Always advertise and accept FlexFEC repair streams. How much protection a
   // sender generates is set per track through RtpParameters::fec_protection.
   views.push_back(std::make_unique<EnableFlexFecFieldTrials>());
+  views.push_back(std::make_unique<YappCameraFieldTrials>());  // YAPP patch
   if (YappNetEqTuning()) {  // YAPP patch
     views.push_back(std::make_unique<YappAudioFieldTrials>());
   }

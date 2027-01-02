@@ -13,7 +13,7 @@ use livekit::webrtc::video_stream::native::NativeVideoStream;
 use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
 
-use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, placed_through, turn};
+use super::reconnect_tests::{Placed, T, Turn, pass, placed_through, turn};
 use super::relay::Relay;
 use super::*;
 use crate::share::watch::{Drawn, ask, ask_keyframe, repair, tracks_of};
@@ -36,10 +36,14 @@ fn silent() -> Headless {
     }
 }
 
-/// Someone in `channel` with their camera on, and their identity.
-async fn on_camera(channel: ChannelId) -> Option<(Turn, Placed, String)> {
+/// The layer a tile gets, as LiveKit numbers them.
+const SMALLEST: u64 = 0;
+
+/// Someone in `channel` with their camera on, and their identity. LiveKit's signalling is at
+/// `url` for them, if it's said.
+async fn on_camera(channel: ChannelId, url: Option<&str>) -> Option<(Turn, Placed, String)> {
     let turn = turn().await;
-    let ada = placed_in(channel, silent()).await?;
+    let ada = placed_through(url, channel, silent()).await?;
     ada.call.start_camera(CameraSetup::default()).await.unwrap();
     let identity = ada.call.room.local_participant().identity().to_string();
     Some((turn, ada, identity))
@@ -58,41 +62,42 @@ async fn camera_in(room: &Room, identity: &str) -> RemoteTrackPublication {
     tokio::time::timeout(T, looking).await.expect("published")
 }
 
-/// Asked for in a room of its own, so that nothing says the exact size once it's here.
+/// Asked for in a room of its own, so that nothing says the exact size once it's here. How
+/// wide the pictures come doesn't tell it: a busy sender halves them all. LiveKit itself does: it
+/// tells the sender which layers somebody wants. It says all of them as the track is asked for,
+/// and only the small one once it sends you that and no other.
 #[tokio::test(flavor = "multi_thread")]
 async fn livekit_keeps_the_layer_said_before_the_track_is_here() {
     let channel = ChannelId::new();
-    let Some((_turn, ada, who)) = on_camera(channel).await else {
+    let Some(relay) = Relay::start().await else {
         return;
     };
+    let (_turn, ada, who) = on_camera(channel, Some(&relay.url)).await.unwrap();
     let pass = pass(&ada.media, channel, &[]);
-    let (you, _events) = Room::connect(&pass.url, &pass.token, room_options())
+    let (you, _events) = Room::connect(&relay.url, &pass.token, room_options())
         .await
         .unwrap();
     let camera = camera_in(&you, &who).await;
     ask(&camera, Some(TrackDimension(TILE.width, TILE.height)));
 
-    let mut widths = Vec::new();
-    let small = async {
+    let only_small = async {
         let video = loop {
             if let Some(RemoteTrack::Video(video)) = camera.track() {
                 break video;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
+        // What was said before the first picture was said before the track was asked for.
         let mut frames = NativeVideoStream::new(video.rtc_track());
-        while let Some(frame) = frames.next().await {
-            let width = frame.buffer.width();
-            if widths.last() != Some(&width) {
-                widths.push(width);
-            }
-            if width <= TILE.width {
-                break;
-            }
+        frames.next().await.expect("a picture");
+        while relay.layers().last() != Some(&vec![SMALLEST]) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    let came = tokio::time::timeout(T / 2, small).await.is_ok();
-    assert!(came, "only these widths came: {widths:?}");
+    let kept = tokio::time::timeout(T, only_small).await.is_ok();
+    assert!(kept, "these layers were wanted: {:?}", relay.layers());
+    // Nobody said the size once it was here, which would bring the small one too.
+    assert_eq!(relay.sizes(), []);
     you.close().await.ok();
     Box::new(ada.call).hang_up().await;
 }
@@ -100,7 +105,7 @@ async fn livekit_keeps_the_layer_said_before_the_track_is_here() {
 #[tokio::test(flavor = "multi_thread")]
 async fn resized_while_its_on_its_way_a_camera_ends_at_the_new_size() {
     let channel = ChannelId::new();
-    let Some((_turn, ada, who)) = on_camera(channel).await else {
+    let Some((_turn, ada, who)) = on_camera(channel, None).await else {
         return;
     };
     let relay = Relay::start().await.unwrap();
@@ -141,7 +146,7 @@ struct Small {
 impl Small {
     async fn once_muted() -> Option<Small> {
         let channel = ChannelId::new();
-        let (_turn, ada, who) = on_camera(channel).await?;
+        let (_turn, ada, who) = on_camera(channel, None).await?;
         let relay = Relay::start().await?;
         let you = placed_through(Some(&relay.url), channel, silent()).await?;
         let camera = camera_in(&you.call.room, &who).await;

@@ -1,6 +1,6 @@
 //! What the tests put between a call and the media server's signalling, to lose or hold back
 //! what it answers, have what the call says come late or not at all, or read which size of a
-//! picture it asks for. Sound and video don't pass here.
+//! picture it asks for and which layers the server says are wanted. Sound and video don't pass here.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,6 +20,10 @@ const ANSWER: u8 = 0x12;
 
 /// And one that says that a track was announced: field 6.
 const ANNOUNCED: u8 = 0x32;
+
+/// And one that says which layers of a picture the call sends are wanted: field 14, a
+/// `SubscribedQualityUpdate`.
+const LAYERS: u8 = 0x72;
 
 /// How a message from the call begins that says how a track is wanted: field 7 of LiveKit's
 /// `SignalRequest`, an `UpdateTrackSettings`.
@@ -42,6 +46,8 @@ pub(super) struct Relay {
     late: Arc<AtomicU64>,
     /// The width and height of every picture asked for, but for those asked to pause.
     sizes: Arc<Mutex<Vec<(u32, u32)>>>,
+    /// The layers somebody wants, each time the server said so.
+    layers: Arc<Mutex<Vec<Vec<u64>>>>,
     /// Counts the times all connections were cut.
     cuts: watch::Sender<u64>,
     /// New connections wait for as long as this holds.
@@ -85,6 +91,7 @@ impl Relay {
         let answers = Arc::<Answers>::default();
         let late = Arc::<AtomicU64>::default();
         let sizes = Arc::<Mutex<Vec<_>>>::default();
+        let layers = Arc::<Mutex<Vec<_>>>::default();
         let cuts = watch::Sender::new(0);
         let shut = watch::Sender::new(false);
         let all = relay(
@@ -93,6 +100,7 @@ impl Relay {
             answers.clone(),
             late.clone(),
             sizes.clone(),
+            layers.clone(),
             cuts.clone(),
             shut.subscribe(),
         );
@@ -102,6 +110,7 @@ impl Relay {
             answers,
             late,
             sizes,
+            layers,
             cuts,
             shut,
         })
@@ -111,6 +120,12 @@ impl Relay {
     /// One asked to pause isn't among them, nor one asked for by its layer.
     pub(super) fn sizes(&self) -> Vec<(u32, u32)> {
         self.sizes.lock().unwrap().clone()
+    }
+
+    /// Which layers of what a call sends somebody wants, each time the server told it, 0 the
+    /// smallest: LiveKit's own word for what it holds of those who watch.
+    pub(super) fn layers(&self) -> Vec<Vec<u64>> {
+        self.layers.lock().unwrap().clone()
     }
 
     /// End every connection there is now. New ones are let through.
@@ -170,6 +185,7 @@ async fn relay(
     answers: Arc<Answers>,
     late: Arc<AtomicU64>,
     sizes: Arc<Mutex<Vec<(u32, u32)>>>,
+    layers: Arc<Mutex<Vec<Vec<u64>>>>,
     cuts: watch::Sender<u64>,
     mut shut: watch::Receiver<bool>,
 ) {
@@ -181,6 +197,7 @@ async fn relay(
         let to_call = Arc::new(tokio::sync::Mutex::new(to_call));
         let (answers, answers_too) = (answers.clone(), answers.clone());
         let (late, sizes, answer) = (late.clone(), sizes.clone(), to_call.clone());
+        let layers = layers.clone();
         let (mut cut, mut cut_too) = (cuts.subscribe(), cuts.subscribe());
         yapp_client_core::spawning::spawn(async move {
             tokio::select! {
@@ -190,7 +207,7 @@ async fn relay(
         });
         yapp_client_core::spawning::spawn(async move {
             tokio::select! {
-                _ = pass_on(from_server, to_call, &answers) => {}
+                _ = pass_on(from_server, to_call, &answers, &layers) => {}
                 _ = cut_too.changed() => {}
             }
         });
@@ -352,6 +369,47 @@ fn size_wanted(message: &[u8]) -> Option<(u32, u32)> {
     (!paused && width > 0).then_some((width, height))
 }
 
+/// The layers that a [`LAYERS`] message says somebody wants, of any codec.
+fn layers_wanted(message: &[u8]) -> Option<Vec<u64>> {
+    let mut rest = &message[1..];
+    number(&mut rest)?; // How long it is: to the end.
+    let mut wanted = Vec::new();
+    for (field, _, codec) in parts(rest)? {
+        // Field 2 has the same once more, without the codec.
+        if field != 3 {
+            continue;
+        }
+        for (_, _, layer) in parts(codec)?.into_iter().filter(|part| part.0 == 2) {
+            let layer = parts(layer)?;
+            // What is 0 isn't written.
+            let is = |field| {
+                layer
+                    .iter()
+                    .find(|part| part.0 == field)
+                    .map_or(0, |part| part.1)
+            };
+            if is(2) != 0 {
+                wanted.push(is(1));
+            }
+        }
+    }
+    Some(wanted)
+}
+
+/// The fields of a message: which one, its number, and what it holds if that says how long.
+fn parts(mut rest: &[u8]) -> Option<Vec<(u64, u64, &[u8])>> {
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        let (key, value) = (number(&mut rest)?, number(&mut rest)?);
+        let mut held = &rest[..0];
+        if key & 7 == 2 {
+            (held, rest) = rest.split_at_checked(usize::try_from(value).ok()?)?;
+        }
+        parts.push((key >> 3, value, held));
+    }
+    Some(parts)
+}
+
 /// The number `rest` begins with, as protobuf writes them, taken off it.
 fn number(rest: &mut &[u8]) -> Option<u64> {
     let end = rest.iter().position(|byte| byte & 0x80 == 0)?;
@@ -362,7 +420,12 @@ fn number(rest: &mut &[u8]) -> Option<u64> {
 }
 
 /// Frame by frame, after the handshake's reply; the server's aren't masked.
-async fn pass_on(mut from: OwnedReadHalf, to: ToCall, answers: &Answers) -> std::io::Result<()> {
+async fn pass_on(
+    mut from: OwnedReadHalf,
+    to: ToCall,
+    answers: &Answers,
+    layers: &Mutex<Vec<Vec<u64>>>,
+) -> std::io::Result<()> {
     let mut reply = Vec::new();
     while !reply.ends_with(b"\r\n\r\n") {
         reply.push(from.read_u8().await?);
@@ -390,6 +453,9 @@ async fn pass_on(mut from: OwnedReadHalf, to: ToCall, answers: &Answers) -> std:
         from.read_exact(&mut message).await?;
         let kind = message.first().copied();
         let is_answer = kind == Some(ANSWER);
+        if kind == Some(LAYERS) {
+            layers.lock().unwrap().extend(layers_wanted(&message));
+        }
         frame.extend(message);
         if is_answer && answers.lose.swap(false, Ordering::SeqCst) {
             continue;
