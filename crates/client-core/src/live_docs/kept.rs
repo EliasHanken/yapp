@@ -258,16 +258,20 @@ async fn ask_in(sh: &Arc<Shared>, workspace: WorkspaceId) -> crate::error::Resul
     listed(sh, workspace, &docs).await
 }
 
-/// See to what's kept now and then, until the client shuts down.
+/// See to what's kept now and then, until the client shuts down: that doesn't wait for a server
+/// that's silent.
 pub(crate) async fn look_after(sh: Arc<Shared>) {
-    let mut tick = tokio::time::interval(LOOK_EVERY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            () = sh.cancel.cancelled() => return,
+    let looks = async {
+        let mut tick = tokio::time::interval(LOOK_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            look(&sh, now_ms()).await;
         }
-        look(&sh, now_ms()).await;
+    };
+    tokio::select! {
+        () = looks => {}
+        () = sh.cancel.cancelled() => {}
     }
 }
 

@@ -364,6 +364,25 @@ async fn a_page_thats_over_and_still_yours_is_kept_anew() {
     assert!(is(&live, LiveState::Live).await);
 }
 
+/// Closing the app, and signing out, wait for what runs until then. A request here is given up
+/// after a second: with ten communities, that would be ten.
+#[tokio::test]
+async fn closing_doesnt_wait_for_a_silent_server() {
+    let f = fixture_answering_after(Duration::from_secs(60 * 60)).await;
+    let sh = &f.client.shared;
+    let workspaces: Vec<_> = (0..10).map(|_| WorkspaceId::new()).collect();
+    f.is_in(&workspaces).await;
+    for workspace in workspaces {
+        f.lost(workspace, 2).await;
+    }
+    sh.live_docs.lock().connected = true;
+    let looks = tokio::spawn(look_after(sh.clone()));
+    assert!(eventually(|| !f.server.bodies("GET /v1/workspaces/").is_empty()).await);
+    sh.cancel.cancel();
+    let ends = tokio::time::timeout(Duration::from_secs(5), looks).await;
+    ends.expect("it waits for the server").unwrap();
+}
+
 #[tokio::test]
 async fn a_community_whose_list_fails_holds_up_no_other() {
     let f = fixture().await;
