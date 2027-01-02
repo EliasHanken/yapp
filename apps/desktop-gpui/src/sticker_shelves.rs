@@ -33,6 +33,7 @@ use crate::ui::icon_button::danger_icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::tooltip::{Tips as _, Tooltip};
+use crate::ui::waiting::loading;
 
 const CELL: f32 = 76.0;
 
@@ -395,8 +396,8 @@ impl StickerShelves {
         let removable = self.header.editing && self.keeps(collection);
         let body = match stickers {
             Remote::Loading => div()
-                .text_color(c.muted)
-                .child("Loading…")
+                .id(("shelf-coming", i))
+                .child(loading("Loading…", &t))
                 .into_any_element(),
             Remote::Failed(e) => problem(e.clone(), &t)
                 .id(("shelf-problem", i))

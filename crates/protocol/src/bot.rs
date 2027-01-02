@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, ProfileImageId, Seq, UserId};
 
+use crate::agent_offer::AgentWay;
 use crate::interactions::ComponentDto;
 
 /// Who wrote a message: enough to tell people from bots. Names come from the member list
@@ -52,6 +53,17 @@ pub struct BotMessageDto {
     /// `GET /v1/bot/me` first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forwarded: bool,
+    /// What its author chose with it, where it's an order for the agent that reads this
+    /// ([`AGENTS_WAYS`](crate::version::AGENTS_WAYS)). No other bot is told. To an agent whose program
+    /// doesn't name the feature, such an order looks like a deleted message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<AgentWay>,
+    /// The id of the model, as [`Self::way`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The id of how hard that model thinks, as [`Self::way`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Its buttons and select, if a bot's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDto>,

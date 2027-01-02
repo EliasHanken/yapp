@@ -78,6 +78,20 @@ fn looking_into_a_folder_starts_nothing_and_leaves_nothing() {
     assert!(gone.contains("isn't there any more"), "{gone}");
 }
 
+/// The app asks about one program before it starts one, so it's not to start a second unasked.
+#[test]
+fn a_game_beside_a_panel_isnt_started_unasked() {
+    let folder = tempfile::tempdir().unwrap();
+    let toml = format!("run = {MARKS:?}\n[game]\nrun = {MARKS:?}\n");
+    std::fs::write(folder.path().join("panel.toml"), toml).unwrap();
+    let why = look(folder.path()).unwrap_err();
+    assert!(why.contains("Start it in a terminal"), "{why}");
+    let mut a_panel = go(&MARKS, Some("K7QM-4M2B"));
+    a_panel.is_bot = false;
+    told(folder.path(), &a_panel);
+    assert!(!ran(&folder));
+}
+
 /// Somebody said yes to something else than what's in the folder by now.
 #[test]
 fn it_starts_nothing_but_what_was_said_yes_to() {

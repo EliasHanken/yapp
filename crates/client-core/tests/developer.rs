@@ -36,7 +36,9 @@ async fn dice(env: &Env, alice: &ClientHandle) -> (AppId, InstallationId) {
             Approval {
                 version: "1.0.0".into(),
                 scopes: vec!["messages:write".into()],
+                actions: Vec::new(),
             },
+            support::proof(),
         )
         .await
         .unwrap();

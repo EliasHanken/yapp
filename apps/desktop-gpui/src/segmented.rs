@@ -16,13 +16,88 @@ use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::press::ROUND;
 use crate::ui::tooltip::{Tips as _, Tooltip};
 
+/// Half of how high a strip of one line is: of more lines, its corners go round the choices in
+/// them as closely.
+const CORNER: f32 = 19.0;
+
 /// The strip, named `name` for assistive technology. Add the segments as children.
 pub fn segmented(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
-    strip(id, name, t).child(pill(Look::new(t.colors.act, ROUND)))
+    let fill = pill(Look::new(t.colors.act, ROUND));
+    strip(id, name, t).flex_wrap().child(fill)
+}
+
+/// How high a control in a message field is, and how round: less than the field's own corners by
+/// what's between the two.
+pub const LOW: f32 = 26.0;
+pub const LOW_CORNER: f32 = 8.0;
+/// Between the strip's edge and the chosen one, in a [`segmented_low`].
+const INSET: f32 = 3.0;
+
+/// What a button in a message field lies on, and the strip of a [`segmented_low`].
+pub fn low_ground(t: &Theme) -> Hsla {
+    // As strong as it has to be to be seen on white, and half as much on black.
+    let by = if t.colors.bg.l < 0.5 { 0.52 } else { 1.0 };
+    t.colors.fill.opacity(by)
+}
+
+/// A low strip with small corners, as it is in the message field. Its choices are
+/// [`low_segment`]s.
+pub fn segmented_low(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let chosen = pill(Look::new(t.colors.act, LOW_CORNER - INSET));
+    div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label(name)
+        .flex()
+        .h(px(LOW))
+        .px(px(INSET))
+        .rounded(px(LOW_CORNER))
+        .bg(low_ground(t))
+        .child(chosen)
+}
+
+/// One choice of a [`segmented_low`], `wide`. A press counts as high as the strip is, and the
+/// pill is lower.
+pub fn low_segment(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    wide: f32,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .relative()
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_toggled(chosen.into())
+        .focusable()
+        .tab_stop(true)
+        .flex_none()
+        .w(px(wide))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(LOW_CORNER - INSET))
+        .text_size(px(t.size.small))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .text_color(ink(t)[usize::from(chosen)])
+        .when(chosen, |d| d.child(here().top(px(INSET)).bottom(px(INSET))))
+        .when(!chosen, |d| d.hover(|s| s.text_color(c.text)))
+        .focus_visible(|s| s.shadow(ring_around(&c)))
+        .child(words(label, chosen, ink(t)))
+        .when(chosen, |d| d.takes_found_keys())
 }
 
 /// The same for [`shape_segment`]s, whose colours mean something and have to stay true: the
@@ -53,11 +128,12 @@ fn strip(id: impl Into<ElementId>, name: impl Into<SharedString>, t: &Theme) -> 
         .flex()
         .p(px(2.0))
         .gap(px(2.0))
-        .rounded_full()
+        .rounded(px(CORNER))
         .bg(t.colors.fill)
 }
 
-/// One choice in the strip, as wide as its share of it.
+/// One choice in the strip, as wide as its share of it. A longer word gets more where the strip
+/// is narrow, and what still has no room goes on the next line.
 pub fn segment(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -67,7 +143,6 @@ pub fn segment(
     let label = label.into();
     choice(id, label.clone(), (chosen, ink(t)[1]), t)
         .flex_1()
-        .min_w_0()
         .flex()
         .justify_center()
         .py(px(5.0))
@@ -186,6 +261,70 @@ mod tests {
                 ("RadioButton", Some("Strong")),
             ]
         );
+    }
+
+    /// Three choices in a strip `wide` across, and each by itself under it, as wide as its words
+    /// are.
+    struct Across(f32);
+
+    const ACROSS: [(&str, &str); 3] = [
+        ("Off", "alone-Off"),
+        ("5 seconds", "alone-5 seconds"),
+        ("10 seconds", "alone-10 seconds"),
+    ];
+
+    impl Render for Across {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            let one = |id: &'static str, label: &'static str| {
+                segment(id, label, label == "5 seconds", &t).debug_selector(move || id.to_owned())
+            };
+            let choices = ACROSS.map(|(label, _)| one(label, label));
+            let alone = ACROSS.map(|(label, id)| div().flex().child(one(id, label).flex_none()));
+            div()
+                .child(
+                    div()
+                        .w(px(self.0))
+                        .child(segmented("undo", "Undo Send", &t).children(choices)),
+                )
+                .children(alone)
+        }
+    }
+
+    /// Where the choices are in a strip `wide` across, each with room for its words.
+    fn across(wide: f32, cx: &mut TestAppContext) -> [gpui::Bounds<gpui::Pixels>; 3] {
+        let (_, cx) = cx.add_window_view(|_, _| Across(wide));
+        ACROSS.map(|(label, alone)| {
+            let at = cx.debug_bounds(label).expect(label);
+            let needs = cx.debug_bounds(alone).expect(alone).size.width;
+            assert!(
+                at.size.width >= needs - px(0.5),
+                "{label}: {at:?}, {needs:?}"
+            );
+            assert!(at.right() <= px(wide), "{label}: {at:?}");
+            at
+        })
+    }
+
+    #[gpui::test]
+    fn with_room_enough_the_choices_are_as_wide_as_each_other(cx: &mut TestAppContext) {
+        let [off, five, ten] = across(360.0, cx);
+        for other in [five, ten] {
+            assert!((off.size.width - other.size.width).abs() < px(1.0));
+            assert_eq!(off.top(), other.top());
+        }
+    }
+
+    #[gpui::test]
+    fn a_longer_word_gets_more_of_a_narrow_strip(cx: &mut TestAppContext) {
+        let [off, five, ten] = across(264.0, cx);
+        assert_eq!([off.top(); 2], [five.top(), ten.top()]);
+    }
+
+    #[gpui::test]
+    fn what_has_no_room_goes_on_the_next_line(cx: &mut TestAppContext) {
+        let [off, _, ten] = across(160.0, cx);
+        assert!(ten.top() >= off.bottom(), "{off:?}, {ten:?}");
     }
 
     #[test]

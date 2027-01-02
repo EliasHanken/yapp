@@ -439,6 +439,7 @@ fn read(track: &RemoteVideoTrack, publication: &RemoteTrackPublication, watch: &
                     }
                     if let Some(why) = ask {
                         tracing::debug!(?why, "a watched share stalled: asking for a keyframe");
+                        frames.stopped();
                         ask_keyframe(&publication, &still_watched, drawn.as_ref()).await;
                     }
                 }

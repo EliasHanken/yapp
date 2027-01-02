@@ -16,6 +16,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, UserId};
 
 use crate::http::Redacted;
+use crate::keys::Proof;
 
 /// The longest a computer's name may be.
 pub const COMPUTER_CHARS: usize = 40;
@@ -33,6 +34,9 @@ pub struct MakePanelRequest {
     /// The bot may write messages in the chat too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writes: bool,
+    /// Asked for ([`crate::keys`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
 }
 
 /// What was made, and the code that links a computer to it.
@@ -56,6 +60,9 @@ pub struct MakeBotRequest {
     /// Its answers may be for everyone in the channel too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writes: bool,
+    /// Asked for ([`crate::keys`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
 }
 
 /// What was made, and the code that links a computer to it.
@@ -83,8 +90,8 @@ pub struct MadeBotDto {
     pub heard_at: Option<OffsetDateTime>,
 }
 
-/// `POST /v1/installations/{id}/link`: a code for one computer, shown this once. The code
-/// before it ends.
+/// `POST /v1/installations/{id}/link` with a [`ProofRequest`](crate::keys::ProofRequest): a code
+/// for one computer, shown this once. The code before it ends.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkCodeDto {
     /// `K7QM-4M2B`.

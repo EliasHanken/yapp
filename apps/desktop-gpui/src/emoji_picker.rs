@@ -840,6 +840,9 @@ impl Shell {
     /// and the name or shortcode being typed shows its matches.
     pub(crate) fn composer_typed(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
         self.wrote_a_message(cx);
+        if target == ComposeTarget::Channel {
+            self.ai_field_typed(cx);
+        }
         // With a command's form open, what's typed is one of its fields.
         if self.form_typed(target, cx) {
             return;

@@ -29,7 +29,8 @@ struct HookRow {
     workspace_id: Uuid,
     channel_id: Uuid,
     bot_id: Uuid,
-    token_hash: Vec<u8>,
+    /// None once it was ended.
+    token_hash: Option<Vec<u8>>,
     secret_ct: Vec<u8>,
     secret_nonce: Vec<u8>,
 }
@@ -56,7 +57,8 @@ pub async fn find(pool: &PgPool, id: &str, token: &str) -> Result<Hook, AppError
     .fetch_optional(pool)
     .await?;
     let given = token_hash(token);
-    let stored = row.as_ref().map_or(&[0u8; 32][..], |r| &r.token_hash[..]);
+    let stored = row.as_ref().and_then(|r| r.token_hash.as_deref());
+    let stored = stored.unwrap_or(&[0u8; 32]);
     let matches: bool = given.ct_eq(stored).into();
     let row = match row {
         Some(row) if matches => row,

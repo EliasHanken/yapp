@@ -37,6 +37,7 @@ use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::{Tips as _, Tooltip};
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{GoBack, Here};
 
 pub(super) const KEYS: &str = "Up and Down move through the list. Enter opens.";
@@ -310,8 +311,7 @@ impl DocsPage {
     pub(super) fn render_loading(&self) -> AnyElement {
         div()
             .p(Theme::space(5))
-            .text_color(self.theme.colors.muted)
-            .child("Loading…")
+            .child(loading("Loading…", &self.theme))
             .into_any_element()
     }
 

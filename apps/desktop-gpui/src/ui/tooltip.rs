@@ -5,7 +5,8 @@
 //! [`Tips::tip`] puts it on a control. The first waits until the pointer has rested there, so
 //! nothing comes up on the way past; while one is up, or just went, the next is there at once.
 //! It stands beside its control, not at the pointer, where it would lie over the next one.
-//! It doesn't move (`docs/design/motion.md`).
+//! It doesn't move (`docs/design/motion.md`). By keyboard it comes as the keys rest on the
+//! control (`by_keys.rs`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -20,8 +21,11 @@ use gpui::{
 use crate::theme::Theme;
 use crate::ui::shortcut;
 
+mod by_keys;
 #[cfg(test)]
 mod tests;
+
+use self::by_keys::{Hint, Mark};
 
 /// The pointer rests this long on a control before the first one.
 pub(crate) const FIRST_AFTER: Duration = Duration::from_millis(450);
@@ -87,20 +91,20 @@ fn on<E: StatefulInteractiveElement + ParentElement>(
     side: Side,
     build: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
 ) -> E {
-    let at = Rc::new(Cell::new(Bounds::default()));
-    let drawn = at.clone();
-    let tells = canvas(move |bounds, _, _| drawn.set(bounds), |_, _, _, _| {});
-    shows(
-        control.child(tells.absolute().inset_0()),
-        move |window, cx| {
-            let by = By {
-                control: at.get(),
-                side,
-                pointer: window.mouse_position(),
-            };
-            (build(window, cx), Some(by))
-        },
-    )
+    let (mark, build) = (Mark::default(), Rc::new(build));
+    let (by_keys, its) = (mark.clone(), build.clone());
+    let at = mark.at.clone();
+    let control = control.child(mark).on_action(move |_: &Hint, window, cx| {
+        by_keys.show(side, |window, cx| its(window, cx), window, cx)
+    });
+    shows(control, move |window, cx| {
+        let by = By {
+            control: at.clone(),
+            side,
+            pointer: Some(window.mouse_position().x),
+        };
+        (build(window, cx), Some(by))
+    })
 }
 
 #[expect(clippy::disallowed_methods, reason = "the one place that may")]
@@ -119,18 +123,18 @@ fn shows<E: StatefulInteractiveElement>(
 }
 
 /// Where a hint belongs.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct By {
-    control: Bounds<Pixels>,
+    control: Rc<Cell<Bounds<Pixels>>>,
     side: Side,
-    /// Where the pointer was as it came up.
-    pointer: Point<Pixels>,
+    /// Where the pointer was as it came up, if that's what brought it.
+    pointer: Option<Pixels>,
 }
 
 impl By {
     /// Where a hint of this size stands in a window of that size.
     fn place(&self, hint: Size<Pixels>, window: Size<Pixels>) -> Point<Pixels> {
-        let c = self.control;
+        let c = self.control.get();
         let within = |at: Pixels, its: Pixels, all: Pixels| at.min(all - EDGE - its).max(EDGE);
         let level = within(c.center().y - hint.height / 2.0, hint.height, window.height);
         if self.side == Side::Beside || c.right() <= RAIL {
@@ -142,9 +146,9 @@ impl By {
                 return point(before, level);
             }
         }
-        // Of something wide it's at the pointer, not in the far middle.
+        // Of something wide it's at the pointer, or where it begins, not in the far middle.
         let middle = match c.size.width > hint.width {
-            true => (self.pointer.x)
+            true => (self.pointer.unwrap_or(c.left()))
                 .max(c.left() + hint.width / 2.0)
                 .min(c.right() - hint.width / 2.0),
             false => c.center().x,
@@ -211,7 +215,7 @@ impl Render for Up {
                 let _ = up.update(cx, |up, cx| up.goes(cx));
             }
         });
-        let (hint, by) = (self.hint.clone(), self.by);
+        let (hint, by) = (self.hint.clone(), self.by.clone());
         canvas(
             move |here, window, cx| {
                 drawn.set(true);

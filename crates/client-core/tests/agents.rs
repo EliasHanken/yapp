@@ -7,7 +7,9 @@ mod support;
 
 use sqlx::PgPool;
 use support::{Env, eventually, server_config};
-use yapp_client_core::{ClientError, ConnectionState};
+use yapp_client_core::cache::DeliveryState;
+use yapp_client_core::{AgentChoice, ClientError, ConnectionState, SendOptions};
+use yapp_protocol::agent_offer::AgentWay;
 use yapp_protocol::agents::{AgentMay, LinkAgentRequest, MakeAgentRequest};
 use yapp_server::app::Config;
 
@@ -115,4 +117,85 @@ async fn a_server_without_agents_says_so(pool: PgPool) {
     assert!(!alice.server_has_agents() && !alice.server_agents_write());
     let none = alice.agents(env.s.ws_a).await;
     assert!(matches!(none, Err(ClientError::ServerOutdated)), "{none:?}");
+}
+
+/// What you choose goes with the order, and stays with it when it's sent again after a refusal: as an
+/// order without a choice it could build.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_orders_choice_stays_with_it(pool: PgPool) {
+    let config = Config {
+        mcp: true,
+        ..server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let alice = env.client("alice").await;
+    let general = env.s.a_general;
+    let up = eventually(support::PATIENCE, || async {
+        alice.connection() == ConnectionState::Online
+    });
+    assert!(up.await && alice.server_agents_ways());
+    alice
+        .set_workspace_ai_tools(env.s.ws_a, true)
+        .await
+        .unwrap();
+    let atlas = MakeAgentRequest {
+        name: "Atlas".into(),
+        computer_label: None,
+        scopes: vec!["messages:read".into()],
+        password: support::PW.to_owned(),
+        code: None,
+    };
+    let made = alice.make_agent(env.s.ws_a, atlas).await.unwrap();
+    let at = |path: &str| env.origin().join(path).unwrap();
+    let code = serde_json::json!({ "code": made.link.code, "computer": "ATTIC" });
+    let linked = support::http().post(at("/v1/app-links")).json(&code);
+    let linked: serde_json::Value = linked.send().await.unwrap().json().await.unwrap();
+    let token = linked["token"].as_str().unwrap();
+    let offers = async |ways: &[&str]| {
+        let efforts = serde_json::json!([{ "id": "low", "name": "Low" }]);
+        let model = serde_json::json!({ "id": "opus", "name": "Opus", "efforts": efforts,
+            "usual_effort": "low" });
+        let offer = serde_json::json!({ "channel": general, "ways": ways, "models": [model],
+            "usual_model": "opus" });
+        let said = support::http().put(at("/v1/bot/offer")).bearer_auth(token);
+        let said = said.json(&offer).send().await.unwrap();
+        assert!(said.status().is_success());
+    };
+    offers(&["plan"]).await;
+    let choice = AgentChoice {
+        way: Some(AgentWay::Ask),
+        model: None,
+        effort: Some("low".into()),
+    };
+    let text = "@atlas is it blue?";
+    let order = alice.send_order(general, text, Vec::new(), SendOptions::default(), choice);
+    order.await.unwrap();
+    let state = || {
+        let all = alice.open_channel(general).unwrap();
+        let its = all.rows(0..1).unwrap().remove(0);
+        (its.local_id, its.state)
+    };
+    let refused = || async {
+        let now = state().1;
+        matches!(now, DeliveryState::Failed { reason } if reason.contains("one agent of your own"))
+    };
+    assert!(eventually(support::PATIENCE, refused).await);
+    offers(&["ask"]).await;
+    alice.retry(state().0).await.unwrap();
+    let sent = || async { matches!(state().1, DeliveryState::Sent) };
+    assert!(eventually(support::PATIENCE, sent).await);
+
+    let path = format!("/v1/bot/channels/{general}/messages");
+    let read = support::http().get(at(&path)).bearer_auth(token);
+    let read = read.header("yapp-features", "agents.ways.v1").send().await;
+    let read: serde_json::Value = read.unwrap().json().await.unwrap();
+    let its = &read["messages"][0];
+    assert_eq!(
+        (
+            its["way"].as_str(),
+            its["effort"].as_str(),
+            its["body"].as_str()
+        ),
+        (Some("ask"), Some("low"), Some(text))
+    );
 }

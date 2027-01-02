@@ -133,7 +133,8 @@ pub async fn seed_demo(pool: &PgPool) -> anyhow::Result<SeedOutcome> {
 /// channels of `users/100` members each (user i in channel i % 100) and one public
 /// `hot` channel; `load00000` owns the workspace (the `panel` scenario) and is friends with
 /// everyone else (`presence_friends`). Writes one session token per line (user order) to `tokens_out` with mode
-/// 0600. Accounts have unusable passwords. Dev only.
+/// 0600. The owner has the password `password-load00000-dev`, as installing an app asks for it;
+/// the others have none that works. Dev only.
 pub async fn seed_load(
     pool: &PgPool,
     users: usize,
@@ -152,7 +153,11 @@ pub async fn seed_load(
     let mut ids = Vec::with_capacity(users);
     for i in 0..users {
         let name = format!("load{i:05}");
-        let id = insert_user(pool, &name, &name, "!").await?;
+        let hash = match i {
+            0 => auth::hash_password(&format!("password-{name}-dev"))?,
+            _ => "!".to_owned(),
+        };
+        let id = insert_user(pool, &name, &name, &hash).await?;
         ids.push(id.as_uuid());
         let role = if i == 0 { "owner" } else { "member" };
         add_member(pool, ws, id, role).await?;

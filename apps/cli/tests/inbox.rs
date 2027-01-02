@@ -15,6 +15,7 @@ const PW: &str = "pw-e2e-123";
 struct Cli<'a> {
     base: &'a str,
     data: &'a Path,
+    wait_s: &'a str,
 }
 
 /// What one run printed, and its exit code.
@@ -32,7 +33,8 @@ impl Cli<'_> {
     /// With `RUST_LOG` as `log`.
     async fn run_logging(&self, log: Option<&str>, user: &str, args: &[&str]) -> Ran {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_yapp-cli"))
-            .args(["--server", self.base, "--wait-s", "5", "--data-dir"])
+            .args(["--server", self.base, "--wait-s", self.wait_s])
+            .arg("--data-dir")
             .arg(self.data.join(user))
             .args(args)
             .env("YAPP_PASSWORD", PW)
@@ -70,6 +72,7 @@ async fn activity_is_listed_finished_and_put_back(pool: PgPool) {
     let cli = Cli {
         base: &base,
         data: dir.path(),
+        wait_s: "5",
     };
     cli.ok("alice", &["login", "alice"]).await;
     cli.ok("bob", &["login", "bob"]).await;
@@ -108,8 +111,10 @@ async fn activity_is_listed_finished_and_put_back(pool: PgPool) {
     cli.ok("alice", &["inbox", "back", &id]).await;
     assert_eq!(cli.inbox().await["number"], 1);
 
-    // Without a connection: what was there last, and what you finish waits.
+    // Without a connection: what was there last, and what you finish waits. Each run waits for
+    // the server as long as it may, and it's gone.
     server.shutdown().await.unwrap();
+    let cli = Cli { wait_s: "1", ..cli };
     let shown = cli.run("alice", &["inbox"]).await;
     assert_eq!(shown.code, Some(0), "{}", shown.err);
     assert!(shown.err.contains("offline"), "{}", shown.err);
@@ -133,6 +138,7 @@ async fn no_log_level_writes_what_goes_over_the_web_socket(pool: PgPool) {
     let cli = Cli {
         base: &base,
         data: dir.path(),
+        wait_s: "5",
     };
     cli.ok("alice", &["login", "alice"]).await;
     let all = "trace,tungstenite::handshake::client=trace,tungstenite::protocol::frame=trace";

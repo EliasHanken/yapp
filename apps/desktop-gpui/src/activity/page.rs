@@ -47,6 +47,7 @@ use crate::ui::scrollbar::HasScrollbar as _;
 use crate::ui::section_label::section_label;
 use crate::ui::steady::steady_button;
 use crate::ui::tooltip::{Tips as _, Tooltip};
+use crate::ui::waiting::loading;
 
 /// Every row is as tall, so one whose words change moves nothing.
 const ROW_HEIGHT: f32 = 52.0;
@@ -730,10 +731,13 @@ impl ActivityPage {
     fn render_nothing(&self) -> AnyElement {
         let t = self.theme;
         let offline = self.client.connection() != ConnectionState::Online;
-        let (title, hint) = match (self.ready, offline) {
-            (false, _) => ("Loading…", None),
-            (true, false) => ("Nothing needs you.", None),
-            (true, true) => (
+        if !self.ready {
+            let middle = div().size_full().flex().items_center().justify_center();
+            return middle.child(loading("Loading…", &t)).into_any_element();
+        }
+        let (title, hint) = match offline {
+            false => ("Nothing needs you.", None),
+            true => (
                 "Nothing needs you.",
                 Some("That's as of when you were last connected."),
             ),

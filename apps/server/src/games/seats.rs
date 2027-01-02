@@ -4,7 +4,7 @@
 //! before someone sits, again once they do, whenever anything they may do has changed, and now and
 //! then for every seat.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use sqlx::PgConnection;
@@ -12,7 +12,9 @@ use uuid::Uuid;
 use yapp_domain::{
     ChannelId, ChannelMedium, ChannelUse, ChannelUses, GameId, GameLabel, SessionId, UserId,
 };
-use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TakeGameSeatRequest};
+use yapp_protocol::game_seats::{
+    GameSeatDto, SeatGameDto, SetGameScoreRequest, TakeGameSeatRequest,
+};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::http::RateLimitKind;
 
@@ -24,6 +26,23 @@ use crate::blocks;
 use crate::error::AppError;
 use crate::hub::{GameSeatRefused, HeldGameSeat, WantedTable};
 use crate::peace::Gate;
+use crate::word_filter;
+
+/// Whether the game whose program is app `$app` is paused in the community of channel `$channel`:
+/// whoever runs that switched the app off there.
+macro_rules! paused_in {
+    ($app:literal, $channel:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM app_installations p JOIN channels pc \
+             ON pc.workspace_id = p.workspace_id \
+             WHERE NOT p.enabled AND p.app_id = ",
+            $app,
+            " AND pc.id = ",
+            $channel,
+            ")"
+        )
+    };
+}
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -60,8 +79,12 @@ pub async fn sit(
     let seat = hub.sit_at_table(user, session, channel, game, turn, wanted);
     let seat = seat.map_err(refused)?;
     // What they may do can have changed since it was read, with the recheck that follows a
-    // change done before there was a seat to end.
-    if let Err(e) = ensure_may_sit(&mut conn, user, channel).await {
+    // change done before there was a seat to end. So can the game have been paused.
+    let still = match ensure_may_sit(&mut conn, user, channel).await {
+        Ok(()) => ensure_goes_on(&mut conn, seat.game.id, channel).await,
+        no => no,
+    };
+    if let Err(e) = still {
         let taken = HeldGameSeat {
             user,
             channel,
@@ -74,6 +97,31 @@ pub async fn sit(
     drop(conn);
     super::play_cards::sat_down(state, channel, seat.table).await;
     Ok(seat)
+}
+
+/// `user`'s game, on the device `session`, says how it goes. Everyone who reads the channel sees
+/// it, so the word filter holds as for a message: what it stops leaves nothing there. Whether
+/// they may be seen there at all is the seat's to say, which ends as soon as they may not.
+pub async fn say_how_it_goes(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    req: SetGameScoreRequest,
+) -> Result<(), AppError> {
+    let hub = &state.hub;
+    let seat = hub.held_game(user, session, req.game_id, req.table);
+    let seat = seat.ok_or(AppError::NotFound)?;
+    if let Some(score) = &req.score {
+        let mut conn = state.pool.acquire().await?;
+        let texts = [score.as_str()];
+        let stopped = word_filter::screen(&mut conn, user, seat.channel, &texts, false).await;
+        if let Err(e) = stopped {
+            hub.say_how_it_goes(seat, None);
+            return Err(e);
+        }
+    }
+    let said = hub.say_how_it_goes(seat, req.score);
+    said.then_some(()).ok_or(AppError::NotFound)
 }
 
 /// What `users` may do, or read, has changed: whoever may not sit where they do gets up now.
@@ -94,19 +142,20 @@ pub async fn recheck(state: &AppState, users: &[UserId]) {
 /// ([`crate::voice::rights::spawn_clock`]).
 pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
     let seats = state.hub.all_at_games();
-    let mut over = who_may_not(state, &seats).await?;
-    over.extend(whose_game_is_gone(state, &seats).await?);
+    let over = who_may_not(state, &seats).await?;
+    let gone = whose_game_is_gone(state, &seats).await?;
     state.hub.end_held_games(&over);
+    gone.end(state);
     Ok(())
 }
 
 /// An app was removed or switched off somewhere: whoever sits at a game that isn't played there
-/// without it gets up now, and until then hears no names. A failed read is made good by
-/// [`read_all_again`].
+/// without it, or that's paused there with it, gets up now, and until then hears no names. A
+/// failed read is made good by [`read_all_again`].
 pub async fn leave_gone(state: &AppState) {
     super::players::recheck_names(state).await;
     match whose_game_is_gone(state, &state.hub.all_at_games()).await {
-        Ok(over) => state.hub.end_held_games(&over),
+        Ok(gone) => gone.end(state),
         Err(e) => tracing::warn!(error = %e, "looking for seats at games that are gone failed"),
     }
 }
@@ -128,17 +177,33 @@ async fn who_may_not(
         .collect())
 }
 
-/// Those of `seats` at a game that isn't on the server's list any more, or not for that channel.
-async fn whose_game_is_gone(
-    state: &AppState,
-    seats: &[HeldGameSeat],
-) -> Result<Vec<HeldGameSeat>, AppError> {
+/// Seats at games that aren't played where they are any more.
+#[derive(Default)]
+struct Gone {
+    /// The game isn't on the server's list any more, or not for that channel.
+    removed: Vec<HeldGameSeat>,
+    /// It's paused there.
+    paused: Vec<HeldGameSeat>,
+}
+
+impl Gone {
+    /// Whoever sits there gets up, and is told if it's for a pause.
+    fn end(self, state: &AppState) {
+        state.hub.end_held_games(&self.removed);
+        state.hub.end_paused_games(&self.paused);
+    }
+}
+
+/// Those of `seats` whose game is gone from there.
+async fn whose_game_is_gone(state: &AppState, seats: &[HeldGameSeat]) -> Result<Gone, AppError> {
     if seats.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Gone::default());
     }
     // One whose bot is official is played only where that was added and runs ([`shipped`]).
     const SQL: &str = concat!(
-        "SELECT DISTINCT s.game_id, s.channel_id \
+        "SELECT DISTINCT s.game_id, s.channel_id, ",
+        paused_in!("g.app_id", "s.channel_id"),
+        " AS paused \
          FROM unnest($1::uuid[], $2::uuid[]) AS s(game_id, channel_id) \
          JOIN games g ON g.id = s.game_id \
          LEFT JOIN apps a ON a.id = g.app_id AND a.official \
@@ -146,21 +211,31 @@ async fn whose_game_is_gone(
              SELECT 1 FROM app_installations i JOIN channels c ON c.workspace_id = i.workspace_id \
              WHERE i.app_id = a.id AND c.id = s.channel_id AND ",
         installation_live!(),
-        ")",
+        ") OR ",
+        paused_in!("g.app_id", "s.channel_id"),
     );
     let (games, channels): (Vec<_>, Vec<_>) = (seats
         .iter()
         .map(|s| (s.game.as_uuid(), s.channel.as_uuid())))
     .unzip();
-    let there: HashSet<(Uuid, Uuid)> = sqlx::query_as(SQL)
+    let there: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(SQL)
         .bind(games)
         .bind(channels)
         .fetch_all(&state.pool)
-        .await?
+        .await?;
+    let there = there
         .into_iter()
-        .collect();
-    let gone = (seats.iter()).filter(|s| !there.contains(&(s.game.as_uuid(), s.channel.as_uuid())));
-    Ok(gone.copied().collect())
+        .map(|(game, channel, paused)| ((game, channel), paused));
+    let there: HashMap<_, _> = there.collect();
+    let mut gone = Gone::default();
+    for seat in seats {
+        match there.get(&(seat.game.as_uuid(), seat.channel.as_uuid())) {
+            None => gone.removed.push(*seat),
+            Some(true) => gone.paused.push(*seat),
+            Some(false) => {}
+        }
+    }
+    Ok(gone)
 }
 
 /// A connection of `session`, which is signed in until `ends_at`, ended: if its device held
@@ -268,6 +343,28 @@ impl Place {
     }
 }
 
+/// `game` isn't paused in the community of `channel`.
+pub(super) async fn ensure_goes_on(
+    conn: &mut PgConnection,
+    game: GameId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    const SQL: &str = concat!(
+        "SELECT EXISTS (SELECT 1 FROM games g WHERE g.id = $1 AND ",
+        paused_in!("g.app_id", "$2"),
+        ")",
+    );
+    let paused: bool = sqlx::query_scalar(SQL)
+        .bind(game.as_uuid())
+        .bind(channel.as_uuid())
+        .fetch_one(conn)
+        .await?;
+    match paused {
+        true => Err(AppError::GamePaused),
+        false => Ok(()),
+    }
+}
+
 /// The game `id` to play in `channel`, as the server's own list has it for an app that
 /// `knows_programs` or doesn't.
 pub(super) async fn game(
@@ -285,6 +382,7 @@ pub(super) async fn game(
         .fetch_optional(&mut *conn)
         .await?;
     let (name, places, official) = game.ok_or(AppError::NotFound)?;
+    ensure_goes_on(conn, id, channel).await?;
     if let Some(app) = official
         && !shipped::is_added(conn, app, channel).await?
     {

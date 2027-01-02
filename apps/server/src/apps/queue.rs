@@ -8,12 +8,13 @@ use std::time::Duration;
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
+use yapp_app_manifest::Scope;
 use yapp_domain::{AppId, DeliveryId, InstallationId, WorkspaceId};
 use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 
 use crate::apps::app_log::{self, Attempted, Outcome, Problem};
 use crate::apps::delivery::{DeliveryConfig, retry_delay};
-use crate::apps::live::{app_live, installation_live};
+use crate::apps::live::{app_live, installation_live, may_hear};
 use crate::apps::making::bots;
 use crate::apps::secrets::{self, secret_columns};
 use crate::authz::readable_predicate;
@@ -95,15 +96,17 @@ macro_rules! queued_columns {
     };
 }
 
-/// Event `$1`, if its installation may still receive it: enabled, its app neither killed
-/// nor paused, the event subscribed and scoped (`$2`, the scope it needs), and in a channel its
-/// bot may still read.
+/// Event `$1`, if its installation may still receive it: enabled, its app neither killed nor
+/// paused, its bot with a token if it goes to an address (as in the others below), the event
+/// subscribed and scoped (`$2`, the scope it needs), and in a channel its bot may still read.
 const SENDABLE: &str = concat!(
     queued_columns!(),
     "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND ",
     installation_live!(),
+    " AND ",
+    may_hear!(),
     " AND e.type = ANY(v.events) \
      AND ($2::text IS NULL OR $2 = ANY(v.scopes)) \
      AND (e.channel_id IS NULL OR EXISTS (SELECT 1 FROM channels c WHERE c.id = e.channel_id AND ",
@@ -135,6 +138,8 @@ const SENDABLE_INTERACTION: &str = concat!(
      AND x.expires_at > now() \
      AND ",
     installation_live!(),
+    " AND ",
+    may_hear!(),
     " AND x.scope = ANY(v.scopes) \
      AND EXISTS (SELECT 1 FROM channels c WHERE c.id = x.channel_id AND ",
     readable_predicate!("i.bot_id"),
@@ -147,19 +152,23 @@ const SENDABLE_PING: &str = concat!(
     queued_columns!(),
     "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id WHERE e.id = $1 AND e.dead_at IS NULL AND ",
-    installation_live!()
+    installation_live!(),
+    " AND ",
+    may_hear!()
 );
 
-/// An event about its own panel (`panel.added`, `panel.removed`), if its installation may
-/// still hear of it: it runs, with `widgets`, and its bot may read the channel. No
-/// subscription, and only a hint: `GET /v1/bot/panels` is what's true.
-const SENDABLE_PANEL: &str = concat!(
+/// An event about something of its own, if its installation may still hear of it: it runs, with
+/// the scope `$2`, and its bot may read the channel. No subscription, and only a hint: what's
+/// true is `GET /v1/bot/panels`, and for an ask what taking its yes says.
+const SENDABLE_OWN: &str = concat!(
     queued_columns!(),
     "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND ",
     installation_live!(),
-    " AND 'widgets' = ANY(v.scopes) \
+    " AND ",
+    may_hear!(),
+    " AND $2 = ANY(v.scopes) \
      AND EXISTS (SELECT 1 FROM channels c WHERE c.id = e.channel_id AND ",
     readable_predicate!("i.bot_id"),
     ")"
@@ -173,15 +182,24 @@ pub const INTERACTION: &str = "interaction";
 /// installation may be sent one.
 pub const PING: &str = "app.ping";
 
-/// The event types about an app's own panels: every app with panels gets them.
-const PANEL: [&str; 2] = ["panel.added", "panel.removed"];
+/// The scope that brings the events of type `kind`, which are about an app's own panels or asks:
+/// every app that has it gets them.
+fn own(kind: &str) -> Option<Scope> {
+    match kind {
+        "panel.added" | "panel.removed" => Some(Scope::Widgets),
+        "ask.answered" | "ask.over" => Some(Scope::Asks),
+        _ => None,
+    }
+}
 
 /// Which lane an event waits in, as SQL over `app_events e`: an interaction has its own
-/// (its id), so it never waits behind the channel's events; anything else its
+/// (its id), and so has news of an ask, whose yes lasts an hour, so neither waits behind the
+/// channel's events; anything else its
 /// channel's, or the one for events without a channel.
 macro_rules! lane {
     () => {
-        "CASE WHEN e.type = 'interaction' THEN e.id ELSE e.channel_id END"
+        "CASE WHEN e.type IN ('interaction', 'ask.answered', 'ask.over') THEN e.id \
+         ELSE e.channel_id END"
     };
 }
 pub(crate) use lane;
@@ -282,13 +300,16 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
                 .fetch_optional(pool)
                 .await?
         }
-        None if PANEL.contains(&kind.as_str()) => {
-            sqlx::query_as(SENDABLE_PANEL)
-                .bind(id)
-                .fetch_optional(pool)
-                .await?
-        }
-        None => None,
+        None => match own(&kind) {
+            Some(scope) => {
+                sqlx::query_as(SENDABLE_OWN)
+                    .bind(id)
+                    .bind(scope.as_str())
+                    .fetch_optional(pool)
+                    .await?
+            }
+            None => None,
+        },
         Some(yapp_app_manifest::EventType::AppUninstalled) if via == Via::Webhook => {
             sqlx::query_as(SENDABLE_UNINSTALLED)
                 .bind(id)
@@ -338,7 +359,8 @@ pub async fn drop_unsendable(pool: &PgPool, id: Uuid) -> anyhow::Result<Taken> {
 }
 
 /// Interactions whose time ran out: their events, unsent, go; and the interactions
-/// themselves a while after, once nothing can answer them.
+/// themselves a while after, once nothing can answer them, nor ask a yes after them
+/// ([`super::asks`]).
 pub async fn expire_interactions(pool: &PgPool) -> anyhow::Result<()> {
     sqlx::query(
         "DELETE FROM app_events e USING app_interactions x \
@@ -346,9 +368,12 @@ pub async fn expire_interactions(pool: &PgPool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
-    sqlx::query("DELETE FROM app_interactions WHERE expires_at < now() - interval '10 minutes'")
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "DELETE FROM app_interactions WHERE expires_at < now() - interval '10 minutes' \
+         AND used_at < now() - interval '15 minutes'",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

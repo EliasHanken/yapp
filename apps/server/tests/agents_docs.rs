@@ -944,6 +944,55 @@ async fn an_agent_that_writes_stops_nobodys_account(pool: PgPool) {
     }
 }
 
+/// Its owner gets their account back in the moment it writes. What came first is whole, and once
+/// the account is back nothing more lands; neither waits for the other for ever.
+#[sqlx::test]
+async fn getting_the_account_back_as_its_agent_writes(pool: PgPool) {
+    let pool = server_pool_of(&pool, 12);
+    let a = Agents::on(Ctx::on_pool(pool, config()).await).await;
+    for change_first in [true, false] {
+        let name = if change_first { "cy" } else { "di" };
+        let (owner, token) = a.c.joined(name, a.ws(), "admin").await;
+        let doc = a.plan("Plan").await;
+        let agent = a.linked(&token, "Atlas").await;
+        a.let_in_to_write(&token, &agent, doc).await;
+        let ask = async |path: &str, body: Value| {
+            let ask = a.c.http.post(a.c.url(path)).bearer_auth(&token);
+            let ask = ask.header("yapp-features", "onboarding.v1").json(&body);
+            ask.send().await.unwrap()
+        };
+        let codes = json!({ "password": support::PW });
+        let codes: Value = ok(ask("/v1/account/recovery-codes", codes).await).await;
+        let batch = json!({ "batch": codes["batch"] });
+        let r = ask("/v1/account/recovery-codes/confirm", batch).await;
+        assert!(r.status().is_success());
+        let back = json!({
+            "username": name, "recovery_code": codes["recovery_codes"][0],
+            "new_password": "another long one",
+        });
+        let back = ask("/v1/account/recover", back);
+        let account = "SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE";
+        let held = a.c.hold(account, &[owner.as_uuid()]).await;
+        let change = a.change(&agent, doc, append("x"));
+        let (wrote, back) = if change_first {
+            a.c.one_behind_the_other(held, change, back).await
+        } else {
+            let (back, wrote) = a.c.one_behind_the_other(held, back, change).await;
+            (wrote, back)
+        };
+        assert!(back.status().is_success(), "{:?}", back.text().await);
+        let (status, text) = match change_first {
+            true => (StatusCode::OK, "Plan\nx"),
+            false => (StatusCode::UNAUTHORIZED, "Plan"),
+        };
+        assert_eq!(wrote.status(), status);
+        assert_eq!(a.text(doc).await, text);
+        let late = a.change(&agent, doc, append("late")).await;
+        refused(late, StatusCode::UNAUTHORIZED, "unauthorized").await;
+        assert_eq!(a.text(doc).await, text);
+    }
+}
+
 /// Its right to change what a page says is no right to anything else about it.
 #[sqlx::test]
 async fn an_agent_that_writes_can_do_nothing_else(pool: PgPool) {

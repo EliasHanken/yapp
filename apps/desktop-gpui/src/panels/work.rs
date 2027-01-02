@@ -7,6 +7,8 @@ mod drawing;
 #[cfg(test)]
 mod tests;
 
+use yapp_client_core::panels::PanelPage;
+use yapp_protocol::agent_tabs::StepStands;
 use yapp_protocol::panels::{PanelRow, RowTone};
 use yapp_protocol::widgets::WidgetNode;
 
@@ -26,6 +28,13 @@ pub(super) enum Stands {
 
 /// What the server calls a job that waits. One that isn't finished has the same tone.
 const WAITS: &str = "Waits for its owner";
+
+/// What the agent's program begins its last word with, of a job that isn't finished
+/// (`apps/agent/src/job/shown.rs`).
+const NOT_ALL: [&str; 2] = ["Needs you:", "Not all of it is done."];
+
+/// Why a job was cut off, in the server's own words.
+const PROGRAM_ENDED: &str = "Its program ended in the middle";
 
 impl Stands {
     pub(super) fn is_over(self) -> bool {
@@ -122,6 +131,44 @@ impl Work {
             rest: Vec::new(),
         };
         work.take(content);
+        // Where the agent had no last word, the page keeps what was to come of it. Nothing did.
+        let has_last_word = |words: &String| match top.tone {
+            Some(RowTone::Off | RowTone::Bad) => false,
+            Some(RowTone::Warning) if over => NOT_ALL.iter().any(|known| words.starts_with(known)),
+            _ => true,
+        };
+        work.sentence = work.sentence.filter(has_last_word);
+        Some(work)
+    }
+
+    /// Why it was cut off. Only the words that are known: anything else may be somebody's.
+    pub(super) fn why_cut_off(&self) -> Option<&str> {
+        let why = self.more.as_deref().filter(|why| *why == PROGRAM_ENDED);
+        why.filter(|_| self.stands == Stands::Trouble)
+    }
+
+    /// What a job's `page` says. The steps are those the server names beside it, if it does: it
+    /// keeps them once all are done, and says who does them.
+    pub(super) fn of(page: &PanelPage, over: bool) -> Option<Work> {
+        let mut work = Work::read(&page.content, over)?;
+        let named = page.job.as_ref().map(|job| job.steps.as_slice());
+        if let Some(named) = named.filter(|steps| !steps.is_empty()) {
+            work.steps.clear();
+            for step in named {
+                let is = match step.how {
+                    StepStands::Past => StepIs::Past,
+                    StepStands::Now => StepIs::Now,
+                    StepStands::Unfinished => StepIs::Unfinished,
+                    StepStands::Open | StepStands::Unknown => StepIs::Open,
+                };
+                work.steps.push(Step {
+                    failed: step.failed,
+                    instead: step.instead.map(|n| n as usize),
+                    count: step.count.map(|count| (count.done, count.of)),
+                    ..work.step(step.title.clone(), is, step.by)
+                });
+            }
+        }
         Some(work)
     }
 

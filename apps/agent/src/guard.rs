@@ -629,7 +629,7 @@ impl Guard {
             true => Level::Builder,
             false => Level::Careful,
         };
-        if !abilities::on(level).contains(&tool)
+        if !abilities::on(level).contains(&abilities::by_its_name(tool))
             && !OURS.iter().chain(self.more).any(|name| tool == ours(name))
         {
             return no("This tool isn't on the agent's list. Do without it.");
@@ -1279,6 +1279,7 @@ mod tests {
         }
         for tool in [
             "Agent",
+            "Task",
             "WebFetch",
             "PowerShell",
             "EndConversation",
@@ -1712,7 +1713,7 @@ mod tests {
                 "mode": MODE, "cwd": guard.folder }),
             )
         };
-        for tool in ["Agent", "WebSearch", "WebFetch"] {
+        for tool in ["Agent", "Task", "WebSearch", "WebFetch"] {
             assert_eq!(asks(&builder, tool), Verdict::GoesOn, "{tool}");
             assert!(matches!(asks(&careful, tool), Verdict::No(_)), "{tool}");
         }

@@ -14,7 +14,7 @@ use gpui::{
 use yapp_protocol::ai_tokens::{AiTokenDto, EXPIRY_DAYS};
 
 use super::mine::{AiToolsPage, Copyable, Flip};
-use super::{card, day, last_used, loading, notice_line, what_it_reads, when};
+use super::{card, day, last_used, notice_line, what_it_reads, when};
 use crate::form;
 use crate::icons::Icon;
 use crate::remote::Remote;
@@ -28,6 +28,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::note;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 /// What the page says first.
 pub const INTRO: &str = "An AI tool you use, such as an assistant on your computer, can read \
@@ -47,7 +48,7 @@ impl Render for AiToolsPage {
         let t = self.theme;
         let c = t.colors;
         let body: AnyElement = match &self.tokens {
-            Remote::Loading => loading("ai-tokens-loading", "Loading your tokens…", &t),
+            Remote::Loading => loading("Loading your tokens…", &t).into_any_element(),
             Remote::Failed(why) => load_failed(
                 why.clone(),
                 retry_button("ai-tokens-retry", &t).on_click(cx.listener(|this, _, _, cx| {

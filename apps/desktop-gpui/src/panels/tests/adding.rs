@@ -218,7 +218,6 @@ fn the_sheet_says_what_a_panel_is_and_whose_each_is(cx: &mut TestAppContext) {
     resize(&mut o, NARROW);
     o.shell(|s, window, cx| s.run_command(Command::AddPanel, window, cx));
     assert!(says(&mut o, "Add a panel to #games"));
-    assert!(says(&mut o, "Loading…"));
     a11y_tree::tree(o.cx).explains(&[
         "A panel is a page an app keeps beside the chat, on a tab of its own: a score, a plan, how \
          something is doing.",
@@ -715,9 +714,9 @@ fn trying_in_private(cx: &mut TestAppContext, let_in: bool) -> (Opened<'_>, Pane
 }
 
 fn asked(o: &mut Opened<'_>) -> String {
-    o.shell(|s, _, cx| {
+    o.shell(|s, _, _| {
         let asking = s.confirming.as_ref().expect("a question");
-        let ask = asking.dialog.read(cx).asks().clone();
+        let ask = asking.asks().clone();
         format!("{} {} [{}]", ask.title, ask.detail, ask.action)
     })
 }

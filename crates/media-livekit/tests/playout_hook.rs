@@ -104,6 +104,48 @@ async fn each_tracks_processor_gets_that_tracks_audio_until_cleared() {
     }
 }
 
+/// Makes two channels of one, and keeps what it's given on the way.
+struct Spreads {
+    given: Arc<Mutex<Vec<i16>>>,
+    just_now: Vec<i16>,
+}
+
+impl PlayoutProcessor for Spreads {
+    fn process(&mut self, _: i32, num_channels: usize, samples: &mut [i16]) {
+        assert_eq!(num_channels, 1, "a new frame, whatever became of the last");
+        self.just_now = samples.to_vec();
+    }
+
+    fn spread(&mut self, sample_rate_hz: i32, samples: &mut [i16]) -> bool {
+        assert_eq!(sample_rate_hz, SAMPLE_RATE as i32);
+        assert_eq!(samples.len(), 2 * SAMPLES_PER_FRAME, "room for both");
+        let one = &samples[..SAMPLES_PER_FRAME];
+        assert_eq!(one, self.just_now, "as processing left it");
+        self.given.lock().unwrap().extend_from_slice(one);
+        samples.fill(0);
+        true
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_processor_may_make_two_channels_of_every_frame() {
+    let _turn = TURN.lock().await;
+    let factory = PeerConnectionFactory::default();
+    let (tracks, peers) = received(&factory, &[440.0]).await;
+    let given = Arc::new(Mutex::new(Vec::new()));
+    tracks[0].set_playout_processor(Box::new(Spreads {
+        given: given.clone(),
+        just_now: Vec::new(),
+    }));
+    for _ in 0..2 {
+        let share = tone_share(&another_second_of(&given).await, 440.0);
+        assert!(share > 0.9, "the voice, frame after frame: {share}");
+    }
+    for peer in peers {
+        peer.close();
+    }
+}
+
 /// So nothing is played as it comes before the app has heard of a track.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_track_without_a_processor_is_silent_while_that_is_held() {

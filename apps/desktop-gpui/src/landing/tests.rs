@@ -9,6 +9,7 @@ use crate::composer::ComposeTarget;
 use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
+mod ask;
 mod ends;
 mod threads;
 

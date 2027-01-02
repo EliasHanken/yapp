@@ -36,6 +36,7 @@ fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
         },
         since: at(second),
         table: None,
+        score: None,
     }
 }
 
@@ -463,7 +464,11 @@ fn a_request_overtaken_by_another_device_of_yours_isnt_made_again() {
 fn a_refusal_in_words_keeps_them() {
     let why = |code, message: &str| NotShown::from(status(code, 403, message));
     let off = "games are turned off in this community's channels";
-    assert_eq!(why(ErrorCode::Forbidden, off), NotShown::Other(off.into()));
+    let paused = "this game is paused here";
+    for words in [off, paused] {
+        let said = why(ErrorCode::Forbidden, words);
+        assert_eq!(said, NotShown::Other(words.into()));
+    }
     assert_eq!(
         why(ErrorCode::Forbidden, "forbidden"),
         NotShown::MayNotWrite
@@ -1650,6 +1655,54 @@ async fn whoever_goes_back_to_just_me_before_the_answer_isnt_left_shown() {
     assert_eq!(here.client.shown_game(), None);
 }
 
+/// The frame can come before the answer that gave the seat, and after it.
+#[tokio::test]
+async fn whoever_sat_at_a_game_that_was_paused_is_told_once() {
+    for late in [false, true] {
+        let slow = Duration::from_millis(300);
+        let mut here = here_after(slow, Arc::new(AtomicU16::new(200))).await;
+        let (me, place) = (here.client.user_id(), place());
+        here.connected().await;
+        here.show(Some(place));
+        here.game_is(place.game, GameNow::Open);
+        here.asked(1).await;
+        if late {
+            tokio::time::sleep(slow * 2).await;
+        }
+        here.hear(Heard::Joined(seat(me, place, 1)));
+        here.hear(Heard::Paused(me, place.channel));
+        let mut told = Vec::new();
+        let _ = timeout(slow * 4, async {
+            loop {
+                if let ClientEvent::GameNotShown { place, why } = here.events.recv().await.unwrap()
+                {
+                    told.push((place, why));
+                }
+            }
+        })
+        .await;
+        assert_eq!(told, [(place, NotShown::Paused)], "late: {late}");
+        assert_eq!(here.client.shown_game(), None);
+        assert_eq!(here.asked(1).await, ["PUT"], "nothing asks again");
+    }
+}
+
+/// Somebody else, and a seat another device of yours has, say nothing here.
+#[test]
+fn a_pause_is_told_only_where_you_sat() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = sitting(me, place);
+    let ada = UserId::new();
+    state.joined(me, seat(ada, place, 11), true);
+    state.paused(me, ada, place.channel);
+    assert_eq!((state.was_paused.take(), state.shown), (None, Some(place)));
+
+    let mut state = State::default();
+    state.joined(me, seat(me, place, 10), true);
+    state.paused(me, me, place.channel);
+    assert_eq!(state.was_paused.take(), None);
+}
+
 #[tokio::test]
 async fn a_refusal_is_told_once_and_nothing_asks_again() {
     let mut here = here(Arc::new(AtomicU16::new(403))).await;
@@ -1880,6 +1933,77 @@ async fn a_channels_games_are_told_by_game_in_the_order_people_sat_down() {
     assert_eq!(played(&here), [(pong.game, vec![bo])], "one seat each");
     assert!(here.client.shared.game_seats.forget());
     assert_eq!(played(&here), []);
+}
+
+/// What a page says is for where it's seen then, and for nowhere else.
+#[test]
+fn a_page_is_heard_where_its_seen_and_on_the_way_there_only_if_it_just_opened() {
+    let (me, den) = (UserId::new(), place());
+    let general = GamePlace {
+        channel: ChannelId::new(),
+        ..den
+    };
+    let sits = |state: &mut State, place: GamePlace, second| {
+        let table = Some(GameTableId::new());
+        let seat = seat(me, place, second);
+        state.sat(me, place, Ok(GameSeatDto { table, ..seat }));
+        state.seated().unwrap()
+    };
+    let mut state = State::default();
+    assert_eq!(state.stay_of(den.game), None, "played alone");
+    state.wish(Some(den));
+    let on_its_way = state.stay_of(den.game).unwrap();
+    assert_eq!(state.stay_of(GameId::new()), None);
+    let first = sits(&mut state, den, 1);
+    assert!(on_its_way.is_at(first));
+    let there = state.stay_of(den.game).unwrap();
+    assert!(there.is_at(first));
+    // Away and back, or a server that was away: another table, and you went nowhere.
+    state.seat = Seat::None;
+    let away = state.stay_of(den.game).unwrap();
+    let back = sits(&mut state, den, 2);
+    assert!(there.is_at(back) && away.is_at(back));
+    // Play on a message in the same channel: maybe at another table.
+    state.wish_by(den, Some(MessageId::new()));
+    let other = sits(&mut state, den, 3);
+    assert!(!there.is_at(other) && !away.is_at(other));
+
+    let there = state.stay_of(den.game).unwrap();
+    state.wish(Some(general));
+    assert_eq!(
+        state.stay_of(den.game),
+        None,
+        "it may still speak of the den"
+    );
+    let moved = sits(&mut state, general, 4);
+    assert!(!there.is_at(moved));
+    assert!(state.stay_of(den.game).unwrap().is_at(moved));
+    state.wish(None);
+    assert_eq!(state.stay_of(den.game), None, "kept to yourself");
+    state.seat = Seat::None;
+    state.wish(Some(general));
+    assert_eq!(state.stay_of(den.game), None);
+
+    // The answer about the den comes only after Play was pressed for #general.
+    state.wish(Some(den));
+    let late = Ok(GameSeatDto {
+        table: Some(GameTableId::new()),
+        ..seat(me, den, 5)
+    });
+    state.wish(Some(general));
+    state.sat(me, den, late);
+    assert_eq!(
+        state.stay_of(den.game),
+        None,
+        "its page is still at the den"
+    );
+
+    // Closed and opened again it comes from nowhere.
+    state.wish(None);
+    state.forget_table(den.game);
+    state.wish(Some(general));
+    let opened = state.stay_of(den.game).unwrap();
+    assert!(opened.is_at(sits(&mut state, general, 6)));
 }
 
 // ---- the table -------------------------------------------------------------------------
