@@ -457,40 +457,43 @@ impl Shell {
         if open.is_some() {
             window.request_animation_frame();
         }
-        // On its way back into the strip, which lies in it until it's as small.
-        let (stage, around) = match open.filter(|_| folded) {
-            Some(open) => (div().id("stage-strip").flex(), Some((stage, open))),
-            None => (stage, None),
-        };
         let nobody_yet = self.render_nobody_yet(channel, voice_room);
         let element = match folded {
-            true => stage
-                .relative()
-                .px(Theme::space(4))
-                .py(Theme::space(2))
-                .flex_row()
-                .items_center()
-                .gap(Theme::space(3))
-                .child(self.stage_look.place_in_strip(InStrip::Strip))
-                .flex_wrap()
-                .map(|d| match nobody_yet {
-                    Some(words) => {
-                        self.stage_look.opening.says(None);
-                        let place = self.stage_look.place_in_strip(InStrip::Words);
-                        d.child(words.relative().child(place))
-                    }
-                    None => d
-                        .child(self.render_stage_strip(channel, &people, cx))
-                        .children(declined)
-                        .when(mode == StageMode::Preview, |d| d.child(div().flex_1())),
-                })
-                .child(self.render_call_controls(
-                    mode,
-                    bar_place,
-                    voice_room,
-                    people.is_empty(),
-                    cx,
-                )),
+            true => {
+                // Without an id of its own, so that the keys stay on its buttons all the way.
+                let strip = div()
+                    .relative()
+                    .w_full()
+                    .px(Theme::space(4))
+                    .py(Theme::space(2))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(3))
+                    .child(self.stage_look.place_in_strip(InStrip::Strip))
+                    .flex_wrap()
+                    .map(|d| match nobody_yet {
+                        Some(words) => {
+                            self.stage_look.opening.says(None);
+                            let place = self.stage_look.place_in_strip(InStrip::Words);
+                            d.child(words.relative().child(place))
+                        }
+                        None => d
+                            .child(self.render_stage_strip(channel, &people, cx))
+                            .children(declined)
+                            .when(mode == StageMode::Preview, |d| d.child(div().flex_1())),
+                    })
+                    .child(self.render_call_controls(
+                        mode,
+                        bar_place,
+                        voice_room,
+                        people.is_empty(),
+                        cx,
+                    ));
+                match open {
+                    Some(open) => self.closing_over(stage, strip, open, channel, window, cx),
+                    None => stage.child(strip),
+                }
+            }
             false => {
                 let stage = match mode {
                     StageMode::Live => self.chat_place_by_right_click(stage, cx),
@@ -528,10 +531,6 @@ impl Shell {
                     )
             }
         };
-        let element = match around {
-            Some((stage, open)) => self.closing_over(stage, element, open, channel, window, cx),
-            None => element,
-        };
         Some(element.into_any_element())
     }
 
@@ -540,7 +539,7 @@ impl Shell {
     fn closing_over(
         &mut self,
         stage: Stateful<Div>,
-        strip: Stateful<Div>,
+        strip: Div,
         open: f32,
         channel: ChannelId,
         window: &Window,
@@ -557,7 +556,7 @@ impl Shell {
             .p(Theme::space(4))
             .children(tiles)
             .child(div().absolute().inset_0().occlude())
-            .child(over.child(strip.w_full().opacity(shown_in_strip(open))))
+            .child(over.child(strip.opacity(shown_in_strip(open))))
     }
 
     /// `stage`, as high as it's to be: all the room there is, or, `over` the chat, its share
