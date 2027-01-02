@@ -239,7 +239,9 @@ mod tests {
                 turns.wide(now, window).unwrap_or(whole)
             });
             let hop = before.map_or(px(0.0), |before| (wide - before).abs());
-            assert!(hop < px(16.0), "{hop:?} at once after {ms} ms");
+            // By then it's nearly there.
+            let most = px(if ms > 150 { 4.0 } else { 16.0 });
+            assert!(hop < most, "{hop:?} at once after {ms} ms");
             before = Some(wide);
         }
     }
