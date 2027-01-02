@@ -464,6 +464,23 @@ The bots reach the server on 127.0.0.1 alone, at a port the server picks at each
 writes beside the key; your proxy and your firewall need no change. The bots' log says it's
 waiting for the server for a second or so, then `running the official bots`.
 
+**Computers to play chess against** need a chess engine beside the bots, Patricia (MIT). Our releases for the
+public server bring one in `chess/`. To build it yourself, on Intel or AMD from about 2015 or on ARM
+(tried in an emulator only), and with `clang` installed:
+
+```sh
+scripts/build-chess-engine.sh out/chess
+sudo install -D -m 0755 out/chess/patricia /usr/local/lib/yapp/patricia
+```
+
+Then add two lines to `[Service]` in `yapp-bots.service`, raise `MemoryMax` to `192M`, and restart as above. Without it
+people play each other as before.
+
+```ini
+Environment=YAPP_CHESS_ENGINE=/usr/local/lib/yapp/patricia
+OOMPolicy=continue
+```
+
 To turn the bots off, set `YAPP_NO_OFFICIAL_BOTS=1` (or `--no-official-bots`) and restart
 the server: nobody can add one, and those already added stop answering until you turn them
 on again.

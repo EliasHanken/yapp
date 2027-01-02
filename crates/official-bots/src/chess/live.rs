@@ -145,7 +145,7 @@ impl Desk {
             let older = older.get(&place).map(String::as_str).unwrap_or_default();
             match Game::read(&kept.game, older, now) {
                 Ok(game) => {
-                    let ended = game.ended().map(|_| Ended::new(now, true));
+                    let ended = game.ended().map(|_| Ended::new(now, true, &kept.players));
                     desk.games[place] = Some(Going {
                         game,
                         channel: kept.channel,
@@ -182,8 +182,9 @@ impl Desk {
         let Ok(Whose { channel, players }) = Whose::deserialize(value) else {
             return false;
         };
-        self.unsure
-            .extend(players.map(|player| (channel, player.id)));
+        let people = players.into_iter().map(|player| player.id);
+        let people = people.filter(|id| id.computer().is_none());
+        self.unsure.extend(people.map(|id| (channel, id)));
         true
     }
 

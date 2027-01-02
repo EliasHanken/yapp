@@ -13,14 +13,16 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
+use super::openings;
 use super::position::{Move, Position};
 
 /// Games against computers at once, for a whole server.
@@ -31,12 +33,15 @@ const THINKS: u32 = 500;
 const PATIENCE: Duration = Duration::from_secs(2);
 /// A line of an engine's is a few hundred bytes.
 const LONGEST_LINE: u64 = 16 * 1024;
+/// Where the engine is: a file's path. Without it nobody can play a computer.
+const FILE: &str = "YAPP_CHESS_ENGINE";
 /// How far behind the bot, the server and the calls it stands, of 19.
 #[cfg(unix)]
 const BEHIND: i32 = 10;
 
 /// Somebody to play when nobody's around.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Computer {
     Crumb,
     Pip,
@@ -62,6 +67,32 @@ impl Computer {
             Computer::Moss => "Moss",
             Computer::Quill => "Quill",
             Computer::Granite => "Granite",
+        }
+    }
+
+    /// What it's called on the way to a page, and in a game that's kept.
+    pub fn key(self) -> &'static str {
+        match self {
+            Computer::Crumb => "crumb",
+            Computer::Pip => "pip",
+            Computer::Moss => "moss",
+            Computer::Quill => "quill",
+            Computer::Granite => "granite",
+        }
+    }
+
+    pub(super) fn by_key(key: &str) -> Option<Computer> {
+        Computer::ALL.into_iter().find(|one| one.key() == key)
+    }
+
+    /// What we guess it plays like, for a person. Only playing will tell.
+    pub fn rating(self) -> u16 {
+        match self {
+            Computer::Crumb => 790,
+            Computer::Pip => 1040,
+            Computer::Moss => 1320,
+            Computer::Quill => 1610,
+            Computer::Granite => 1980,
         }
     }
 
@@ -111,6 +142,24 @@ impl Engines {
         }
     }
 
+    /// The engine of this process, for the bots of all its communities together.
+    pub fn of_this_server() -> Engines {
+        static ONE: OnceLock<Engines> = OnceLock::new();
+        let one = ONE.get_or_init(|| {
+            let engines = Engines::new(std::env::var_os(FILE).map(PathBuf::from));
+            if !engines.are_here() {
+                tracing::info!("no chess engine ({FILE}): people play each other");
+            }
+            engines
+        });
+        one.clone()
+    }
+
+    /// Whether anybody can play a computer on this server.
+    pub fn are_here(&self) -> bool {
+        self.program.as_ref().is_some_and(|file| file.is_file())
+    }
+
     /// `computer` sits down for one game, and gets up when what comes back is dropped.
     pub fn sit(&self, computer: Computer) -> Result<Opponent, Nobody> {
         let program = self.program.clone().filter(|file| file.is_file());
@@ -139,14 +188,23 @@ pub struct Opponent {
 }
 
 impl Opponent {
-    /// Its move after all of `played`, from the first position on. It may take a few seconds
+    /// Its move after all of `played`: one of an opening it knows, or what the engine says.
+    pub async fn answer(&mut self, played: &[Move]) -> Result<Move, Silent> {
+        let typed = openings::next(self.computer, played);
+        let known = typed.and_then(|typed| {
+            let moves = after(played)?.moves();
+            moves.into_iter().find(|mv| mv.to_string() == typed)
+        });
+        match known {
+            Some(mv) => Ok(mv),
+            None => self.play(played).await,
+        }
+    }
+
+    /// The engine's move after all of `played`, from the first position on. It may take a few seconds
     /// if others are in line or an engine hangs, and its clock has to stand still for that.
     pub async fn play(&mut self, played: &[Move]) -> Result<Move, Silent> {
-        let mut position = Position::start();
-        for mv in played {
-            position.play(*mv).ok_or(Silent)?;
-        }
-        let may = position.moves();
+        let may = after(played).ok_or(Silent)?.moves();
         // Never closed.
         let _turn = self.turn.acquire().await.map_err(|_| Silent)?;
         for _ in 0..2 {
@@ -174,6 +232,14 @@ impl Opponent {
     pub(super) fn process(&self) -> Option<u32> {
         self.running.as_ref()?.child.id()
     }
+}
+
+fn after(played: &[Move]) -> Option<Position> {
+    let mut position = Position::start();
+    for mv in played {
+        position.play(*mv)?;
+    }
+    Some(position)
 }
 
 /// One running program. Dropped, it's ended.

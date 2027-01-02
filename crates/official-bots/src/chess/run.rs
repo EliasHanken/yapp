@@ -15,11 +15,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 use yapp_bot::{Error, Result};
 
 use super::clock::BEAT;
 use super::desk::{Desk, Event, PlayerId, Word};
+use super::engine::Engines;
 use super::live::{BROKEN, BROKEN_AGAIN, Ends, LIVE, Live, Newer, Older, older_key};
 use super::settings::{KEYS, Part, People, settings_key, without};
 use crate::kit::rate::{Rate, Used};
@@ -62,6 +64,10 @@ const FORGETS_AT_MOST: Duration = Duration::from_secs(10);
 /// Between two writes of settings: two a minute.
 const SETTINGS_AT_MOST: Duration = Duration::from_secs(30);
 
+/// A computer's move takes at least that: one that comes at once can't be followed. With what
+/// the engine needs it's under half a second.
+const PAUSE: Duration = Duration::from_millis(350);
+
 /// Plays until `events` ends, or nobody hears the words any more. `lets_go` hears who was
 /// forgotten ([`Event::Forgotten`]), once nothing that's kept names them.
 pub async fn play(
@@ -69,10 +75,12 @@ pub async fn play(
     mut events: mpsc::Receiver<Event>,
     words: mpsc::Sender<Word>,
     lets_go: mpsc::UnboundedSender<PlayerId>,
+    engines: Engines,
 ) {
     let Some(mut desk) = read(keeps).await else {
         return;
     };
+    desk.has_engines(engines);
     let mut settings = Vec::new();
     for n in 0..KEYS {
         settings.push(ask(keeps, &settings_key(n)).await);
@@ -85,7 +93,16 @@ pub async fn play(
     }
     let mut writes = Writes::new(lets_go);
     let mut writing = None;
+    // Ends with this, and the engines with it.
+    let mut thinking = JoinSet::new();
     loop {
+        for mut thought in desk.thoughts() {
+            thinking.spawn(async move {
+                let move_ = thought.opponent.answer(&thought.played);
+                let (move_, ()) = tokio::join!(move_, tokio::time::sleep(PAUSE));
+                (thought, move_)
+            });
+        }
         if writing.is_none() {
             // What's written is how it is now, not as of the last thing that happened.
             let now = keeps.now();
@@ -118,6 +135,9 @@ pub async fn play(
             } => {
                 writing = None;
                 writes.done(&mut desk, what, done, keeps.now())
+            }
+            Some(Ok((thought, move_))) = thinking.join_next() => {
+                desk.has_thought(thought, move_, keeps.now())
             }
             () = tokio::time::sleep(soon.unwrap_or_default()), if soon.is_some() => {
                 desk.tick(keeps.now())

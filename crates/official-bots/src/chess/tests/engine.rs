@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::chess::engine::{Computer, Engines, MOST, Nobody, Opponent, Silent};
 use crate::chess::position::{Move, Position};
 
-fn engines(name: &str) -> Engines {
+pub(super) fn engines(name: &str) -> Engines {
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let file = here.join(format!("src/chess/tests/engines/{name}.sh"));
     assert!(file.is_file(), "{name}");

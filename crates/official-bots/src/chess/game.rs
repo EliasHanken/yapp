@@ -340,6 +340,16 @@ impl Game {
         self.clock.gone(side);
     }
 
+    /// `side` is a computer: always at the board, and its thinking costs it nothing. It has to
+    /// wait in line for the one engine that thinks.
+    pub fn is_computers(&mut self, side: Side, now: OffsetDateTime) {
+        self.tick(now);
+        match self.turn() == side {
+            true => self.clock.awaits(side),
+            false => self.here(side, now),
+        }
+    }
+
     /// The bot lost the table: the clocks stand still.
     pub fn stand_still(&mut self, now: OffsetDateTime) {
         self.tick(now);

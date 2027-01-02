@@ -94,7 +94,7 @@ assert re.search(r"^LimitNOFILE=65536$", server, re.M) and re.search(r"^MemoryMa
 # The official bots (T94): the server on this machine, a key and nothing else.
 bots = open("systemd/yapp-bots.service").read()
 for line in ("IPAddressDeny=any", "IPAddressAllow=127.0.0.1", "RestrictAddressFamilies=AF_INET AF_INET6",
-             "MemoryMax=128M", "CPUQuota=20%", "PartOf=yapp-server.service", "WantedBy=yapp-server.service"):
+             "MemoryMax=192M", "OOMPolicy=continue", "CPUQuota=20%", "PartOf=yapp-server.service", "WantedBy=yapp-server.service"):
     assert f"\n{line}\n" in bots, f"yapp-bots.service lacks {line}"
 assert "EnvironmentFile" not in bots and "ReadWritePaths" not in bots, "the bots get no settings and write nothing"
 key = "Environment=YAPP_BOTS_KEY_FILE=/run/yapp-bots/key\n"

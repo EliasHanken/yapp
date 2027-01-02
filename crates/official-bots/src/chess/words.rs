@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::engine::{Computer, Nobody};
 use super::game::{End, Refused, Why};
 use super::notation::Unclear;
 use super::position::Side;
@@ -38,6 +39,8 @@ pub enum Asks {
     Settings(Names),
     /// Seen how it ended, and ready for another game at this table.
     Again,
+    /// A game against one of the five, at once.
+    Computer(Computer),
 }
 
 impl Asks {
@@ -64,6 +67,8 @@ pub enum Tells {
     Game(Box<View>),
     /// All of the reader's own, or nothing: the bot has none, and the page keeps what it has.
     Settings(Option<Names>),
+    /// Whom the reader can play when nobody's around. Not said on a server without an engine.
+    Computers(Vec<OneOfThem>),
     /// What was asked for wasn't done.
     No(No),
 }
@@ -80,6 +85,37 @@ pub struct No {
     /// The moves that could be meant, by their squares.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub which: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OneOfThem {
+    /// What [`Asks::Computer`] calls it.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub rating: u16,
+}
+
+impl From<Computer> for OneOfThem {
+    fn from(computer: Computer) -> OneOfThem {
+        OneOfThem {
+            id: computer.key(),
+            name: computer.name(),
+            rating: computer.rating(),
+        }
+    }
+}
+
+impl From<Nobody> for No {
+    fn from(nobody: Nobody) -> No {
+        let why = match nobody {
+            Nobody::NotHere => "no_computers",
+            Nobody::AllBusy => "computers_busy",
+        };
+        No {
+            why,
+            which: Vec::new(),
+        }
+    }
 }
 
 impl From<Refused> for No {
@@ -110,8 +146,11 @@ impl From<Refused> for No {
 pub struct View {
     /// The reader's side.
     pub you: Side,
-    /// "Guest 3" for everybody: a name is never said to the bot.
+    /// "Guest 3" for everybody: a name is never said to the bot. One of the five has its own.
     pub names: [String; 2],
+    /// Which of the five the other is, if it's one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<&'static str>,
     /// Where they sit at the reader's table, if they're there. YAPP tells the page who that is.
     pub seats: [Option<u8>; 2],
     pub minutes: u8,

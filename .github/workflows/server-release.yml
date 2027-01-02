@@ -75,6 +75,16 @@ jobs:
           # Read by the server at compile time for Settings › About and updates (#214).
           YAPP_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release --locked -p yapp-server
+      # A program of its own beside the server (docs/plans/2026-12-26-chess.md, section 6).
+      # Without it only the computers can't be played, so a release never waits for it.
+      - name: Build the chess engine
+        run: |
+          set -euo pipefail
+          engine() {
+            .github/actions/apt.sh update && .github/actions/apt.sh install clang \
+              && scripts/build-chess-engine.sh target/chess
+          }
+          engine || { rm -rf target/chess; echo "::warning::no chess engine in this release"; }
       - name: Package and upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,6 +103,7 @@ jobs:
           install -m 0644 scripts/lib/pg.sh "$stage/scripts/lib/"
           cp -R deployment/hetzner deployment/self-host "$stage/deployment/"
           rm -rf "$stage/deployment/hetzner/out"
+          if [ -d target/chess ]; then cp -R target/chess "$stage/chess"; fi
           scripts/licences.py --file server-linux > "$stage/LICENCES.txt"
           chmod -R u=rwX,go=rX "$stage"
           tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" .

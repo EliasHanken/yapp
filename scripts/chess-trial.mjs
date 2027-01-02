@@ -2,6 +2,9 @@
 // (apps/game-window/src/yapp.js) and the real bot, on this computer alone.
 //
 //   node scripts/chess-trial.mjs            then open the two addresses it prints
+//   YAPP_CHESS_ENGINE=out/chess/patricia node scripts/chess-trial.mjs
+//                                           the same, and the five computers can be played
+//                                           (scripts/build-chess-engine.sh makes the engine)
 //
 // The page has the same rule as in YAPP that nothing comes from elsewhere. What's different:
 // it's a browser, and there's no YAPP round it. Type into the terminal:
@@ -13,7 +16,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -58,10 +61,12 @@ export async function trial({ port = 0, keep, program, log = () => {} } = {}) {
   function start() {
     if (bot) return;
     const cargo = ["run", "-q", "-p", "yapp-official-bots", "--example", "chess_table", "--"];
+    // Its last word: a chess engine, if there's one.
+    const engine = process.env.YAPP_CHESS_ENGINE ? [resolve(process.env.YAPP_CHESS_ENGINE)] : [];
     const stdio = ["pipe", "pipe", "inherit"];
     const mine = program
-      ? spawn(program, [keep], { stdio })
-      : spawn("cargo", [...cargo, keep], { cwd: ROOT, stdio });
+      ? spawn(program, [keep, ...engine], { stdio })
+      : spawn("cargo", [...cargo, keep, ...engine], { cwd: ROOT, stdio });
     mine.stdin.on("error", () => {});
     createInterface({ input: mine.stdout }).on("line", (line) => {
       const { seat, line: heard } = JSON.parse(line);

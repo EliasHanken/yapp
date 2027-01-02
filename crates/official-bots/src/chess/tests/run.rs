@@ -6,6 +6,7 @@ use tokio::task::JoinHandle;
 use yapp_domain::{ChannelId, GameTableId};
 
 use super::super::desk::{Event, PlayerId, Someone, Word};
+use super::super::engine::Engines;
 use super::super::live::{BROKEN, LIVE, older_key};
 use super::super::run::play;
 use super::super::settings::settings_key;
@@ -23,11 +24,15 @@ struct Runs {
 
 impl Runs {
     async fn new(keeps: Fake, channel: ChannelId) -> Runs {
+        Runs::with(Engines::new(None), keeps, channel).await
+    }
+
+    async fn with(engines: Engines, keeps: Fake, channel: ChannelId) -> Runs {
         let (events, happens) = mpsc::channel(64);
         let (says, words) = mpsc::channel(1024);
         let (lets_go, forgotten) = mpsc::unbounded_channel();
         let on = keeps.clone();
-        let task = tokio::spawn(async move { play(&on, happens, says, lets_go).await });
+        let task = tokio::spawn(async move { play(&on, happens, says, lets_go, engines).await });
         events.send(Event::There).await.unwrap();
         Runs {
             keeps,
@@ -528,4 +533,39 @@ async fn whoever_is_forgotten_is_let_go_once_nothing_names_them() {
     runs.hears(20 * SECOND).await;
     assert_eq!(runs.forgotten.try_recv(), Ok(player));
     assert!(!names(&runs.keeps), "{:?}", runs.keeps.state().kept);
+}
+
+/// With real programs, so in real time.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_computer_plays_its_side_of_a_game() {
+    let (table, channel) = (GameTableId::new(), ChannelId::new());
+    let mut runs = Runs::with(super::engine::engines("well"), Fake::new(), channel).await;
+    runs.sit(table, ["ada", "bo"]).await;
+    let m = json!("give_up").to_string();
+    runs.events
+        .send(Event::Said { table, seat: 1, m })
+        .await
+        .unwrap();
+    let m = json!({"computer": "quill"}).to_string();
+    let asks = Event::Said { table, seat: 1, m };
+    // Once how the first one ended is told.
+    let mut heard = runs.hears(3 * SECOND).await;
+    runs.events.send(asks).await.unwrap();
+    // The one this engine knows by heart, by whoever's turn it is.
+    for (ply, typed) in ["e2e4", "e7e5", "g1f3", "b8c6"].into_iter().enumerate() {
+        let m = json!({"move": {"typed": typed, "ply": ply}}).to_string();
+        runs.events
+            .send(Event::Said { table, seat: 1, m })
+            .await
+            .unwrap();
+        let played = format!("\"ply\":{},", ply + 1);
+        while !heard
+            .iter()
+            .any(|m| m.contains("quill") && m.contains(&played))
+        {
+            let word = tokio::time::timeout(20 * SECOND, runs.words.recv()).await;
+            heard.push(word.unwrap().unwrap().m);
+        }
+    }
 }

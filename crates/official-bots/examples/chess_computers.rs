@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
         while played.len() < MOST {
             let begun = Instant::now();
             // No move is the end of the game here.
-            let Ok(mv) = two[played.len() % 2].play(&played).await else {
+            let Ok(mv) = two[played.len() % 2].answer(&played).await else {
                 break;
             };
             slowest = slowest.max(begun.elapsed());

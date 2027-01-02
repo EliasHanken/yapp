@@ -23,5 +23,6 @@ The pieces are our own drawings.
 The page comes with the server: `crates/official-bots/src/chess/page.rs` names each file here, and a test says so when one
 is missing there.
 
-Try it without a server, in two windows: `node scripts/chess-trial.mjs`. To see a premove played alone, make it and let
+Try it without a server, in two windows: `node scripts/chess-trial.mjs`. With a chess engine the five computers can be
+played too (`scripts/build-chess-engine.sh`, and the script says how). To see a premove played alone, make it and let
 the terminal move for the other: a premove is taken back as soon as its page loses the keys.
