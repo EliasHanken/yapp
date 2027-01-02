@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -156,11 +156,11 @@ impl Answer {
         }
     }
 
-    pub async fn write(self, stream: &mut TcpStream) -> io::Result<()> {
+    pub async fn write(self, stream: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
         timeout(TO_BE_READ, self.write_all(stream)).await?
     }
 
-    async fn write_all(self, stream: &mut TcpStream) -> io::Result<()> {
+    async fn write_all(self, stream: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
         let packed = match self.packed {
             true => "Content-Encoding: gzip\r\n",
             false => "",
@@ -231,6 +231,16 @@ mod tests {
         ] {
             assert!(!ours(line, headers), "{line} {headers}");
         }
+    }
+
+    /// Without a real connection: some systems take a whole answer at once, read or not.
+    #[tokio::test(start_paused = true)]
+    async fn nobody_holds_a_connection_by_reading_slowly() {
+        let (mut ours, _theirs) = tokio::io::duplex(1024);
+        let answer = Answer::new("200 OK", "text/plain", [b' '; 4096]);
+        let an_hour = Duration::from_secs(3600);
+        let ended = timeout(an_hour, answer.write(&mut ours)).await.unwrap();
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

@@ -124,6 +124,11 @@ pub(super) fn check(helper: &Helper) -> String {
     format!("{} check", helper.word)
 }
 
+/// The line that opens the web game in this folder in a browser, without a server.
+pub(super) fn play(helper: &Helper) -> String {
+    format!("{} play", helper.word)
+}
+
 /// Whether both are the address of one server, however they're written.
 pub(super) fn same_server(a: &str, b: &str) -> bool {
     let read = |address| Some(server_address::read(address).ok()?.origin());

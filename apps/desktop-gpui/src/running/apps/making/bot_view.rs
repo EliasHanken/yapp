@@ -25,11 +25,18 @@ use crate::ui::problem::{not_yet, outcome, too_long};
 impl Making {
     // ---- while it's named ----------------------------------------------------------
 
-    /// A panel, or a bot that answers.
+    /// A panel, a bot that answers, or a game.
     pub(super) fn render_kinds(&self, say: &Say, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let card = |id, glyph, title, hint: &'static str, kind| {
-            form::choice_card(id, glyph, title, hint.into(), say.kind == kind, &t)
+            form::choice_card(
+                id,
+                glyph,
+                title,
+                hint.into(),
+                say.game.is_none() && say.kind == kind,
+                &t,
+            )
         };
         div()
             .id("making-kinds")
@@ -47,7 +54,7 @@ impl Making {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.choose(Kind::Panel, cx))),
             )
-            .child(
+            .children(say.bots.then(|| {
                 card(
                     "making-bot",
                     Icon::NewMessage,
@@ -55,8 +62,23 @@ impl Making {
                     "Someone writes \"/plants who needs water?\", and it says who.",
                     Kind::Bot,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.choose(Kind::Bot, cx))),
-            )
+                .on_click(cx.listener(|this, _, _, cx| this.choose(Kind::Bot, cx)))
+            }))
+            .children(say.games.then(|| {
+                let (title, hint) = (
+                    "A game",
+                    "Something to play together, in a window of its own.",
+                );
+                form::choice_card(
+                    "making-game",
+                    Icon::Game,
+                    title,
+                    hint.into(),
+                    say.game.is_some(),
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.choose_game(cx)))
+            }))
     }
 
     /// Under its name: what people write to it, and what's awkward about that.

@@ -90,7 +90,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/agent-orders` | Apache-2.0 OR MIT | Signs what an agent's owner writes to it, and checks that on the agent's computer ([signed orders](security/signed-orders.md)). Nothing uses it yet | domain, server-address |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
-| `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels, and the guide to them for people's AI | domain, protocol |
+| `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels, and the guides to panels, bots and web games for people's AI | domain, protocol, web-game |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
 | `crates/yapp-bot-voice` | Apache-2.0 OR MIT | For bots that play sound in a voice room, and never hear it: one stereo sound through LiveKit, sent evenly, and coming back when the connection is lost | yapp-bot, domain, protocol |
 | `crates/lab` | the repository's | Seeds the test lab and the showcase (`scripts/lab.sh`, `scripts/showcase.sh`) through the public API, and is their made-up people | domain, protocol |
