@@ -30,6 +30,10 @@ const AROUND: f32 = 83.0;
 /// A face without a place in the strip begins this much smaller than its tile.
 const FROM: f32 = 0.9;
 
+/// The way is told in so many points, about as far as the stage grows: so it ends on the point,
+/// and not where a share of it is near enough.
+const FAR: f32 = 500.0;
+
 /// What the strip has a place for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum InStrip {
@@ -47,7 +51,7 @@ type Places = Rc<RefCell<HashMap<InStrip, Bounds<Pixels>>>>;
 pub(super) struct Opening {
     /// Whose stage was drawn last; none when there was no stage.
     channel: Option<ChannelId>,
-    /// How much of it is open: 0 as a strip, 1 as the stage.
+    /// How much of it is open: 0 as a strip, [`FAR`] as the stage.
     way: Moving,
     /// It has all the room there is, and not its own height.
     fills: bool,
@@ -67,7 +71,7 @@ impl Opening {
     pub(super) fn new(now: Instant) -> Self {
         Opening {
             channel: None,
-            way: Moving::share(0.0, now),
+            way: Moving::points(0.0, now),
             fills: false,
             now,
             places: Places::default(),
@@ -98,7 +102,7 @@ impl Opening {
         self.now = now;
         let elsewhere = self.channel.replace(channel) != Some(channel);
         let filled = std::mem::replace(&mut self.fills, fills);
-        let goal = if open { 1.0 } else { 0.0 };
+        let goal = if open { FAR } else { 0.0 };
         if elsewhere || still || fills || filled {
             self.way.stand(goal, now);
         } else if self.way.goal() != goal {
@@ -116,7 +120,7 @@ impl Opening {
 
     /// How much of it is open.
     fn at(&self) -> f32 {
-        self.way.at(self.now).clamp(0.0, 1.0)
+        (self.way.at(self.now) / FAR).clamp(0.0, 1.0)
     }
 
     fn moves(&self) -> bool {

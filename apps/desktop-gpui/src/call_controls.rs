@@ -392,6 +392,7 @@ impl Shell {
             .children(others)
             .child(
                 primary_button("stage-join", label, may, &t)
+                    .debug_selector(|| "stage-join".into())
                     .when(may, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
                     })
