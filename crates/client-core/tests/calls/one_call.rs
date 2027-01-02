@@ -68,10 +68,12 @@ async fn two(pool: PgPool) -> Two {
     support::back_online(&[&alice]).await;
     let lounge = voice_channel(&a, &alice).await;
     let studio = voice_channel_called(&a, &alice, "studio").await;
-    // Hears of the rooms by asking: the other server made them.
+    // The other server made the rooms, so this one tells of them to those who connect from here on.
     let alice_on_b = b.client("alice").await;
     support::back_online(&[&alice_on_b]).await;
-    b.hub.send_to_user(a.s.bob, &ServerFrame::DirectoryChanged);
+    support::cut_off(&other_way, &bob_on_b).await;
+    other_way.set_accepting(true);
+    support::back_online(&[&bob_on_b]).await;
     let know = || async {
         [&bob_on_a, &bob_on_b, &alice_on_b].iter().all(|c| {
             let there = c.workspaces().unwrap();
@@ -329,6 +331,35 @@ async fn a_mute_thats_kept_is_over_once_you_unmute(pool: PgPool) {
     two.joins(&two.b, two.lounge).await;
     let open = || async { two.engine.call(1).unwrap().1.send };
     assert!(eventually(T, open).await);
+    two.over().await;
+}
+
+/// Once he's come in muted it's B's own mute, and his phone can lift it too.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_that_came_along_isnt_kept_beside_the_servers_own(pool: PgPool) {
+    let two = muted_on_a(pool).await;
+    two.joins(&two.b, two.lounge).await;
+    let phone = two.b.env.client("bob").await;
+    let there = || async { phone.voice_choice().self_mute };
+    assert!(eventually(T, there).await);
+    phone.set_self_mute(false).await.unwrap();
+    let open = |i: usize| {
+        let engine = two.engine.clone();
+        move || {
+            let open = engine.call(i).is_some_and(|call| call.1.send);
+            async move { open }
+        }
+    };
+    let opened = eventually(T, open(1)).await;
+    assert!(
+        opened,
+        "{} / {} / {:?}",
+        two.b.bob.voice_debug(),
+        phone.voice_debug(),
+        seen_by(&two.b.alice, &two.b.bob, two.lounge)
+    );
+    two.joins(&two.b, two.studio).await;
+    assert!(eventually(T, open(2)).await);
     two.over().await;
 }
 
