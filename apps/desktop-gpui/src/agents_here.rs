@@ -49,6 +49,12 @@ impl AgentsHere {
         (self.of(workspace)?.iter()).find(|agent| agent.bot.id == bot)
     }
 
+    /// Whether `owner` has an agent in a workspace that was opened here.
+    pub(crate) fn has_one_of(&self, owner: UserId) -> bool {
+        let mut all = self.known.values().flatten();
+        all.any(|agent| agent.owner.id == owner)
+    }
+
     /// The first answer is on its way.
     pub(crate) fn waits(&self) -> bool {
         self.waits

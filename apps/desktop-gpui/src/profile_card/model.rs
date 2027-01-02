@@ -19,6 +19,8 @@ use crate::status_sentence::Sentence;
 pub enum CardAction {
     /// Your own card: open the Profile tab of Settings.
     EditProfile,
+    /// Your own card, if you have agents: stop them all.
+    StopAgents,
     /// Your own card: be shown like this from now on.
     ShowAs(Presence),
     /// Open the one-to-one conversation with them, starting it if there is none.
@@ -251,6 +253,7 @@ mod tests {
         assert!(!CardAction::SetRoles.closes_card());
         for action in [
             CardAction::EditProfile,
+            CardAction::StopAgents,
             CardAction::Message,
             CardAction::JoinVoice,
             CardAction::GoToRoom,

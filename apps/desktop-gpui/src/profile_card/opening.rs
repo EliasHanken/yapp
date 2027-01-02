@@ -621,12 +621,15 @@ impl Shell {
             connected: self.connection == ConnectionState::Online,
             status: status.read(cx).shows().then_some(status.clone()),
         });
+        let mut actions = model::actions(me, latest.id, can_call, friend);
+        let has_agents = self.can_stop_agents() && self.agents_here.has_one_of(me);
+        actions.extend((latest.id == me && has_agents).then_some(CardAction::StopAgents));
         let content = CardContent {
             official,
             extras,
             friend,
             status: self.client.status_of(latest.id),
-            actions: model::actions(me, latest.id, can_call, friend),
+            actions,
             room,
             join,
             own,
@@ -711,6 +714,7 @@ impl Shell {
         }
         match action {
             CardAction::EditProfile => self.toggle_settings(window, cx),
+            CardAction::StopAgents => self.stop_agents(window, cx),
             CardAction::ShowAs(presence) => self.set_presence(presence, cx),
             CardAction::Message => self.open_conversation_with(user.id, cx),
             CardAction::JoinVoice => {

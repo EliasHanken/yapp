@@ -139,6 +139,12 @@ impl ClientHandle {
         self.shared.server_agents_stop.load(Ordering::Relaxed)
     }
 
+    /// As [`Self::pretend_server_has_agents`].
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_agents_stop(&self, has: bool) {
+        self.shared.server_agents_stop.store(has, Ordering::Relaxed);
+    }
+
     fn needs_agents_stop(&self) -> Result<(), ClientError> {
         match self.server_agents_stop() {
             true => Ok(()),

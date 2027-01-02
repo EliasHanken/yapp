@@ -817,6 +817,7 @@ openings! {
         s.open_camera_dialog(window, cx)
     },
     CrashReport => |s, window, cx| s.pretend_crash(window, cx),
+    StopAgents => |s, window, cx| s.stop_agents(window, cx),
 }
 
 /// Fill what only a server could: who's in a workspace, and who's kept out of a channel.

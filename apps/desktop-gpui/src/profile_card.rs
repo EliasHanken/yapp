@@ -191,7 +191,8 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .children(facts::friend_request(&content, on.clone(), t))
                 .children(from_before(&content, t))
                 .children(content.own.is_some().then(|| div().h(px(1.0)).bg(c.line)))
-                .child(buttons(&content, on, t)),
+                .child(buttons(&content, on.clone(), t))
+                .children(stop_agents(&content, on, t)),
         )
 }
 
@@ -432,9 +433,10 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
                 Icon::AddFriend,
                 FriendAction::Add.spoken(&name),
             )),
-            // Those of the room, the facts, the friend request and the roles, not buttons
+            // Under this row, and those of the room, the facts, the friend request and the roles, not buttons
             // in this row.
-            CardAction::JoinVoice
+            CardAction::StopAgents
+            | CardAction::JoinVoice
             | CardAction::GoToRoom
             | CardAction::ShowAs(_)
             | CardAction::ShowInCommon
@@ -447,6 +449,22 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
                 .debug_selector(move || format!("{action:?}"))
                 .on_click(fire),
         )
+    })
+}
+
+/// Under the others on your own card, across it.
+fn stop_agents(content: &CardContent, on: OnAction, t: &Theme) -> Option<Stateful<Div>> {
+    let action = CardAction::StopAgents;
+    content.actions.contains(&action).then(|| {
+        secondary_button("card-stop-agents", crate::stop_agents::LABEL, t)
+            .debug_selector(move || format!("{action:?}"))
+            .py(px(4.0))
+            .text_size(px(t.size.small))
+            .flex_row_reverse()
+            .items_center()
+            .gap(px(7.0))
+            .child(icon(Icon::Stop, 13.0, t.colors.soft))
+            .on_click(move |click, window, cx| on(action, click, window, cx))
     })
 }
 

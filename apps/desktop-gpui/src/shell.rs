@@ -79,6 +79,8 @@ actions!(
         ToggleSearch,
         /// ⌘J: the message field asks an agent, or is for the chat again.
         ToggleAi,
+        /// ⇧⌘A: stop all your agents, once you said yes.
+        StopAgents,
         /// ⇧⌘J: the composer's actions palette.
         ToggleActions,
         /// ⌘U: pick files to send with the message.
@@ -140,6 +142,7 @@ pub(crate) enum ModalKind {
     MoveDoc,
     DocAccess,
     EventForm,
+    StopAgents,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -3056,6 +3059,7 @@ impl Shell {
             Command::TurnCameraOff => self.turn_camera(CameraAction::TurnOff, window, cx),
             Command::StopTerminal => self.client.stop_terminal(),
             Command::StopEverything => self.stop_everything(cx),
+            Command::StopAgents => self.stop_agents(window, cx),
             Command::FoldCall => self.fold_or_show_call(cx),
             Command::PopOut => self.pop_out_next(cx),
             Command::PutBack => self.put_tiles_back(cx),
@@ -3978,6 +3982,9 @@ impl Render for Shell {
                 cx.listener(|this, _: &crate::call_controls::SwitchShare, window, cx| {
                     this.switch_from_keys(window, cx)
                 }),
+            )
+            .on_action(
+                cx.listener(|this, _: &StopAgents, window, cx| this.ask_to_stop_agents(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::StopEverything, _, cx| {
