@@ -9,6 +9,7 @@ use time::OffsetDateTime;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 
 use crate::http::{Redacted, UserDto};
+use crate::keys::Proof;
 
 /// `POST /v1/apps` (register) and `POST /v1/apps/{id}/versions` (a new version): the
 /// app's `yapp-app.toml`, as written.
@@ -85,7 +86,18 @@ pub struct SetKilledRequest {
 }
 
 /// `PUT /v1/apps/{id}/webhook` (the developer): where the app gets its events, or `null`
-/// for the bot gateway. The answer is the address as stored. Only the developer sees it.
+/// for the bot gateway. The answer is the address as stored ([`WebhookDto`]). Only the developer
+/// sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetWebhookRequest {
+    pub url: Option<String>,
+    /// For an address, on a server with [`KEYS`](crate::version::KEYS). None is needed to clear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
+}
+
+/// Where an app gets its events, answered to [`SetWebhookRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebhookDto {
@@ -108,6 +120,9 @@ pub struct InstallAppRequest {
     pub app_id: AppId,
     #[serde(flatten)]
     pub approval: Approval,
+    /// Asked for unless it's one of YAPP's own ([`crate::keys`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
 }
 
 /// A version waiting for an admin, because it asks for scopes not yet approved. The
@@ -155,6 +170,14 @@ pub struct InstallationDto {
     /// The server made it for this person ([`crate::making`]): they link its computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<UserId>,
+    /// Its bot has no token: that was ended, or no computer is linked to an app the server made.
+    /// It hears and says nothing until it has a new one. Never for an official app's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_token: bool,
+    /// While it [needs a token](Self::needs_token): the host of the app's own address, which hears
+    /// again once there's a new one. Whoever makes that looks at it first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_to: Option<String>,
 }
 
 /// One try at sending a bot an event, by webhook or over its gateway.
@@ -248,8 +271,8 @@ pub struct WorkspaceAppsResponse {
     pub official_bots: Vec<UserId>,
 }
 
-/// `POST /v1/installations/{id}/token`: a new token for the bot; the old one stops
-/// working. Shown this once.
+/// `POST /v1/installations/{id}/token` with a [`ProofRequest`](crate::keys::ProofRequest): a new
+/// token for the bot; the old one stops working. Shown this once.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotTokenResponse {
     pub token: String,

@@ -259,7 +259,8 @@ contract, and each has a golden JSON test.
   since the token is gone with the installation.
 - **The webhook address** is set by the developer with `PUT /v1/apps/{id}/webhook`
   (`{"url": "https://…"}`, or `null` for the gateway), checked as in section 6, and shown
-  only to the developer. Development webhooks (section 6) are the server's
+  only to the developer. Setting it takes the developer's password as `proof`, and their two-step
+  code if that's on (`keys.v1`); `null` doesn't. Development webhooks (section 6) are the server's
   `--dev-webhooks` flag.
 
 ### 5. Webhook signing

@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use reqwest::Method;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::keys::{Proof, ProofRequest};
 use yapp_protocol::making::{
     AppLinkDto, LinkCodeDto, MadeBotDto, MadeBotResponse, MadePanelResponse, MakeBotRequest,
     MakePanelRequest,
@@ -15,6 +16,8 @@ use yapp_protocol::making::{
 use crate::apps::decode;
 use crate::client::ClientHandle;
 use crate::error::Result;
+use crate::keys;
+use crate::two_factor::password_error;
 
 impl ClientHandle {
     /// Whether the server said it makes apps, on the last connection.
@@ -53,7 +56,12 @@ impl ClientHandle {
         req: &MakePanelRequest,
     ) -> Result<MadePanelResponse> {
         let path = format!("/v1/channels/{channel}/panels/make");
-        decode(self.shared.api.send_json(Method::POST, &path, req).await?).await
+        let req = MakePanelRequest {
+            proof: keys::checked(req.proof.clone())?,
+            ..req.clone()
+        };
+        let asked = self.shared.api.send_json(Method::POST, &path, &req).await;
+        decode(asked.map_err(password_error)?).await
     }
 
     /// Have the server make a bot that answers, which you alone can use at first, in `channel`
@@ -64,7 +72,12 @@ impl ClientHandle {
         req: &MakeBotRequest,
     ) -> Result<MadeBotResponse> {
         let path = format!("/v1/channels/{channel}/bots/make");
-        decode(self.shared.api.send_json(Method::POST, &path, req).await?).await
+        let req = MakeBotRequest {
+            proof: keys::checked(req.proof.clone())?,
+            ..req.clone()
+        };
+        let asked = self.shared.api.send_json(Method::POST, &path, &req).await;
+        decode(asked.map_err(password_error)?).await
     }
 
     /// How the bot you made is.
@@ -87,24 +100,32 @@ impl ClientHandle {
         Ok(self.shared.api.get_json(&path).await?)
     }
 
-    /// A new code for the app you made; the one before ends.
-    pub async fn new_link_code(&self, installation: InstallationId) -> Result<LinkCodeDto> {
-        self.of_made(installation, "link").await
+    /// A new code for the app you made; the one before ends. `proof` as in
+    /// [`install_app`](Self::install_app).
+    pub async fn new_link_code(
+        &self,
+        installation: InstallationId,
+        proof: Option<Proof>,
+    ) -> Result<LinkCodeDto> {
+        let proof = keys::checked(proof)?;
+        let body = ProofRequest { proof };
+        self.of_made(installation, "link", &body).await
     }
 
     /// Let the bot of an app the server made write messages in the chat.
     pub async fn let_app_write(&self, installation: InstallationId) -> Result<InstallationDto> {
-        self.of_made(installation, "writes").await
+        let nothing = serde_json::json!({});
+        self.of_made(installation, "writes", &nothing).await
     }
 
     async fn of_made<T: serde::de::DeserializeOwned>(
         &self,
         installation: InstallationId,
         what: &str,
+        body: &impl serde::Serialize,
     ) -> Result<T> {
         let path = format!("/v1/installations/{installation}/{what}");
-        let nothing = serde_json::json!({});
-        let asked = self.shared.api.send_json(Method::POST, &path, &nothing);
-        decode(asked.await?).await
+        let asked = self.shared.api.send_json(Method::POST, &path, body).await;
+        decode(asked.map_err(password_error)?).await
     }
 }

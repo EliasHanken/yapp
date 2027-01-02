@@ -363,9 +363,9 @@ fn who_manages_the_channel_says_who_may_watch(cx: &mut TestAppContext) {
     assert_eq!(w.menu().last().map(String::as_str), Some(last));
     w.o.cx.simulate_keystrokes("end enter");
     assert!(says(&mut w.o, "Let everyone in #games watch Game log?"));
-    let asked = w.o.shell(|s, _, cx| {
+    let asked = w.o.shell(|s, _, _| {
         let asked = s.confirming.as_ref().expect("a question");
-        asked.dialog.read(cx).asks().detail.clone()
+        asked.asks().detail.clone()
     });
     assert!(asked.contains("A log can hold passwords"), "{asked}");
     w.o.cx.simulate_keystrokes("escape");

@@ -26,9 +26,9 @@ use crate::ui::way_back::{self, back_button, out_of};
 pub(super) const TITLE: &str = "Two-step sign-in";
 
 /// What the chat says after signing in with a recovery code, which turns two-step sign-in
-/// off and removes the passkeys; nothing if there were neither.
-fn after_recovery(two_factor_off: bool, passkeys_removed: bool) -> Option<&'static str> {
-    match (two_factor_off, passkeys_removed) {
+/// off, removes the passkeys and stops bots and webhooks; nothing if there were none of them.
+fn after_recovery(two_factor_off: bool, passkeys_removed: bool, stopped: u64) -> Option<String> {
+    let ways = match (two_factor_off, passkeys_removed) {
         (true, true) => Some(
             "Two-step sign-in was turned off and your passkeys were removed. Set them up \
              again in Settings › Account.",
@@ -38,7 +38,20 @@ fn after_recovery(two_factor_off: bool, passkeys_removed: bool) -> Option<&'stat
         }
         (false, true) => Some("Your passkeys were removed. Add new ones in Settings › Account."),
         (false, false) => None,
-    }
+    };
+    let stopped = match stopped {
+        0 => None,
+        1 => Some(
+            "A bot or webhook you made has stopped until someone gives it a new token or URL."
+                .to_owned(),
+        ),
+        n => Some(format!(
+            "{n} bots and webhooks you made have stopped until someone gives them new tokens \
+             or URLs."
+        )),
+    };
+    let said: Vec<_> = ways.map(str::to_owned).into_iter().chain(stopped).collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// Which part of signing in a failure came from.
@@ -129,7 +142,8 @@ impl Shell {
     pub(crate) fn say_what_recovery_ended(&mut self, cx: &mut Context<Self>) {
         let two_factor_off = self.client.take_two_factor_turned_off();
         let passkeys_removed = self.client.take_passkeys_removed();
-        if let Some(said) = after_recovery(two_factor_off, passkeys_removed) {
+        let stopped = self.client.take_bots_and_webhooks_ended();
+        if let Some(said) = after_recovery(two_factor_off, passkeys_removed, stopped) {
             self.show_toast_for(said, None, Some(Duration::from_secs(15)), cx);
         }
     }
@@ -142,6 +156,21 @@ mod tests {
     use crate::servers::Servers;
 
     const SERVER: &str = "http://127.0.0.1:7292";
+
+    #[test]
+    fn after_a_recovery_code_it_says_what_stopped() {
+        let one = after_recovery(false, false, 1).unwrap();
+        assert!(
+            one.starts_with("A bot or webhook you made has stopped"),
+            "{one}"
+        );
+        let all = after_recovery(true, true, 3).unwrap();
+        assert!(all.starts_with("Two-step sign-in was turned off"), "{all}");
+        assert!(
+            all.contains(" 3 bots and webhooks you made have stopped"),
+            "{all}"
+        );
+    }
 
     fn wrong_code() -> ClientError {
         ClientError::Refused(two_factor::WRONG_CODE.into())
@@ -204,9 +233,9 @@ mod tests {
 
     #[test]
     fn a_recovery_code_says_all_it_ended() {
-        assert_eq!(after_recovery(false, false), None);
+        assert_eq!(after_recovery(false, false, 0), None);
         for (two_factor, passkeys) in [(true, true), (true, false), (false, true)] {
-            let said = after_recovery(two_factor, passkeys).unwrap();
+            let said = after_recovery(two_factor, passkeys, 0).unwrap();
             assert_eq!(said.contains("wo-step sign-in"), two_factor, "{said}");
             assert_eq!(said.contains("passkeys"), passkeys, "{said}");
             assert!(said.ends_with("in Settings › Account."), "{said}");

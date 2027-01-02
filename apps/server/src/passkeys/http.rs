@@ -150,6 +150,7 @@ pub async fn finish_sign_in(
             deletion_cancelled: cancelled && features.account,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         }))
     })
     .await

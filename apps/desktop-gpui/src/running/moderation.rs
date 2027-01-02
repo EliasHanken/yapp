@@ -435,6 +435,15 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} gave the webhook {} a new URL", entry.detail)
         }
         AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
+        // Neither has an actor where an update ended it, for a ban from before.
+        AuditAction::WebhookEnded if entry.actor.is_none() => format!(
+            "The address of the webhook {} ended, as whoever made it is banned: it needs a new one",
+            entry.detail
+        ),
+        AuditAction::WebhookEnded => format!(
+            "{actor} ended the address of the webhook {}: it needs a new one",
+            entry.detail
+        ),
         // Voice: the detail of a move is "out of <room>" or "into <room>".
         AuditAction::VoiceMoved => format!("{actor} moved {target} {}", entry.detail),
         AuditAction::VoiceDisconnected => {
@@ -621,6 +630,12 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppDisabled => format!("{actor} disabled {target}"),
         AuditAction::AppEnabled => format!("{actor} enabled {target}"),
         AuditAction::AppTokenRotated => format!("{actor} gave {target} a new token"),
+        AuditAction::AppTokenEnded if entry.actor.is_none() => format!(
+            "{target}'s token ended, as whoever made it is banned: it's silent until it has a new one"
+        ),
+        AuditAction::AppTokenEnded => {
+            format!("{actor} ended {target}'s token: it's silent until it has a new one")
+        }
         AuditAction::AppLinked => format!("{actor} linked {target} to a computer"),
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
@@ -705,6 +720,27 @@ mod tests {
             detail: detail.into(),
             at: OffsetDateTime::UNIX_EPOCH,
         }
+    }
+
+    /// An update ended them, for a ban from before: nobody is named, a deleted account least of
+    /// all.
+    #[test]
+    fn what_an_update_ended_names_nobody() {
+        let ended = |action, target, detail| AuditEntryDto {
+            actor: None,
+            ..entry(action, Some(target), detail)
+        };
+        let token = ended(AuditAction::AppTokenEnded, "Poll", "Poll");
+        assert_eq!(
+            describe(&token),
+            "Poll's token ended, as whoever made it is banned: it's silent until it has a new one"
+        );
+        let hook = ended(AuditAction::WebhookEnded, "Builds", "Builds in #general");
+        assert_eq!(
+            describe(&hook),
+            "The address of the webhook Builds in #general ended, as whoever made it is banned: \
+             it needs a new one"
+        );
     }
 
     #[test]

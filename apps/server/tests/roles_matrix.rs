@@ -505,7 +505,7 @@ impl Ctx {
             MakeWebhook => (
                 post,
                 format!("{ws}/webhooks"),
-                json!({ "name": "Deploys", "channel_id": general }),
+                json!({ "name": "Deploys", "channel_id": general, "proof": { "password": support::PW } }),
             ),
             MovePeople => (
                 post,

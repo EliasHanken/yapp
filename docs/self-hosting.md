@@ -42,7 +42,7 @@ SHA-256 is in the summary of the run that built it, under
 from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-version=<the newest, such as 0.0.14>
+version=<the newest, such as 0.0.15>
 sha256=<from the run's summary>
 file=yapp-server-$version-x86_64-linux.tar.gz
 curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
@@ -618,14 +618,20 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin call-answers --since
 People can turn on two-step sign-in (a code from an authenticator app after the
 password) in Settings › Account. Someone who lost both their phone and their recovery
 codes can't sign in. Once you're sure it's really them, since this is a way into their
-account, turn it off for them; the server log records it by account id:
+account, turn it off for them; the server log records it by account id. As with a recovery code,
+this signs out every device of theirs, removes their passkeys and ends what they made that works
+without signing in: AI tokens, bots' tokens, and webhooks' addresses. Their agents lose their
+computers, and need linking again. The other bots and the webhooks are silent until somebody who
+manages them makes a new token or address. It ends their recovery codes too, also one you made for
+them, and they save new ones in Settings › Account. Their password stays, and is what they sign in
+with; if they should set a new one, make them a recovery code (below) instead of this:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
 ```
 
-Someone who forgot their password uses one of their recovery codes. If they have none left,
-you can make them one:
+Someone who forgot their password uses one of their recovery codes. The others they have stay
+usable. If they have none left, you can make them one:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin recovery-code <username>'
@@ -640,7 +646,8 @@ person, not where others can read it.
 They enter it in the app under **Forgot password?** and choose a new password. It works once, for
 24 hours. It ends sooner if you make another, or if they change their password, save new recovery
 codes or get back in with a recovery code of their own. Using it does what every recovery code
-does: they're signed out everywhere, two-step sign-in is turned off and their passkeys are removed.
+does: they're signed out everywhere, two-step sign-in is turned off, their passkeys are removed, and
+what they made that works without signing in ends, as with `two-factor-off`.
 The recovery codes they had end too, and the app asks them to save new ones. The code is shown only
 there, so don't run the command where its output is kept.
 
@@ -826,6 +833,41 @@ community adds Chess under From YAPP. If they don't, set them up first. If you d
 
 Server 0.0.12 brings [Docs](#docs), which is off until you turn it on. The app shows it from 0.0.11.
 From server 0.0.13 every member may write in Docs. Pages that were there before stay with those who manage the workspace.
+
+Server 0.0.15 ends, once, as it first starts, the bots' tokens, link codes and webhook addresses in a community that
+were made by somebody who is banned from it; a new ban does that from then on. So a bot or a webhook may go quiet
+after the update. It stays where it is, with its messages: the community's log says which one, and an
+admin makes a new token or address for it. Bans that were lifted before change nothing.
+
+To see which ones before you update, ask the database (`sudo -u postgres psql yapp`) while the older server still
+runs. It only reads, and leaves out link codes, which run out by themselves:
+
+```sql
+WITH bots AS (
+  SELECT i.workspace_id, i.bot_id, COALESCE(i.token_holder,
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action IN ('app_token_rotated', 'app_linked')
+       AND l.target_user_id = i.bot_id AND l.workspace_id = i.workspace_id
+     ORDER BY l.id DESC LIMIT 1), i.installed_by) AS maker
+  FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id
+  JOIN apps a ON a.id = i.app_id WHERE NOT a.official
+), hooks AS (
+  SELECT w.workspace_id, w.bot_id, COALESCE(w.secrets_holder,
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action = 'webhook_regenerated'
+       AND l.target_user_id = w.bot_id AND l.workspace_id = w.workspace_id
+     ORDER BY l.id DESC LIMIT 1), w.created_by) AS maker
+  FROM webhooks w
+), theirs AS (
+  SELECT 'bot' AS what, * FROM bots UNION ALL SELECT 'webhook', * FROM hooks
+)
+SELECT s.name AS community, t.what, u.display_name
+FROM theirs t
+JOIN workspace_bans b ON b.workspace_id = t.workspace_id AND b.user_id = t.maker
+JOIN workspaces s ON s.id = t.workspace_id
+JOIN users u ON u.id = t.bot_id
+ORDER BY 1, 2, 3;
+```
 
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:
