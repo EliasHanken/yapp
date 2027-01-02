@@ -10,7 +10,7 @@ use super::*;
 use crate::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BlurStrength, CameraEffect, CameraQuality,
     CameraSettings, ChatPlace, ChosenCamera, DeviceConnection, EffectSettings, NoiseSuppression,
-    PersonVolume, PictureId,
+    PersonVolume, PictureId, PlaysOn,
 };
 use crate::client::{ClientConfig, ClientHandle, session_storage};
 use crate::emoji::SkinTone;
@@ -109,6 +109,7 @@ fn device(id: &str, name: &str) -> AudioDevice {
         name: name.into(),
         is_default: false,
         connection: DeviceConnection::default(),
+        plays_on: PlaysOn::NotKnown,
     }
 }
 
@@ -135,6 +136,7 @@ async fn change_all_of_the_app(client: &ClientHandle) {
     client.set_noise_suppression(NoiseSuppression::Off);
     client.set_even_voices(false);
     client.set_quieter_shares(false);
+    client.set_voice_places(true);
     client.change_camera_settings(|settings| {
         *settings = CameraSettings {
             camera: Some(ChosenCamera {
@@ -272,6 +274,7 @@ async fn nothing_else_gets_into_the_file() {
         "voice.leave_when_alone": "off",
         "voice.noise_suppression": "off",
         "voice.output_device": r#"{"id":"ears-1","name":"Headphones"}"#,
+        "voice.places": "on",
         "voice.push_to_talk_key": "f13",
         "voice.quieter_shares": "off",
         "voice_speed": "2",

@@ -96,16 +96,6 @@ impl Devices {
         Ok(Devices { all, told, gone })
     }
 
-    /// The default for calls: what libwebrtc opens while nothing is picked.
-    fn default_of(&self, kind: DeviceKind) -> Result<String> {
-        let flow = match kind {
-            DeviceKind::Input => eCapture,
-            DeviceKind::Output => eRender,
-        };
-        // SAFETY: the documented call, on an enumerator we hold.
-        id_of(&unsafe { self.all.GetDefaultAudioEndpoint(flow, eCommunications)? })
-    }
-
     fn is_there(&self, id: &str) -> bool {
         // SAFETY: the documented calls; the name lives through the first.
         let state = unsafe {
@@ -120,6 +110,16 @@ impl Drop for Devices {
         // SAFETY: registered by `open`, on this enumerator.
         let _ = unsafe { (self.all).UnregisterEndpointNotificationCallback(&self.told) };
     }
+}
+
+/// The default for calls: what libwebrtc opens while nothing is picked.
+pub(crate) fn default_for_calls(all: &IMMDeviceEnumerator, kind: DeviceKind) -> Result<String> {
+    let flow = match kind {
+        DeviceKind::Input => eCapture,
+        DeviceKind::Output => eRender,
+    };
+    // SAFETY: the documented call, on an enumerator the caller holds.
+    id_of(&unsafe { all.GetDefaultAudioEndpoint(flow, eCommunications)? })
 }
 
 fn id_of(device: &IMMDevice) -> Result<String> {
@@ -185,7 +185,7 @@ impl Endpoint for OnWindows<'_> {
     fn wanted(&mut self) -> Option<String> {
         match devices::picked(self.kind) {
             Some(id) => self.devices.is_there(&id).then_some(id),
-            None => self.devices.default_of(self.kind).ok(),
+            None => default_for_calls(&self.devices.all, self.kind).ok(),
         }
     }
 

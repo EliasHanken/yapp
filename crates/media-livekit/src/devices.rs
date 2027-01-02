@@ -19,7 +19,8 @@
 //!   by itself too.
 //! - **Linux** (PulseAudio) lists a stand-in first as well (`default: <name>`), and
 //!   numbers the others by position (`index:N`), which changes as devices come and go.
-//! - **Windows** lists no stand-in, and ids are the endpoints' own (stable). Until a
+//! - **Windows** lists no stand-in (which one is the default is asked of Windows itself,
+//!   [`crate::headphones`]), and ids are the endpoints' own (stable). Until a
 //!   device is picked, it's the default communications device, which our webrtc-sys names
 //!   from the list: asked for as the default for calls, Windows would turn every other
 //!   program down (#881, `tests/windows_call.rs`). Once one is
@@ -40,7 +41,7 @@ use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt a
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, CallError, CallEvent, CallEvents, ChosenDevice,
-    DeviceConnection, DeviceKind, find_device,
+    DeviceConnection, DeviceKind, PlaysOn, find_device,
 };
 
 /// The particular microphone, and speakers, selected in this run of the app, by id.
@@ -129,13 +130,29 @@ pub(crate) fn list() -> Result<AudioDeviceLists, CallError> {
 
 /// [`list`], with the device module already open.
 pub(crate) fn list_with(platform: &PlatformAudio) -> AudioDeviceLists {
+    #[cfg(target_os = "windows")]
+    let windows = crate::headphones::Windows::open();
     let ours = |kind| {
         let listed = sdk_list(platform, kind);
         let devices = tidy(&listed).into_iter().map(|(_, device)| AudioDevice {
             connection: connection(&device.id),
             ..device
         });
-        devices.collect()
+        #[allow(unused_mut)] // Linux has nothing to add.
+        let mut devices: Vec<_> = devices.collect();
+        #[cfg(target_os = "windows")]
+        if let Some(windows) = &windows {
+            windows.tell(kind, &mut devices);
+        }
+        #[cfg(target_os = "macos")]
+        if kind == DeviceKind::Output {
+            for device in &mut devices {
+                if let Ok(number) = device.id.as_str().parse() {
+                    device.plays_on = crate::core_audio::plays_on(number);
+                }
+            }
+        }
+        devices
     };
     AudioDeviceLists {
         inputs: ours(DeviceKind::Input),
@@ -325,6 +342,7 @@ fn tidy(listed: &[(String, String)]) -> Vec<(usize, AudioDevice)> {
                 id: AudioDeviceId::new(id.clone()),
                 name: name.clone(),
                 connection: DeviceConnection::Other,
+                plays_on: PlaysOn::NotKnown,
             };
             (i, device)
         })

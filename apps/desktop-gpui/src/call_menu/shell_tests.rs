@@ -10,7 +10,7 @@ use yapp_client_core::NoiseSuppression;
 use yapp_client_core::call::YourTerminal;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BlurStrength, BuiltinBackground, CallState,
-    CameraEffect, DeviceConnection, PretendCall, ShareStarted, ShareTarget, YourCamera,
+    CameraEffect, DeviceConnection, PlaysOn, PretendCall, ShareStarted, ShareTarget, YourCamera,
 };
 
 use crate::a11y_tree::tree;
@@ -34,6 +34,7 @@ pub(crate) fn with_devices(o: &mut Opened<'_>) {
         name: name.into(),
         is_default,
         connection: DeviceConnection::Other,
+        plays_on: PlaysOn::NotKnown,
     };
     let lists = AudioDeviceLists {
         inputs: vec![device("1", "Built-in", true), device("2", "Headset", false)],

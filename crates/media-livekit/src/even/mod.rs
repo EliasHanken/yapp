@@ -24,8 +24,8 @@
 //! Your own volume for one person ([`own`]) comes right after, on or off: before it,
 //! this would even it out again. Whom you hear at all is [`crate::own_volumes`]'s.
 //!
-//! Last of all, a voice to everyone may come from a [`place`] of its own ([`side`]): off, and
-//! only tests turn it on so far (#1160).
+//! Last of all, a voice to everyone may come from a [`place`] of its own ([`side`]), on
+//! headphones and once you want it. Only tests give anyone a place so far (#1160).
 
 mod leveller;
 mod limiter;
@@ -90,6 +90,12 @@ impl EvenVoices {
     /// Even voices out, or play them as they come; at once, in a call too.
     pub(crate) fn set_on(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
+    }
+
+    /// Hear each voice from its place, or all of them in the middle: they glide there, in a call
+    /// too.
+    pub(crate) fn use_places(&self, on: bool) {
+        self.places.set_on(on);
     }
 
     /// What steps back while one of these voices talks.

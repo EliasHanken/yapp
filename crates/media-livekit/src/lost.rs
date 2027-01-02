@@ -51,7 +51,7 @@ use crate::playout::Backoff;
 mod windows;
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{Watching, watch};
+pub(crate) use windows::{Watching, default_for_calls, watch};
 
 /// How many looks in a row nothing may go through a device that is to run before it's started
 /// again: over a second. libwebrtc's threads give up after half a second without a word

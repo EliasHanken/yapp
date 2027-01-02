@@ -37,13 +37,12 @@ impl Places {
     }
 
     /// Use the places, or play everyone in the middle: they glide there, in a call too.
-    // Nothing in the app does yet: the switch and the tiles come after the trial (#1160).
-    #[cfg(test)]
     pub(super) fn set_on(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
     }
 
     /// Hear `identity` from `angle` degrees to the right; less than 0 is to the left.
+    // Nothing in the app does yet: the tiles come next (#1160).
     #[cfg(test)]
     pub(super) fn put(&self, identity: &str, angle: f32) {
         let at = self.of(identity).at;
