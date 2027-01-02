@@ -243,6 +243,26 @@ fn your_own_is_changed_and_cancelled_from_its_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn in_a_low_window_an_open_event_follows_tab(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let mut event = an_event("Games", OffsetDateTime::now_utc() + Duration::hours(48));
+    event.text = "Bring a game.\n\n".repeat(12);
+    let event = f.arrives(event);
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    f.o.cx
+        .simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    f.o.cx.run_until_parked();
+    let going = format!("event-going-{}", event.message_id);
+    let rows = [
+        ("Going, Games".to_owned(), going),
+        ("Show in the channel".to_owned(), "event-show".to_owned()),
+    ];
+    crate::reach_tests::tab_shows_each(&mut f.o, "event-inside", &rows);
+}
+
+#[gpui::test]
 fn one_by_someone_you_blocked_is_folded_and_leaves_an_open_page_at_once(cx: &mut TestAppContext) {
     let mut f = acme(cx, true);
     let event = f.comes("Board games", 48, false);
