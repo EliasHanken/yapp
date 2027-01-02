@@ -1,7 +1,5 @@
 //! Two tabs and a program at the stand-in table, over real connections.
 
-use std::future::pending;
-
 use futures_util::stream::FusedStream as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -555,7 +553,7 @@ async fn the_program_ends_with_it() {
     let mut pressed = false;
     let is_there = async || {
         if std::mem::replace(&mut pressed, true) {
-            pending::<()>().await;
+            std::future::pending::<()>().await;
         }
         while !pid.exists() {
             sleep(Duration::from_millis(5)).await;
