@@ -163,6 +163,29 @@ mod tests {
         assert_eq!(cx.debug_bounds("words"), Some(place), "nothing jumps");
     }
 
+    /// Rows that one line draws, each on its way.
+    struct Rows;
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            let rows = (0..2usize).map(|at| div().id(("row", at)).child(loading("Loading…", &t)));
+            div().children(rows.collect::<Vec<_>>())
+        }
+    }
+
+    #[gpui::test]
+    fn rows_from_one_line_each_say_it(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Rows);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SLOW + Duration::from_millis(1));
+        cx.run_until_parked();
+        let tree = a11y_tree::tree(cx);
+        let says = tree.with_role("Status");
+        assert_eq!(says.len(), 2);
+        assert_ne!(says[0].key, says[1].key);
+    }
+
     /// Where `source` writes the word by hand, by line.
     fn by_hand(source: &str) -> Vec<usize> {
         let drawn = |line: &str| {
