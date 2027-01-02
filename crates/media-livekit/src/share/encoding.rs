@@ -8,6 +8,7 @@
 //!   sent, but the largest below it that doesn't; Smooth always is, with what there is.
 //! - **4K only from a Mac**, whose chip encodes it. Elsewhere the processor does it all, and
 //!   can't.
+//! - **No larger than somebody uses**, and smaller while pictures get lost: see [`super::steps`].
 //! - **Resolution is kept, frames go first.** Text and UI are unreadable once scaled
 //!   down, while a slide or a code editor loses little at fewer frames a second. So the
 //!   track asks libwebrtc to `MaintainResolution`: under a tight link or a busy encoder
@@ -89,6 +90,17 @@ impl ShareSize {
         }
     }
 
+    /// The next smaller one, if there is one.
+    pub(super) fn below(self) -> Option<ShareSize> {
+        ShareSize::ALL.into_iter().find(|size| *size < self)
+    }
+
+    /// The largest of which somebody uses all, who can use `lines` of a picture.
+    pub(super) fn of_lines(lines: u32) -> ShareSize {
+        let all_used = |size: &ShareSize| size.most().short <= lines;
+        (ShareSize::ALL.into_iter().find(all_used)).unwrap_or_default()
+    }
+
     /// Whether this computer can send it.
     fn can_be_sent(self) -> bool {
         self < ShareSize::FourK || cfg!(target_os = "macos")
@@ -117,9 +129,23 @@ pub(crate) struct ScreenEncoding {
     pub max_bitrate: u64,
 }
 
+impl ScreenEncoding {
+    pub(super) fn size(self) -> FrameSize {
+        FrameSize {
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
 impl Sends {
+    /// The same in `size` at most.
+    pub(super) fn up_to(self, size: ShareSize) -> Sends {
+        Sends { size, ..self }
+    }
+
     /// The largest size up to the one asked for that may and can be sent.
-    fn allowed(self) -> ShareSize {
+    pub(super) fn allowed(self) -> ShareSize {
         let most = (self.most_bitrate).unwrap_or(ShareSize::Smooth.most().bitrate);
         let fits = |size: &ShareSize| {
             *size <= self.size && size.can_be_sent() && size.most().bitrate <= most

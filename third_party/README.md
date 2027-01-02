@@ -49,6 +49,9 @@ webrtc-sys (C++ glue and its cxx bridges):
   turns off. Two counters of the process, changed and read atomically: nothing to set up
   or free, whatever call or factory comes and goes, also as the app quits. Our calls hold
   it from the first one on (`crates/media-livekit/src/arriving.rs`).
+- `webrtc.cpp`: libwebrtc's log comes from `LS_INFO` up, not `LS_VERBOSE`. With that it
+  writes every packet of a data channel out as text, what's in it too, whether or not
+  anybody reads the log: a data channel was about seven times slower for it.
 - `capture_frames_processed` (`capture_processing`) and `playout_frames_mixed`
   (`playout_processing`): how many 10 ms frames were captured and mixed so far in the
   process. On Windows the threads that do so can end while the device module says they
@@ -287,6 +290,9 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   closed was still sent. We look all the time (`crates/media-livekit/src/share/resting.rs`).
   `asking_whether_a_share_is_sent_…` in `crates/media-livekit/src/call/two_shares_tests.rs`.
   Not offered yet.
+- **And** there: `LocalVideoTrack::limit_to` changes the most bits and pictures a second a track
+  has while it's sent; upstream sets them only as it's published. Our shares change their size on
+  the way (`crates/media-livekit/src/share/sizing.rs`). Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

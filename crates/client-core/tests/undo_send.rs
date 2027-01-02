@@ -100,6 +100,21 @@ async fn a_held_message_waits_out_its_hold_even_on_reconnect() {
     assert_eq!(due[0].client_message_id, key);
 }
 
+/// What's shown of it knows until when, and no longer once it's let go or picked.
+#[tokio::test]
+async fn a_row_says_until_when_its_held() {
+    let (_dir, cache, ch, me) = cache_with_channel().await;
+    let held = || cache.open_channel(ch).unwrap().rows(0..1).unwrap()[0].held_until_ms;
+    let key = ClientMessageId::new();
+    (cache.enqueue_held(ch, key, body("oops"), me, 100, 5_100))
+        .await
+        .unwrap();
+    assert_eq!(held(), Some(5_100));
+    // The app was closed meanwhile, and starts again.
+    cache.release_holds(200).await.unwrap();
+    assert_eq!(held(), None);
+}
+
 #[tokio::test]
 async fn taken_back_during_its_hold_it_is_gone_with_its_text_given_back() {
     let (_dir, cache, ch, me) = cache_with_channel().await;

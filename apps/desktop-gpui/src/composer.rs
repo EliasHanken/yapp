@@ -18,13 +18,12 @@ use yapp_client_core::{ClientError, SendOptions, StuckFile, TRYING_OUT, name_of}
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
 use crate::drafts::left_of;
 use crate::edit_lost::NOT_SENT;
-use crate::message_list::PENDING_GRACE_MS;
 use crate::sections::Part;
 use crate::shell::Shell;
 use crate::soft_height::soft_height;
@@ -507,11 +506,6 @@ impl Shell {
                 }
                 cx.notify();
             });
-            // Redraw once the grace period is over, so a send that is still in flight
-            // then shows "Sending…".
-            let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
-            cx.background_executor().timer(grace).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }

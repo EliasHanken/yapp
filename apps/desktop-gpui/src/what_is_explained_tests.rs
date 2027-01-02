@@ -126,9 +126,7 @@ fn that_rules_wait_before_you_can_write(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_to_do_without_a_workspace(cx: &mut TestAppContext) {
     let o = open(cx, Vec::new(), Vec::new());
-    a11y_tree::tree(o.cx).explains(&[
-        "Start one for your team or friends, or join one with an invite link someone sent you.",
-    ]);
+    a11y_tree::tree(o.cx).explains(&["First you need some people. There are two ways to begin."]);
 }
 
 #[gpui::test]

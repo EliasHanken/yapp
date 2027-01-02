@@ -72,6 +72,10 @@ pub struct LoginResponse {
     /// account may have added one. Only to apps with `passkeys.v1`, which say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passkeys_removed: bool,
+    /// A recovery code was used: how many bots' tokens and webhooks' addresses this person made
+    /// ended with it, without their agents. Only to apps with `keys.v1`, which say so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bots_and_webhooks_ended: u64,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -85,6 +89,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("deletion_cancelled", &self.deletion_cancelled)
             .field("two_factor_turned_off", &self.two_factor_turned_off)
             .field("passkeys_removed", &self.passkeys_removed)
+            .field("bots_and_webhooks_ended", &self.bots_and_webhooks_ended)
             .finish()
     }
 }
@@ -1461,6 +1466,8 @@ pub enum AuditAction {
     AppEnabled,
     /// The bot's token was replaced. The token itself is never recorded.
     AppTokenRotated,
+    /// The bot's token was ended by whoever made it, and it's silent until it has a new one.
+    AppTokenEnded,
     /// The bot's maker linked a computer to it, which has a new token ([`crate::making`]).
     AppLinked,
     AppUninstalled,
@@ -1497,6 +1504,9 @@ pub enum AuditAction {
     WebhookCreated,
     WebhookRegenerated,
     WebhookDeleted,
+    /// A webhook's address was ended by whoever has it: it posts nothing until it has a new one.
+    /// The same `target` and `detail`.
+    WebhookEnded,
     /// A workspace's AI tools were turned on or off (ADR-0020). Turning them off revoked
     /// every member's AI token for it.
     AiToolsEnabled,

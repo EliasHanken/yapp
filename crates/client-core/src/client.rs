@@ -837,6 +837,7 @@ impl ClientHandle {
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
         let passkeys_removed = resp.passkeys_removed;
+        let bots_and_webhooks_ended = resp.bots_and_webhooks_ended;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -860,6 +861,10 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle.shared.bots_and_webhooks_ended.store(
+            bots_and_webhooks_ended,
+            std::sync::atomic::Ordering::Release,
+        );
         handle
             .shared
             .passkeys
@@ -1126,8 +1131,10 @@ impl ClientHandle {
             server_agents: Default::default(),
             agents: Default::default(),
             server_agents_write: Default::default(),
+            server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
+            server_deletes_comments: Default::default(),
             server_two_factor: Default::default(),
             server_doc_pictures: Default::default(),
             passkeys,
@@ -1164,6 +1171,7 @@ impl ClientHandle {
             landing: Default::default(),
             deletion_cancelled: Default::default(),
             two_factor_turned_off: Default::default(),
+            bots_and_webhooks_ended: Default::default(),
             recovery_code_made: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
@@ -2639,7 +2647,9 @@ impl ClientHandle {
     }
 
     /// Ask for this account to be deleted, with its `password` and its `username` typed
-    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards.
+    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards, and
+    /// `delete_comments` with them its comments in docs: only if whoever asks was told so,
+    /// where [`ClientHandle::server_deletes_comments`].
     /// Every session ends at once, this one too: call [`ClientHandle::logout`] next to
     /// delete what this device holds. The account goes at the time returned, unless
     /// someone signs in to it before then. Refused while it owns a workspace or apps,
@@ -2649,11 +2659,13 @@ impl ClientHandle {
         password: &str,
         username: &str,
         delete_messages: bool,
+        delete_comments: bool,
     ) -> Result<OffsetDateTime> {
         let req = yapp_protocol::account::DeleteAccountRequest {
             password: password.to_owned(),
             username: username.trim().to_owned(),
             delete_messages,
+            delete_comments,
         };
         let resp = self
             .shared

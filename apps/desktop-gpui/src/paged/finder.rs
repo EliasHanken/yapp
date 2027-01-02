@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::Paged;
@@ -15,6 +15,7 @@ use crate::settings::helper_text;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::shortcut;
 
 pub(crate) const KEY_CONTEXT: &str = "Finder";
@@ -23,6 +24,8 @@ pub(crate) const KEY_CONTEXT: &str = "Finder";
 pub(crate) struct Finder {
     pub input: Entity<TextInput>,
     selected: usize,
+    /// How far its results are scrolled.
+    scroll: ScrollHandle,
     _subs: [Subscription; 2],
 }
 
@@ -40,7 +43,9 @@ impl Finder {
         });
         let subs = [
             cx.subscribe(&input, |this: &mut V, _, _: &Changed, cx| {
-                this.frame_mut().finder.selected = 0;
+                let finder = &mut this.frame_mut().finder;
+                finder.selected = 0;
+                finder.scroll.scroll_to_item(0);
                 cx.notify();
             }),
             cx.subscribe_in(&input, window, |this: &mut V, _, _: &Submit, window, cx| {
@@ -53,6 +58,7 @@ impl Finder {
         Finder {
             input,
             selected: 0,
+            scroll: ScrollHandle::default(),
             _subs: subs,
         }
     }
@@ -78,6 +84,7 @@ fn step<V: Paged>(view: &mut V, down: bool, cx: &mut Context<V>) {
         let by = if down { 1 } else { count - 1 };
         let finder = &mut view.frame_mut().finder;
         finder.selected = (finder.selected + by) % count;
+        finder.scroll.scroll_to_item(finder.selected);
         cx.notify();
     }
 }
@@ -180,10 +187,16 @@ pub(super) fn found<V: Paged>(view: &V, cx: &mut Context<V>) -> Option<AnyElemen
             .id(id(""))
             .role(Role::ListBox)
             .aria_label("Found")
+            .flex_1()
+            .min_h_0()
+            // The scrollbar is beside them.
+            .mr(-Theme::space(3))
+            .pr(Theme::space(3))
             .flex()
             .flex_col()
             .gap(px(2.0))
             .children(rows)
+            .scrolls_with(&finder.scroll, &t)
             .into_any_element(),
     )
 }

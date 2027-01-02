@@ -250,7 +250,7 @@ async fn the_connection_ends_when_its_token_stops_working(pool: PgPool) {
         .post_json(
             &alice,
             &format!("/v1/installations/{}/token", b.installation.id),
-            &json!({}),
+            &json!({ "proof": { "password": support::PW } }),
         )
         .await;
     assert!(r.status().is_success());
@@ -270,7 +270,7 @@ async fn an_app_with_a_webhook_gets_nothing_here_and_loses_nothing(pool: PgPool)
             installed.installation.app_id
         )))
         .bearer_auth(&alice)
-        .json(&json!({ "url": "http://127.0.0.1:9/hook" }))
+        .json(&json!({ "url": "http://127.0.0.1:9/hook", "proof": { "password": support::PW } }))
         .send()
         .await
         .unwrap();

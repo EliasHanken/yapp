@@ -558,6 +558,7 @@ impl RunPanel {
                                         &t,
                                     )
                                     .aria_label(format!("Lift {}'s time-out", shown_name(&to.user)))
+                                    .debug_selector(|| "lift-timeout".to_owned())
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| {
                                             this.lift_timeout(id, cx)

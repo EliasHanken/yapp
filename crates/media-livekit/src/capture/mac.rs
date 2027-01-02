@@ -22,7 +22,7 @@ use std::time::Duration;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained, run_on_main};
 use livekit::webrtc::video_frame::native::NativeBuffer;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::ProtocolObject;
 use objc2::{AllocAnyThread, DefinedClass, Message as _, define_class, msg_send};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
@@ -713,12 +713,12 @@ impl OpenSource for Opened {
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
-        let size = fit_within(self.size, out.size());
+        let full = self.size;
         let (filter, ended, watched) = (Picked(self.filter), out.clone(), out.clone());
         // A window macOS doesn't name may close without our knowing it.
         let rests = self.whole || self.window.is_some();
         let capture = mac_running::run(
-            move |known| picture_of(&filter, size, &out, rests, known),
+            move |known| picture_of(&filter, full, &out, rests, known),
             move |why| ended.ended(why),
         )?;
         let gone = self.window.map(|id| watch_window(id, watched));
@@ -726,27 +726,59 @@ impl OpenSource for Opened {
     }
 }
 
-/// A stream of what `filter` holds, at that `size`, into `out`. Its last picture `rests` there
-/// while it's in sight.
-fn picture_of(
-    Picked(filter): &Picked,
-    size: FrameSize,
-    out: &FrameOut,
-    rests: bool,
-    known: Known,
-) -> Result<Capture, CaptureError> {
-    // SAFETY: standard ScreenCaptureKit set-up with valid objects, as in the spike.
+/// What a stream is asked for, of something that is `full` large: no more than goes out.
+fn picture_config(full: FrameSize, most: FrameSize, fps: u32) -> Retained<SCStreamConfiguration> {
+    let size = fit_within(full, most);
+    // SAFETY: plain setters of a configuration nothing uses yet.
     unsafe {
         let config = SCStreamConfiguration::new();
         config.setWidth(size.width as usize);
         config.setHeight(size.height as usize);
         config.setScalesToFit(true);
         config.setPreservesAspectRatio(true);
-        config.setMinimumFrameInterval(CMTime::new(1, out.fps().cast_signed()));
+        config.setMinimumFrameInterval(CMTime::new(1, fps.cast_signed()));
         config.setPixelFormat(NV12_FULL_RANGE);
         config.setQueueDepth(QUEUE_DEPTH);
         config.setShowsCursor(true);
         config.setIgnoreShadowsSingleWindow(true);
+        config
+    }
+}
+
+/// Has a stream go on with pictures of another size, as long as there is one.
+struct Resized(Weak<SCStream>);
+
+// SAFETY: as for [`Running`], SCStream is thread safe.
+unsafe impl Send for Resized {}
+unsafe impl Sync for Resized {}
+
+impl Resized {
+    fn to(&self, config: &SCStreamConfiguration) {
+        let Some(stream) = self.0.load() else { return };
+        let done = RcBlock::new(|error: *mut NSError| {
+            // SAFETY: ScreenCaptureKit passes a valid error, or null.
+            if let Some(e) = unsafe { error.as_ref() } {
+                tracing::warn!(error = %e.localizedDescription(), "the share keeps its size");
+            }
+        });
+        // SAFETY: a valid configuration; the runtime copies the block, which owns nothing.
+        unsafe { stream.updateConfiguration_completionHandler(config, Some(&done)) };
+    }
+}
+
+/// A stream of what `filter` holds, which is `full` large, into `out`. Its last picture `rests`
+/// there while it's in sight.
+fn picture_of(
+    Picked(filter): &Picked,
+    full: FrameSize,
+    out: &FrameOut,
+    rests: bool,
+    known: Known,
+) -> Result<Capture, CaptureError> {
+    // SAFETY: standard ScreenCaptureKit set-up with valid objects, as in the spike.
+    unsafe {
+        let asked = (out.size(), out.fps());
+        let config = picture_config(full, asked.0, asked.1);
 
         let for_delegate = out.clone();
         let delegate = StreamDelegate::new(move |why| for_delegate.ended(why));
@@ -769,6 +801,10 @@ fn picture_of(
             .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
 
         begin(&stream)?;
+        let resized = Resized(Weak::from_retained(&stream));
+        out.on_resize(asked, move |size, fps| {
+            resized.to(&picture_config(full, size, fps));
+        });
         Ok(Capture::new(Running {
             stream,
             _output: output,

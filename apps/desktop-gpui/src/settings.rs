@@ -55,6 +55,7 @@ mod recovery;
 mod safety;
 mod sharing;
 pub(crate) mod sounds;
+mod still_sign_in;
 mod two_factor;
 mod video;
 mod voice;
@@ -279,6 +280,8 @@ pub struct SettingsPanel {
     two_factor: two_factor::TwoFactorSection,
     /// Your passkeys, and which ones a password change keeps.
     passkeys: Entity<passkeys::PasskeysSection>,
+    /// The bots and webhooks that work with what you made.
+    still_sign_in: Entity<still_sign_in::StillSignIn>,
     /// Recovery codes: how many are left, and making new ones.
     recovery: recovery::RecoveryCodesState,
     /// Exporting your data.
@@ -477,6 +480,14 @@ impl SettingsPanel {
         });
         // The password change lists them too.
         subs.push(cx.observe(&passkeys, |_, _, cx| cx.notify()));
+        let still_sign_in =
+            cx.new(|cx| still_sign_in::StillSignIn::new(rt.clone(), client.clone(), theme, cx));
+        subs.push(cx.subscribe(
+            &still_sign_in,
+            |_, _, event: &still_sign_in::StillEvent, cx| match event {
+                still_sign_in::StillEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+            },
+        ));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
         for input in [&delete_account.username, &delete_account.password] {
             subs.push(
@@ -508,6 +519,7 @@ impl SettingsPanel {
             changing: false,
             two_factor,
             passkeys,
+            still_sign_in,
             recovery,
             your_data,
             delete_account,
@@ -570,6 +582,7 @@ impl SettingsPanel {
         self.frame.finder.set_theme(&theme, cx);
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.passkeys.update(cx, |p, cx| p.set_theme(theme, cx));
+        (self.still_sign_in).update(cx, |s, cx| s.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         self.video.update(cx, |p, cx| p.set_theme(theme, cx));
         self.licences.set_theme(theme, cx);
@@ -796,8 +809,10 @@ impl SettingsPanel {
                         for f in this.fields() {
                             f.update(cx, |f, cx| f.clear(window, cx));
                         }
+                        let still = this.still_sign_in.read(cx).going_on();
                         this.password_result =
-                            Some(Ok(recovery::password_changed_note(codes_needed)));
+                            Some(Ok(recovery::password_changed_note(codes_needed, still)));
+                        (this.still_sign_in).update(cx, |still, cx| still.reload(cx));
                         this.load_sessions(cx);
                         this.password_changed_codes(codes_needed, cx);
                     }
@@ -1380,6 +1395,10 @@ impl Render for SettingsPanel {
                     find::available(&self.client, SettingsTab::Account, "Passkeys")
                         .then(|| self.passkeys.clone()),
                 )
+                .children(
+                    find::available(&self.client, SettingsTab::Account, still_sign_in::NAME)
+                        .then(|| self.still_sign_in.clone()),
+                )
                 .child(self.render_recovery(window, cx))
                 .child(self.render_your_data(window, cx))
                 .child(self.render_delete_account(window, cx))
@@ -1692,6 +1711,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn when_a_limit_was_hit_is_in_sight_in_the_smallest_window(cx: &mut TestAppContext) {
+        use yapp_protocol::http::{RateLimitHitDto, RateLimitKind};
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::RateLimits);
+        cx.simulate_resize(gpui::size(px(crate::NARROWEST_WINDOW), px(400.0)));
+        let at = time::macros::datetime!(2026-12-18 12:00 UTC);
+        let hit = RateLimitHitDto {
+            user: crate::shell_fixture::person("Maximiliana Featherstonehaugh"),
+            limit: RateLimitKind::NewConversations,
+            count: 30,
+            first_at: at,
+            last_at: at,
+        };
+        view.update(cx, |p, cx| {
+            p.rate_limits = Some(Remote::Loaded(vec![hit]));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let when = cx.debug_bounds("rate-limit-when").expect("drawn");
+        let page = view.read_with(cx, |p, _| p.frame.scroll.bounds());
+        assert!(when.right() <= page.right(), "{when:?} in {page:?}");
+    }
+
+    /// Once there were five letters in a line of it, beside who it's about.
+    #[gpui::test]
+    fn what_happens_to_whom_can_be_read_in_the_smallest_window(cx: &mut TestAppContext) {
+        use yapp_domain::DmFrom;
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        cx.simulate_resize(gpui::size(px(crate::NARROWEST_WINDOW), px(400.0)));
+        privacy_choosing(&view, cx, DmFrom::Requests);
+        let what = cx.debug_bounds("preview-what").expect("drawn");
+        assert!(what.size.width >= px(120.0), "{what:?}");
+    }
+
+    #[gpui::test]
     fn why_it_isnt_known_how_many_codes_are_left_is_said_at_once(cx: &mut TestAppContext) {
         const WHY: &str = "Can't reach the server.";
         let (view, cx, _rt, _client) = panel(cx, SettingsTab::Account);
@@ -1990,6 +2043,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deleting_your_messages_says_that_comments_go_too_where_they_do(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        client.pretend_docs(true);
+        client.pretend_comments_can_go(true);
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Also delete my messages and comments: Otherwise they stay, shown as from \
+             \u{201c}Deleted account\u{201d}. Pages in Docs stay either way."
+        ));
+    }
+
+    #[gpui::test]
     fn devices_are_listed_in_a_card(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Devices);
         assert!(has_card(cx, "Signed-in devices"));
@@ -2141,6 +2207,7 @@ mod tests {
         client.pretend_server_has_game_programs(has.game_programs);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
+        client.pretend_server_has_keys(has.keys);
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());

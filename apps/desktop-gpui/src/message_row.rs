@@ -47,10 +47,12 @@ use crate::landing::aloft;
 use crate::mention_pills::{Named, PillColors};
 use crate::message_actions::{can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
-use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
+use crate::message_list::{MessageList, layout_for, row_before, time_label};
+use crate::motion::mix;
 use crate::person_menu::MenuPlace;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
+use crate::still_sending::Look;
 use crate::theme::Theme;
 use crate::theme::contrast::over;
 use crate::ui::focus::reachable;
@@ -60,6 +62,8 @@ use crate::unread;
 
 /// The hover group a row's gutter time follows.
 const ROW_GROUP: &str = "message-row";
+/// How high the line "Sending…" is, in its letters' size.
+const SENDING_LINE: f32 = 1.6;
 
 impl Shell {
     /// Row `ix` of the channel's list or the open thread's (`pane`): both offer what a
@@ -121,7 +125,11 @@ impl Shell {
             .then(|| self.work_in_row(ix, &row, cx))
             .flatten();
         let read = self.as_read_out(&row);
-        let label = row_label(&read, &name, &time, collapsed, (official, agent));
+        let sending = self.still_sending(&row, window, cx);
+        let mut label = row_label(&read, &name, &time, collapsed, (official, agent));
+        if sending.says {
+            label.push_str(", sending");
+        }
         let taken_up = match in_channel && !row.author.bot {
             true => self.render_taken_up(ix, &row, cx),
             false => Vec::new(),
@@ -180,16 +188,9 @@ impl Shell {
             })
             .flatten();
         let can = self.row_actions_for(pane, &row);
-        // A send still in flight looks sent until it has taken noticeably long.
-        let state = match &row.state {
-            DeliveryState::Pending if !shows_pending(row.created_at_ms, now_ms()) => {
-                DeliveryState::Sent
-            }
-            other => other.clone(),
-        };
-        let body_color = match state {
-            DeliveryState::Sent => c.text,
-            DeliveryState::Pending | DeliveryState::Held => c.muted,
+        let body_color = match row.state {
+            DeliveryState::Sent | DeliveryState::Pending => mix(c.text, c.muted, sending.grey),
+            DeliveryState::Held => c.muted,
             DeliveryState::Failed { .. } => c.danger,
         };
         let local_id = row.local_id;
@@ -208,7 +209,7 @@ impl Shell {
             (None, true) => self.render_author_picture(&row, cx),
             (None, false) => gutter_time(&time, local_id, edited, &t),
         };
-        let delivery = self.render_delivery(&state, local_id, cx);
+        let delivery = self.render_delivery(&row.state, sending, local_id, cx);
         let text = div()
             .debug_selector(move || format!("text-{ix}"))
             .text_size(px(t.size.body))
@@ -653,10 +654,11 @@ impl Shell {
             )
     }
 
-    /// "Sending…" once a send has taken long, or why it failed with Retry.
+    /// "Sending…" while the row is `sending`, or why it failed with Retry.
     fn render_delivery(
         &self,
         state: &DeliveryState,
+        sending: Look,
         local_id: i64,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -671,13 +673,21 @@ impl Shell {
                 .text_color(color)
         };
         match state {
-            DeliveryState::Sent => None,
-            DeliveryState::Pending => Some(
-                line(c.muted)
+            DeliveryState::Sent | DeliveryState::Pending => (sending.line > 0.0).then(|| {
+                let high = px(t.size.caption * SENDING_LINE);
+                let line = line(c.muted)
+                    .h(high)
+                    .line_height(high)
                     .child(icon(Icon::Pending, 12.0, c.muted))
-                    .child("Sending…")
-                    .into_any_element(),
-            ),
+                    .child("Sending…");
+                div()
+                    .debug_selector(move || format!("sending-{local_id}"))
+                    .h(high * sending.line)
+                    .overflow_hidden()
+                    .opacity(sending.line)
+                    .child(line)
+                    .into_any_element()
+            }),
             // The word filter held it (beta slice 5b): only its author sees it, until a
             // moderator releases it.
             DeliveryState::Held => Some(

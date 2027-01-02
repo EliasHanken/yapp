@@ -25,10 +25,11 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 | A page back into its card | spring, never past it | 400 ms |
 | The light round a field | runs round its edge both ways from the agent that's asked, then rests | 900 ms, gone in 150 |
 | An agent's ball, from the field to its work | spring; grows on the way, and the name and words come as it gets there | 500 ms |
+| A message that comes | the chat makes room and it shows there, those above slide up. Not for what was only caught up on | 340 ms, a high one up to 600 |
 | Long trips | spring on a low arc, longer the further | up to 600 ms |
 | Leaving | fast start, soft end, no bounce | 150 ms, always quicker than coming |
 | Groups | one after the other, 18 to 40 ms apart | under 300 ms in all |
-| Tooltips | first after 450 ms, the next at once | no movement |
+| Tooltips | by pointer and by keyboard: first after 450 ms, the next at once | no movement |
 | Numbers | digits roll, only those that change | 300 ms |
 
 **An agent at work**

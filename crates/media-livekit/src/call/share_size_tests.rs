@@ -1,5 +1,5 @@
-//! How large a share comes to who watches, by the size asked for and what the server allows
-//! (#1064). Against a real LiveKit; skipped unless one is running (tests/calls.rs's header says
+//! How large a share comes to who watches, by the size asked for, what the server allows and
+//! what they can use (#1064). Against a real LiveKit; skipped unless one is running (tests/calls.rs's header says
 //! how).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -37,6 +37,12 @@ struct Watched {
 }
 
 impl Watched {
+    /// Somebody can use `lines` of it, and the pictures come to be `high`.
+    async fn comes(&self, lines: u32, high: u32) -> bool {
+        self.ada.call.share_up_to(lines);
+        eventually(async || self.high.load(Ordering::SeqCst) == high).await
+    }
+
     async fn over(self) {
         Box::new(self.you.call).hang_up().await;
         Box::new(self.ada.call).hang_up().await;
@@ -89,9 +95,30 @@ async fn a_share_comes_in_the_largest_size_the_server_allows() {
             return;
         };
         let came = share.high.load(Ordering::SeqCst);
-        assert_eq!(came, high, "{size:?}, {kbps:?}");
+        assert_eq!(came, 1080, "until somebody can use more");
+        assert!(share.comes(2160, high).await, "{size:?}, {kbps:?}");
         share.over().await;
     }
+}
+
+/// The same picture goes on for who watches, larger and smaller.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_follows_what_somebody_can_use() {
+    let _turn = turn().await;
+    let Some(share) = watched(screen(), ShareSize::Sharp, Some(20_000)).await else {
+        return;
+    };
+    let from = Instant::now();
+    assert!(share.comes(1440, 1440).await);
+    let up = from.elapsed();
+    let from = Instant::now();
+    assert!(share.comes(1080, 1080).await);
+    let down = from.elapsed();
+    eprintln!("larger after {up:?}, smaller after {down:?}");
+    assert!(down > Duration::from_secs(4), "not at once: {down:?}");
+    // Shown anew, it isn't small until somebody says so.
+    assert!(share.comes(1440, 1440).await);
+    share.over().await;
 }
 
 /// A made-up 4K screen: a page of small marks that stands still, or a picture that moves all
@@ -174,15 +201,19 @@ impl OpenSource for Drawn {
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
         let over = Arc::new(AtomicBool::new(false));
         let ends = Ends(over.clone());
-        let (size, every) = (out.size(), Duration::from_secs(1) / out.fps());
-        let sheet = self.sheet(size);
         std::thread::spawn(move || {
-            let (width, height) = (size.width as usize, size.height as usize);
+            let mut size = out.size();
+            let mut sheet = self.sheet(size);
             let mut due = Instant::now();
             for n in 0_usize.. {
                 if over.load(Ordering::SeqCst) {
                     return;
                 }
+                if size != out.size() {
+                    size = out.size();
+                    sheet = self.sheet(size);
+                }
+                let (width, height) = (size.width as usize, size.height as usize);
                 let at = if self.moves { n * 5 % ROOM } else { 0 };
                 let mut picture = I420Buffer::new(size.width, size.height);
                 let stride = picture.strides().0 as usize;
@@ -198,7 +229,7 @@ impl OpenSource for Drawn {
                 u.fill(120);
                 v.fill(135);
                 out.frame(picture);
-                due += every;
+                due += Duration::from_secs(1) / out.fps();
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
             }
         });
@@ -249,6 +280,8 @@ async fn what_each_size_costs() {
             let Some(share) = watched(screen, size, Some(20_000)).await else {
                 return;
             };
+            let high = [1080, 1440, 2160][size as usize];
+            assert!(share.comes(2160, high).await, "{size:?}");
             // Until libwebrtc knows how much the line carries.
             tokio::time::sleep(Duration::from_secs(if moves { 25 } else { 5 })).await;
             let (before, _) = sent(&share.ada).await;
