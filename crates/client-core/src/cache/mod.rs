@@ -130,6 +130,26 @@ pub(crate) struct Inner {
     over: OverTheCache,
 }
 
+/// What's in the way of something that goes to `channel`: what waits for the same list, as in
+/// [`Cache::next_outbox`]. A reply that's only in a thread is in nobody's way in the channel.
+#[derive(Clone, Copy)]
+pub(crate) struct Before {
+    pub channel: ChannelId,
+    pub thread_root: Option<MessageId>,
+    /// It's shown in the channel, perhaps in the thread too.
+    pub in_channel: bool,
+}
+
+impl Before {
+    pub(crate) fn of(channel: ChannelId, thread_root: Option<MessageId>, also: bool) -> Before {
+        Before {
+            channel,
+            thread_root,
+            in_channel: thread_root.is_none() || also,
+        }
+    }
+}
+
 /// Handle to one account's cache. Cheap to clone.
 #[derive(Clone)]
 pub struct Cache {
@@ -1565,9 +1585,14 @@ impl Cache {
             .await
     }
 
-    /// Let the holds in `channel` (its threads included) go now, as for something sent
-    /// there at once that must not overtake them. Returns the messages let go.
-    pub async fn release_holds_in(&self, channel: ChannelId, now_ms: i64) -> Result<Vec<i64>> {
+    /// Let the holds `before` go now, as for something sent there at once that must not
+    /// overtake them. Returns the messages let go.
+    pub(crate) async fn release_holds_in(&self, before: Before, now_ms: i64) -> Result<Vec<i64>> {
+        let Before {
+            channel,
+            thread_root,
+            in_channel,
+        } = before;
         self.inner
             .writer
             .run(move |conn| {
@@ -1575,14 +1600,31 @@ impl Cache {
                     "UPDATE outbox SET held_until_ms = NULL,
                      next_attempt_ms = min(next_attempt_ms, ?2)
                      WHERE channel_id = ?1 AND held_until_ms IS NOT NULL
+                       AND (thread_root = ?3
+                         OR ?4 AND (thread_root IS NULL OR EXISTS (SELECT 1 FROM messages m
+                           WHERE m.local_id = outbox.local_id AND m.also_in_channel)))
                      RETURNING local_id",
                 )?;
+                let root = thread_root.map(|root| blob(root.as_uuid()));
+                let channel = blob(channel.as_uuid());
                 let released = stmt
-                    .query_map(params![blob(channel.as_uuid()), now_ms], |r| r.get(0))?
+                    .query_map(params![channel, now_ms, root, in_channel], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 Ok(released)
             })
             .await
+    }
+
+    /// Whether the message sent as `client_message_id` is held, so that it can be taken back.
+    pub fn is_held(&self, client_message_id: ClientMessageId) -> Result<bool> {
+        self.inner.reads.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM outbox o JOIN messages m ON m.local_id = o.local_id
+                 WHERE m.client_message_id = ?1 AND o.held_until_ms IS NOT NULL)",
+                [blob(client_message_id.as_uuid())],
+                |r| r.get(0),
+            )?)
+        })
     }
 
     /// Whether any of the messages `local_ids` is still queued (not sent nor failed).

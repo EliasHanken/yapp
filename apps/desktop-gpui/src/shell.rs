@@ -292,6 +292,8 @@ pub struct Shell {
     pub(crate) poll_voters: crate::poll_card::ShownVoters,
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
+    /// The toast that offers to take a message back, and which message.
+    pub(crate) undo_offered: Option<(u64, yapp_domain::ClientMessageId)>,
     /// What a screen reader says as it comes to the open channel.
     pub(crate) news: crate::news_said::News,
     /// The call's details over the voice bar's connection bars.
@@ -474,6 +476,7 @@ pub struct Shell {
     pub(crate) details_people: Rc<People>,
     pub(crate) details_agents: Rc<People>,
     pub(crate) details_apps: Rc<People>,
+    pub(crate) agents_here: crate::agents_here::AgentsHere,
     pub(crate) agents_beside: crate::details::AgentsBeside,
     /// The next of the sentences there that ends.
     pub(crate) details_sentence_ends: crate::status_sentence::EndTimer,
@@ -859,6 +862,7 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
+            undo_offered: None,
             news: Default::default(),
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
@@ -974,6 +978,7 @@ impl Shell {
             details_people: beside_a_channel(&details_scroll, cx),
             details_agents: beside_a_channel(&details_scroll, cx),
             details_apps: beside_a_channel(&details_scroll, cx),
+            agents_here: Default::default(),
             agents_beside: Default::default(),
             details_sentence_ends: Default::default(),
             details_scroll,
@@ -1311,7 +1316,7 @@ impl Shell {
                 self.ahead.changed(None);
                 self.who_is_there_changed(cx);
                 self.workspace_apps.forget();
-                self.agents_beside.may_be_old();
+                self.agents_here.may_be_old();
                 self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
@@ -1582,7 +1587,7 @@ impl Shell {
                 self.ahead.changed(None);
                 self.who_is_there_changed(cx);
                 self.look_for_the_first_to_ask(cx);
-                self.look_at_your_agents(cx);
+                self.look_at_agents(cx);
                 if ev.is_none() {
                     self.follow_connection(cx);
                     self.follows_changed(None, cx);
@@ -1596,7 +1601,6 @@ impl Shell {
                 self.member_roles.forget();
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
-                self.agents_beside.may_be_old();
                 self.channels_changed(cx);
                 // The rooms your friends are in too: which you see, their names, and Join.
                 self.friends_moved(cx);
@@ -3772,7 +3776,7 @@ impl Shell {
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2))
+                        .pb(Theme::space(4))
                         .scrollbar("messages-bar", with_unloaded(&state, unloaded), &t)
                         .on_moved(cx, Self::messages_dragged),
                     )

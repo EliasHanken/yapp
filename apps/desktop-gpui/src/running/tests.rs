@@ -385,7 +385,7 @@ impl gpui::Render for OneRow {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (images, t) = (ProfileImages::default(), Theme::load(true));
         let offline = Some(Status::Offline);
-        person_row(&self.0, None, None, offline, &images, false, &t)
+        person_row(&self.0, false, None, offline, &images, false, &t)
     }
 }
 

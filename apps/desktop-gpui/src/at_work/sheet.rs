@@ -8,7 +8,7 @@ use gpui::{
     canvas, div, point, px, white,
 };
 
-use super::springs::{Roll, Swap};
+use super::springs::Roll;
 use crate::icons::{Icon, icon};
 use crate::theme::{Theme, ThemeColors};
 
@@ -203,12 +203,6 @@ impl Out {
         if color.a > 0.003 {
             let d = div().absolute().left(px(x)).top(px(y)).w(px(width));
             self.add(letters(d, kind, color).child(words.to_owned()));
-        }
-    }
-
-    pub fn swap(&mut self, [x, y]: [f32; 2], most: f32, words: &Swap, kind: Type, color: Hsla) {
-        for (words, seen, down) in words.seen() {
-            self.text([x, y + down], most, words, kind, color.opacity(seen));
         }
     }
 

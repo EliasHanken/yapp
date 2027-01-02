@@ -29,7 +29,7 @@ use super::doing::doing;
 use super::work::{self, StepIs};
 use super::{ASK_EVERY, closed};
 use crate::agent_word::{self, Whose, needs_a_yes};
-use crate::ai_field::JobEnd;
+use crate::ai_field::{JobEnd, Trip};
 use crate::at_work::{AtWork, Ball, Is, OnPress, Press, Question, Says, Stands, Step, Work};
 use crate::ball::{Pattern, State, ball};
 use crate::shell::Shell;
@@ -57,6 +57,8 @@ pub(super) struct InChat {
     works: HashMap<Job, Option<Rc<RefCell<Work>>>>,
     /// When the channel was first drawn: what comes later comes as one looks.
     drawn: Option<Instant>,
+    /// The balls that are on their way from the field to an entry.
+    trips: HashMap<Job, Trip>,
     asked: HashMap<PanelKey, Asked>,
     /// Those who are known to be agents, as only agents have jobs.
     agents: HashSet<UserId>,
@@ -106,8 +108,8 @@ pub(crate) struct WorkHere {
     /// In the place of the agent's picture.
     pub(crate) ball: AnyElement,
     pub(crate) work: AnyElement,
-    /// How much of it is there, where it comes as one looks.
-    came: f32,
+    /// How much room it has, and how much of its words is seen, where it comes as one looks.
+    came: [f32; 2],
     /// It says all that the message does, which changes as the job goes on.
     pub(crate) says_it_all: bool,
 }
@@ -121,6 +123,8 @@ pub(super) struct Known<'a> {
     pub tab: Option<(&'a PanelDto, Option<&'a PanelPage>)>,
     pub live: Option<AgentDoing>,
     pub online: bool,
+    /// You asked it just now, and it hasn't taken it up yet.
+    pub sent: bool,
 }
 
 /// All that there's to say of a job, by what the server said of it. Nothing if that's nothing.
@@ -166,6 +170,11 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
     };
     let waits = live.is_some_and(|live| live.kind == AgentDoingKind::WaitingForYes);
     let Some((page, work)) = page else {
+        if word.is_none() && known.sent {
+            says.stands = Stands::Sent;
+            says.head.1 = format!("Sent to {}", says.agent);
+            return Some(says);
+        }
         // It took it up, and that's all that's known.
         word?;
         if waits {
@@ -353,6 +362,11 @@ impl Shell {
         }
     }
 
+    /// Whether `user` is known to be an agent, in this channel or anywhere.
+    pub(crate) fn is_an_agent(&self, user: UserId) -> bool {
+        self.client.is_agent(user) || self.panels.in_chat.agents.contains(&user)
+    }
+
     /// Whether `user` is known to be an agent: it has, or had since this channel was opened, a job
     /// here. Any other bot may be one too.
     pub(crate) fn is_known_agent(&mut self, user: UserId) -> bool {
@@ -474,11 +488,16 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let now = cx.background_executor().now();
         self.panels.in_chat.drawn.get_or_insert(now);
+        // They'd be drawn over that too.
+        if self.window_covered() {
+            self.panels.in_chat.trips.clear();
+        }
         let (Some(channel), Some(order)) = (self.channel, row.id) else {
             return Vec::new();
         };
         let mut agents = self.client.agents_doing_for(channel, order);
         agents.extend(self.types_for(row));
+        let mut agents = self.with_asked(row, agents, cx);
         let before = self.panels.in_chat.under.remove(&order).unwrap_or_default();
         if agents.is_empty() && before.is_empty() {
             return Vec::new();
@@ -517,15 +536,18 @@ impl Shell {
             let name = name.font_weight(gpui::FontWeight::SEMIBOLD);
             let head = head.child(name.child(cards::name(&agent).to_owned()));
             let head = head.child(pill::agent_tag(official, &t));
-            let words = div().flex_1().min_w_0().child(head).child(here.work);
-            let came = here.came;
+            let [came, seen] = here.came;
+            let words = div().flex_1().min_w_0().opacity(seen.min(came));
+            let words = words.child(head).child(here.work);
             let entry = div().debug_selector(|| "work-taken-up".into());
-            let entry = entry.opacity(came).mb(px(-ENTRY * (1.0 - came)));
+            let entry = entry.mb(px(-ENTRY * (1.0 - came)));
             let entry = entry.flex().gap(Theme::space(3)).mx(Theme::space(2));
             let entry = entry.px(Theme::space(2)).pt(px(t.layout.message_group_gap));
             let id = format!("work-picture-{order}-{}", agent.id);
             let id = gpui::SharedString::from(id).into();
             let ball = self.opens_profile(id, &agent, here.ball, cx);
+            // One that's on its way is seen all along.
+            let ball = div().flex_none().opacity(came).child(ball);
             Some(entry.child(ball).child(words).into_any_element())
         };
         all.into_iter().filter_map(entry).collect()
@@ -555,6 +577,7 @@ impl Shell {
             Some(rows.find(|row| row.id == Some(order))?.author.id)
         });
         self.ask_who_they_are(channel, owner.as_slice(), cx);
+        let sent = place == UNDER && self.is_only_sent(order, agent.id);
         let reader = self.node_reader(channel);
         let whose = match owner {
             Some(owner) if owner == me => Whose::Yours,
@@ -567,6 +590,7 @@ impl Shell {
         let live = live.or_else(|| self.only_types(agent.id, order));
         let live = live.filter(|_| online);
         let says = said(&Known {
+            sent,
             place,
             agent,
             whose,
@@ -574,7 +598,7 @@ impl Shell {
             live,
             online,
         })?;
-        let over = says.stands != Stands::Going && says.stands != Stands::Waits;
+        let over = !matches!(says.stands, Stands::Sent | Stands::Going | Stands::Waits);
         let does = match (live.filter(|_| !over), &tab) {
             _ if says.stands == Stands::Done => Some(State::Finished),
             (Some(live), _) => Some(agent_word::state(&live, whose)),
@@ -598,6 +622,11 @@ impl Shell {
         let now = cx.background_executor().now();
         let begins =
             place == UNDER && (self.panels.in_chat.drawn).is_some_and(|drawn| now >= drawn + OPENS);
+        if place == UNDER
+            && let Some(trip) = self.ball_sets_out(order, agent.id, cx)
+        {
+            self.panels.in_chat.trips.insert(job, trip);
+        }
         let kept = match place {
             Place::Chat { .. } => self.panels.in_chat.works.entry(job).or_default(),
             Place::Page => &mut self.panels.open.as_mut()?.work.drawn,
@@ -628,7 +657,7 @@ impl Shell {
         work.borrow_mut()
             .stays(false, cx.background_executor().now());
         let here = self.draw_work((job.0, agent.id), work, None, None, cx);
-        if here.came <= 0.0 {
+        if here.came[0] <= 0.0 {
             self.panels.in_chat.works.remove(&job);
             return None;
         }
@@ -663,7 +692,7 @@ impl Shell {
             on_press,
         };
         WorkHere {
-            ball: self.render_working_ball(job, does),
+            ball: self.render_working_ball(job, does, now),
             work: div()
                 .pt(px(UNDER_NAME - 22.0))
                 .child(element)
@@ -674,20 +703,27 @@ impl Shell {
     }
 
     /// The agent's ball, as its picture beside its work.
-    fn render_working_ball(&self, (order, agent): Job, does: Option<State>) -> AnyElement {
+    fn render_working_ball(&self, job: Job, does: Option<State>, now: Instant) -> AnyElement {
+        let (order, agent) = job;
         let t = self.theme;
         let side = t.layout.avatar_size;
         let id = format!("work-ball-{order}-{agent}");
-        let dots = ball(
-            gpui::SharedString::from(id),
-            Pattern::of(agent),
-            does,
-            side - 2.0,
-            &t.colors,
-        );
-        let round = div().flex_none().size(px(side)).rounded_full();
-        let round = round.border_1().border_color(t.colors.line);
-        round.child(dots).into_any_element()
+        let id = gpui::SharedString::from(id);
+        let round = |wide: f32| {
+            let dots = ball(id, Pattern::of(agent), does, wide - 2.0, &t.colors);
+            let round = div().flex_none().size(px(wide)).rounded_full();
+            let round = round.border_1().border_color(t.colors.line).child(dots);
+            round.into_any_element()
+        };
+        let trip = self.panels.in_chat.trips.get(&job);
+        match trip.filter(|trip| trip.goes_on(now)) {
+            // Its place is empty until it's there.
+            Some(trip) => {
+                let place = div().relative().flex_none().size(px(side));
+                place.child(trip.ball(side, now, round)).into_any_element()
+            }
+            None => round(side),
+        }
     }
 
     fn on_work_pressed(

@@ -11,12 +11,13 @@ use yapp_protocol::http::UserDto;
 
 use super::BALL;
 use super::mood::{End, Mood};
-use super::words::soft_words;
+use super::trip::is_here;
 use crate::ball::State;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::segmented::{LOW, LOW_CORNER, low_ground};
 use crate::shell::Shell;
+use crate::small_moves::turning::turning;
 use crate::theme::Theme;
 use crate::ui::focus::{reachable, ring_around};
 use crate::ui::tooltip::{Tips as _, Tooltip};
@@ -86,12 +87,11 @@ impl Shell {
         let ball = self.agents_ball("asked", agent.id, BALL);
         let chip = pill("ask-agent", &t)
             .bg(low_ground(&t))
-            .child(div().flex_none().child(ball))
             .child(
-                div()
-                    .min_w_0()
-                    .child(soft_words("asked-name", name.clone())),
-            );
+                (div().flex_none().relative().child(ball))
+                    .child(is_here(&self.ai_field.seat, agent.id)),
+            )
+            .child(div().min_w_0().child(turning("asked-name", name.clone())));
         // In words what its ball shows.
         let does = self.agent_does(agent.id);
         let does = does.map_or(String::new(), |(_, does)| format!(". {does}"));
@@ -110,7 +110,7 @@ impl Shell {
                 .child(icon(Icon::Unfold, 12.0, c.soft))
                 .on_click(cx.listener(|this, click, window, cx| {
                     this.ai_field.menu.button_clicked((), click, window, cx);
-                    this.look_at_your_agents(cx);
+                    this.look_at_agents(cx);
                     cx.notify();
                 })),
         };
@@ -180,7 +180,7 @@ impl Shell {
                     .min_w_0()
                     .text_color(color)
                     .tip(Tooltip::builder(says.clone(), t))
-                    .child(soft_words("how-it-goes-words", says))
+                    .child(turning("how-it-goes-words", says))
                     .into_any_element()
             }),
         };

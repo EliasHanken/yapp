@@ -11,7 +11,8 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, ImageSource, Img, IntoElement, ObjectFit,
-    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
+    ParentElement as _, RenderImage, SharedString, Styled as _, StyledImage as _, div, hsla, img,
+    px, white,
 };
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -19,8 +20,9 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{LookPictureId, ProfileColour, ProfileImageId, Status, UserId, spread};
 use yapp_protocol::http::UserDto;
 
-use crate::theme::Theme;
+use crate::ball::{Pattern, ball};
 use crate::theme::contrast::{Need, legible_on, over};
+use crate::theme::{Theme, ThemeColors};
 
 mod banner;
 mod cut;
@@ -511,6 +513,30 @@ pub(crate) fn chosen_colour(client: &ClientHandle, user: UserId) -> Option<Profi
     mine.then(|| client.my_colour()).flatten()
 }
 
+/// `user`'s `picture` at `size`, where no view of the chat draws it: an agent's ball, or initials,
+/// for who has none.
+pub(crate) fn avatar_of(
+    client: &ClientHandle,
+    user: &UserDto,
+    picture: Option<Arc<RenderImage>>,
+    size: f32,
+    c: &ThemeColors,
+) -> AnyElement {
+    if user.avatar.is_none() && user.bot && client.is_agent(user.id) {
+        return agents_ball(user.id, size, c);
+    }
+    avatar_in(user, picture, size, chosen_colour(client, user.id))
+}
+
+/// The picture of an agent that has none: its ball, which stands still.
+pub(crate) fn agents_ball(agent: UserId, size: f32, c: &ThemeColors) -> AnyElement {
+    let id = SharedString::from(format!("picture-of-{agent}"));
+    let dots = ball(id, Pattern::of(agent), None, size - 2.0, c).still();
+    let round = div().flex_none().size(px(size)).rounded_full();
+    let round = round.border_1().border_color(c.line);
+    round.child(dots).into_any_element()
+}
+
 impl Shell {
     /// `user`'s avatar at `size`, fetching their picture if needed.
     pub(crate) fn render_avatar(
@@ -525,6 +551,10 @@ impl Shell {
                     &mut s.profile_images
                 })
         });
+        // One with a picture of its own keeps that, also while it's fetched.
+        if user.avatar.is_none() && user.bot && self.is_an_agent(user.id) {
+            return agents_ball(user.id, size, &self.theme.colors);
+        }
         avatar_in(user, picture, size, chosen_colour(&self.client, user.id))
     }
 

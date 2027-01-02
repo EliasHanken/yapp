@@ -18,6 +18,7 @@ use yapp_protocol::http::{
     AttachmentDto, GifChoice, GifDto, GifFileDto, GifPageDto, PostMessageRequest,
 };
 
+use crate::cache::Before;
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
 use crate::shown;
@@ -122,7 +123,8 @@ impl ClientHandle {
         let thread_read_seq = self.shared.thread_read_seq(message.thread_root)?;
         let req = message.request(self.server_takes_also_in_channel(), thread_read_seq)?;
         // Text held for Undo Send goes first: a GIF isn't queued behind it.
-        self.let_holds_go(channel).await?;
+        let before = Before::of(channel, message.thread_root, message.also_in_channel);
+        self.let_holds_go(before).await?;
         let sent = self.shared.api.post_message(channel, &req).await?;
         let gif = sent.gif.clone();
         self.apply_sent(sent).await?;
