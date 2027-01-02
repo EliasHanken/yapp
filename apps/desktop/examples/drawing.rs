@@ -8,6 +8,7 @@
 //! <folder>` puts pictures of who's in a channel there, agents and people, `drawing work
 //! <folder>` those of an agent at work, from the order to the result, and `drawing card
 //! <folder>` of what grows from the chat into a page beside it, and goes back.
+//! `drawing gifs <fixture>` says what a chat full of GIFs costs, and adds them to the fixture.
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
@@ -37,6 +38,10 @@ fn main() -> Result<(), String> {
         Some("beside") => {
             let folder = args.next().ok_or("which folder?")?;
             yapp_gpui::drawing_bench::beside::run(folder.as_ref())
+        }
+        Some("gifs") => {
+            let chat = args.next().ok_or("which fixture?")?;
+            yapp_gpui::drawing_bench::gifs::run(chat.as_ref())
         }
         Some("sends") => {
             let folder = args.next().ok_or("which folder?")?;

@@ -114,6 +114,7 @@ mod escape;
 mod file_dialog;
 mod file_menu;
 mod files_said;
+mod first_day;
 #[cfg(test)]
 mod first_frame_tests;
 mod first_moves;
@@ -258,6 +259,7 @@ mod status_sentence;
 mod staying;
 mod sticker_shelves;
 mod sticker_suggestions;
+mod still_sending;
 mod suggestions;
 mod tabbing;
 mod terminal_door;

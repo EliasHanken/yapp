@@ -26,7 +26,7 @@ use super::computer::Computer;
 use super::folder::Panel;
 use super::link::{Folder, Link};
 use super::program::Program;
-use super::run::serve;
+use super::run::{Times, serve};
 use crate::{Output, http};
 
 const PW: &str = "pw-app-run-123";
@@ -46,6 +46,7 @@ pub struct Env {
     pub folder: tempfile::TempDir,
     _data: tempfile::TempDir,
     said: Arc<Mutex<Vec<String>>>,
+    pub times: Times,
 }
 
 impl Env {
@@ -103,6 +104,10 @@ impl Env {
             folder,
             _data: data,
             said: Arc::default(),
+            times: Times {
+                look: LOOK,
+                ..Times::default()
+            },
         }
     }
 
@@ -144,8 +149,8 @@ impl Env {
         let program = Program::find(panel.run, self.folder.path()).await.unwrap();
         let said = Arc::clone(&self.said);
         let out: Output = Arc::new(move |text| said.lock().unwrap().push(text));
-        let how = (panel.kind, panel.every);
-        tokio::spawn(async move { serve(client, program, how, &link, out, LOOK).await })
+        let (how, times) = ((panel.kind, panel.every), self.times);
+        tokio::spawn(async move { serve(client, program, how, &link, out, times).await })
     }
 
     /// The words on Bob's page.

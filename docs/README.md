@@ -27,6 +27,7 @@ Two documents can disagree. This is the one to trust, and the one to change:
 | [running.md](running.md) | Every option of the server, the app and `yapp-cli` |
 | [testing-on-screen.md](testing-on-screen.md) | The sandbox, and testing by hand or with Claude |
 | [design/](design/README.md) | Colours, sizes, menus, sounds and other rules of the look |
+| [pictures/](pictures/README.md) | The pictures in the README, and taking them again |
 | [ops/releasing.md](ops/releasing.md) | Making a release |
 
 ## Using YAPP
