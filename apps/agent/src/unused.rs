@@ -21,11 +21,10 @@ pub struct Unused {
 }
 
 impl Unused {
-    /// `token`, which `client` has. From here on it's given up too when this program is ended, as by Ctrl+C at a
-    /// question: that's a no.
+    /// `token`, which `client` has. From here on it's given up too when this program is ended,
+    /// as by Ctrl+C at a question: that's a no.
     pub fn watch(client: Client, server: &Url, token: &BotToken) -> Result<Unused> {
         let used = Arc::default();
-        #[cfg(unix)]
         on_end(
             Client::new(server.as_str(), token.clone())?,
             Arc::clone(&used),
@@ -53,8 +52,8 @@ async fn give_up(client: &Client) -> Option<&'static str> {
     }
 }
 
-/// On a thread of its own, as this one waits for the keyboard. `client` is its own too: one that was
-/// used already has a connection that only this thread could go on with.
+/// On a thread of its own, as this one waits for the keyboard. `client` is its own too: one
+/// that was used already has a connection that only this thread could go on with.
 #[cfg(unix)]
 fn on_end(client: Client, used: Arc<Mutex<bool>>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -75,5 +74,11 @@ fn on_end(client: Client, used: Arc<Mutex<bool>>) -> Result<()> {
             // As a shell has it for Ctrl+C.
             std::process::exit(130);
         })?;
+    Ok(())
+}
+
+/// An agent isn't started on Windows yet, and being ended isn't heard there.
+#[cfg(not(unix))]
+fn on_end(_: Client, _: Arc<Mutex<bool>>) -> Result<()> {
     Ok(())
 }
