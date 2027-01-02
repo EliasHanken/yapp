@@ -183,7 +183,7 @@ fn bots_wait_until_its_known_which_are_agents(cx: &mut TestAppContext) {
     // It couldn't be asked: they're bots, which is all that's known.
     let shell = o.shell.clone();
     let asked = run_jobs_until(&o.rt, o.cx, |cx| {
-        shell.read_with(cx, |s, _| !s.agents_beside.known.is_empty())
+        shell.read_with(cx, |s, _| s.agents_here.asks > 0 && !s.agents_here.waits())
     });
     assert!(asked, "the answer never came");
     assert_eq!(lines(&mut o, "Apps").len(), 2);
