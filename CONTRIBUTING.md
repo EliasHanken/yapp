@@ -181,7 +181,10 @@ Wrap at 72 columns.
 - No secrets in the repository, logs, UI state or test fixtures. Real API keys live outside
   the repo (for example `~/.config/yapp/`).
 - No new dependency without checking its license and need; `cargo deny` enforces the
-  license policy ([ADR-0001](docs/adr/0001-licensing.md)).
+  license policy ([ADR-0001](docs/adr/0001-licensing.md)). When `Cargo.lock` changes, run
+  `scripts/licences.py` and commit what it writes: people get to read the licence of
+  everything that's built in. A font, a sound, a picture or code from elsewhere goes into
+  `crates/licences/by-hand.toml`, with its licence.
 - No claims without evidence: benchmark numbers, security properties and platform support
   come with how they were measured or tested.
 - Decisions that change the architecture, the protocol or a dependency get an ADR in

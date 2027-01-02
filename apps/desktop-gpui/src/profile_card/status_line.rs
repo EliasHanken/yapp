@@ -37,7 +37,7 @@ use crate::ui::focus::reachable;
 use crate::ui::grid::{Grid, GridKey, Went};
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// What the field asks, and the line while you have no status.
 const ASKS: &str = "What are you up to?";
@@ -658,7 +658,7 @@ fn icon_choice(
         .debug_selector(move || selector.clone())
         .role(Role::Button)
         .aria_label(SharedString::from(said.clone()))
-        .tooltip(Tooltip::builder(said, *t))
+        .tip(Tooltip::builder(said, *t))
         .h(px(ICON_BUTTON))
         .flex()
         .items_center()

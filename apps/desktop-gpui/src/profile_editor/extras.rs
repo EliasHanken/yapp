@@ -21,6 +21,7 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::in_view::in_view;
 use crate::ui::note::note;
+use crate::ui::tooltip::Tips as _;
 
 impl ProfileEditor {
     /// The time where you are at `now`, as others will see it on your card.
@@ -205,7 +206,7 @@ impl ProfileEditor {
             .role(Role::Button)
             .aria_label(SharedString::from(said))
             .map(reachable)
-            .tooltip(crate::ui::tooltip::Tooltip::builder(hint, t))
+            .tip(crate::ui::tooltip::Tooltip::builder(hint, t))
             .flex_none()
             .p(px(2.0))
             .rounded_full()

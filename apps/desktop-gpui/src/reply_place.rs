@@ -21,7 +21,7 @@ use crate::replies::preview;
 use crate::segmented::{segment, segmented};
 use crate::shell::Shell;
 use crate::thread_summary::can_start_thread;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// Where the next send goes: what it quotes and the thread it's in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +167,7 @@ impl Shell {
                 }))
         };
         let strip = segmented("reply-place", "Where your reply goes", &t)
-            .tooltip(Tooltip::with_keys(
+            .tip(Tooltip::with_keys(
                 "Switch",
                 Some(crate::keys::THREAD_ON_LAST.shown()),
                 t,

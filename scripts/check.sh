@@ -15,5 +15,6 @@ echo "==> packaging"; packaging/check.sh   # release files, offline (dry run on 
 echo "==> fmt";    cargo fmt --all --check
 echo "==> clippy"; cargo clippy --workspace --all-targets --features yapp-desktop/drawing-bench -- -D warnings
 echo "==> deny";   cargo deny check
+echo "==> licences"; python3 -B scripts/licences_test.py; scripts/licences.py --check
 echo "==> test";   cargo test --workspace
 echo "check.sh: all passed"

@@ -16,6 +16,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
+use crate::motion::frames::{a_second, frame};
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::ui::shortcut::testing::with_both_names;
 
@@ -127,19 +128,21 @@ fn scheduled(n: usize) -> Vec<ScheduledMessageDto> {
     (0..n).map(one).collect()
 }
 
-const TOOLS: [&str; 5] = [
-    "composer-actions-button",
-    "composer-add",
-    "composer-voice",
-    "send",
-    "send-options",
-];
+const TOOLS: [&str; 2] = ["composer-add", "send"];
+/// The microphone is there until something is written.
+const EMPTY: [&str; 3] = ["composer-add", "composer-voice", "send"];
+
+/// How wide it is, is known in the next frame.
+fn resize(o: &mut Opened<'_>, window: f32) {
+    o.cx.simulate_resize(size(px(window), px(800.0)));
+    a_second(o.cx);
+}
 
 #[gpui::test]
 fn the_tools_fit_beside_something_large(cx: &mut TestAppContext) {
     with_both_names(cx, |cx| {
         let mut o = at(cx, BESIDE, true);
-        assert_inside(o.cx, "composer-box", &TOOLS, "empty");
+        assert_inside(o.cx, "composer-box", &EMPTY, "empty");
         o.cx.simulate_input("On it");
         assert_inside(o.cx, "composer-box", &TOOLS, "with text");
         o.shell(|s, _, cx| {
@@ -154,7 +157,7 @@ fn the_tools_fit_beside_something_large(cx: &mut TestAppContext) {
 fn the_tools_fit_in_a_small_window(cx: &mut TestAppContext) {
     with_both_names(cx, |cx| {
         let o = at(cx, SMALL, false);
-        assert_inside(o.cx, "composer-box", &TOOLS, "empty");
+        assert_inside(o.cx, "composer-box", &EMPTY, "empty");
         o.cx.simulate_input("On it");
         assert_inside(o.cx, "composer-box", &TOOLS, "with text");
     });
@@ -164,10 +167,9 @@ fn the_tools_fit_in_a_small_window(cx: &mut TestAppContext) {
 fn the_tools_fit_in_a_thread(cx: &mut TestAppContext) {
     with_both_names(cx, |cx| {
         let o = in_a_thread(cx, BESIDE, true);
-        let tools = &TOOLS[..4];
-        assert_inside(o.cx, "thread-composer-box", tools, "empty");
+        assert_inside(o.cx, "thread-composer-box", &EMPTY, "empty");
         o.cx.simulate_input("On it");
-        assert_inside(o.cx, "thread-composer-box", tools, "with text");
+        assert_inside(o.cx, "thread-composer-box", &TOOLS, "with text");
     });
 }
 
@@ -194,7 +196,7 @@ fn a_command_and_its_form_fit(cx: &mut TestAppContext) {
             s.composer.use_command(picked, "", cx);
             cx.notify();
         });
-        assert_inside(o.cx, "composer-box", &["send", "send-options"], "a command");
+        assert_inside(o.cx, "composer-box", &TOOLS, "a command");
         let tree = a11y_tree::tree(o.cx);
         assert!(tree.has("Button", "Run"));
         o.shell(|s, _, cx| {
@@ -215,40 +217,77 @@ fn a_form_fits_in_a_thread(cx: &mut TestAppContext) {
     });
 }
 
-/// What doesn't fit goes in an order: the key hint, the words on ⇧⌘J, the word on Send;
-/// and it all comes back with the room.
+/// With little room emoji is only in the + menu, and comes back with the room. What you need to
+/// write is always there.
 #[gpui::test]
-fn what_goes_first_is_what_you_need_least(cx: &mut TestAppContext) {
+fn what_goes_is_in_the_add_menu_too(cx: &mut TestAppContext) {
     with_both_names(cx, |cx| {
         let mut o = at(cx, 1600.0, false);
         o.cx.simulate_input("On it");
-        let wide = |o: &mut Opened<'_>, window: f32, part: &'static str| {
-            o.cx.simulate_resize(size(px(window), px(800.0)));
-            o.cx.debug_bounds(part).map(|b| f32::from(b.size.width))
-        };
-        let key = wide(&mut o, 1600.0, "composer-actions-button");
-        let send = wide(&mut o, 1600.0, "send");
-        assert!(wide(&mut o, 1600.0, "composer-key-hint").is_some());
-        let (mut hint_went, mut key_went, mut send_went) = (None, None, None);
-        for window in (SMALL as u32..=1600).rev().step_by(4) {
-            let at = window as f32;
-            if wide(&mut o, at, "composer-key-hint").is_none() {
-                hint_went.get_or_insert(window);
-            }
-            if wide(&mut o, at, "composer-actions-button") < key {
-                key_went.get_or_insert(window);
-            }
-            if wide(&mut o, at, "send") < send {
-                send_went.get_or_insert(window);
-            }
+        let mut had = Vec::new();
+        for window in (SMALL as u32..=1600).rev().step_by(100) {
+            resize(&mut o, window as f32);
+            let wide = o.cx.debug_bounds("composer-box").expect("drawn").size.width;
+            had.push((wide, o.cx.debug_bounds("composer-emoji").is_some()));
             assert_inside(o.cx, "composer-box", &TOOLS, &format!("at {window}"));
         }
-        assert!(hint_went > key_went && key_went > send_went, "one by one");
-        assert!(send_went.is_some());
-        let tree = a11y_tree::tree(o.cx);
-        assert!(tree.has("Button", "Send"), "it's still called that");
-        assert_eq!(wide(&mut o, 1600.0, "send"), send);
+        for (wide, emoji) in had {
+            assert_eq!(emoji, wide >= px(300.0), "{wide}");
+        }
+        resize(&mut o, 1600.0);
+        assert!(o.cx.debug_bounds("composer-emoji").is_some());
     });
+}
+
+/// As you begin to write the microphone goes, and emoji stays where it is.
+#[gpui::test]
+fn the_microphone_goes_without_moving_emoji(cx: &mut TestAppContext) {
+    let mut o = at(cx, 1600.0, false);
+    a_second(o.cx);
+    let left = |o: &mut Opened<'_>, what| o.cx.debug_bounds(what).map(|at| at.left());
+    let emoji = left(&mut o, "composer-emoji");
+    assert!(emoji.is_some() && left(&mut o, "composer-voice") < emoji);
+    o.cx.simulate_input("O");
+    assert!(left(&mut o, "composer-voice").is_some(), "not at once");
+    for _ in 0..30 {
+        assert_eq!(left(&mut o, "composer-emoji"), emoji);
+        frame(o.cx);
+    }
+    assert_eq!(left(&mut o, "composer-voice"), None);
+}
+
+/// A thread's field is the channel's: one line that grows, with the same at its ends.
+#[gpui::test]
+fn a_thread_has_the_same_field(cx: &mut TestAppContext) {
+    let mut o = in_a_thread(cx, 1600.0, false);
+    a_second(o.cx);
+    let high = |o: &mut Opened<'_>, what| o.cx.debug_bounds(what).expect("drawn").size.height;
+    let channels = high(&mut o, "composer-box");
+    assert_eq!(high(&mut o, "thread-composer-box"), channels);
+    o.cx.simulate_input("one\ntwo");
+    a_second(o.cx);
+    assert!(high(&mut o, "thread-composer-box") > channels + px(15.0));
+    o.press("enter");
+    o.run_jobs();
+    let text = o.shell(|s, _, cx| {
+        let thread = s.composer(ComposeTarget::Thread).expect("open");
+        thread.input.read(cx).text().to_owned()
+    });
+    assert_eq!(text, "", "it was sent");
+}
+
+/// A reply says how it's cancelled, to who can't see its button.
+#[gpui::test]
+fn a_reply_says_how_its_cancelled(cx: &mut TestAppContext) {
+    let (mut o, root) = begin(cx, 1600.0, false);
+    o.shell(|s, window, cx| {
+        let row = s.client.message(root).expect("read").expect("kept");
+        s.start_reply(ComposeTarget::Channel, &row, window, cx);
+    });
+    o.cx.run_until_parked();
+    assert_eq!(a11y_tree::tree(o.cx).times_said("Escape cancels"), 1);
+    o.press("escape");
+    assert_eq!(a11y_tree::tree(o.cx).times_said("Escape cancels"), 0);
 }
 
 /// Choose `item` in the open menu, with the keys.
@@ -267,53 +306,43 @@ fn choose(o: &mut Opened<'_>, item: &str) {
     panic!("no {item}");
 }
 
-/// In Play the row has GIFs and stickers too. They're in the + menu anyway, so they go
-/// before anything that isn't.
+/// In Play GIFs and stickers are beside emoji, where there's room.
 #[gpui::test]
 fn plays_own_buttons_make_room_for_send(cx: &mut TestAppContext) {
     with_both_names(cx, |cx| {
-        let mut o = at(cx, BESIDE, true);
+        let mut o = at(cx, 1600.0, false);
+        let has = |o: &mut Opened<'_>, tool: &str| a11y_tree::tree(o.cx).has("Button", tool);
+        assert!(!has(&mut o, "GIF"));
         o.shell(|s, _, cx| {
             let home = s.workspaces[0].id;
             s.client.pretend_tone(home, Tone::Play);
             cx.notify();
         });
-        let has = |o: &mut Opened<'_>, tool: &str| a11y_tree::tree(o.cx).has("Button", tool);
-        assert!(!has(&mut o, "GIF") && has(&mut o, "Emoji"));
-        assert_inside(o.cx, "composer-box", &TOOLS, "in Play");
-        o.shell(|s, _, cx| s.close_large(cx));
-        for window in (SMALL as u32..=1600).step_by(20) {
-            o.cx.simulate_resize(size(px(window as f32), px(800.0)));
-            assert_inside(o.cx, "composer-box", &TOOLS, &format!("at {window}"));
+        for window in (SMALL as u32..=1600).step_by(100) {
+            resize(&mut o, window as f32);
+            assert_inside(o.cx, "composer-box", &EMPTY, &format!("at {window}"));
         }
         for tool in ["GIF", "Sticker"] {
             assert!(has(&mut o, tool), "{tool}, with room");
         }
+        resize(&mut o, SMALL);
+        assert!(!has(&mut o, "GIF"));
     });
 }
 
-/// With least room, @, emoji and Aa are in the + menu, and do there what they did.
+/// What has no button of its own is in the + menu, and does there what it did.
 #[gpui::test]
-fn the_tools_that_dont_fit_are_in_the_add_menu(cx: &mut TestAppContext) {
+fn the_tools_are_in_the_add_menu(cx: &mut TestAppContext) {
     with_both_names(cx, |cx| {
         let mut o = at(cx, BESIDE, true);
-        let named =
-            |o: &mut Opened<'_>, role: &str, label: &str| a11y_tree::tree(o.cx).has(role, label);
-        assert!(named(&mut o, "Button", "Emoji"));
-        o.shell(|s, _, cx| {
-            s.client.pretend_scheduled(scheduled(12));
-            cx.notify();
-        });
-        for tool in ["Mention someone", "Emoji", "Formatting"] {
-            assert!(!named(&mut o, "Button", tool), "{tool} takes no room");
-        }
+        let item = |o: &mut Opened<'_>, label: &str| a11y_tree::tree(o.cx).has("MenuItem", label);
         o.tab_to("Add, mention or format");
         o.press("enter");
-        for tool in ["Mention someone", "Emoji", "Formatting"] {
-            assert!(named(&mut o, "MenuItem", tool), "{tool}");
+        for tool in ["Mention someone", "Emoji", "Formatting", "Actions"] {
+            assert!(item(&mut o, tool), "{tool}");
         }
         choose(&mut o, "Formatting");
-        assert!(named(&mut o, "MenuItem", "Bold"), "the Aa menu, from +");
+        assert!(item(&mut o, "Bold"), "the Aa menu, from +");
         choose(&mut o, "Bold");
         let typed =
             |o: &mut Opened<'_>| o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
@@ -341,7 +370,7 @@ fn a_thread_and_the_chat_both_have_room_or_one_of_them_all(cx: &mut TestAppConte
         for window in (crate::NARROWEST_WINDOW as u32..=1200).step_by(20) {
             o.cx.simulate_resize(size(px(window as f32), px(800.0)));
             let when = format!("at {window}");
-            assert_inside(o.cx, "thread-composer-box", &TOOLS[..4], &when);
+            assert_inside(o.cx, "thread-composer-box", &TOOLS, &when);
             match o.cx.debug_bounds("composer-box") {
                 Some(chat) => assert!(chat.size.width >= px(260.0), "{when}"),
                 None => alone.push(window),

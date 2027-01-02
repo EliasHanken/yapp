@@ -82,6 +82,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/helper-program` | AGPL-3.0-only | The programs beside the app that people start themselves: a copy that stays where it is, and the line for their shell | quiet-start |
 | `crates/quiet-start` | Apache-2.0 OR MIT | Starts another program without a black window flashing up on Windows. A test finds one that the app starts otherwise | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
+| `crates/licences` | AGPL-3.0-only | What YAPP is built with, by whom and under which licence, with the texts packed ([ops/releasing.md](ops/releasing.md#licences-of-what-we-use)) | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |
 | `crates/rendition` | AGPL-3.0-only | Work over every pixel of a picture: decodes someone's under limits and makes it the size it's drawn, cuts out a part of a display, makes the file | picture-size |

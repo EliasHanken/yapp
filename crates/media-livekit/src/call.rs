@@ -47,7 +47,7 @@ use crate::sent::Sent;
 use crate::share::open_shares::OpenShares;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, hear_everyone};
-use crate::share::{OwnSound, Sharer, slot_of, source_of};
+use crate::share::{OwnSound, Sends, Sharer, slot_of, source_of};
 use crate::signalling;
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
@@ -164,6 +164,7 @@ impl LiveKitCall {
         let LiveKitEngine {
             audio,
             screens,
+            share_size,
             cameras,
             voices,
             share_ear,
@@ -339,7 +340,12 @@ impl LiveKitCall {
         let own_sound = OwnSound::new(events_for_share.clone());
         let sharers = ShareSlot::BOTH.map(|slot| {
             let sound = (slot == ShareSlot::First).then(|| own_sound.clone());
-            Sharer::new(slot, screens.clone(), sound, events_for_share.clone())
+            let sends = Sends {
+                slot,
+                size: share_size,
+                most_bitrate: pass.share_max_kbps.map(|kbps| u64::from(kbps) * 1000),
+            };
+            Sharer::new(sends, screens.clone(), sound, events_for_share.clone())
         });
         let aside = Aside::new(
             room.clone(),
@@ -371,6 +377,7 @@ impl LiveKitCall {
         for person in present(&room) {
             direct.joined(&person.identity);
         }
+        noise.alone(is_empty(&room));
         let sent = [
             Some(&sharers[0].sent.picture),
             Some(&sharers[1].sent.picture),
@@ -395,6 +402,7 @@ impl LiveKitCall {
             watchers.clone(),
             Sending {
                 microphone: microphone.0.clone(),
+                noise: noise.clone(),
                 share_sound: own_sound.clone(),
                 sent: sent.into_iter().flatten().cloned().collect(),
             },
@@ -923,6 +931,11 @@ fn speaks_besides(person: &RemoteParticipant, publication: &RemoteTrackPublicati
     (person.track_publications().values()).any(|p| always_heard(p) && p.sid() != publication.sid())
 }
 
+/// Whether nobody is in the room but you, as far as we were told.
+fn is_empty(room: &Room) -> bool {
+    room.remote_participants().is_empty()
+}
+
 /// Who is in the room.
 fn present(room: &Room) -> Vec<Present> {
     let people = room.remote_participants().into_values();
@@ -948,6 +961,7 @@ struct Hearing {
 /// What you send in the call.
 struct Sending {
     microphone: Microphone,
+    noise: CallNoise,
     share_sound: OwnSound,
     /// Everything but the microphone.
     sent: Vec<Sent>,
@@ -999,6 +1013,7 @@ async fn follow(
 ) {
     let Sending {
         microphone,
+        noise,
         share_sound,
         sent,
     } = sending;
@@ -1024,6 +1039,14 @@ async fn follow(
                 connections = now.clone();
                 events.send(CallEvent::Connections(now));
             }
+        }
+        if matches!(
+            event,
+            RoomEvent::ParticipantConnected(_)
+                | RoomEvent::ParticipantDisconnected(_)
+                | RoomEvent::Reconnected
+        ) {
+            noise.alone(is_empty(&room));
         }
         match event {
             RoomEvent::TrackPublished {
@@ -1375,6 +1398,8 @@ fn without(message: &str, secret: &str) -> String {
 }
 
 #[cfg(test)]
+mod alone_tests;
+#[cfg(test)]
 mod aside_tests;
 #[cfg(test)]
 mod camera_layer_tests;
@@ -1398,6 +1423,8 @@ pub(crate) mod reconnect_tests;
 mod relay;
 #[cfg(test)]
 mod reused_place_tests;
+#[cfg(test)]
+mod share_size_tests;
 #[cfg(test)]
 mod share_sound_tests;
 #[cfg(test)]

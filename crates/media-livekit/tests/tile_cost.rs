@@ -222,6 +222,7 @@ async fn the_senders() {
             url: pass[0].into(),
             token: pass[1].into(),
             microphone: true,
+            share_max_kbps: None,
         })
         .await;
         // As it is: a softened room would be most of what's measured, and less to encode.

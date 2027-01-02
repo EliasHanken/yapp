@@ -2,6 +2,8 @@
 //! one. Opened by key they have the keys: ← → move, Enter picks, Escape closes, and the
 //! keys go back to the message, also from the picker.
 
+use std::time::Instant;
+
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -14,6 +16,7 @@ use crate::emoji_picker::EmojiTarget;
 use crate::icons::Icon;
 use crate::list_scroll;
 use crate::shell::Shell;
+use crate::small_moves::{just_now, time};
 use crate::theme::Theme;
 use crate::ui::grid::{Grid, GridKey};
 use crate::ui::icon_button::icon_button;
@@ -29,6 +32,8 @@ const CLOSE: usize = MORE + 1;
 pub(crate) struct QuickReactions {
     /// The message they're open under: whose list it's in, and its local id.
     under: Option<(ComposeTarget, i64)>,
+    /// Where they were until just now, and since when they aren't.
+    closed: Option<((ComposeTarget, i64), Instant)>,
     grid: Grid,
 }
 
@@ -36,7 +41,11 @@ impl QuickReactions {
     pub(crate) fn new(cx: &mut App) -> Self {
         let mut grid = Grid::new(ScrollHandle::new(), cx);
         grid.holds(CLOSE + 1);
-        QuickReactions { under: None, grid }
+        QuickReactions {
+            under: None,
+            closed: None,
+            grid,
+        }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -47,6 +56,17 @@ impl QuickReactions {
         self.under == Some((pane, local_id))
     }
 
+    /// Whether their place under this message is closing up.
+    pub(super) fn just_closed(&self, pane: ComposeTarget, local_id: i64) -> bool {
+        (self.closed).is_some_and(|(at, since)| at == (pane, local_id) && just_now(since))
+    }
+
+    fn close(&mut self) -> Option<(ComposeTarget, i64)> {
+        let under = self.under.take()?;
+        self.closed = Some((under, time()));
+        Some(under)
+    }
+
     /// `pane`'s messages are being left.
     pub(crate) fn leave(&mut self, pane: ComposeTarget) {
         self.under = self.under.filter(|(at, _)| *at != pane);
@@ -55,7 +75,7 @@ impl QuickReactions {
 
 impl Shell {
     /// The quick emoji under `row` in `pane`, while they're open there.
-    pub(crate) fn render_quick_reactions(
+    pub(super) fn render_quick_reactions(
         &self,
         pane: ComposeTarget,
         row: &MessageView,
@@ -149,7 +169,7 @@ impl Shell {
         };
         if i == MORE {
             let back = (self.quick_reactions.grid.has_keys(window)).then_some(pane);
-            self.quick_reactions.under = None;
+            self.quick_reactions.close();
             let target = EmojiTarget::Reaction {
                 channel,
                 message,
@@ -205,7 +225,7 @@ impl Shell {
     /// Close them. The keys go back to the message if they were on them.
     pub(crate) fn close_quick_reactions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_keys = self.quick_reactions.grid.has_keys(window);
-        if let Some((pane, _)) = self.quick_reactions.under.take()
+        if let Some((pane, _)) = self.quick_reactions.close()
             && had_keys
         {
             self.go_to_rows(pane, window, cx);

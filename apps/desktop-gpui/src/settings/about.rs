@@ -1,7 +1,8 @@
 //! Settings › About and updates. Updates first (beta slice 3): their state, "Check now" or
 //! "Restart to update", when the last check was, and the channel followed. Then which app
 //! this is (beta slice 0), with "What's new" to see this version's notes again (beta slice
-//! 9), and which server it talks to, so a bug report can say both.
+//! 9), and which server it talks to, so a bug report can say both. Last, the licences of what
+//! YAPP is built with (`licences.rs`).
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -83,6 +84,7 @@ impl SettingsPanel {
             &self.client.connection(),
         );
         let updates = self.render_updates(cx).into_any_element();
+        let licences = self.render_licences(cx);
         let about = lines.into_iter().map(|(heading, text)| {
             div()
                 .id(heading)
@@ -112,7 +114,8 @@ impl SettingsPanel {
                 })
                 .into_any_element()
         });
-        let sections: Vec<AnyElement> = std::iter::once(updates).chain(about).collect();
+        let sections = std::iter::once(updates).chain(about).chain([licences]);
+        let sections: Vec<AnyElement> = sections.collect();
         div()
             .flex()
             .flex_col()

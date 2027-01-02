@@ -193,7 +193,7 @@ impl Shell {
         let under_a_page = self.page_open() && self.for_you_with_room().is_none();
         match self.chat_is() {
             _ if under_a_page => None,
-            _ if self.thread_covers_the_chat() => Some(Part::Side),
+            _ if self.side_covers_the_chat() => Some(Part::Side),
             Some(Chat::LastMessage | Chat::Away) => None,
             _ => Some(Part::Messages),
         }
