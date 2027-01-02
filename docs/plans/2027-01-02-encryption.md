@@ -277,6 +277,9 @@ built. They'd need a yes for a branch that's thrown away, LiveKit's server on th
 
 ## Not looked into
 
+Discord's design in full: it was read through a summary of its page, and so was its blog. Whoever writes slice 1 reads the
+whole of it first.
+
 Workspace rooms with bots and moderators in them. Keys safe from tomorrow's quantum computers, for which MLS has no finished
 standard that we read. The law on encryption and on reports in the countries people use YAPP in: that needs somebody who knows
 it. Phones, which we don't have.
