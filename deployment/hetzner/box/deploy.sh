@@ -100,7 +100,8 @@ elif [ "$tables" != 0 ]; then
     # Which migration the copy ends with, beside it: that stays when the copy goes after 14
     # days (clean-old.sh), so going back can still tell whether the database changed since.
     if newest=$(runuser -u postgres -- psql -d yapp -tAc 'SELECT max(version) FROM _sqlx_migrations WHERE success'); then
-        printf '%s\n' "$newest" | install -o root -g root -m 0600 /dev/stdin "$predeploy/$under.migration"
+        # Not with `install /dev/stdin`: Ubuntu 26.04's fails on that when the file is there already.
+        (umask 077 && printf '%s\n' "$newest" > "$predeploy/$under.migration")
     fi
     # Keep the copies a rollback could still use: this one, and the previous release's.
     keep_previous=$(basename "$(readlink /opt/yapp/previous 2>/dev/null || echo none)")
