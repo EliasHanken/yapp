@@ -298,6 +298,12 @@ pub const GAMES_PROGRAM: &str = "games.program.v1";
 /// without it is answered as on an unknown route, and shows such a message as its text.
 pub const GAMES_CARD: &str = "games.card.v1";
 
+/// How it goes for somebody at a game, as the game says it ([`crate::game_seats`]):
+/// `PUT /v1/games/seat/score`, and `score` in a seat. Only connections that name it hear each
+/// time that changes; to any other app a seat looks as before. A server without it has no such
+/// route.
+pub const GAMES_SCORE: &str = "games.score.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -619,6 +625,7 @@ pub const FEATURES: &[&str] = &[
     AGENTS_TAB,
     AGENTS_DOING,
     KEYS,
+    GAMES_SCORE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

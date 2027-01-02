@@ -36,6 +36,7 @@ fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
         },
         since: at(second),
         table: None,
+        score: None,
     }
 }
 

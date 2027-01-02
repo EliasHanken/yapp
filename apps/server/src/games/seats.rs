@@ -12,7 +12,9 @@ use uuid::Uuid;
 use yapp_domain::{
     ChannelId, ChannelMedium, ChannelUse, ChannelUses, GameId, GameLabel, SessionId, UserId,
 };
-use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TakeGameSeatRequest};
+use yapp_protocol::game_seats::{
+    GameSeatDto, SeatGameDto, SetGameScoreRequest, TakeGameSeatRequest,
+};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::http::RateLimitKind;
 
@@ -24,6 +26,7 @@ use crate::blocks;
 use crate::error::AppError;
 use crate::hub::{GameSeatRefused, HeldGameSeat, WantedTable};
 use crate::peace::Gate;
+use crate::word_filter;
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -74,6 +77,31 @@ pub async fn sit(
     drop(conn);
     super::play_cards::sat_down(state, channel, seat.table).await;
     Ok(seat)
+}
+
+/// `user`'s game, on the device `session`, says how it goes. Everyone who reads the channel sees
+/// it, so the word filter holds as for a message: what it stops leaves nothing there. Whether
+/// they may be seen there at all is the seat's to say, which ends as soon as they may not.
+pub async fn say_how_it_goes(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    req: SetGameScoreRequest,
+) -> Result<(), AppError> {
+    let hub = &state.hub;
+    let seat = hub.held_game(user, session, req.game_id);
+    let seat = seat.ok_or(AppError::NotFound)?;
+    if let Some(score) = &req.score {
+        let mut conn = state.pool.acquire().await?;
+        let texts = [score.as_str()];
+        let stopped = word_filter::screen(&mut conn, user, seat.channel, &texts, false).await;
+        if let Err(e) = stopped {
+            hub.say_how_it_goes(seat, None);
+            return Err(e);
+        }
+    }
+    let said = hub.say_how_it_goes(seat, req.score);
+    said.then_some(()).ok_or(AppError::NotFound)
 }
 
 /// What `users` may do, or read, has changed: whoever may not sit where they do gets up now.

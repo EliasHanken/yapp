@@ -996,6 +996,7 @@ impl ClientHandle {
             crate::spawning::spawn(crate::inbox::run(shared.clone())),
             crate::spawning::spawn(crate::channel_events::run(shared.clone())),
             crate::spawning::spawn(crate::games::seats::run(shared.clone())),
+            crate::spawning::spawn(crate::games::scores::run(shared.clone())),
             crate::spawning::spawn(crate::profile_extras::local_time_loop(shared.clone())),
             crate::spawning::spawn(crate::alone::run(
                 shared.clone(),
@@ -1106,6 +1107,7 @@ impl ClientHandle {
             room_bells: Default::default(),
             games: Default::default(),
             game_seats: Default::default(),
+            game_scores: Default::default(),
             play_cards: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),

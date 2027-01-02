@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, GameId, GameTableId, MAX_GAME_SEATS, SessionId, UserId};
+use yapp_domain::{ChannelId, GameId, GameScore, GameTableId, MAX_GAME_SEATS, SessionId, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TableWish};
 use yapp_protocol::gateway::ServerFrame;
 
@@ -34,6 +34,8 @@ struct GameSeat {
     /// Their place at a table, from an app that knows tables. Dropped, whoever talks there on
     /// the strength of it is out.
     place: Option<Place>,
+    /// How it goes, as their game says it.
+    score: Option<GameScore>,
 }
 
 impl GameSeat {
@@ -44,6 +46,7 @@ impl GameSeat {
             game: self.game.clone(),
             since: self.since,
             table: self.place.as_ref().map(|place| place.table),
+            score: self.score.clone(),
         }
     }
 
@@ -198,6 +201,19 @@ impl Outbox {
     }
 }
 
+impl Outbox {
+    /// Queue `seat`, of which only the score is new, for those of its channel's readers whose
+    /// app shows one.
+    fn tell_how_it_goes(&mut self, inner: &Inner, seat: GameSeatDto) {
+        let channel = seat.channel_id;
+        let Some(text) = encode(&ServerFrame::GameJoined(seat)) else {
+            return;
+        };
+        let readers = inner.by_channel.get(&channel).into_iter().flatten();
+        self.deliver(readers.filter(|(_, c)| c.games_score), &text);
+    }
+}
+
 impl Inner {
     /// Whether `user`'s device `session` has a connection that shows who plays.
     fn shows_games(&self, user: UserId, session: SessionId) -> bool {
@@ -321,10 +337,15 @@ impl Hub {
                         }
                     }
                 }
+                // What the game on the other device said, or at the other table, is over.
+                let moved = held.place.as_ref().map(|place| place.table) != table;
+                let said = (another_device || moved) && held.score.take().is_some();
                 let shown = held.shown(user);
                 seats.sat.insert(user, turn);
                 if shown.table != table {
                     out.tell_who_plays(inner, channel, &ServerFrame::GameJoined(shown.clone()));
+                } else if said {
+                    out.tell_how_it_goes(inner, shown.clone());
                 }
                 drop(guard);
                 self.finish_voice(out);
@@ -342,6 +363,7 @@ impl Hub {
                 turn,
                 dropped: None,
                 place,
+                score: None,
             };
             let shown = seat.shown(user);
             let before_it = seats.by_user.insert(user, seat);
@@ -377,6 +399,47 @@ impl Hub {
         if sits {
             self.end_game_seats(theirs);
         }
+    }
+
+    /// `user`'s seat as everyone who reads its channel sees it.
+    pub fn game_seat_of(&self, user: UserId) -> Option<GameSeatDto> {
+        let inner = self.read();
+        Some(inner.game_seats.by_user.get(&user)?.shown(user))
+    }
+
+    /// The seat `user`'s device `session` holds at `game`.
+    pub fn held_game(
+        &self,
+        user: UserId,
+        session: SessionId,
+        game: GameId,
+    ) -> Option<HeldGameSeat> {
+        let inner = self.read();
+        let seat = inner.game_seats.by_user.get(&user);
+        let seat = seat.filter(|seat| seat.session == session && seat.game.id == game)?;
+        Some(seat.held(user))
+    }
+
+    /// From now on `score` stands on `seat`, and whoever reads its channel with an app that shows
+    /// it hears so. `false`: it isn't the same seat any more, and nothing changed.
+    pub fn say_how_it_goes(&self, seat: HeldGameSeat, score: Option<GameScore>) -> bool {
+        let mut out = Outbox::default();
+        {
+            let mut guard = self.write();
+            let inner = &mut *guard;
+            let held = inner.game_seats.by_user.get_mut(&seat.user);
+            let Some(held) = held.filter(|held| held.turn == seat.turn) else {
+                return false;
+            };
+            if held.score == score {
+                return true;
+            }
+            held.score = score;
+            let shown = held.shown(seat.user);
+            out.tell_how_it_goes(inner, shown);
+        }
+        self.finish_voice(out);
+        true
     }
 
     /// End each of `seats` that is still the same one: whoever sat down again since is asked

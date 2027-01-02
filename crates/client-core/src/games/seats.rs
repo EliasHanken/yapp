@@ -34,7 +34,9 @@ use reqwest::Method;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::Instant;
-use yapp_domain::{ChannelId, ChannelUse, GameId, GameTableId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelUse, GameId, GameScore, GameTableId, MessageId, UserId, WorkspaceId,
+};
 use yapp_protocol::game_seats::{
     GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TakeGameSeatRequest,
 };
@@ -78,6 +80,8 @@ pub struct GameHere {
     pub game: SeatGameDto,
     /// In the order they sat down; you among them if you did, on any of your devices.
     pub players: Vec<UserId>,
+    /// How it goes for those of them whose game says so, as it says it: nobody has checked that.
+    pub scores: HashMap<UserId, GameScore>,
 }
 
 /// Why the server doesn't show that you play in a channel. The game goes on.
@@ -130,6 +134,17 @@ pub(super) struct Seated {
     pub(super) table: GameTableId,
     /// Which answer of the server's says so: a later one can let in who was turned away before.
     answer: u64,
+}
+
+#[cfg(test)]
+impl Seated {
+    pub(super) fn of(game: GameId, table: GameTableId, answer: u64) -> Seated {
+        Seated {
+            game,
+            table,
+            answer,
+        }
+    }
 }
 
 /// The message whose Play led you to where you want to be seen playing
@@ -1155,13 +1170,20 @@ impl ClientHandle {
         seats.sort_by_key(|s| (s.since, s.user_id));
         let mut games: Vec<GameHere> = Vec::new();
         for seat in seats {
-            match games.iter_mut().find(|g| g.game.id == seat.game.id) {
-                Some(game) => game.players.push(seat.user_id),
-                None => games.push(GameHere {
-                    game: seat.game,
-                    players: vec![seat.user_id],
-                }),
-            }
+            let (game, who) = (seat.game, seat.user_id);
+            let at = games.iter().position(|g| g.game.id == game.id);
+            let at = at.unwrap_or_else(|| {
+                games.push(GameHere {
+                    game,
+                    players: Vec::new(),
+                    scores: HashMap::new(),
+                });
+                games.len() - 1
+            });
+            games[at].players.push(who);
+            games[at]
+                .scores
+                .extend(seat.score.map(|score| (who, score)));
         }
         games
     }

@@ -14,6 +14,9 @@ pub const MAX_GAME_SEATS: usize = 100;
 /// Longest name of a game, its maker, version or licence, in characters.
 pub const MAX_GAME_LABEL_CHARS: usize = 60;
 
+/// Longest thing a game says about how it goes for somebody, in characters.
+pub const MAX_GAME_SCORE_CHARS: usize = 40;
+
 /// A game's name, its maker, version or licence: 1 to 60 characters once trimmed, none of
 /// them invisible.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
@@ -55,6 +58,52 @@ impl<'de> Deserialize<'de> for GameLabel {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         GameLabel::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+/// How it goes for somebody at a game, as the game says it ("4 of 6 tries"): 1 to 40 characters
+/// once trimmed, none of them invisible. Nobody has checked it, so it's only ever shown as
+/// something the game said. What somebody plays is in no log: its `Debug` tells the size alone.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct GameScore(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GameScoreError {
+    #[error("this is 1 to {MAX_GAME_SCORE_CHARS} characters")]
+    Length,
+    #[error("this can't contain control or invisible characters")]
+    Hidden,
+}
+
+impl GameScore {
+    pub fn parse(s: &str) -> Result<GameScore, GameScoreError> {
+        // Before it's trimmed: a line's end at its edge is refused too.
+        if s.chars().any(char::is_control) || has_hidden_characters(s) {
+            return Err(GameScoreError::Hidden);
+        }
+        let s = s.trim();
+        if !(1..=MAX_GAME_SCORE_CHARS).contains(&s.chars().count()) {
+            return Err(GameScoreError::Length);
+        }
+        Ok(GameScore(s.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for GameScore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "GameScore({} bytes)", self.0.len())
+    }
+}
+
+impl<'de> Deserialize<'de> for GameScore {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        GameScore::parse(&s).map_err(serde::de::Error::custom)
     }
 }
 
@@ -109,6 +158,21 @@ mod tests {
         for bad in ["20\n48", "20\u{200b}48", "\u{202e}8402"] {
             assert_eq!(GameLabel::parse(bad), Err(GameLabelError::Hidden));
         }
+    }
+
+    #[test]
+    fn a_score_is_short_text_people_can_see_and_is_never_printed() {
+        let score = GameScore::parse(" 4 of 6 tries ").unwrap();
+        assert_eq!(score.as_str(), "4 of 6 tries");
+        assert_eq!(format!("{score:?}"), "GameScore(12 bytes)");
+        assert!(GameScore::parse(&"é".repeat(40)).is_ok());
+        for bad in ["", "  ", &"é".repeat(41)] {
+            assert_eq!(GameScore::parse(bad), Err(GameScoreError::Length));
+        }
+        for bad in ["4\n6", "46\n", "4\u{200b}6", "\u{202e}64", "4\u{85}6"] {
+            assert_eq!(GameScore::parse(bad), Err(GameScoreError::Hidden));
+        }
+        assert!(serde_json::from_str::<GameScore>("\"4\\n6\"").is_err());
     }
 
     #[test]
