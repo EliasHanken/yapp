@@ -20,6 +20,8 @@ mod layout;
 mod light;
 #[cfg(any(test, feature = "drawing-bench"))]
 pub(crate) mod made_up;
+mod menu;
+mod mood;
 mod step_in;
 mod stop;
 #[cfg(test)]
@@ -28,14 +30,18 @@ mod whom;
 mod words;
 
 pub(crate) use layout::PILLS;
+pub(crate) use mood::JobEnd;
+pub(crate) use stop::ROUND;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, Context, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::agent_doing::AgentDoing;
 use yapp_domain::{ChannelId, UserId, WorkspaceId, mentions_bot};
@@ -45,12 +51,15 @@ use yapp_protocol::agents::AgentDto;
 use crate::ball::{Pattern, State, ball};
 use crate::blocking::shown_name;
 use crate::composer::ComposeTarget;
-use crate::segmented::{segment, segmented};
+use crate::segmented::{low_segment, segmented_low};
 use crate::shell::Shell;
 use crate::ui::focus::keeps_focus;
-use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem};
+use crate::ui::menu::ContextMenu;
 use crate::ui::tooltip::{Tips as _, Tooltip};
-pub(crate) use light::light;
+#[cfg(feature = "drawing-bench")]
+pub(crate) use light::tint_of;
+pub(crate) use light::{Told, light};
+use mood::Mood;
 
 /// An agent's ball in the field, and in the menu of them.
 const BALL: f32 = 20.0;
@@ -70,6 +79,13 @@ pub(crate) struct AiField {
     turned: Option<Instant>,
     /// Whom you told to stop.
     stops: stop::Stops,
+    /// Whether the one that's asked just got done.
+    followed: mood::Followed,
+    /// Where its pill is, for the light that comes from there.
+    home: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// You last wrote something while it asked, and last pressed any key.
+    typed: Option<Instant>,
+    you: Option<Instant>,
     /// The channel and the agent that the empty field's words are for.
     said: (Option<ChannelId>, Option<UserId>),
     /// Whoever is asked is at work for as long as it's measured.
@@ -87,6 +103,10 @@ impl AiField {
             held: Default::default(),
             turned: None,
             stops: Default::default(),
+            followed: Default::default(),
+            home: Rc::default(),
+            typed: None,
+            you: None,
             said: (None, None),
             #[cfg(feature = "drawing-bench")]
             works_on: false,
@@ -338,6 +358,7 @@ impl Shell {
         if asked.is_none() {
             self.ai_field.menu.dismiss();
         }
+        self.follow_asked(cx);
         self.settle_stops();
         self.ai_field.menu.settle(window, cx);
         let now = (self.channel, asked);
@@ -365,14 +386,9 @@ impl Shell {
         let t = self.theme;
         let asks = self.asks_agent().is_some();
         let choice = |id: &'static str, label: &'static str, ai: bool, cx: &mut Context<Self>| {
-            segment(id, label, asks == ai, &t)
+            let wide = if ai { 36.0 } else { 46.0 };
+            low_segment(id, label, wide, asks == ai, &t)
                 .debug_selector(move || id.to_owned())
-                .flex_none()
-                .w(px(if ai { 42.0 } else { 56.0 }))
-                .h(px(28.0))
-                .items_center()
-                .py(px(0.0))
-                .px(px(0.0))
                 // With the keys on it the resting field would open under the press.
                 .map(keeps_focus)
                 .tip(Tooltip::with_keys(
@@ -386,7 +402,7 @@ impl Shell {
                 ))
                 .on_click(cx.listener(move |this, _, window, cx| this.turn_to_ai(ai, window, cx)))
         };
-        segmented("chat-or-ai", "Who it's for", &t)
+        segmented_low("chat-or-ai", "Who it's for", &t)
             .flex_none()
             .child(choice("field-chat", "Chat", false, cx))
             .child(choice("field-ai", "AI", true, cx))
@@ -395,7 +411,10 @@ impl Shell {
 
     /// The ball of `agent`, which does what it does in this channel.
     fn agents_ball(&self, place: &str, bot: UserId, side: f32) -> AnyElement {
-        let state = self.agent_does(bot).map_or(State::Idle, |does| does.0);
+        let is_done = self.asked_mood() == Mood::Done
+            && self.asks_agent().is_some_and(|asked| asked.id == bot);
+        let rests = if is_done { State::Done } else { State::Idle };
+        let state = self.agent_does(bot).map_or(rests, |does| does.0);
         let id = SharedString::from(format!("{place}-{bot}"));
         ball(id, Pattern::of(bot), Some(state), side, &self.theme.colors).into_any_element()
     }
@@ -448,45 +467,19 @@ impl Shell {
         }
     }
 
-    /// Whether the agent that the field asks is at work here, and not waiting for you.
-    pub(crate) fn asked_is_at_work(&self) -> bool {
-        let does = self
-            .asks_agent()
-            .and_then(|agent| self.agent_does(agent.id));
-        does.is_some_and(|(state, _)| state != State::YourYes)
-    }
-
-    fn render_agents_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.ai_field.menu.target()?;
-        let asked = self.asks_agent()?.id;
-        let mut menu = Menu::new("agents-menu", "Whom to ask");
-        for agent in self.agents_to_ask() {
-            let id = agent.bot.id;
-            let mut item = MenuItem::new(id, shown_name(&agent.bot).to_owned())
-                .lead(self.agents_ball("to-ask", id, BALL))
-                .checked(id == asked);
-            if !agent.connected {
-                item = item.detail("Not connected");
-            }
-            menu = menu.item(item);
+    /// What the light round the field is told, on a `dark` ground.
+    pub(crate) fn told_light(&self, dark: bool, cx: &App) -> Told {
+        let asked = self.asks_agent();
+        let whose = asked.or_else(|| self.ai_field.whom.before(self.channel?));
+        Told {
+            dark,
+            lit: asked.is_some(),
+            mood: self.asked_mood(),
+            tint: whose.map_or(0, |agent| light::tint_of(agent.id)),
+            home: self.ai_field.home.clone(),
+            caret: self.composer.input.read(cx).caret_at(),
+            typed: self.ai_field.typed,
+            you: self.ai_field.you,
         }
-        self.ai_field.menu.render_along(
-            Edge::LeftAbove,
-            menu,
-            |this: &mut Self| &mut this.ai_field.menu,
-            |this, event, window, cx| {
-                cx.notify();
-                this.ai_field.menu.close(window, cx);
-                if let MenuEvent::Chose(agent) = event {
-                    let mut here = this.agents_to_ask().into_iter();
-                    let agent = here.find(|one| one.bot.id == agent);
-                    if let Some(agent) = agent.map(|one| one.bot.clone()) {
-                        this.chose_agent(agent, window, cx);
-                    }
-                }
-            },
-            &self.theme,
-            cx,
-        )
     }
 }

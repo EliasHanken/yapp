@@ -25,6 +25,76 @@ pub fn segmented(
     strip(id, name, t).child(pill(Look::new(t.colors.act, ROUND)))
 }
 
+/// How high a control in a message field is, and how round: less than the field's own corners by
+/// what's between the two.
+pub const LOW: f32 = 26.0;
+pub const LOW_CORNER: f32 = 8.0;
+/// Between the strip's edge and the chosen one, in a [`segmented_low`].
+const INSET: f32 = 3.0;
+
+/// What a button in a message field lies on, and the strip of a [`segmented_low`].
+pub fn low_ground(t: &Theme) -> Hsla {
+    // As strong as it has to be to be seen on white, and half as much on black.
+    let by = if t.colors.bg.l < 0.5 { 0.52 } else { 1.0 };
+    t.colors.fill.opacity(by)
+}
+
+/// A low strip with small corners, as it is in the message field. Its choices are
+/// [`low_segment`]s.
+pub fn segmented_low(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let chosen = pill(Look::new(t.colors.act, LOW_CORNER - INSET));
+    div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label(name)
+        .flex()
+        .h(px(LOW))
+        .px(px(INSET))
+        .rounded(px(LOW_CORNER))
+        .bg(low_ground(t))
+        .child(chosen)
+}
+
+/// One choice of a [`segmented_low`], `wide`. A press counts as high as the strip is, and the
+/// pill is lower.
+pub fn low_segment(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    wide: f32,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .relative()
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_toggled(chosen.into())
+        .focusable()
+        .tab_stop(true)
+        .flex_none()
+        .w(px(wide))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(LOW_CORNER - INSET))
+        .text_size(px(t.size.small))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .text_color(ink(t)[usize::from(chosen)])
+        .when(chosen, |d| d.child(here().top(px(INSET)).bottom(px(INSET))))
+        .when(!chosen, |d| d.hover(|s| s.text_color(c.text)))
+        .focus_visible(|s| s.shadow(ring_around(&c)))
+        .child(words(label, chosen, ink(t)))
+        .when(chosen, |d| d.takes_found_keys())
+}
+
 /// The same for [`shape_segment`]s, whose colours mean something and have to stay true: the
 /// chosen one is quietly filled.
 pub fn segmented_shapes(
