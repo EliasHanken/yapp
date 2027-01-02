@@ -212,16 +212,16 @@ async fn every_door_asks_for_the_two_step_code_when_thats_on(pool: PgPool) {
         let now = time::OffsetDateTime::now_utc().unix_timestamp() as u64;
         totp::code_at(&secret, now)
     };
-    let enabled = on("/v1/account/two-factor/enable", json!({ "code": code() })).await;
+    let used = code();
+    let enabled = on("/v1/account/two-factor/enable", json!({ "code": used })).await;
     assert!(enabled["enabled_at"].is_string(), "{enabled}");
 
     let before = d.there().await;
     for (door, path, body) in &d.asks {
         let r = d.ask(path, body, json!({ "password": PW })).await;
         assert_eq!(error(r).await.1, "two_factor_required", "{door}");
-        // Used already, to turn it on.
-        let used = json!({ "password": PW, "code": code() });
-        let r = d.ask(path, body, used).await;
+        // That turned it on. A new one would be right, where the half minute is over.
+        let r = (d.ask(path, body, json!({ "password": PW, "code": used }))).await;
         assert_eq!(error(r).await.1, "invalid_two_factor", "{door}");
     }
     assert_eq!(d.there().await, before, "nothing was made");
