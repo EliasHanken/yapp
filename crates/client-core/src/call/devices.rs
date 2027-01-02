@@ -45,10 +45,21 @@ pub struct AudioDevice {
     pub id: AudioDeviceId,
     /// What the system calls it, such as "MacBook Pro Microphone".
     pub name: String,
-    /// The system's default now. Not every engine can tell on every system (LiveKit's
-    /// can't on Windows); then none is.
+    /// The system's default now. Not every engine can tell on every system; then none is.
     pub is_default: bool,
     pub connection: DeviceConnection,
+    /// Where its sound comes out. Of a microphone, not known.
+    pub plays_on: PlaysOn,
+}
+
+/// Where the sound of an output comes out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlaysOn {
+    Headphones,
+    Speakers,
+    /// The system doesn't say, or can be wrong about it, as with Bluetooth.
+    #[default]
+    NotKnown,
 }
 
 /// How a microphone or speakers are connected to this computer.
@@ -167,6 +178,15 @@ pub struct DulledHeadset<'a> {
 }
 
 impl AudioDevices {
+    /// Where the sound of a call comes out now. Not known either while a call couldn't move to
+    /// the output it should be on.
+    pub fn plays_on(&self) -> PlaysOn {
+        if self.output.switch_failed.is_some() {
+            return PlaysOn::NotKnown;
+        }
+        in_use(&self.outputs, &self.output).map_or_else(PlaysOn::default, |d| d.plays_on)
+    }
+
     /// The Bluetooth headset you both hear through and talk into, if you do. While its
     /// microphone is open it plays in mono, and duller: Bluetooth hasn't room for more.
     pub fn dulled_headset(&self) -> Option<DulledHeadset<'_>> {
@@ -392,6 +412,7 @@ mod tests {
             name: name.into(),
             is_default: false,
             connection: DeviceConnection::Other,
+            plays_on: PlaysOn::NotKnown,
         }
     }
 
@@ -437,6 +458,33 @@ mod tests {
         devices.inputs.remove(0);
         let dulled = devices.dulled_headset().unwrap();
         assert_eq!(dulled.instead, None, "a computer without a microphone");
+    }
+
+    #[test]
+    fn sound_comes_out_where_the_output_in_use_does() {
+        let output = |id: &str, is_default, plays_on| AudioDevice {
+            is_default,
+            plays_on,
+            ..device(id, id)
+        };
+        let mut devices = AudioDevices {
+            outputs: vec![
+                output("socket", false, PlaysOn::Headphones),
+                output("inside", true, PlaysOn::Speakers),
+                output("bluetooth", false, PlaysOn::NotKnown),
+            ],
+            ..AudioDevices::default()
+        };
+        assert_eq!(devices.plays_on(), PlaysOn::Speakers, "the default");
+        devices.output = picked("socket");
+        assert_eq!(devices.plays_on(), PlaysOn::Headphones);
+        devices.output.switch_failed = Some("no".into());
+        assert_eq!(devices.plays_on(), PlaysOn::NotKnown, "it's on another");
+        devices.output = picked("bluetooth");
+        assert_eq!(devices.plays_on(), PlaysOn::NotKnown);
+        devices.output = picked("gone");
+        assert_eq!(devices.plays_on(), PlaysOn::NotKnown);
+        assert_eq!(AudioDevices::default().plays_on(), PlaysOn::NotKnown);
     }
 
     #[test]

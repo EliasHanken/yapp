@@ -95,6 +95,8 @@ mod even;
 mod gate;
 mod headless;
 #[cfg(any(target_os = "windows", test))]
+mod headphones;
+#[cfg(any(target_os = "windows", test))]
 mod lost;
 mod meter;
 pub mod neteq;

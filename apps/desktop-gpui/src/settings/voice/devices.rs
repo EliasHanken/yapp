@@ -90,7 +90,7 @@ pub(crate) fn device_to_open(choice: &DeviceChoice) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use yapp_client_core::call::{ChosenDevice, DeviceConnection};
+    use yapp_client_core::call::{ChosenDevice, DeviceConnection, PlaysOn};
 
     use super::*;
 
@@ -100,6 +100,7 @@ mod tests {
             name: name.into(),
             is_default,
             connection: DeviceConnection::Other,
+            plays_on: PlaysOn::NotKnown,
         }
     }
 

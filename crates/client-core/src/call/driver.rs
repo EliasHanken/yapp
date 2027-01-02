@@ -40,7 +40,7 @@ use super::{
     ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareId, ShareSoundState,
     ShareStarted, ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker,
     app_in_shares, company, delay, devices, effects, even_voices, microphone, noise, person_volume,
-    quieter_shares, share, share_volume, stats, terminals,
+    quieter_shares, share, share_volume, stats, terminals, voice_places,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -543,6 +543,7 @@ impl Driver {
                         | ClientEvent::BlocksChanged
                         | ClientEvent::EvenVoicesChanged
                         | ClientEvent::QuieterSharesChanged
+                        | ClientEvent::VoicePlacesChanged
                         | ClientEvent::SoundboardPrefsChanged
                         | ClientEvent::RoomBellsChanged
                         // Sounds may have been turned on or off in the call's workspace.
@@ -1658,6 +1659,7 @@ fn controls(sh: &Shared) -> CallControls {
         noise_suppression: noise::chosen(sh),
         even_voices: even_voices::chosen(sh),
         quieter_shares: quieter_shares::chosen(sh),
+        voice_places: voice_places::used(sh),
     }
 }
 

@@ -169,6 +169,7 @@ pub(super) async fn placed_by(
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
             quieter_shares: false,
+            voice_places: false,
         },
         PersonVolumes::new(),
         DeviceSelection::default(),

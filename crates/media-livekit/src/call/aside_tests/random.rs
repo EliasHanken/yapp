@@ -121,6 +121,7 @@ impl Run {
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
             quieter_shares: false,
+            voice_places: false,
         });
     }
 

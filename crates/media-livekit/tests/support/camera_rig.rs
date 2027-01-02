@@ -127,6 +127,7 @@ pub async fn call(pass: MediaPass) -> Box<dyn Call> {
         noise_suppression: NoiseSuppression::Off,
         even_voices: false,
         quieter_shares: false,
+        voice_places: false,
     };
     let (devices, people) = (DeviceSelection::default(), PersonVolumes::default());
     let (events, _) = CallEvents::channel();

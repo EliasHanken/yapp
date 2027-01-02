@@ -9,8 +9,8 @@ use yapp_client_core::ClientEvent;
 use yapp_client_core::ask::{AskStep, Asking};
 use yapp_client_core::call::{
     AsideWay, AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CallStats, DeviceConnection,
-    OnlySound, PersonStats, Picture, ProgramSound, Reception, ScreenShare, ShareFrame, ShareId,
-    ShareSoundState, ShareStarted, ShareTarget, SoundOf, Speaker, TalkingAside, Unheard,
+    OnlySound, PersonStats, Picture, PlaysOn, ProgramSound, Reception, ScreenShare, ShareFrame,
+    ShareId, ShareSoundState, ShareStarted, ShareTarget, SoundOf, Speaker, TalkingAside, Unheard,
     YourCamera, YourTerminal,
 };
 use yapp_client_core::speech::Words;
@@ -45,6 +45,7 @@ fn devices() -> AudioDeviceLists {
             name: name.into(),
             is_default: i == 0,
             connection: DeviceConnection::Other,
+            plays_on: PlaysOn::NotKnown,
         };
         names.into_iter().enumerate().map(device).collect()
     };

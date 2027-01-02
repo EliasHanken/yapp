@@ -1969,13 +1969,14 @@ mod tests {
     #[gpui::test]
     fn a_headset_dulled_by_its_microphone_is_explained_with_a_way_out(cx: &mut TestAppContext) {
         use yapp_client_core::call::{
-            AudioDevice, AudioDeviceId, AudioDeviceLists, DeviceConnection,
+            AudioDevice, AudioDeviceId, AudioDeviceLists, DeviceConnection, PlaysOn,
         };
         let device = |id: &str, name: &str, connection, is_default| AudioDevice {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default,
             connection,
+            plays_on: PlaysOn::NotKnown,
         };
         let (view, cx, rt, client) = panel(cx, SettingsTab::Voice);
         let note = "Headset plays in mono and sounds duller while its own microphone is in use.";

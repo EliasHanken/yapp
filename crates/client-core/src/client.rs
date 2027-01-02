@@ -323,6 +323,9 @@ pub enum ClientEvent {
     /// Your choice to have shares get quieter while people talk changed (see
     /// [`ClientHandle::quieter_shares`]).
     QuieterSharesChanged,
+    /// Your choice to hear people from where they are on your screen changed (see
+    /// [`ClientHandle::voice_places`]).
+    VoicePlacesChanged,
     /// How loud someone is for you changed, or whether you've muted them for yourself
     /// (see [`ClientHandle::person_volume`]).
     PersonVolumesChanged,

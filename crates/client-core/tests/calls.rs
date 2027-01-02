@@ -46,8 +46,8 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
     HeardConnection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState,
-    NoiseFrames, OwnVoice, PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception,
-    ShutsTheRoom, SoundRoute, SoundToPlay, Speaker, VoiceDelays,
+    NoiseFrames, OwnVoice, PersonDelay, PersonStats, PersonVolume, PersonVolumes, PlaysOn,
+    Reception, ShutsTheRoom, SoundRoute, SoundToPlay, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -576,6 +576,7 @@ fn audio_device(id: &str, name: &str, is_default: bool) -> AudioDevice {
         name: name.into(),
         is_default,
         connection: DeviceConnection::Other,
+        plays_on: PlaysOn::NotKnown,
     }
 }
 
@@ -586,9 +587,14 @@ fn laptop(usb_mic: Option<&str>, headphones: bool) -> AudioDeviceLists {
     if let Some(id) = usb_mic {
         inputs.push(audio_device(id, "USB Microphone", false));
     }
-    let mut outputs = vec![audio_device("spk-1", "Built-in Speakers", true)];
+    let output = |id, name, is_default, plays_on| AudioDevice {
+        plays_on,
+        ..audio_device(id, name, is_default)
+    };
+    let speakers = PlaysOn::Speakers;
+    let mut outputs = vec![output("spk-1", "Built-in Speakers", true, speakers)];
     if headphones {
-        outputs.push(audio_device("hp-1", "Headphones", false));
+        outputs.push(output("hp-1", "Headphones", false, PlaysOn::Headphones));
     }
     AudioDeviceLists { inputs, outputs }
 }
@@ -608,6 +614,7 @@ const OPEN: CallControls = CallControls {
     noise_suppression: NoiseSuppression::Strong,
     even_voices: true,
     quieter_shares: true,
+    voice_places: false,
 };
 const MUTED: CallControls = CallControls {
     send: false,
@@ -615,6 +622,7 @@ const MUTED: CallControls = CallControls {
     noise_suppression: NoiseSuppression::Strong,
     even_voices: true,
     quieter_shares: true,
+    voice_places: false,
 };
 
 async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
@@ -2736,6 +2744,57 @@ async fn shares_get_quieter_while_people_talk_until_turned_off_in_a_call_and_on_
     // Another run of the app on this device.
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
     assert!(!alice.quieter_shares(), "remembered");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn voices_have_places_only_on_headphones_and_only_once_you_want_it(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(None, true));
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.refresh_audio_devices().await;
+    let (speakers, headphones) = (AudioDeviceId::new("spk-1"), AudioDeviceId::new("hp-1"));
+    alice.set_output_device(Some(&headphones)).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(!alice.voice_places(), "off by default");
+    assert_eq!(engine.call(0).unwrap().1, OPEN, "also on headphones");
+
+    let places = async |want: bool, when: &str| {
+        let wanted = CallControls {
+            voice_places: want,
+            ..OPEN
+        };
+        let applied = || async { engine.call(0).unwrap().1 == wanted };
+        assert!(eventually(T, applied).await, "{when}: {want}");
+    };
+    let mut events = alice.events();
+    alice.set_voice_places(true);
+    assert!(alice.voice_places(), "at once");
+    told(&mut events, ClientEvent::VoicePlacesChanged).await;
+    places(true, "on headphones").await;
+    alice.set_output_device(Some(&speakers)).await.unwrap();
+    places(false, "the speakers picked").await;
+    alice.set_output_device(Some(&headphones)).await.unwrap();
+    places(true, "the headphones picked again").await;
+    engine.plug(0, laptop(None, false));
+    places(false, "the headphones pulled out").await;
+    engine.plug(0, laptop(None, true));
+    places(true, "plugged in again").await;
+    let mut unsure = laptop(None, true);
+    unsure.outputs[1].plays_on = PlaysOn::NotKnown;
+    engine.plug(0, unsure);
+    places(false, "the same output, and not known what it is").await;
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert!(alice.voice_places(), "remembered");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

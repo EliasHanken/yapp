@@ -240,6 +240,7 @@ fn controls(deafened: bool, even_voices: bool) -> CallControls {
         noise_suppression: NoiseSuppression::Off,
         even_voices,
         quieter_shares: false,
+        voice_places: false,
     }
 }
 

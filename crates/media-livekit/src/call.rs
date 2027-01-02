@@ -173,6 +173,7 @@ impl LiveKitCall {
         } = engine;
         voices.set_on(controls.even_voices);
         voices.quieter().set_on(controls.quieter_shares);
+        voices.use_places(controls.voice_places);
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
         let gate = Gate::default();
@@ -487,6 +488,7 @@ impl Call for LiveKitCall {
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
         self.voices.quieter().set_on(controls.quieter_shares);
+        self.voices.use_places(controls.voice_places);
         self.own_volumes.deafen(&self.room, controls.deafened);
         self.direct.deafen(controls.deafened);
         self.share_sounds.deafen(&self.room, controls.deafened);
