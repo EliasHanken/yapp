@@ -22,7 +22,7 @@ use yapp_protocol::docs_live::DocEditedDto;
 
 use super::{Held, refused_edit, store};
 use crate::app::AppState;
-use crate::apps::agents;
+use crate::apps::agents::{self, stops};
 use crate::apps::bot::BotTokenHash;
 use crate::apps::live::installation_live;
 use crate::docs::tree::View;
@@ -51,7 +51,19 @@ impl Writer {
     /// each other. So whoever holds an agent's token here has its owner's account too: such a change
     /// waits for the account before it holds anything, and then finds the tokens free, whichever
     /// people the changes that go on meanwhile name.
+    ///
+    /// Before both comes its workspace: while the agents there are stopped it writes nothing.
     pub(crate) async fn hold(
+        &self,
+        state: &AppState,
+        tx: &mut PgConnection,
+    ) -> Result<(), AppError> {
+        stops::ensure_on(&mut *tx, self.workspace).await?;
+        self.hold_even_stopped(state, tx).await
+    }
+
+    /// [`Self::hold`], whether they're stopped or not: for the word that a job ended.
+    pub(crate) async fn hold_even_stopped(
         &self,
         state: &AppState,
         tx: &mut PgConnection,

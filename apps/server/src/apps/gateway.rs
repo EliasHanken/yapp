@@ -165,6 +165,9 @@ pub async fn upgrade(
         .ok_or(AppError::Unauthorized)?
         .to_owned();
     let principal = bot::authenticate_any(&state, &token).await?;
+    if principal.stopped {
+        return Err(AppError::AgentsStopped);
+    }
     Ok(ws
         .max_message_size(MAX_BOT_FRAME_BYTES)
         .max_frame_size(MAX_BOT_FRAME_BYTES)
@@ -296,7 +299,7 @@ async fn run(
 /// `token` works. Not known counts as yes: it's asked again soon, and by each call.
 async fn still_works(state: &AppState, token: &str) -> bool {
     match bot::authenticate_any(state, token).await {
-        Ok(_) => true,
+        Ok(bot) => !bot.stopped,
         Err(AppError::Unauthorized | AppError::AppDisabled) => false,
         Err(e) => {
             tracing::warn!(error = %e, "bot gateway: token check failed");

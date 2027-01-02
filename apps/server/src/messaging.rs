@@ -19,6 +19,7 @@ use yapp_protocol::http::{
 use yapp_protocol::interactions::ComponentDto;
 
 use crate::apps::agents::orders::{self, Choice};
+use crate::apps::agents::stops;
 use crate::apps::asks::{self, CheckedAsk};
 use crate::apps::components::Components;
 use crate::apps::outbox;
@@ -288,6 +289,8 @@ pub struct Content {
     seen: Seen,
     /// What its author chose with it, where it's an order to an agent of theirs.
     choice: Option<Choice>,
+    /// An agent there says it, which it may not while they're stopped.
+    by_agent_in: Option<WorkspaceId>,
 }
 
 impl Content {
@@ -312,6 +315,7 @@ impl Content {
             released: false,
             seen: Seen::All,
             choice: None,
+            by_agent_in: None,
         }
     }
 
@@ -442,6 +446,14 @@ impl Content {
     }
 
     /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
+    /// An agent's, in that workspace.
+    pub(crate) fn by_agent_in(self, by_agent_in: Option<WorkspaceId>) -> Self {
+        Content {
+            by_agent_in,
+            ..self
+        }
+    }
+
     pub fn with_components(self, components: Components) -> Self {
         Content { components, ..self }
     }
@@ -593,6 +605,11 @@ async fn post_within(
         return Err(PostError::App(AppError::InvalidRequest(
             "only a reply in a thread can also go to the channel".to_owned(),
         )));
+    }
+    if let Some(workspace) = content.by_agent_in {
+        stops::ensure_on(&mut *tx, workspace)
+            .await
+            .map_err(PostError::App)?;
     }
     // Before the channel's row lock, so nobody who may not holds it up, and again once it's
     // held: that may have been taken from them while they waited.
@@ -1236,6 +1253,8 @@ pub struct Revision {
     pub poll: Option<PollOptions>,
     /// Whether those it names only now hear of it, as they would of a new message.
     pub notifies: bool,
+    /// An agent there makes it: while they're stopped only as its last word.
+    pub(crate) by_agent_in: Option<WorkspaceId>,
 }
 
 impl Revision {
@@ -1248,6 +1267,7 @@ impl Revision {
             components: None,
             poll: None,
             notifies: true,
+            by_agent_in: None,
         }
     }
 }
@@ -1267,8 +1287,13 @@ pub async fn edit_message(
         components,
         poll,
         notifies,
+        by_agent_in,
     } = revision;
     let mut tx = pool.begin().await?;
+    let is_stopped = match by_agent_in {
+        Some(workspace) => stops::hold(&mut tx, workspace).await?,
+        None => false,
+    };
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
     if found.author != actor {
         return Err(AppError::Forbidden);
@@ -1293,6 +1318,14 @@ pub async fn edit_message(
         return Err(AppError::Forbidden);
     }
     crate::peace::ensure_may_act(&mut tx, actor, channel).await?;
+    if is_stopped {
+        let adds = components.as_ref().is_some_and(|new| !new.is_empty());
+        let text = body.as_ref().map(MessageBody::as_str);
+        match text.filter(|_| !adds) {
+            Some(text) => stops::last_word(&mut tx, actor, (channel, message), text).await?,
+            None => return Err(AppError::AgentsStopped),
+        }
+    }
     // The word filter reads the new text; a hold is a block here, as an edit can't be
     // held without hiding the original.
     let mut texts: Vec<&str> = body.iter().map(MessageBody::as_str).collect();

@@ -30,6 +30,7 @@ use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::ComponentDto;
 
 use crate::app::AppState;
+use crate::apps::agents::stops::{Read, Reading};
 use crate::apps::agents::{offers, orders};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::components::{self, Components};
@@ -38,6 +39,7 @@ use crate::apps::live::known_to;
 use crate::apps::making::bots;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
+use crate::features::ClientFeatures;
 use crate::messaging::{self, Content, Page, Revision};
 use crate::{authz, workspaces};
 
@@ -120,30 +122,48 @@ pub fn me(state: &AppState, bot: &BotPrincipal) -> Result<BotSelfDto, AppError> 
     Ok(bot.to_dto(state.config.asks))
 }
 
-/// A page of `channel`'s history, so many messages at most. `knows_ways`: its program knows that an
-/// order may come with a choice.
+/// A page of `channel`'s history, so many messages at most, for a program that knows these `features`.
+/// An agent that's stopped gets that, and no messages ([`crate::apps::agents::stops`]).
 pub async fn history(
     state: &AppState,
     bot: &BotPrincipal,
     channel: ChannelId,
     (page, limit): (Page, u16),
-    knows_ways: bool,
+    features: &ClientFeatures,
 ) -> Result<BotHistoryResponse, AppError> {
     count(state, bot, Use::Read)?;
     require(bot, Scope::MessagesRead)?;
     let mut conn = state.pool.acquire().await?;
     may_read(&mut conn, bot, channel).await?;
+    let knows_ways = features.agents_ways;
     offers::reads(&mut conn, bot, knows_ways).await?;
+    let (mut page, mut reading) = (page, None);
+    if bot.owner.is_some() {
+        let knows = features.agents_stop;
+        let begun = Reading::begins(&mut conn, bot, channel, (page, limit), knows).await?;
+        (reading, page) = (Some(begun.0), begun.1);
+    }
     drop(conn);
     let (messages, has_more) =
         messaging::history(&state.pool, bot.user.id, channel, page, limit).await?;
     let mut conn = state.pool.acquire().await?;
     let mut messages = bot_messages(&mut conn, &messages).await?;
     orders::on(&mut conn, bot, knows_ways, &mut messages).await?;
+    let mut stop = None;
+    // Last: a stop that came while it was read holds for it.
+    if let Some(reading) = reading {
+        match reading.ends(&mut conn, bot, channel).await? {
+            Read::After(up_to) => messages.retain(|m| m.seq.is_none_or(|seq| seq > up_to)),
+            Read::Stopped(held) => {
+                messages.clear();
+                stop = Some(held);
+            }
+        }
+    }
     Ok(BotHistoryResponse {
         messages,
-        has_more,
-        stop: None,
+        has_more: has_more && stop.is_none(),
+        stop,
     })
 }
 
@@ -177,7 +197,8 @@ pub async fn post(
     let content = Content::new(&req.body, Vec::new())?
         .replying_to(req.reply_to)
         .in_thread(req.thread_root)
-        .with_components(components);
+        .with_components(components)
+        .by_agent_in(bot.owner.as_ref().map(|_| bot.workspace));
     let sent: Sent =
         chat::post(state, bot.user.id, channel, req.client_message_id, content).await?;
     Ok((sent.status(), one(state, sent.message).await?))
@@ -221,6 +242,7 @@ pub async fn edit(
         // An agent changes a message every few seconds while it works. People hear of one when
         // it's posted.
         notifies: bot.owner.is_none(),
+        by_agent_in: bot.owner.as_ref().map(|_| bot.workspace),
         ..Revision::text(text)
     };
     let edited = chat::edit(state, bot.user.id, channel, message, revision).await?;

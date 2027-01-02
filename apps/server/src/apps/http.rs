@@ -40,7 +40,7 @@ use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 use crate::account::{Proven, proof_in};
 use crate::app::AppState;
 use crate::apps::app_log::{self, Caller, Refusal};
-use crate::apps::bot::{self, AgentOrBot, BotPrincipal};
+use crate::apps::bot::{self, AgentOrBot, BotPrincipal, EvenStopped};
 use crate::apps::limits::Use;
 use crate::apps::panels::{Place, Whose};
 use crate::apps::{
@@ -69,6 +69,18 @@ impl FromRequestParts<AppState> for AgentOrBot {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let EvenStopped(bot) = EvenStopped::from_request_parts(parts, state).await?;
+        match bot.stopped {
+            true => Err(AppError::AgentsStopped),
+            false => Ok(AgentOrBot(bot)),
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for EvenStopped {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
         let bot = bot::authenticate_any(state, token).await?;
         // Who it is, for [`log_refusals`] around the handler.
@@ -79,7 +91,7 @@ impl FromRequestParts<AppState> for AgentOrBot {
                 workspace: bot.workspace,
             });
         }
-        Ok(AgentOrBot(bot))
+        Ok(EvenStopped(bot))
     }
 }
 
@@ -498,7 +510,7 @@ pub async fn set_webhook(
 /// `GET /v1/bot/me`: the bot, by its token.
 pub async fn bot_me(
     State(state): State<AppState>,
-    AgentOrBot(bot): AgentOrBot,
+    EvenStopped(bot): EvenStopped,
 ) -> Result<Json<BotSelfDto>, AppError> {
     api::me(&state, &bot).map(Json)
 }
@@ -506,7 +518,7 @@ pub async fn bot_me(
 /// `DELETE /v1/bot/token`: the token it asks with ends. For agents too.
 pub async fn bot_gives_up_token(
     State(state): State<AppState>,
-    AgentOrBot(bot): AgentOrBot,
+    EvenStopped(bot): EvenStopped,
 ) -> Result<StatusCode, AppError> {
     to_the_end(async move { tokens::give_up(&state, &bot).await }).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -535,7 +547,7 @@ pub async fn bot_readers(
 /// `GET /v1/bot/channels/{id}/messages`.
 pub async fn bot_history(
     State(state): State<AppState>,
-    AgentOrBot(bot): AgentOrBot,
+    EvenStopped(bot): EvenStopped,
     features: ClientFeatures,
     Path(channel): Path<String>,
     query: Result<Query<HistoryQuery>, QueryRejection>,
@@ -543,7 +555,7 @@ pub async fn bot_history(
     let channel = parse_id::<ChannelId>(&channel)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     let page = (q.page()?, q.limit());
-    api::history(&state, &bot, channel, page, features.agents_ways)
+    api::history(&state, &bot, channel, page, &features)
         .await
         .map(Json)
 }
@@ -564,7 +576,7 @@ pub async fn bot_post(
 /// `PATCH /v1/bot/channels/{id}/messages/{message}`.
 pub async fn bot_edit(
     State(state): State<AppState>,
-    AgentOrBot(bot): AgentOrBot,
+    EvenStopped(bot): EvenStopped,
     Path((channel, message)): Path<(String, String)>,
     body: Result<Json<BotEditRequest>, JsonRejection>,
 ) -> Result<Json<BotMessageDto>, AppError> {

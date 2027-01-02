@@ -15,6 +15,7 @@ mod agents;
 mod agents_docs;
 mod agents_doing;
 mod agents_pages;
+mod agents_stops;
 mod agents_tabs;
 mod agents_ways;
 mod ai_tokens;

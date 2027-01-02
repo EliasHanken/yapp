@@ -17,6 +17,7 @@
 //!   ([`super::panels::jobs`]).
 //! - **While it works** it shows as typing, where it may write. No other bot does. And it says what
 //!   kind of work it does for a job ([`doing`]).
+//! - **All of them can be stopped** at once ([`stops`]).
 //! - **With an order** its owner may choose what it does with it, and the model ([`offers`],
 //!   [`orders`]).
 //! - **On the bot API** it reaches what's meant for agents ([`super::bot::AgentOrBot`]) and nothing
@@ -27,6 +28,7 @@ pub mod http;
 pub(in crate::apps) mod offers;
 pub(crate) mod orders;
 pub(crate) mod readers;
+pub(crate) mod stops;
 
 use std::collections::BTreeSet;
 
@@ -41,7 +43,7 @@ use yapp_domain::{
 };
 use yapp_protocol::agents::{
     AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentMay, AgentReadersDto,
-    COMPUTER_LABEL_CHARS, ChangeDocRequest, ChangedDocResponse, LetAgentInRequest,
+    AgentsResponse, COMPUTER_LABEL_CHARS, ChangeDocRequest, ChangedDocResponse, LetAgentInRequest,
     LinkAgentRequest, MadeAgentResponse, MakeAgentRequest, MakePageRequest,
 };
 use yapp_protocol::docs::DocPictureDto;
@@ -157,6 +159,7 @@ async fn make(
     .bind(label)
     .execute(&mut *tx)
     .await?;
+    stops::comes_in(&mut tx, workspace, bot).await?;
     let link = making::code_for(&mut tx, &config.two_factor_key, &owner, installation).await?;
     let agent = dto(&mut tx, actor, (workspace, bot)).await?;
     tx.commit().await?;
@@ -269,11 +272,14 @@ async fn list(
     state: &AppState,
     viewer: UserId,
     workspace: WorkspaceId,
-) -> Result<Vec<AgentDto>, AppError> {
+) -> Result<AgentsResponse, AppError> {
     let mut conn = state.pool.acquire().await?;
     let member = standing::look_up(&mut conn, viewer, workspace).await?;
     member.ok_or(AppError::NotFound)?;
-    read(&mut conn, viewer, workspace, None).await
+    Ok(AgentsResponse {
+        stopped: stops::stopped(&mut conn, workspace).await?,
+        agents: read(&mut conn, viewer, workspace, None).await?,
+    })
 }
 
 /// `bot`, an agent in `workspace`, as `viewer` may see it.
@@ -302,6 +308,9 @@ struct AgentRow {
     heard_at: Option<OffsetDateTime>,
     computer_label: Option<String>,
     scopes: Vec<String>,
+    stop_id: Option<Uuid>,
+    asked_at: Option<OffsetDateTime>,
+    answered_at: Option<OffsetDateTime>,
 }
 
 /// The agents of `workspace`, or `only` that one, oldest first, as `viewer`, who is in it, may see
@@ -320,11 +329,13 @@ async fn read(
          o.display_name AS owner_name, o.avatar_id AS owner_avatar, i.enabled, ",
         installation_live!(),
         " AND coalesce(i.heard_at > now() - interval '2 minutes', false) AS connected, \
-         i.heard_at, g.computer_label, v.scopes \
+         i.heard_at, g.computer_label, v.scopes, s.stop_id, s.asked_at, s.answered_at \
          FROM agents g JOIN app_installations i ON i.id = g.installation_id \
          JOIN app_versions v ON v.id = i.version_id \
          JOIN apps a ON a.id = i.app_id JOIN users b ON b.id = g.bot_id \
-         JOIN users o ON o.id = g.owner_id \
+         JOIN users o ON o.id = g.owner_id JOIN workspaces w ON w.id = i.workspace_id \
+         LEFT JOIN agent_stops s ON s.bot_id = g.bot_id AND s.here \
+         AND (w.agents_stop_id IS NOT NULL OR (s.answered_at IS NULL AND s.passed_at IS NULL)) \
          WHERE i.workspace_id = $1 AND ($2::uuid IS NULL OR g.bot_id = $2) \
          ORDER BY i.created_at, i.id"
     ))
@@ -346,7 +357,8 @@ async fn read(
         connected: r.connected,
         heard_at: r.heard_at,
         off: !r.enabled,
-        stop: None,
+        stop: (r.stop_id.zip(r.asked_at))
+            .map(|(id, asked_at)| stops::how(id, asked_at, r.answered_at)),
         computer_label: (r.computer_label).filter(|_| r.owner_id == viewer.as_uuid()),
         places: places.remove(&r.bot_id).unwrap_or_default(),
         scopes: r.scopes,
@@ -552,7 +564,17 @@ pub(super) async fn hold(
     tx: &mut PgConnection,
     bot: &BotPrincipal,
 ) -> Result<Owned, AppError> {
-    writer(bot)?.hold(state, tx).await?;
+    stops::ensure_on(&mut *tx, bot.workspace).await?;
+    hold_even_stopped(state, tx, bot).await
+}
+
+/// [`hold`], also while the workspace's agents are stopped.
+pub(super) async fn hold_even_stopped(
+    state: &AppState,
+    tx: &mut PgConnection,
+    bot: &BotPrincipal,
+) -> Result<Owned, AppError> {
+    writer(bot)?.hold_even_stopped(state, tx).await?;
     let owner = bot.owner.as_ref().ok_or(AppError::NotFound)?;
     Ok(Owned {
         id: owner.id,

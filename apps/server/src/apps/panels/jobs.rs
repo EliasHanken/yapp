@@ -40,7 +40,7 @@ use super::{
     unsigned,
 };
 use crate::app::AppState;
-use crate::apps::agents::{self, Owned, doing};
+use crate::apps::agents::{self, Owned, doing, stops};
 use crate::apps::api::{count, may_post, require};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::limits::Use;
@@ -121,7 +121,18 @@ async fn hold(
     bot: &BotPrincipal,
     channel: ChannelId,
 ) -> Result<Owned, AppError> {
-    let owned = agents::hold(state, tx, bot).await?;
+    stops::ensure_on(&mut *tx, bot.workspace).await?;
+    hold_even_stopped(state, tx, bot, channel).await
+}
+
+/// [`hold`], also while the workspace's agents are stopped.
+async fn hold_even_stopped(
+    state: &AppState,
+    tx: &mut PgConnection,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+) -> Result<Owned, AppError> {
+    let owned = agents::hold_even_stopped(state, tx, bot).await?;
     may_post(tx, bot, channel).await?;
     if !authz::can_read(tx, owned.id, channel).await? {
         return Err(AppError::NotFound);
@@ -401,9 +412,14 @@ async fn says(
     let (tab, kept) = Kept::hold(state, tx, bot, channel, id).await?;
     // Read once it's this word's turn: a Stop may have come first.
     let is_over = ended_at(tx, &tab).await?.is_some();
+    let by = match job.how {
+        JobHow::Stopped => stops::stopped_by(tx, bot).await?,
+        _ => None,
+    };
     let of = Of {
         title: &tab.title,
         owner: &owner.name,
+        stopped_by: by.as_ref().unwrap_or(&owner.name),
     };
     let page = page::page(of, job)?;
     let more = More::of(job);
@@ -463,7 +479,8 @@ async fn end(tx: &mut PgConnection, tab: &Placed) -> Result<(), AppError> {
     Ok(())
 }
 
-/// `POST /v1/bot/channels/{id}/tabs/{order}/end`. One that's over already stays as it is.
+/// `POST /v1/bot/channels/{id}/tabs/{order}/end`. One that's over already stays as it is. Who stopped it
+/// is for the server to say: the workspace's agents may have been, and not by the owner.
 pub(crate) async fn end_by_agent(
     state: &AppState,
     bot: &BotPrincipal,
@@ -484,9 +501,16 @@ pub(crate) async fn end_by_agent(
     };
     let id = panel_id(order);
     let mut tx = state.pool.begin().await?;
-    let owner = hold(state, &mut tx, bot, channel).await?;
+    // The words below are the server's own, so this is let through while all agents are stopped, if it's
+    // that it was.
+    let is_stopped = stops::hold(&mut tx, bot.workspace).await?;
+    if is_stopped && !matches!(req.how, JobHow::Stopped | JobHow::CutOff) {
+        return Err(AppError::AgentsStopped);
+    }
+    let owner = hold_even_stopped(state, &mut tx, bot, channel).await?;
     let (tab, _) = Kept::hold(state, &mut tx, bot, channel, &id).await?;
-    let stopped = format!("{} stopped it", owner.name);
+    let by = stops::stopped_by(&mut tx, bot).await?;
+    let stopped = format!("{} stopped it", by.as_ref().unwrap_or(&owner.name));
     let why = why.unwrap_or(&stopped);
     let is_new = ends(&mut tx, &tab, &owner.name, req.how, why).await?;
     tx.commit().await?;
@@ -523,7 +547,12 @@ async fn ends(
     };
     let mut content = content.map(|content| content.0).unwrap_or_default();
     let title = &tab.title;
-    page::ended(&mut content, Of { title, owner }, how, why);
+    let of = Of {
+        title,
+        owner,
+        stopped_by: owner,
+    };
+    page::ended(&mut content, of, how, why);
     if let Some(job) = &mut job {
         job.0.ended();
     }

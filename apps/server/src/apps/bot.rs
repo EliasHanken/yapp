@@ -10,7 +10,7 @@ use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
-    AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WAYS,
+    AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_STOP, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WAYS,
     AGENTS_WRITE, ANSWER_LATER, ASKS, BOT_FORWARDED, BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE,
     MESSAGE_CARDS, MESSAGE_CARDS_2, PANEL_CHARTS, PANELS, PANELS_2,
 };
@@ -49,6 +49,8 @@ pub struct BotPrincipal {
     pub maker: Option<UserId>,
     /// Only its maker can use it so far: it says nothing to anyone else.
     pub trying: bool,
+    /// It's an agent, and all agents in its workspace are stopped ([`agents::stops`]).
+    pub(crate) stopped: bool,
     /// Of the token it asked with, for what has to ask again whether it's still that one.
     pub(crate) token: BotTokenHash,
 }
@@ -71,8 +73,16 @@ impl std::fmt::Debug for BotTokenHash {
 
 /// A [`BotPrincipal`] that may be an agent. Only the routes that are for agents take it, so a new
 /// one refuses them until somebody says otherwise.
+///
+/// An agent is refused while those in its workspace are stopped. What it may do even then takes
+/// [`EvenStopped`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentOrBot(pub BotPrincipal);
+
+/// An [`AgentOrBot`] also while its workspace's agents are stopped: for what begins nothing, and where
+/// it says that it stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvenStopped(pub BotPrincipal);
 
 impl BotPrincipal {
     /// What `GET /v1/bot/me` says, on a server where bots may ask people for a yes
@@ -108,6 +118,7 @@ impl BotPrincipal {
                     AGENTS_DOING,
                     AGENTS_TAB_2,
                     AGENTS_WAYS,
+                    AGENTS_STOP,
                 ]
             }))
             .chain((asks && self.owner.is_none()).then_some(ASKS))
@@ -141,6 +152,8 @@ struct TokenRow {
     made: bool,
     developer_id: Option<Uuid>,
     trying: bool,
+    /// The agents of its workspace are stopped.
+    stopped: bool,
     /// Of an agent's own row, if that's there.
     owner_id: Option<Uuid>,
     owner_username: Option<String>,
@@ -185,10 +198,12 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
          v.version, v.scopes, \
          v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
          u.id AS bot_id, u.username, u.display_name, u.avatar_id, \
-         a.agent, a.made, a.developer_id, i.trying, g.owner_id, o.username AS owner_username, \
+         a.agent, a.made, a.developer_id, i.trying, \
+         w.agents_stop_id IS NOT NULL AS stopped, g.owner_id, o.username AS owner_username, \
          o.display_name AS owner_name, o.avatar_id AS owner_avatar \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
+         JOIN workspaces w ON w.id = i.workspace_id \
          JOIN users u ON u.id = i.bot_id LEFT JOIN agents g ON g.installation_id = i.id \
          LEFT JOIN users o ON o.id = g.owner_id \
          WHERE t.token_hash = $1",
@@ -240,6 +255,7 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
         made: row.made && !row.agent,
         maker: row.developer_id.map(UserId::from_uuid),
         trying: row.trying,
+        stopped: row.stopped && row.agent,
     })
 }
 

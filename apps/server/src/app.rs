@@ -495,6 +495,8 @@ pub struct AppState {
     pub wave_limiter: Arc<LoginLimiter>,
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
+    /// Stopping agents: of its own, so that no other change uses it up.
+    pub(crate) agent_stop_limiter: Arc<LoginLimiter>,
     pub line_look_limiter: Arc<LoginLimiter>,
     pub outcome_limiter: Arc<LoginLimiter>,
     pub voice_host_limiter: Arc<LoginLimiter>,
@@ -680,6 +682,7 @@ impl AppState {
                 config.reports_per_user.1,
             )),
             change_limiter: Arc::new(LoginLimiter::new(config.changes.0, config.changes.1)),
+            agent_stop_limiter: Arc::new(LoginLimiter::new(AGENT_STOPS.0, AGENT_STOPS.1)),
             line_look_limiter: Arc::new(LoginLimiter::new(
                 config.line_looks_per_user.0,
                 config.line_looks_per_user.1,
@@ -929,6 +932,14 @@ impl AppState {
         limit_unnamed(&self.change_limiter, user)
     }
 
+    /// Count one press of `user`'s that stops agents, or refuse it.
+    pub fn limit_agent_stop(
+        &self,
+        user: yapp_domain::UserId,
+    ) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.agent_stop_limiter, user)
+    }
+
     /// Count one edit or cursor of `user`'s in a doc ([`Config::doc_edits_per_user`]), or
     /// refuse it.
     pub fn limit_doc_edits(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
@@ -1033,6 +1044,9 @@ impl AppState {
 }
 
 /// Count one thing `user` did, or refuse it.
+/// How often one person may stop agents.
+const AGENT_STOPS: (usize, Duration) = (30, Duration::from_secs(60));
+
 fn limit_unnamed(
     limiter: &LoginLimiter,
     user: yapp_domain::UserId,

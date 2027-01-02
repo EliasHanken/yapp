@@ -42,6 +42,8 @@ const SAYS_SO: &str = "The agent says so";
 pub(super) struct Of<'a> {
     pub title: &'a str,
     pub owner: &'a str,
+    /// Who stopped it, if it was: not always its owner.
+    pub stopped_by: &'a str,
 }
 
 /// One line that says what it has to, and hides nothing.
@@ -213,7 +215,7 @@ fn top(of: Of, job: &JobPage) -> PanelRow {
     let (done, all) = (past(job), job.steps.len());
     let more = match (job.how, job.took_s) {
         (JobHow::Waiting, _) => format!("The question is at {}'s computer", of.owner),
-        (JobHow::Stopped, _) => format!("{} stopped it", of.owner),
+        (JobHow::Stopped, _) => format!("{} stopped it", of.stopped_by),
         (JobHow::CutOff, _) => PROGRAM_ENDED.to_owned(),
         (JobHow::Done, Some(seconds)) => format!("It took {}", time(seconds)),
         _ => String::new(),
@@ -371,6 +373,7 @@ mod tests {
     const OF: Of = Of {
         title: "Dark theme",
         owner: "Mira",
+        stopped_by: "Mira",
     };
 
     fn job(how: JobHow) -> JobPage {

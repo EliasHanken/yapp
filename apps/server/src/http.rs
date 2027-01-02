@@ -1359,12 +1359,9 @@ pub async fn edit_message(
         }
     };
     let revision = messaging::Revision {
-        body: text,
         remove: req.remove_attachments,
         gif,
-        components: None,
-        poll: None,
-        notifies: true,
+        ..messaging::Revision::text(text)
     };
     let edited = crate::chat::edit(&state, session.user.id, channel, message, revision).await?;
     if let Some((gifs, id, query)) = shared {

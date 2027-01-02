@@ -8,10 +8,12 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use yapp_domain::{
-    ChannelId, DocId, InstallationId, MAX_DOC_CHANGES_BYTES, MessageId, UserId, WorkspaceId,
+    AgentStopId, ChannelId, DocId, InstallationId, MAX_DOC_CHANGES_BYTES, MessageId, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::agent_doing::SayAgentDoingRequest;
 use yapp_protocol::agent_offer::SayAgentOfferRequest;
+use yapp_protocol::agent_stops::{AgentsGoOnRequest, MyAgentsResponse};
 use yapp_protocol::agent_tabs::{
     AllowTabsRequest, EndTabRequest, JobPage, KeepTabRequest, MakeTabRequest, TabAgentDto,
     TabAgentsResponse,
@@ -25,9 +27,9 @@ use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::making::LinkCodeDto;
 use yapp_protocol::panels::{PanelDto, SetPanelResponse};
 
-use super::{NewAgent, doing, offers};
+use super::{NewAgent, doing, offers, stops};
 use crate::app::AppState;
-use crate::apps::bot::AgentOrBot;
+use crate::apps::bot::{AgentOrBot, EvenStopped};
 use crate::apps::panels::jobs;
 use crate::auth::AuthedSession;
 use crate::docs;
@@ -42,6 +44,9 @@ const MAX_CHANGES_BODY: usize = MAX_DOC_CHANGES_BYTES * 6 + 4 * 1024;
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/workspaces/{id}/agents", get(list).post(make))
+        .route("/v1/workspaces/{id}/agents/stop", post(stop_here))
+        .route("/v1/workspaces/{id}/agents/go-on", post(go_on))
+        .route("/v1/agents/stop", get(mine).post(stop_mine))
         .route("/v1/agents/{bot}/link", post(link))
         .route("/v1/agents/{bot}/places", put(let_in))
         .route("/v1/agents/{bot}/places/docs/{doc}", delete(take_out))
@@ -66,6 +71,7 @@ pub(crate) fn bot_routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(docs::MAX_BODY_BYTES)),
         )
         .route("/v1/bot/offer", put(say_offer))
+        .route("/v1/bot/stops/{id}", post(says_stopped))
         .route("/v1/bot/docs/{id}", get(page))
         .route("/v1/bot/docs/{id}/readers", get(page_readers))
         .route("/v1/bot/channels/{id}/readers", get(channel_readers))
@@ -93,11 +99,65 @@ async fn list(
     Path(workspace): Path<String>,
 ) -> Result<Json<AgentsResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let agents = super::list(&state, session.user.id, workspace).await?;
-    Ok(Json(AgentsResponse {
-        agents,
-        stopped: None,
-    }))
+    super::list(&state, session.user.id, workspace)
+        .await
+        .map(Json)
+}
+
+async fn mine(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<MyAgentsResponse>, AppError> {
+    stops::mine(&state, session.user.id).await.map(Json)
+}
+
+async fn stop_mine(
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> Result<Json<MyAgentsResponse>, AppError> {
+    let actor = session.user.id;
+    state.limit_agent_stop(actor)?;
+    to_the_end(async move { stops::stop_mine(&state, actor).await })
+        .await
+        .map(Json)
+}
+
+async fn stop_here(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<Json<AgentsResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let actor = session.user.id;
+    state.limit_agent_stop(actor)?;
+    to_the_end(async move { stops::stop_here(&state, actor, workspace).await })
+        .await
+        .map(Json)
+}
+
+async fn go_on(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+    body: Result<Json<AgentsGoOnRequest>, JsonRejection>,
+) -> Result<Json<AgentsResponse>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    let Json(req) = body.map_err(json_error)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(async move { stops::go_on(&state, actor, workspace, req.stop).await })
+        .await
+        .map(Json)
+}
+
+async fn says_stopped(
+    State(state): State<AppState>,
+    EvenStopped(bot): EvenStopped,
+    Path(stop): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let stop = parse_id::<AgentStopId>(&stop)?;
+    stops::answers(&state, &bot, stop).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn make(
@@ -315,7 +375,7 @@ async fn set_tab(
 
 async fn end_tab(
     State(state): State<AppState>,
-    AgentOrBot(bot): AgentOrBot,
+    EvenStopped(bot): EvenStopped,
     Path((channel, order)): Path<(String, String)>,
     body: Result<Json<EndTabRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
@@ -362,7 +422,7 @@ async fn say_doing(
 
 async fn doing_is_over(
     State(state): State<AppState>,
-    AgentOrBot(bot): AgentOrBot,
+    EvenStopped(bot): EvenStopped,
     Path((channel, order)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
     let job = (

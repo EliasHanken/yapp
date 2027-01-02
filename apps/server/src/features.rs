@@ -8,12 +8,12 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, AGENTS_WAYS, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS,
-    DOCS_TREE, DOING, EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD, GAMES_NAMES,
-    GAMES_PROGRAM, GAMES_SCORE, GAMES_TABLE, GAMES_TOGETHER, INBOX, KEYS, LINES_LIVE, MODERATION,
-    ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD,
-    TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN,
-    VOICE_PING, VOICE_REACT, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
+    ACCOUNT, AGENTS_STOP, AGENTS_WAYS, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS,
+    DM_REQUESTS, DOCS_TREE, DOING, EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD,
+    GAMES_NAMES, GAMES_PROGRAM, GAMES_SCORE, GAMES_TABLE, GAMES_TOGETHER, INBOX, KEYS, LINES_LIVE,
+    MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SHARE_SECOND,
+    SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_COMPANY, VOICE_HOST,
+    VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -115,6 +115,7 @@ pub struct ClientFeatures {
     pub docs_tree: bool,
     /// `agents.ways.v1`: an agent's program that goes by what its owner chose with an order.
     pub agents_ways: bool,
+    pub agents_stop: bool,
 }
 
 impl ClientFeatures {
@@ -156,6 +157,7 @@ impl ClientFeatures {
             games_score: named(GAMES_SCORE),
             docs_tree: named(DOCS_TREE),
             agents_ways: named(AGENTS_WAYS),
+            agents_stop: named(AGENTS_STOP),
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),
