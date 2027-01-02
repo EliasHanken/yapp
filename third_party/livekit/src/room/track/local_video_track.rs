@@ -455,25 +455,27 @@ impl LocalVideoTrack {
 
     /// YAPP: send at most `max_bitrate` bits and `max_framerate` pictures a second from now on,
     /// instead of what it was published with. For a track of one layer; does nothing if it's so
-    /// already, or isn't sent yet.
-    pub fn limit_to(&self, max_bitrate: u64, max_framerate: f64) -> RoomResult<()> {
+    /// already, or isn't sent yet. Returns whether it's being sent: not while nobody watches it.
+    pub fn limit_to(&self, max_bitrate: u64, max_framerate: f64) -> RoomResult<bool> {
         let Some(transceiver) = self.transceiver() else {
-            return Ok(());
+            return Ok(false);
         };
         let sender = transceiver.sender();
         let _changing = self.parameters.lock();
         let mut params = sender.parameters();
         let Some(layer) = params.encodings.first_mut() else {
-            return Ok(());
+            return Ok(false);
         };
+        let active = layer.active;
         let limits = (Some(max_bitrate), Some(max_framerate));
         if (layer.max_bitrate, layer.max_framerate) == limits {
-            return Ok(());
+            return Ok(active);
         }
         (layer.max_bitrate, layer.max_framerate) = limits;
         sender
             .set_parameters(params)
-            .map_err(|e| RoomError::Internal(format!("failed to set sender parameters: {}", e)))
+            .map_err(|e| RoomError::Internal(format!("failed to set sender parameters: {}", e)))?;
+        Ok(active)
     }
 
     /// Applies publishing-layer quality state for end-to-end tests.

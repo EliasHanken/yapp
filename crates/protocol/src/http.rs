@@ -972,6 +972,10 @@ pub struct MessageDto {
     /// every copy of the message, and gone once deleted. Older apps ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<Box<crate::play_cards::PlayCardDto>>,
+    /// What its author, a bot, asks a yes for (`asks.v1`). On every copy of the message, and gone
+    /// once deleted. Older apps show the text, which says to update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<crate::asks::AskDto>>,
     /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
     /// Left out means "this doesn't say", as for `reactions`: live frames for new and
     /// edited messages leave it out, and `link_card.changed` follows.

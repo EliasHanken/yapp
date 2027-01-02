@@ -32,6 +32,18 @@ tables=$(pg psql --dbname="$PG_URL" --tuples-only --no-align \
 }
 
 pg pg_restore --no-owner --no-privileges --exit-on-error --dbname="$PG_URL" < "$from/db.dump"
+# What a bot asked before the backup, and a yes it didn't fetch, may have been answered or used since
+# (ADR-0016, "What ends an ask"). A role that was taken away since is back: whoever isn't the owner
+# waits a day before they can say yes to a bot. A backup from before asks has none of this.
+pg psql --dbname="$PG_URL" --quiet -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+DO $$ BEGIN
+    IF to_regclass('public.app_asks') IS NOT NULL THEN
+        UPDATE app_asks SET state = CASE state WHEN 'open' THEN 'stopped' ELSE 'void' END,
+            over_at = clock_timestamp(), untold = true WHERE state IN ('open', 'yes');
+        UPDATE memberships SET role_since = clock_timestamp() WHERE role <> 'owner';
+    END IF;
+END $$;
+SQL
 mkdir -p "$YAPP_DATA_DIR"
 tar -C "$YAPP_DATA_DIR" -xzf "$from/files.tar.gz"
 echo "restored $from"
