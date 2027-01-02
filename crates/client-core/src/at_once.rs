@@ -5,8 +5,9 @@
 //! is always the server's word, and what's shown is that with your changes over it. So a
 //! refusal goes back by forgetting the change, whatever others did meanwhile stays, and a
 //! restart leaves nothing half done. What waits for a connection (`waiting`, #1249) is the one
-//! kind that's on the disk: it's only here until it's kept there. The answer, or the live news of your own change, is
-//! stored before the change is forgotten, so nothing flickers in between.
+//! kind that's on the disk: it's only here until it's kept there. The answer, or the live
+//! news of your own change, is stored before the change is forgotten, so nothing flickers in
+//! between.
 //!
 //! Only for what can be taken back: never deleting, permissions, or removing people.
 
