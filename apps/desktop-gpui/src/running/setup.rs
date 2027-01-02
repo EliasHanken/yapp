@@ -77,6 +77,7 @@ impl RunPanel {
             cx.subscribe(&page, |this, _, event, cx| match event {
                 AppsEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
                 AppsEvent::Changed => cx.emit(RunEvent::AppsChanged),
+                AppsEvent::AgentsHere(ws) => cx.emit(RunEvent::AgentsHere(*ws)),
                 AppsEvent::Opened => this.frame.inner.opened(),
                 AppsEvent::OpenPanel(channel, key) => {
                     cx.emit(RunEvent::OpenPanel(*channel, key.clone()))

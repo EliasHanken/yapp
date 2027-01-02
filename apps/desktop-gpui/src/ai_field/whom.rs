@@ -14,6 +14,7 @@ use yapp_protocol::http::UserDto;
 use crate::blocking::shown_name;
 use crate::composer::ComposeTarget;
 use crate::shell::Shell;
+use crate::stop_agents::here::who_and_when;
 
 /// Whom each channel's field asks, or asked before it went back to the chat.
 #[derive(Default)]
@@ -73,16 +74,20 @@ impl Shell {
 
     /// Why the agent that the field asks can't be asked, as far as that's known: what's sent
     /// while nobody knows is still for that one.
-    pub(super) fn why_cant_ask(&self) -> Option<String> {
+    pub(crate) fn why_cant_ask(&self) -> Option<String> {
         let asked = self.asks_agent()?;
         let channel = self.channel?;
         let workspace = self.workspace_of(channel)?;
         self.agents_here.of(workspace)?;
         let known = self.channel_people.contains_key(&channel);
-        if !known || self.asked_here().is_some() {
+        let stopped = self.agents_here.stopped(workspace).is_some();
+        if !known || (self.asked_here().is_some() && !stopped) {
             return None;
         }
         let name = shown_name(asked);
+        if let Some(stopped) = self.agents_here.stopped(workspace) {
+            return Some(who_and_when(stopped, self.client.user_id()));
+        }
         let is_off = (self.agents_here.one(workspace, asked.id)).is_some_and(|agent| agent.off);
         Some(match is_off {
             true => format!("{name} is switched off"),

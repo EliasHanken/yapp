@@ -1,9 +1,11 @@
 //! "Stop all your agents" (`agents.stop.v1`, ADR-0022, 20): what each of them does ends, in every
 //! community, until you write its next order. It's in the search, on your own card and on a key,
-//! which asks first, as a key may be hit by a slip.
+//! which asks first, as a key may be hit by a slip. [`here`] is for a community's.
 //!
 //! The sheet says how it stands with each, and **never more than is known**: that an agent
 //! stopped is its program's own word, and one that stays silent may still be at work.
+
+pub(crate) mod here;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -17,6 +19,7 @@ use gpui::{
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::WorkspaceId;
 use yapp_protocol::agent_stops::{AgentStopHow, MyAgentDto};
+use yapp_protocol::http::UserDto;
 
 use crate::ball::{Pattern, State, ball};
 use crate::blocking::shown_name;
@@ -43,7 +46,7 @@ const WIDE: f32 = 460.0;
 pub(crate) struct Dismiss;
 
 /// How it stands, as it's said at the end of an agent's line.
-fn word(how: AgentStopHow) -> &'static str {
+pub(crate) fn word(how: AgentStopHow) -> &'static str {
     match how {
         AgentStopHow::Asked => "Telling it…",
         AgentStopHow::Stopping => "Stopping…",
@@ -56,7 +59,7 @@ fn word(how: AgentStopHow) -> &'static str {
 }
 
 /// The same for a screen reader, which gets to what's under the list only later.
-fn said(how: AgentStopHow) -> &'static str {
+pub(crate) fn said(how: AgentStopHow) -> &'static str {
     match how {
         AgentStopHow::NoAnswer => "Hasn't answered, it may still be at work",
         _ => word(how),
@@ -106,6 +109,102 @@ fn what_now(all: &[AgentStopHow]) -> Option<&'static str> {
 /// One that was never told isn't known to have stopped.
 fn how(agent: &MyAgentDto) -> AgentStopHow {
     (agent.stop.as_ref()).map_or(AgentStopHow::Unknown, |stop| stop.how)
+}
+
+/// A line for `bot`, with `under` its name. `called` is who it is for a screen reader. Nothing is said
+/// at the end of it without `how`.
+fn row(
+    bot: &UserDto,
+    called: String,
+    under: Option<String>,
+    how: Option<AgentStopHow>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    let line = match how {
+        Some(how) => format!("{called}: {}", said(how)),
+        None => called,
+    };
+    let colour: Hsla = match how {
+        Some(AgentStopHow::NoAnswer | AgentStopHow::Off | AgentStopHow::Unknown) => c.danger,
+        Some(AgentStopHow::SaysStopped) => c.text,
+        _ => c.muted,
+    };
+    let side = AvatarSize::Beside.px();
+    let moves = match how.as_ref().is_some_and(is_on_its_way) {
+        true => State::Working,
+        false => State::Idle,
+    };
+    div()
+        .id(SharedString::from(format!("stops-{}", bot.id)))
+        .role(Role::ListItem)
+        .aria_label(SharedString::from(line))
+        .flex()
+        .items_center()
+        .gap(Theme::space(3))
+        .py(Theme::space(2))
+        .child(ball("ball", Pattern::Even, Some(moves), side, &c))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(shown_name(bot).to_owned()),
+                )
+                .children(under.map(|under| {
+                    div()
+                        .truncate()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(under)
+                })),
+        )
+        .children(how.map(|how| div().flex_none().text_color(colour).child(word(how))))
+}
+
+/// The card of a sheet, with its `title`, which is said again as it changes, and its `rows`.
+fn card(
+    label: &'static str,
+    title: SharedString,
+    rows: Vec<Stateful<Div>>,
+    close: Stateful<Div>,
+    focus: &FocusHandle,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    let header = div()
+        .id("stop-agents-title")
+        .role(Role::Status)
+        .aria_label(title.clone())
+        .child(form::dialog_header(title, None, close, t));
+    form::trap_focus(div().id("stop-agents"), focus)
+        .debug_selector(|| "stop-agents".into())
+        .role(Role::Dialog)
+        .aria_label(label)
+        .w(px(WIDE))
+        .p(Theme::space(5))
+        .flex()
+        .flex_col()
+        .gap(Theme::space(4))
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.bg)
+        .text_color(c.text)
+        .text_size(px(t.size.small))
+        .child(header)
+        .when(!rows.is_empty(), |sheet| {
+            sheet.child(
+                div()
+                    .id("stop-agents-list")
+                    .role(Role::List)
+                    .aria_label("Agents")
+                    .children(rows),
+            )
+        })
 }
 
 enum Now {
@@ -224,63 +323,12 @@ impl StopAgents {
         let waited = (cx.background_executor().now()).saturating_duration_since(*since);
         agents.iter().any(moves).then_some(waited)
     }
-
-    fn render_agent(&self, agent: &MyAgentDto) -> Stateful<Div> {
-        let t = self.theme;
-        let c = t.colors;
-        let how = how(agent);
-        let name = shown_name(&agent.bot).to_owned();
-        let place = self.places.get(&agent.workspace_id).cloned();
-        let line = match &place {
-            Some(place) => format!("{name} in {place}: {}", said(how)),
-            None => format!("{name}: {}", said(how)),
-        };
-        let colour: Hsla = match how {
-            AgentStopHow::NoAnswer | AgentStopHow::Off | AgentStopHow::Unknown => c.danger,
-            AgentStopHow::SaysStopped => c.text,
-            _ => c.muted,
-        };
-        let side = AvatarSize::Beside.px();
-        let moves = match is_on_its_way(&how) {
-            true => State::Working,
-            false => State::Idle,
-        };
-        div()
-            .id(SharedString::from(format!("stops-{}", agent.bot.id)))
-            .role(Role::ListItem)
-            .aria_label(SharedString::from(line))
-            .flex()
-            .items_center()
-            .gap(Theme::space(3))
-            .py(Theme::space(2))
-            .child(ball("ball", Pattern::Even, Some(moves), side, &c))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .children(place.map(|place| {
-                        div()
-                            .truncate()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(place)
-                    })),
-            )
-            .child(div().flex_none().text_color(colour).child(word(how)))
-    }
 }
 
 impl Render for StopAgents {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
-        let c = t.colors;
         let (title, rows, line, trouble): (_, Vec<_>, _, _) = match &self.now {
             Now::Asking => ("Stopping your agents…", Vec::new(), None, None),
             Now::Failed(why) => (
@@ -291,7 +339,15 @@ impl Render for StopAgents {
             ),
             Now::Told { agents, stale, .. } => {
                 let hows: Vec<_> = agents.iter().map(how).collect();
-                let rows = agents.iter().map(|agent| self.render_agent(agent));
+                let rows = agents.iter().map(|agent| {
+                    let name = shown_name(&agent.bot);
+                    let place = self.places.get(&agent.workspace_id).cloned();
+                    let called = match &place {
+                        Some(place) => format!("{name} in {place}"),
+                        None => name.to_owned(),
+                    };
+                    row(&agent.bot, called, place, Some(how(agent)), &t)
+                });
                 let rows = rows.collect();
                 let stale =
                     (stale.as_ref()).map(|why| format!("{why} This is how they stood before."));
@@ -307,38 +363,7 @@ impl Render for StopAgents {
             button::primary_button("stop-agents-again", "Try again", true, &t)
                 .on_click(cx.listener(|this, _, _, cx| this.tell(cx)))
         });
-        form::trap_focus(div().id("stop-agents"), &self.focus)
-            .debug_selector(|| "stop-agents".into())
-            .role(Role::Dialog)
-            .aria_label(LABEL)
-            .w(px(WIDE))
-            .p(Theme::space(5))
-            .flex()
-            .flex_col()
-            .gap(Theme::space(4))
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.bg)
-            .text_color(c.text)
-            .text_size(px(t.size.small))
-            .child(
-                // Said again as it changes.
-                div()
-                    .id("stop-agents-title")
-                    .role(Role::Status)
-                    .aria_label(title)
-                    .child(form::dialog_header(title, None, close, &t)),
-            )
-            .when(!rows.is_empty(), |sheet| {
-                sheet.child(
-                    div()
-                        .id("stop-agents-list")
-                        .role(Role::List)
-                        .aria_label("Your agents")
-                        .children(rows),
-                )
-            })
+        card(LABEL, title.into(), rows, close, &self.focus, &t)
             .children(trouble.map(|why| problem(why, &t)))
             .children(line.map(|line| note(line, &t)))
             .child(

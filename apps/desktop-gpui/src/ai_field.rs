@@ -299,6 +299,12 @@ impl Shell {
             self.ai_field.menu.dismiss();
         }
         self.follow_asked(cx);
+        // While they're stopped nothing can be asked here, so it has to be heard when that ends.
+        let here = self.channel.and_then(|channel| self.workspace_of(channel));
+        let stopped = here.filter(|here| self.agents_here.stopped(*here).is_some());
+        if let Some(here) = stopped.filter(|_| asked.is_some()) {
+            self.agents_are_drawn(here, cx);
+        }
         self.settle_stops();
         self.ai_field.menu.settle(window, cx);
         let now = (self.channel, asked);

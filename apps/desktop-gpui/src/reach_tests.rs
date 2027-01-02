@@ -818,6 +818,10 @@ openings! {
     },
     CrashReport => |s, window, cx| s.pretend_crash(window, cx),
     StopAgents => |s, window, cx| s.stop_agents(window, cx),
+    AgentsHere => |s, window, cx| {
+        let (workspace, _) = s.workspace_and_standing().expect("a workspace");
+        s.open_agents_here(workspace, window, cx)
+    },
 }
 
 /// Fill what only a server could: who's in a workspace, and who's kept out of a channel.
