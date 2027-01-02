@@ -308,7 +308,7 @@ async fn without_its_bot_nobody_plays_it_and_saves_stay_until_its_removed(pool: 
     switch(false).await;
     assert_eq!(players(), 0, "switched off there");
     assert_eq!(listed().await, (vec![], true));
-    assert_eq!(sits().await, StatusCode::CONFLICT);
+    assert_eq!(sits().await, StatusCode::FORBIDDEN);
     switch(true).await;
     assert_eq!(listed().await, (vec![ws], true));
     assert_eq!(sits().await, StatusCode::OK);

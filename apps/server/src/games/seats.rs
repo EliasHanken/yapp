@@ -307,7 +307,7 @@ async fn ensure_goes_on(
         .fetch_one(conn)
         .await?;
     match paused {
-        true => Err(AppError::Conflict("this game is paused here")),
+        true => Err(AppError::GamePaused),
         false => Ok(()),
     }
 }

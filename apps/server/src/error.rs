@@ -36,6 +36,10 @@ pub enum AppError {
     /// The community turned playing together off (`games.together.v1`).
     #[error("games are turned off in this community's channels")]
     GamesOff,
+    /// Whoever runs the community paused this game there. `forbidden`, as above: an app shows
+    /// the words of such a refusal, and takes a `conflict` here for a full channel.
+    #[error("this game is paused here")]
+    GamePaused,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
     /// It has as many accounts as it takes (`--max-accounts`). `conflict`, whose message apps
@@ -258,9 +262,10 @@ impl AppError {
             AppError::UnsupportedMediaType(_) => ErrorCode::InvalidRequest,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
             AppError::WrongPassword => ErrorCode::WrongPassword,
-            AppError::Forbidden | AppError::LimitedHere(_) | AppError::GamesOff => {
-                ErrorCode::Forbidden
-            }
+            AppError::Forbidden
+            | AppError::LimitedHere(_)
+            | AppError::GamesOff
+            | AppError::GamePaused => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
             AppError::InvalidRecovery => ErrorCode::InvalidRecovery,
             AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
@@ -326,6 +331,7 @@ impl AppError {
             | AppError::Forbidden
             | AppError::LimitedHere(_)
             | AppError::GamesOff
+            | AppError::GamePaused
             | AppError::PrivateOnly
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)

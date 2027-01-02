@@ -14,7 +14,7 @@ use yapp_protocol::bot_gateway::close as bot_close;
 use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto, ProgramHears};
 use yapp_protocol::game_seats::SeatGameDto;
 use yapp_protocol::games::{GameKind, GameListResponse};
-use yapp_protocol::http::ErrorBody;
+use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_server::apps::panels::Whose;
 use yapp_server::games::tables::{OTHERS, OURS, Served, Whose as WhoseProgram};
 use yapp_server::hub::WantedTable;
@@ -373,9 +373,11 @@ async fn a_game_paused_in_a_community_is_played_everywhere_else(pool: PgPool) {
     assert_eq!(hub.players_in(e.general), [], "not a moment later");
     assert_eq!(hub.players_in(e.c.s.b_general), [carol.user]);
     let r = e.try_sit(&bob, e.general, None).await;
-    assert_eq!(r.status(), StatusCode::CONFLICT);
+    // As when a community turned games off: an app shows such a refusal's own words.
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
     let said: ErrorBody = r.json().await.unwrap();
-    assert!(said.error.message.contains("paused"), "{said:?}");
+    assert_eq!(said.error.code, ErrorCode::Forbidden);
+    assert_eq!(said.error.message, "this game is paused here");
     // A conversation is no community's.
     let with = json!({ "user_ids": [alice.user] });
     let r = e.c.post_json(&bob.token, "/v1/dms", &with);
