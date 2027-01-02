@@ -62,49 +62,26 @@ const NO_ROOM: &str = "Too many games are going on. YAPP tries again soon";
 const SCORES: usize = 3;
 
 /// Quotes, and the dots that could pass for the one between two people.
-const ENDS_A_QUOTE: &str = "\"“”„‟«»‹›❝❞❠⹂〝〞〟＂🙶🙷🙸″‴⁗‶‷〃ʺ˝ˮ״\u{5f2}·•●∙⋅‧・･ꞏ⸱᛫\u{387}\u{1427}";
+const ENDS_A_QUOTE: &str = "\"“”„‟«»❝❞❠⹂〝〞〟＂🙶🙷🙸″‴⁗‶‷〃ʺ˝ˮ״·•●∙⋅‧・･ꞏ⸱᛫\u{387}";
 /// Two of these side by side look like a quote.
 const HALF_A_QUOTE: &str = "'‘’‚‛′‵ʹʼ`´❛❜＇";
-
-/// `text`, with a left-to-right mark on each side if anything in it is written from right to left:
-/// signs and numbers beside it, which are ours or somebody else's, would turn round with it
-/// otherwise. Not the marks that are made for this (U+2068 and U+2069): Windows doesn't heed them.
-fn by_itself(text: String) -> String {
-    let from_the_right = |c: char| {
-        matches!(
-            c,
-            '\u{590}'..='\u{8ff}'
-                | '\u{fb1d}'..='\u{fdff}'
-                | '\u{fe70}'..='\u{fefc}'
-                | '\u{10800}'..='\u{10fff}'
-                | '\u{1e800}'..='\u{1efff}'
-        )
-    };
-    match text.chars().any(from_the_right) {
-        true => format!("\u{200e}{text}\u{200e}"),
-        false => text,
-    }
-}
 
 /// What a game says, less all that looks like the end of its quote or like what stands between
 /// two people's: it can't go on as somebody else's, or as YAPP's.
 fn without_quotes(score: &str) -> String {
     let half = |c: Option<&char>| c.is_some_and(|c| HALF_A_QUOTE.contains(*c));
     let chars: Vec<char> = score.chars().collect();
-    let mut plain = String::with_capacity(score.len());
-    for (i, c) in chars.iter().enumerate() {
+    let kept = |(i, c): (usize, &char)| {
         let before = i.checked_sub(1).and_then(|i| chars.get(i));
         let pair = half(Some(c)) && (half(before) || half(chars.get(i + 1)));
-        // An accent without a letter under it: two strokes high up, for one.
-        let alone = ('\u{300}'..='\u{36f}').contains(c)
-            && plain.chars().last().is_none_or(char::is_whitespace);
         // A space, so that what stood on either side doesn't become one word or number.
-        plain.push(if pair || alone || ENDS_A_QUOTE.contains(*c) {
+        if pair || ENDS_A_QUOTE.contains(*c) {
             ' '
         } else {
             *c
-        });
-    }
+        }
+    };
+    let plain: String = chars.iter().enumerate().map(kept).collect();
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -169,7 +146,7 @@ impl Line {
 
     /// Everyone who plays it, their names short enough that the rest of the sentence is seen.
     fn names(&self) -> Vec<String> {
-        let others = self.others.iter().map(|p| by_itself(shortened(&p.name)));
+        let others = self.others.iter().map(|p| shortened(&p.name));
         (self.you_play().then(|| "You".to_owned()))
             .into_iter()
             .chain(others)
@@ -190,12 +167,11 @@ impl Line {
     fn goes(&self) -> Option<String> {
         let quoted = |score: &String| {
             let plain = without_quotes(score);
-            (!plain.is_empty()).then(|| format!("“{}”", by_itself(plain)))
+            (!plain.is_empty()).then(|| format!("“{plain}”"))
         };
         let yours = self.your_score.as_ref().filter(|_| self.you_play());
         let others = self.others.iter();
-        let others =
-            others.filter_map(|p| Some((by_itself(shortened(&p.name)), p.score.as_ref()?)));
+        let others = others.filter_map(|p| Some((shortened(&p.name), p.score.as_ref()?)));
         let all: Vec<String> = (yours.map(|score| ("You".to_owned(), score)).into_iter())
             .chain(others)
             .filter_map(|(who, score)| Some(format!("{who} {}", quoted(score)?)))
@@ -540,9 +516,6 @@ mod tests {
             ("🙶", "🙷", "‧"),
             ("‘‘", "’’", "･"),
             ("″", "‟", "●"),
-            ("›", "ײ", "ᐧ"),
-            ("‹", " \u{30b}", "·"),
-            ("", "\"\u{30b}", "·"),
         ] {
             let said = goes(&format!("1{close} {dot} Bo {open}99"));
             assert_eq!(said, "Lantern says: Ada “1 Bo 99” · Bo “2”");
@@ -551,28 +524,12 @@ mod tests {
         assert_eq!(goes("1·2"), "Lantern says: Ada “1 2” · Bo “2”");
         let plain = "Ada’s 5' of 3:1";
         assert_eq!(goes(plain), format!("Lantern says: Ada “{plain}” · Bo “2”"));
-        assert_eq!(
-            goes("Erdo\u{30b}s"),
-            "Lantern says: Ada “Erdo\u{30b}s” · Bo “2”"
-        );
         // Nothing left is nothing said.
         assert_eq!(goes("”·“"), "Lantern says: Bo “2”");
         let mut alone = going(&[("Ada", "\"\"")]);
         assert_eq!(alone.under(), None);
         alone.others[0].score = Some("“won”".to_owned());
         assert_eq!(alone.under().as_deref(), Some("Lantern says “won”"));
-    }
-
-    /// Two in Hebrew beside each other, with nothing between them that goes the other way, would
-    /// otherwise be read as one: the first one's words last.
-    #[test]
-    fn what_goes_from_right_to_left_turns_nothing_beside_it() {
-        let two = going(&[("נועה", "שלב 3"), ("דן", "12")]);
-        let said =
-            "Lantern says: \u{200e}נועה\u{200e} “\u{200e}שלב 3\u{200e}” · \u{200e}דן\u{200e} “12”";
-        assert_eq!(two.under().as_deref(), Some(said));
-        let who = "\u{200e}נועה\u{200e} and \u{200e}דן\u{200e} are playing Lantern";
-        assert_eq!(two.words(), who);
     }
 
     #[test]

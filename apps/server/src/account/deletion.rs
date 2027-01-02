@@ -15,7 +15,7 @@ use std::time::Duration;
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, DocId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocId, InstallationId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 
 use crate::app::AppState;
@@ -245,6 +245,8 @@ pub async fn round(state: &AppState) -> Result<(), AppError> {
 
 /// What was removed with an account, for after its transaction commits.
 struct Purged {
+    /// The installations whose bot has no token now.
+    bots: Vec<InstallationId>,
     /// Who saw the account, told of its new name.
     sharers: Vec<UserId>,
     /// Stored bytes of its pictures, stickers and unsent uploads.
@@ -304,6 +306,7 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     tx.commit().await?;
     tracing::info!(%user, "account deleted");
 
+    crate::apps::tokens::ended(state, &purged.bots).await;
     for key in &purged.objects {
         if let Err(e) = state.objects.delete(&key.to_string()).await {
             tracing::warn!(error = %e, object = %key, "deleting a deleted account's file failed");
@@ -434,13 +437,25 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
     crate::games::players::forget(&mut *tx, user, None).await?;
     let exports = super::export::remove_for(&mut *tx, user).await?;
     let friends = crate::friends::forget(&mut *tx, user).await?;
+    // Anyone could make an account with these, whoever made them. Their other links went with their
+    // places above.
+    sqlx::query(
+        "UPDATE invites SET revoked_at = now() WHERE created_by = $1 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     // Last: whoever stops an app, or writes down that an ask is over, holds the channel, the app
     // and where it's installed before the ask, and some of the above needs those.
+    // Only now that the account is emptied, and not as they ask for it: until then they can come back,
+    // and others rely on those bots and webhooks. Their bots' open asks end with the tokens.
+    let bots = super::end_ways_in(&mut *tx, user).await?.bots;
     sqlx::query("UPDATE app_asks SET answer_says = NULL WHERE answered_by = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
     Ok(Purged {
+        bots,
         sharers,
         objects,
         exports,

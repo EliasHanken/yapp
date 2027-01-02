@@ -18,6 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::apps::agents::orders::{self, Choice};
 use crate::apps::asks::{self, CheckedAsk};
 use crate::apps::components::Components;
 use crate::apps::outbox;
@@ -285,6 +286,8 @@ pub struct Content {
     released: bool,
     /// How much of its thread its author had seen.
     seen: Seen,
+    /// What its author chose with it, where it's an order to an agent of theirs.
+    choice: Option<Choice>,
 }
 
 impl Content {
@@ -308,6 +311,7 @@ impl Content {
             may_hold: false,
             released: false,
             seen: Seen::All,
+            choice: None,
         }
     }
 
@@ -381,7 +385,7 @@ impl Content {
     }
 
     /// One the word filter may hold for review (beta slice 5b), if it's text alone:
-    /// anything with files, a GIF, a poll, a title or a forwarded mark is blocked
+    /// anything with files, a GIF, a poll, a title, a forwarded mark or a choice is blocked
     /// instead, as the held list keeps text only.
     pub fn holdable(self) -> Self {
         Content {
@@ -393,6 +397,11 @@ impl Content {
     /// Written when its author had `seen` that much of its thread.
     pub fn having_seen(self, seen: Seen) -> Self {
         Content { seen, ..self }
+    }
+
+    /// An order, with what its author chose.
+    pub(crate) fn with_choice(self, choice: Option<Choice>) -> Self {
+        Content { choice, ..self }
     }
 
     /// A held message a moderator released: not screened or gated again, and its author
@@ -429,6 +438,7 @@ impl Content {
             && self.ask.is_none()
             && self.title.is_none()
             && self.forwarded.is_none()
+            && self.choice.is_none()
     }
 
     /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
@@ -623,6 +633,13 @@ async fn post_within(
             || row.forwarded.is_some() != content.forwarded.is_some()
             || (content.event.is_some() && row.event.is_none())
             || (content.play.is_some() && row.play.is_none())
+            || !orders::is_with(
+                &mut *tx,
+                MessageId::from_uuid(row.id),
+                content.choice.as_ref(),
+            )
+            .await
+            .map_err(PostError::App)?
         {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
@@ -648,11 +665,32 @@ async fn post_within(
             inboxes,
         }));
     }
+    // Before anything is counted or held: what's refused here was never there.
+    let ordered = match &content.choice {
+        None => None,
+        Some(choice) => {
+            let order = orders::Order {
+                author,
+                channel,
+                body: &content.body,
+                reply_to: content.reply_to,
+                is_read: content.in_channel() && content.poll.is_none(),
+            };
+            let agent = orders::check(&mut *tx, &order, choice).await;
+            Some((agent.map_err(PostError::App)?, choice))
+        }
+    };
     // Sent again after it was held: held still, not held twice (beta slice 5b).
     if let Some(held) = crate::word_filter::held::replay(&mut *tx, author, client_message_id)
         .await
         .map_err(PostError::App)?
     {
+        // What's held has no choice, so this is another one.
+        if content.choice.is_some() {
+            return Err(PostError::App(AppError::InvalidRequest(
+                "client_message_id reused".to_owned(),
+            )));
+        }
         return Ok(PostOutcome::Held(Box::new(held)));
     }
     if blocks::blocks_direct(&mut *tx, author, channel)
@@ -767,6 +805,11 @@ async fn post_within(
     .execute(&mut *tx)
     .await?;
     attach(&mut *tx, id, author, channel, &content.attachments).await?;
+    if let Some((agent, choice)) = ordered {
+        orders::keep(&mut *tx, id, agent, choice)
+            .await
+            .map_err(PostError::App)?;
+    }
     match (&content.title, content.thread_root) {
         // A post: its title, and its activity starting at its own time.
         (Some(title), _) => {

@@ -1984,26 +1984,12 @@ fn a_page_is_heard_where_its_seen_and_on_the_way_there_only_if_it_just_opened() 
     state.wish(Some(general));
     assert_eq!(state.stay_of(den.game), None);
 
-    // The answer about the den comes only after Play was pressed for #general.
-    state.wish(Some(den));
-    let late = Ok(GameSeatDto {
-        table: Some(GameTableId::new()),
-        ..seat(me, den, 5)
-    });
-    state.wish(Some(general));
-    state.sat(me, den, late);
-    assert_eq!(
-        state.stay_of(den.game),
-        None,
-        "its page is still at the den"
-    );
-
     // Closed and opened again it comes from nowhere.
     state.wish(None);
     state.forget_table(den.game);
     state.wish(Some(general));
     let opened = state.stay_of(den.game).unwrap();
-    assert!(opened.is_at(sits(&mut state, general, 6)));
+    assert!(opened.is_at(sits(&mut state, general, 5)));
 }
 
 // ---- the table -------------------------------------------------------------------------

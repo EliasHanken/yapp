@@ -24,6 +24,7 @@
 
 pub mod abilities;
 pub mod acp;
+pub mod allows;
 pub mod alone;
 pub mod at_home;
 pub mod board;
@@ -60,6 +61,7 @@ mod made_up_program;
 pub mod marks;
 pub mod mcp;
 pub mod notes;
+pub mod offers;
 pub mod orders;
 pub mod outside;
 pub mod own;
@@ -67,6 +69,7 @@ pub mod own_git;
 pub mod pace;
 pub mod pages;
 pub mod place;
+pub mod plans;
 pub mod results;
 pub mod said;
 pub mod settings;
@@ -83,6 +86,7 @@ pub mod tools;
 pub mod trust;
 pub mod unused;
 pub mod wants;
+pub mod ways;
 pub mod words;
 #[cfg(unix)]
 pub mod worker;

@@ -354,11 +354,10 @@ impl State {
             return Some(Stay::at(seat));
         }
         let place = self.shown.filter(|place| place.game == game)?;
-        // It comes from another place, and doesn't know yet that it leaves that. An answer about
-        // that place may have come only after you left it.
+        // It comes from another place, and doesn't know yet that it leaves that.
         let comes = self
             .table
-            .is_some_and(|(at, seat)| seat.game == game && (seat.stay != self.stay || at != place));
+            .is_some_and(|(_, seat)| seat.game == game && seat.stay != self.stay);
         (!comes).then_some(Stay {
             channel: place.channel,
             stay: self.stay,

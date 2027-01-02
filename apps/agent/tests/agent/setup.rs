@@ -170,6 +170,18 @@ impl Env {
         panic!("it never said {part}: {last:?}");
     }
 
+    /// Alice's agent `name` as she sees it, with what she may choose.
+    pub async fn offer(&self, name: &str) -> Value {
+        let at = format!(
+            "http://{}/v1/workspaces/{}/agents",
+            self.server.addr, self.ws
+        );
+        let all = send("GET", &at, &self.session, None).await;
+        let mut all = all["agents"].as_array().unwrap().iter();
+        let its = all.find(|one| one["bot"]["username"] == name);
+        its.unwrap().clone()
+    }
+
     /// Alice deletes `page`.
     pub async fn deletes(&self, page: &str) {
         let at = format!("http://{}/v1/docs/{page}", self.server.addr);

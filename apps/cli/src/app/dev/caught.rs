@@ -275,6 +275,9 @@ impl Replays {
             edited_at: None,
             deleted: false,
             forwarded: false,
+            way: None,
+            model: None,
+            effort: None,
             components,
         }
     }

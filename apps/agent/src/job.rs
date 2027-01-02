@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
+use yapp_bot::types::AgentWay;
 use yapp_domain::MessageId;
 
 use crate::own::{Kind, Own};
@@ -48,6 +49,15 @@ pub struct Job {
     /// Something can be looked at already.
     pub ready: Option<Theirs>,
     pub result: Option<Outcome>,
+    /// What was really done of it: answered, planned or built. None: from before there was a choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<AgentWay>,
+    /// The id of the model that did it, where that's another than the one that it should have been.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The id of how hard that one thought, where it's another than it should have been.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// What was really checked. **Never from the AI's own word.** Nothing here checks yet.
     pub checks: Vec<Check>,
 }
@@ -119,6 +129,9 @@ impl Job {
             steps: Vec::new(),
             ready: None,
             result: None,
+            way: None,
+            model: None,
+            effort: None,
             checks: Vec::new(),
         }
     }

@@ -204,6 +204,9 @@ impl ClientHandle {
             poll: None,
             silent: false,
             thread_read_seq: None,
+            way: None,
+            model: None,
+            effort: None,
         };
         // The word filter refuses files, never holds them for a moderator.
         let message = match self.shared.api.post_message(channel, &request).await {

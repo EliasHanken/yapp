@@ -9,6 +9,7 @@ use yapp_domain::{
     WorkspaceId,
 };
 
+use crate::agent_offer::AgentWay;
 use crate::look::LookDto;
 use crate::panels::PageProblem;
 use crate::profile::StatusTextDto;
@@ -836,6 +837,20 @@ pub struct PostMessageRequest {
     /// server without `inbox.v1` refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_read_seq: Option<Seq>,
+    /// For an order to one agent of your own: what it does with it, of what it offers in this channel
+    /// ([`AgentDto::ways`](crate::agents::AgentDto::ways)). The agent's program is told, and nobody
+    /// else: it's on no message that the server sends to people, no edit changes it and no forwarded
+    /// copy has it. Any other message with it is refused. A server without `agents.ways.v1` refuses
+    /// the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<AgentWay>,
+    /// The same for the model, by its id. Without it, the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The same for how hard it thinks: the id of one of that model's
+    /// [`efforts`](crate::agent_offer::AgentModelDto::efforts). Without it, the model's usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// A GIF picked from the server's GIF provider, to send: its id, and the search that
