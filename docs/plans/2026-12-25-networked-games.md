@@ -417,6 +417,25 @@ token and one connection, and a second one throws the first out. Two helpers wou
   gives a sign every 5 s, and we notice when two are missing. What wasn't saved is gone: save first, then answer.
 - **Bo's program on Tove's computer can do what Tove can,** like any download. We say so before the first start.
 
+**As built** (#701, the first part): a panel's `panel.toml` may have a part for the game, and one helper keeps both with one
+link.
+
+```toml
+run = ["python3", "panel.py"]
+every = "1m"
+
+[game]
+run = ["python3", "game.py"]
+```
+
+- **The program reads and writes the words of section 3,** a line of JSON each, on its input and output. One more is there:
+  `{"away":true}`, when the line to the tables is gone and nobody hears it. What's for its maker goes to its errors.
+- **Its line lives as long as it does,** so the server knows at once when it stops, and the helper keeps nothing of the game.
+  Started again, after 1 s and up to a minute if it goes on stopping, it hears every table anew.
+- **When all stops,** its input closes, and on Mac and Linux it gets the system's sign too. It has 3 seconds to save.
+- **Not yet:** the right `games` for an app made in YAPP, starting both from YAPP itself (which asks before it starts a
+  program, and knows of one), a game without a panel, and the new name.
+
 ## 7. Full screen, its own window, and the pointer
 
 **Full screen: the window, not the page.** A page's own full screen stays off (`locks/mac.rs`): there it could pass for
@@ -791,8 +810,8 @@ gives a program lines to read and write, as for panels (section 6).
 
 - **Pause** at once: tables end with "Tove has paused Small Blocks". Panels stay and say so. **Go on** undoes it.
   *(Built first, for #708: Pause is the app's "Disable" under another name, so nothing new is stored. Everybody gets up at
-  once, and whoever presses Play reads that it's paused. Still to come: the sentence on the screen of those who sat there, and
-  beside the button what Pause does. Uninstalling the app undoes the pause, for a game whose program isn't official: so a
+  once and reads that it's paused, and so does whoever presses Play. What Pause does is said over the
+  button. Still to come: who paused it, which the log has. Uninstalling the app undoes the pause, for a game whose program isn't official: so a
   community keeps such a game out only while its app stays there, paused. "Not this game here" can come the day somebody
   asks for it.)*
 - **Remove** asks first: "Small Blocks and its page in #games go. What it wrote in the chat stays. People's progress is on

@@ -373,6 +373,9 @@ fn a_game_is_paused_and_goes_on(cx: &mut TestAppContext) {
         same.count()
     };
     assert_eq!((called("Pause Poll"), called("Disable Poll")), (1, 1));
+    let does = "Pause: everyone who plays Poll here gets up, and nobody can play it here until \
+                you press Go on.";
+    tree.explains(&[does]);
 
     let mut paused = chess.clone();
     paused.enabled = false;
@@ -389,6 +392,7 @@ fn a_game_is_paused_and_goes_on(cx: &mut TestAppContext) {
     let tree = a11y_tree::tree(cx);
     assert!(tree.has("Button", "Go on with Poll"));
     tree.labelled("Poll (bot), version 1.0.0, Paused");
+    assert_eq!(tree.times_said(does), 0, "it's paused already");
 }
 
 #[gpui::test]

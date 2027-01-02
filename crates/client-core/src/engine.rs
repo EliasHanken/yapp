@@ -1275,7 +1275,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::GameLeft {
             user_id,
             channel_id,
+            paused: false,
         } => Seats::hear(sh, Heard::Left(user_id, channel_id)),
+        ServerFrame::GameLeft {
+            user_id,
+            channel_id,
+            paused: true,
+        } => Seats::hear(sh, Heard::Paused(user_id, channel_id)),
         ServerFrame::PanelLines {
             channel_id,
             installation_id,
