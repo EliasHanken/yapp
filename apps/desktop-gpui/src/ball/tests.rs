@@ -286,6 +286,53 @@ fn a_change_comes_to_its_end_where_nobody_sees_it() {
     assert_eq!(much, [1.0, 0.0]);
 }
 
+/// How far it is to the next dot that's seen, over all of the ball's round.
+fn gaps(pattern: Pattern) -> f32 {
+    let dots = dots(State::Idle, &small(pattern), 0.0);
+    let seen: Vec<super::V> = (dots.iter().filter(|dot| dot.light > 0.3))
+        .map(|dot| dot.at)
+        .collect();
+    let all = (-20..=20).flat_map(|x| (-20..=20).map(move |y| [x, y].map(|v| v as f32 / 21.0)));
+    let round: Vec<f32> = all
+        .filter(|[x, y]| x.hypot(*y) < 0.95)
+        .map(|[x, y]| {
+            let far = seen.iter().map(|at| (at[0] - x).hypot(at[1] - y));
+            far.fold(f32::MAX, f32::min)
+        })
+        .collect();
+    round.iter().sum::<f32>() / round.len() as f32
+}
+
+/// In the field, in a menu and beside a name it's a round ball full of dots, for every agent.
+#[test]
+fn at_rest_every_agents_ball_is_full() {
+    let most = Pattern::FULL.map(gaps).into_iter().fold(0.0, f32::max);
+    for broken in [
+        Pattern::Groups,
+        Pattern::Clumps,
+        Pattern::Belt,
+        Pattern::Circles,
+    ] {
+        let its = gaps(broken);
+        assert!(its > most, "{broken:?}: {its}, and {most} in those at rest");
+    }
+    let mut found = Vec::new();
+    for _ in 0..2_000 {
+        let agent = yapp_domain::UserId::new();
+        let its = Pattern::of(agent);
+        assert!(Pattern::FULL.contains(&its), "{its:?}");
+        assert_ne!(its, Pattern::of_helpers(agent));
+        if !found.contains(&its) {
+            found.push(its);
+        }
+    }
+    assert_eq!(
+        found.len(),
+        Pattern::FULL.len(),
+        "each of them is somebody's"
+    );
+}
+
 /// Everybody sees an agent in the same pattern, also in a later version: it's how it's known.
 #[test]
 fn an_agent_keeps_its_pattern() {

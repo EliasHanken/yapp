@@ -4,56 +4,56 @@
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, canvas,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_protocol::http::UserDto;
 
+use super::BALL;
+use super::mood::{End, Mood};
 use super::words::soft_words;
 use crate::ball::State;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
+use crate::segmented::{LOW, LOW_CORNER, low_ground};
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, ring_around};
 use crate::ui::tooltip::{Tips as _, Tooltip};
 
-/// How high the pills' row is, with the room over it, and how high a pill is.
-pub(crate) const PILLS: f32 = 46.0;
-const PILL: f32 = 36.0;
-/// The ball in a pill.
-const BALL: f32 = 24.0;
+/// Between the field's edge, without its line, and the pills on top.
+const PAD: f32 = 9.0;
+/// How high the pills' row is, with the room over it.
+pub(crate) const PILLS: f32 = PAD + LOW;
 
-/// A pill, for its caller to fill.
+/// What the agent is asked with, for its caller to fill. Without a ground, as what can't be
+/// pressed has none.
 fn pill(id: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
         .min_w_0()
-        .h(px(PILL))
-        .pl(px(8.0))
-        .pr(px(14.0))
+        .h(px(LOW))
+        .px(px(8.0))
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .rounded_full()
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .bg(t.colors.fill)
-        .text_size(px(t.size.body))
+        .gap(px(5.0))
+        .rounded(px(LOW_CORNER))
+        .text_size(px(t.size.small))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.colors.text)
 }
 
 impl Shell {
-    /// The pills on top: whom it asks, and where that runs if it's known.
+    /// What's on top: whom it asks, and where that runs if it's known. There's nothing to choose
+    /// of the second yet, so those are words and no button.
     pub(crate) fn render_pills(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let asked = self.asks_agent();
         let agent = asked.or_else(|| self.ai_field.whom.before(self.channel?))?;
         let row = div()
             .h(px(PILLS))
-            .pt(px(PILLS - PILL))
-            .px(px(10.0))
+            .pt(px(PAD))
+            .px(px(PAD))
             .flex()
             .gap(px(6.0))
             .child(self.steps_in(self.render_asked(agent, cx), 0));
@@ -63,7 +63,8 @@ impl Shell {
                 .role(Role::Label)
                 .aria_value(says.clone())
                 .tip(Tooltip::builder(says, self.theme))
-                .child(icon(Icon::Screen, 18.0, self.theme.colors.soft))
+                .text_color(self.theme.colors.soft)
+                .child(icon(Icon::Screen, 15.0, self.theme.colors.soft))
                 .child(div().min_w_0().truncate().child(place));
             self.steps_in(pill.into_any_element(), 2)
         });
@@ -76,38 +77,37 @@ impl Shell {
         Some(label.into())
     }
 
-    /// The agent that's asked, as its ball and its name, and the menu of the others if you've
-    /// more than one here.
+    /// The agent that's asked, as its ball and its name. It opens the menu of your agents
+    /// ([`super::menu`]), also where there's only this one.
     fn render_asked(&self, agent: &UserDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let name = shown_name(agent).to_owned();
         let ball = self.agents_ball("asked", agent.id, BALL);
         let chip = pill("ask-agent", &t)
+            .bg(low_ground(&t))
             .child(div().flex_none().child(ball))
             .child(
                 div()
                     .min_w_0()
                     .child(soft_words("asked-name", name.clone())),
             );
-        let others = self.agents_to_ask().into_iter();
-        let others = others.filter(|other| other.bot.id != agent.id).count();
         // In words what its ball shows.
         let does = self.agent_does(agent.id);
         let does = does.map_or(String::new(), |(_, does)| format!(". {does}"));
         let chip = chip.tip(Tooltip::builder(format!("{name}{does}"), t));
-        let chip = match others > 0 && self.asks_agent().is_some() {
+        let chip = match self.asks_agent().is_some() {
             false => chip
                 .role(Role::Label)
                 .aria_value(SharedString::from(format!("Asks {name}"))),
             true => chip
                 .role(Role::Button)
-                .aria_label(SharedString::from(format!("Ask {name}. Choose another")))
+                .aria_label(SharedString::from(format!("Ask {name}. Your agents")))
                 .map(reachable)
                 .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
-                .focus_visible(|s| s.border_color(c.focus_ring))
-                .child(icon(Icon::Unfold, 14.0, c.soft))
+                .hover(|s| s.bg(c.fill))
+                .focus_visible(|s| s.shadow(ring_around(&c)))
+                .child(icon(Icon::Unfold, 12.0, c.soft))
                 .on_click(cx.listener(|this, click, window, cx| {
                     this.ai_field.menu.button_clicked((), click, window, cx);
                     this.look_at_your_agents(cx);
@@ -115,7 +115,13 @@ impl Shell {
                 })),
         };
         let menu = self.render_agents_menu(cx);
-        let both = div().relative().min_w_0().child(chip).children(menu);
+        let home = self.ai_field.home.clone();
+        let home = canvas(move |at, _, _| home.set(Some(at)), |_, _, _, _| {});
+        let both = div().relative().min_w_0();
+        let both = both
+            .child(home.absolute().size_full())
+            .child(chip)
+            .children(menu);
         both.into_any_element()
     }
 
@@ -126,15 +132,15 @@ impl Shell {
         let place = div()
             .id("sent-to")
             .tip(Tooltip::builder(name.clone(), t))
-            .h(px(PILL))
+            .h(px(LOW))
             .min_w_0()
-            .px(px(10.0))
+            .px(px(9.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .text_size(px(t.size.body))
+            .gap(px(4.0))
+            .text_size(px(t.size.small))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(icon(Icon::Channel, 16.0, t.colors.soft))
+            .child(icon(Icon::Channel, 15.0, t.colors.soft))
             .child(div().min_w_0().truncate().child(name));
         self.steps_in(place.into_any_element(), 5)
     }
@@ -159,7 +165,14 @@ impl Shell {
                     Some(format!("{}: {does}", shown_name(agent)))
                 });
                 let heard = does.map_or_else(|| says.clone(), SharedString::from);
+                let mark = self.render_mark();
+                let strong = mark.is_some();
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(strong, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .children(mark)
                     .id("how-it-goes")
                     .debug_selector(|| "how-it-goes".into())
                     .role(Role::Label)
@@ -215,22 +228,63 @@ impl Shell {
             let says = format!("{why}. What you write stays here");
             return Some((says.into(), c.warning));
         }
+        let name = shown_name(agent);
+        if self.asked_mood() == Mood::Needs {
+            // Where the question is, its work in the chat says.
+            return Some((format!("{name} needs your yes").into(), c.text));
+        }
         if let Some((state, _)) = self.agent_does(agent.id) {
             let says = match state {
-                State::YourYes => "It waits for you.",
-                _ => "It's working.",
+                State::Reasoning => format!("{name} thinks."),
+                _ => format!("{name} is at work."),
             };
             let says = match self.stops_now(cx) {
                 true => format!("{says} Stop works at any moment."),
-                false => says.to_owned(),
+                false => says,
             };
             return Some((says.into(), c.muted));
         }
         let connected = self.asked_here().is_none_or(|agent| agent.connected);
-        (!connected).then(|| {
-            let says = format!("{} isn't connected", shown_name(agent));
+        if !connected {
+            let says = format!("{name} isn't connected");
             let says = format!("{says}. It takes this if it's back within ten minutes");
-            (says.into(), c.warning)
+            return Some((says.into(), c.warning));
+        }
+        self.how_it_ended().map(|end| {
+            let says = match end {
+                End::Done => format!("{name} is done. It's in the chat"),
+                End::Answered => format!("{name} answered in the chat"),
+            };
+            (says.into(), c.text)
         })
+    }
+
+    /// What stands before the line while it waits for you, or as it's done: the light's colour
+    /// never says it alone.
+    fn render_mark(&self) -> Option<AnyElement> {
+        let c = self.theme.colors;
+        if self.why_cant_ask().is_some() {
+            return None;
+        }
+        let side = px(16.0);
+        let mark = match self.asked_mood() {
+            Mood::Needs => div()
+                .debug_selector(|| "needs-you".into())
+                .rounded_full()
+                .bg(c.warning)
+                .text_color(c.raised)
+                .text_size(px(12.0))
+                .line_height(side)
+                .font_weight(FontWeight::BOLD)
+                .text_center()
+                .child("!"),
+            Mood::Done => div().debug_selector(|| "is-done".into()).child(icon(
+                Icon::Check,
+                side.into(),
+                c.text,
+            )),
+            _ => return None,
+        };
+        Some(mark.flex_none().size(side).into_any_element())
     }
 }

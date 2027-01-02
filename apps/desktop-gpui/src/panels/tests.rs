@@ -5,6 +5,7 @@
 mod adding;
 mod beside;
 mod chart;
+mod ended;
 mod in_chat;
 mod jobs;
 mod lines;
