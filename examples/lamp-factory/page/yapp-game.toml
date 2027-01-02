@@ -3,5 +3,5 @@ maker = "YAPP"
 version = "1"
 licence = "Apache-2.0 OR MIT"
 by_keyboard = true
-# The app its program connects as: yours, when it's yours.
-app = "yapp.example.lamps"
+# The app its program connects as. Put the id of your own here (README.md, step 2).
+app = "you.lamps"

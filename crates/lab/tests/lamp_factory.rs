@@ -3,6 +3,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::Cell;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -61,7 +62,13 @@ impl Game {
     }
 
     fn hears(&mut self, word: Value) {
-        writeln!(self.to.as_mut().unwrap(), "{word}").unwrap();
+        self.hears_line(word.to_string().as_bytes());
+    }
+
+    fn hears_line(&mut self, line: &[u8]) {
+        let to = self.to.as_mut().unwrap();
+        to.write_all(line).unwrap();
+        to.write_all(b"\n").unwrap();
     }
 
     /// These sit at the table now.
@@ -206,6 +213,74 @@ fn a_page_that_cheats_gets_no_further_than_quick_hands() {
 }
 
 #[test]
+fn it_counts_no_faster_than_hands_can_also_for_who_gets_up_and_sits_down() {
+    let (folder, ada) = (folder(), GamePlayerId::random());
+    let mut game = Game::starts(&folder);
+    for _ in 0..5 {
+        game.here(&[(1, Some(ada))]);
+        game.says(1, json!({ "press": 100 }));
+        game.here(&[]);
+    }
+    game.here(&[(1, Some(ada))]);
+    // 30 at once, and 15 a second: with a second to spare for a slow computer.
+    let lit = game.tells(1, |_| true)["lit"].as_u64().unwrap();
+    assert!((30..=60).contains(&lit), "{lit}");
+    for _ in 0..5 {
+        game.says(1, json!({ "press": 100 }));
+    }
+    let heard = Cell::new(0);
+    let now = game.tells(1, |m| {
+        heard.set(heard.get() + m["heard"].as_u64().unwrap());
+        heard.get() == 500
+    });
+    let more = now["lit"].as_u64().unwrap() - lit;
+    assert!(more <= 30, "{more}");
+}
+
+/// What a page says is a stranger's. One line must not end the listening for everybody.
+#[test]
+fn a_line_it_cant_read_is_left_out_and_it_goes_on() {
+    let (folder, ada) = (folder(), GamePlayerId::random());
+    let mut game = Game::starts(&folder);
+    game.here(&[(1, Some(ada)), (2, None)]);
+    // Deep enough for every Python: some give up after a few thousand, others take more.
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let deep = format!(r#"{{"say":{{"table":"{TABLE}","from":2,"m":{deep}}}}}"#);
+    for line in [deep.as_bytes(), b"{ half a li", b"", b"\"\xff\xfe\""] {
+        game.hears_line(line);
+    }
+    game.says(1, json!({ "press": 3 }));
+    game.says(2, json!({ "press": 4 }));
+    game.tells(1, |m| m["lit"] == 3);
+    game.stops();
+}
+
+#[test]
+fn a_machines_lamps_are_saved_now_and_then_and_at_the_end() {
+    let (folder, ada) = (folder(), GamePlayerId::random());
+    played(&folder, &[(ada, 100)]);
+    let file = folder.path().join("factory.json");
+    let lit = || {
+        let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept["players"][ada.to_string()]["lit"].as_u64().unwrap()
+    };
+    let mut game = Game::starts(&folder);
+    game.here(&[(1, Some(ada))]);
+    game.says(1, json!({ "buy": "machines" }));
+    game.tells(1, |m| m["machines"] == 1);
+    let saved = lit();
+    let told = game.tells(1, |m| m["lit"].as_u64() >= Some(saved + 2));
+    assert_eq!(lit(), saved, "not the whole file each second");
+    // What's pressed is saved before it's told.
+    game.says(1, json!({ "press": 1 }));
+    let pressed = game.tells(1, |m| m["heard"] == 1);
+    assert!(lit() > told["lit"].as_u64().unwrap());
+    let last = game.tells(1, |m| m["lit"].as_u64() > pressed["lit"].as_u64());
+    game.stops();
+    assert!(lit() >= last["lit"].as_u64().unwrap());
+}
+
+#[test]
 fn a_machine_lights_lamps_while_they_sit_there() {
     let (folder, ada) = (folder(), GamePlayerId::random());
     played(&folder, &[(ada, 100)]);
@@ -253,16 +328,25 @@ fn the_panel_has_the_ten_best_by_their_numbers() {
 }
 
 #[test]
-fn a_file_it_cant_read_is_kept_beside_the_new_one() {
-    let folder = folder();
-    let file = folder.path().join("factory.json");
-    std::fs::write(&file, "{ half a fi").unwrap();
-    let mut game = Game::starts(&folder);
-    game.here(&[(1, Some(GamePlayerId::random()))]);
-    game.says(1, json!({ "press": 1 }));
-    game.tells(1, |m| m["lit"] == 1);
-    let aside = std::fs::read_to_string(folder.path().join("factory.json.broken")).unwrap();
-    assert_eq!(aside, "{ half a fi");
+fn a_file_it_cant_use_is_kept_beside_the_new_one() {
+    for wrong in [
+        "{ half a fi",
+        "[]",
+        "{}",
+        r#"{"players": []}"#,
+        r#"{"players": {"a": 7}}"#,
+        r#"{"players": {"a": {"lit": 1, "lamps": 1, "machines": 0}}}"#,
+        r#"{"players": {"a": {"lit": "1", "lamps": 1, "hands": 1, "machines": 0}}}"#,
+    ] {
+        let folder = folder();
+        std::fs::write(folder.path().join("factory.json"), wrong).unwrap();
+        let mut game = Game::starts(&folder);
+        game.here(&[(1, Some(GamePlayerId::random()))]);
+        game.says(1, json!({ "press": 1 }));
+        game.tells(1, |m| m["lit"] == 1);
+        let aside = std::fs::read_to_string(folder.path().join("factory.json.broken")).unwrap();
+        assert_eq!(aside, wrong);
+    }
 }
 
 /// The game window has no internet: a page that wants something from it would be broken.

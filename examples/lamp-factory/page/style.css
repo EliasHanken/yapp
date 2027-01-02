@@ -8,7 +8,6 @@
   --quiet: light-dark(#4d676c, #9db6b5);
   --line: light-dark(#9fb5b3, #3d5f67);
   --glow: light-dark(#f0a818, #ffcb52);
-  --on-glow: #2b1d00;
 }
 
 * {

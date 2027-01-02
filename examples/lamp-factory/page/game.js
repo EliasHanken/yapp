@@ -3,8 +3,8 @@
 "use strict";
 
 const WIRE = 20;
-// How often presses go to the program, in milliseconds. It takes them together.
-const TELL_EVERY = 250;
+// How long presses are gathered before they go to the program, in milliseconds.
+const GATHER = 250;
 
 const at = (id) => document.getElementById(id);
 const number = (n) => Math.floor(n).toLocaleString("en");
@@ -16,6 +16,8 @@ let answers = false;
 // Presses it hasn't been told of, and those it hasn't answered.
 let untold = 0;
 let unheard = 0;
+// Set while presses are gathered. Nothing wakes the page when nobody presses.
+let gathering = null;
 
 /** Whether what you press counts: you sit at a table, and the program is there. */
 const counts = () => Boolean(window.yapp?.me && window.yapp.program && answers);
@@ -46,7 +48,9 @@ function draw() {
   at("lamps").textContent = lamps(has);
   dim(at("light"), !open);
   at("who").textContent =
-    mine?.guest ? "You're a guest, so this is gone when you get up, and you're not on the list." : "";
+    mine?.guest
+      ? "You're a guest, so this is gone when you get up or the factory closes, and you're not on the list."
+      : "";
   const shop = [
     ["hands", mine?.hands_cost, `${lamps((mine?.hands ?? 1) + 1)} with each press`],
     ["machines", mine?.machine_costs, `Lights ${lamps((mine?.machines ?? 0) + 1)} a second while you're here`],
@@ -67,6 +71,8 @@ function say(text) {
 }
 
 function tell() {
+  clearTimeout(gathering);
+  gathering = null;
   if (!untold || !counts()) return;
   window.yapp.say({ press: untold }, "program");
   unheard += untold;
@@ -94,6 +100,7 @@ function hear(message, from) {
 at("light").addEventListener("click", () => {
   if (!counts()) return;
   untold += 1;
+  gathering ??= setTimeout(tell, GATHER);
   at("light").classList.add("on");
   setTimeout(() => at("light").classList.remove("on"), 120);
   draw();
@@ -117,7 +124,6 @@ for (const [what, got] of [
 }
 
 at("wire").append(...Array.from({ length: WIRE }, () => document.createElement("li")));
-setInterval(tell, TELL_EVERY);
 window.yapp?.hear(hear);
 say(counts() ? "" : why());
 draw();
