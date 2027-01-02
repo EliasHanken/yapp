@@ -239,11 +239,14 @@ impl WebhooksPage {
                     .gap(Theme::space(2))
                     .child(
                         div()
+                            .debug_selector(|| "webhook-name".to_owned())
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(t.size.body))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(w.name.clone()),
                     )
-                    .child(pill::bot_tag(false, &t))
+                    .child(pill::bot_tag(false, &t).flex_none())
                     .child(
                         div()
                             .flex_1()

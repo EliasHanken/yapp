@@ -525,6 +525,24 @@ fn going_back_while_its_being_made_looks_again(cx: &mut TestAppContext) {
     assert_eq!(reloads_after(true), 1);
 }
 
+/// Once a letter was left for each line of what it does, beside its name and Remove.
+#[gpui::test]
+fn what_yapps_own_bot_does_has_the_rows_whole_width(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| p.from_yapp = offered(true, vec![whos_in()]));
+    view.update(cx, |p, cx| {
+        p.installations = Remote::Loaded(vec![installed(&whos_in_as(p))]);
+        cx.notify();
+    });
+    for wide in [280.0, 900.0] {
+        cx.simulate_resize(gpui::size(gpui::px(wide), gpui::px(600.0)));
+        cx.run_until_parked();
+        let says = cx.debug_bounds("from-yapp-says").expect("drawn");
+        assert!(says.size.width > gpui::px(wide * 0.8), "{wide}: {says:?}");
+        let remove = cx.debug_bounds("from-yapp-remove").expect("drawn");
+        assert!(remove.right() < gpui::px(wide), "{wide}: {remove:?}");
+    }
+}
+
 /// The page on a server that takes "right" for the password, and what that was sent.
 struct Asking<'a> {
     view: gpui::Entity<AppsPage>,

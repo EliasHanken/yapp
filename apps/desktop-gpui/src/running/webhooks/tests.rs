@@ -451,3 +451,15 @@ fn one_without_a_url_says_so_and_gets_one(cx: &mut TestAppContext) {
     assert!(run_jobs_until(&rt, cx, shown));
     assert!(sent.lock().unwrap()[0].0.ends_with("/regenerate"));
 }
+
+#[gpui::test]
+fn a_long_name_stays_inside_its_card(cx: &mut TestAppContext) {
+    let channel = ChannelId::new();
+    let mut hook = github(channel);
+    hook.name = "A webhook whose name is as long as a name may be, which is 64".into();
+    let (_, cx, _rt) = page(cx, channel, vec![hook]);
+    cx.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(600.0)));
+    cx.run_until_parked();
+    let name = cx.debug_bounds("webhook-name").expect("drawn");
+    assert!(name.right() < gpui::px(300.0), "{name:?}");
+}
