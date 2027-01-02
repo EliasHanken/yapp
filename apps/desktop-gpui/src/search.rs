@@ -345,7 +345,7 @@ enum ServerSearch {
     /// Not connected: only what's on this computer is found.
     OnlyHere,
     Waiting,
-    /// Answered; there may be `more` messages, older than those it gave.
+    /// Answered; there may be `more` messages than are listed.
     Done {
         more: bool,
     },
@@ -770,7 +770,7 @@ impl SearchOverlay {
         let in_time = |m: &MessageDto| since.is_none_or(|since| unix_ms(m.created_at) >= since);
         // Older ones than these are too old as well, if one of them is.
         let more = page.has_more && page.messages.iter().all(in_time);
-        self.server = ServerSearch::Done { more };
+        let fitting = page.messages.iter().filter(|m| in_time(m)).count();
         let found = page.messages.into_iter().filter_map(|m| {
             // The server doesn't know `when:`; its hits are the newest, so the recent ones
             // are among them.
@@ -794,6 +794,9 @@ impl SearchOverlay {
             })
         });
         let found: Vec<Hit> = found.collect();
+        // One whose channel isn't known here isn't listed.
+        let more = more || found.len() < fitting;
+        self.server = ServerSearch::Done { more };
         let chosen = self.selected;
         self.arrivals = take_server_messages(&mut self.hits, &mut self.selected, found);
         // It may have gone down, out of sight.
