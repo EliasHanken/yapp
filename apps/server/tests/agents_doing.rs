@@ -695,6 +695,21 @@ async fn it_ends_when_the_agent_may_not_run(pool: PgPool) {
     hears(&mut app, &[(w.order, None)]).await;
 }
 
+/// Its owner ends its token alone, in the list of what works without signing in.
+#[sqlx::test]
+async fn it_ends_with_the_agents_token(pool: PgPool) {
+    let w = AtWork::new(pool).await;
+    let (a, id) = (&w.a, w.agent.dto.installation_id);
+    let mut app = a.app(&a.alice, true).await;
+    texts(&mut app).await;
+    let key = format!("/v1/account/keys/bots/{id}");
+    a.changed_by(&a.bob, Method::DELETE, &key, json!({})).await;
+    hears(&mut app, &[(w.order, None)]).await;
+    assert_eq!(a.held(), 0);
+    let more = a.say(&w.agent, w.general, w.order, json!({ "kind": "editing" }));
+    assert_eq!(more.await.status(), StatusCode::UNAUTHORIZED);
+}
+
 /// The agent or its owner is kept out of the channel, or may not write there.
 #[sqlx::test]
 async fn it_ends_where_the_agent_may_not_be(pool: PgPool) {

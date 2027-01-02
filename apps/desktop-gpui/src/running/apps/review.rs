@@ -312,6 +312,8 @@ mod tests {
             needs_newer_server: false,
             official: false,
             made_by: None,
+            needs_token: false,
+            sends_to: None,
         }
     }
 

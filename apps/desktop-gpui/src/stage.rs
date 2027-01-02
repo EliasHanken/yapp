@@ -422,6 +422,7 @@ impl Shell {
             }
             _ => None,
         };
+        let nobody_yet = self.render_nobody_yet(channel, voice_room);
         let element = match folded {
             true => stage
                 .px(Theme::space(4))
@@ -429,10 +430,14 @@ impl Shell {
                 .flex_row()
                 .items_center()
                 .gap(Theme::space(3))
-                .child(self.render_stage_strip(channel, &people, cx))
-                .children(declined)
                 .flex_wrap()
-                .when(mode == StageMode::Preview, |d| d.child(div().flex_1()))
+                .map(|d| match nobody_yet {
+                    Some(words) => d.child(words),
+                    None => d
+                        .child(self.render_stage_strip(channel, &people, cx))
+                        .children(declined)
+                        .when(mode == StageMode::Preview, |d| d.child(div().flex_1())),
+                })
                 .child(self.render_call_controls(
                     mode,
                     bar_place,

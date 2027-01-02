@@ -364,6 +364,7 @@ pub struct Shell {
     pub(crate) hearing: crate::listen_together::Hearing,
     /// The presses on what fills the main area.
     pub(crate) large_press: crate::watch_and_talk::Presses,
+    pub(crate) closer: crate::watching::closer::Closer,
     /// Where the bars at the top of the main area ended when last drawn.
     pub(crate) bars_end: Rc<Cell<gpui::Pixels>>,
     /// What a toast keeps clear of.
@@ -442,8 +443,6 @@ pub struct Shell {
     /// Files picked or dropped to go with the next message.
     /// The ⇧⌘J palette, while it's open (#165).
     pub(crate) actions: Option<crate::composer_palette::ActionsPalette>,
-    /// The press that closed the palette, and whose it was.
-    pub(crate) actions_closed_by: crate::popover::ClosingPress<ComposeTarget>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
     /// Which of the drafts' files are pictures that can be shown.
@@ -612,6 +611,7 @@ pub struct Shell {
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
     /// What you sent, on its way to its row.
     pub(crate) landings: crate::landing::Landings,
+    pub(crate) still_sending: crate::still_sending::StillSending,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -698,6 +698,8 @@ impl Shell {
             cx.observe_global::<crate::text_input::YouWrote>(|this, _| {
                 this.game_inside.you_did_something()
             }),
+            // A key that's a command never comes to the listeners of the page.
+            cx.observe_keystrokes(|this, _, _, cx| this.you_are_here(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
@@ -895,6 +897,7 @@ impl Shell {
             listen_menu: crate::ui::menu::ContextMenu::new(cx),
             hearing: Default::default(),
             large_press: Default::default(),
+            closer: Default::default(),
             bars_end: Rc::default(),
             toast_room: Default::default(),
             ring_clock: Default::default(),
@@ -956,7 +959,6 @@ impl Shell {
             window_active: window.is_window_active(),
             motion_checked: None,
             actions: None,
-            actions_closed_by: Default::default(),
             pasted: HashMap::new(),
             draft_pictures: Default::default(),
             parked_drafts: Default::default(),
@@ -1032,6 +1034,7 @@ impl Shell {
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             landings: Default::default(),
+            still_sending: Default::default(),
             stepped_in: Default::default(),
             side_panel: Default::default(),
             beside: crate::beside_chat::BesideChat::new(cx),
@@ -1785,6 +1788,7 @@ impl Shell {
         }
         self.channel = Some(channel);
         self.landings.cut_short();
+        self.still_sending.forget();
         self.ai_field_elsewhere(cx);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
@@ -2304,6 +2308,7 @@ impl Shell {
         }
         self.profile_card.set_theme(theme, cx);
         self.retheme_requests(cx);
+        self.retheme_question(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
         self.retheme_sounds(cx);
@@ -3827,6 +3832,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| {
                 this.game_inside.you_did_something();
+                this.you_are_here(cx);
                 this.talk_key_down(ev, cx);
             }))
             .capture_key_up(cx.listener(|this, ev, _, cx| {
@@ -3863,6 +3869,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
                 this.escape_or_leave_page(window, cx)
             }))
+            .on_key_down(cx.listener(Self::closer_key))
             .on_action(
                 cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {
                     this.step_control(true, window, cx)
@@ -4226,7 +4233,8 @@ impl Render for Shell {
                                     self.workspaces.len(),
                                     self.channel.is_some(),
                                 ) {
-                                    let welcome = self.render_welcome(cx).into_any_element();
+                                    let welcome =
+                                        self.render_welcome(window, cx).into_any_element();
                                     d.children(banner)
                                         .child(self.with_way_to_sidebar(welcome, cx))
                                 } else if let Some(wide) = for_you {
@@ -4371,7 +4379,7 @@ impl Render for Shell {
             .children(self.news.render())
             .children(self.render_lost_edits(cx))
             .children(self.render_selection_bar(window, cx));
-        let confirm = self.render_confirm(cx);
+        let confirm = self.render_confirm(window, cx);
         let dialog = self.modal.as_ref().filter(|modal| !modal.is_large());
         let dialog = dialog.map(|modal| self.render_modal(modal, window, cx));
         root.children(viewer)

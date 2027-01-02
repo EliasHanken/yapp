@@ -18,7 +18,7 @@ use yapp_protocol::apps::{
     AppDto, AppLogResponse, Approval, BotSelfDto, BotTokenResponse, DeveloperInstallationsResponse,
     InstallAppRequest, InstallAppResponse, InstallationDto, ListAppsResponse,
     ListInstallationsResponse, ManifestUpload, RegisterAppResponse, SetKilledRequest,
-    UpdateAppRequest, WebhookDto, WebhookSecretResponse, WorkspaceAppsResponse,
+    SetWebhookRequest, UpdateAppRequest, WebhookDto, WebhookSecretResponse, WorkspaceAppsResponse,
 };
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
@@ -29,6 +29,7 @@ use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
     InteractionOutcome,
 };
+use yapp_protocol::keys::ProofRequest;
 use yapp_protocol::live_lines::{LinesAnswer, OpenLinesRequest};
 use yapp_protocol::panels::{
     AddPanelRequest, AvailablePanelsResponse, BotPanelsResponse, ChangePanelRequest,
@@ -36,6 +37,7 @@ use yapp_protocol::panels::{
 };
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 
+use crate::account::{Proven, proof_in};
 use crate::app::AppState;
 use crate::apps::app_log::{self, Caller, Refusal};
 use crate::apps::bot::{self, AgentOrBot, BotPrincipal};
@@ -255,10 +257,13 @@ pub async fn install(
     body: Result<Json<InstallAppRequest>, JsonRejection>,
 ) -> Result<Json<InstallAppResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let Json(req) = body.map_err(json_error)?;
+    let Json(mut req) = body.map_err(json_error)?;
     to_the_end(async move {
+        let proven = Proven::check_if_any(&state, &session, req.proof.take()).await?;
+        let (key, who) = (&state.config.two_factor_key, session.signed());
+        let by = (who, proven.as_ref());
         let (installation, token) =
-            installs::install(&state.pool, session.user.id, workspace, &req).await?;
+            installs::install(&state.pool, key, by, workspace, &req).await?;
         state.members_changed(workspace);
         Ok(Json(InstallAppResponse {
             installation,
@@ -349,11 +354,15 @@ pub async fn rotate_token(
     State(state): State<AppState>,
     session: AuthedSession,
     Path(installation): Path<String>,
+    body: Result<Option<Json<ProofRequest>>, JsonRejection>,
 ) -> Result<Json<BotTokenResponse>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
+    let proof = proof_in(body)?;
     to_the_end(async move {
+        let proven = Proven::check(&state, &session, proof).await?;
+        let key = &state.config.two_factor_key;
         let (token, another_holder) =
-            installs::rotate_token(&state.pool, session.user.id, installation).await?;
+            installs::rotate_token(&state.pool, key, &proven, installation).await?;
         // The bot is kept out with whoever holds its token: it may be in other channels now.
         if let Some(workspace) = another_holder {
             state.members_changed(workspace);
@@ -372,7 +381,7 @@ pub async fn uninstall(
     let installation = parse_id::<InstallationId>(&installation)?;
     to_the_end(async move {
         let (workspace, bot, panels) =
-            installs::uninstall(&state.pool, session.user.id, installation).await?;
+            installs::uninstall(&state.pool, session.signed(), installation).await?;
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
         state.members_changed(workspace);
@@ -460,20 +469,26 @@ pub async fn test_event(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// `PUT /v1/apps/{id}/webhook`: the developer sets or clears where events go.
+/// `PUT /v1/apps/{id}/webhook`: the developer sets or clears where events go. Setting it takes
+/// their password.
 pub async fn set_webhook(
     State(state): State<AppState>,
     session: AuthedSession,
     Path(app): Path<String>,
-    body: Result<Json<WebhookDto>, JsonRejection>,
+    body: Result<Json<SetWebhookRequest>, JsonRejection>,
 ) -> Result<Json<WebhookDto>, AppError> {
     let app = parse_id::<AppId>(&app)?;
     let Json(req) = body.map_err(json_error)?;
+    let to = match &req.url {
+        Some(url) => Some((&**url, Proven::check(&state, &session, req.proof).await?)),
+        None => None,
+    };
     let url = registry::set_webhook(
         &state.pool,
-        session.user.id,
+        &state.config.two_factor_key,
+        session.signed(),
         app,
-        req.url.as_deref(),
+        to.as_ref().map(|(url, proven)| (*url, proven)),
         state.config.delivery.development,
     )
     .await?;

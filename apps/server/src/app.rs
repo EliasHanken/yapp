@@ -13,6 +13,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use yapp_protocol::live_lines::LINES_SENT_BYTES;
 
+use crate::account::keys as account_keys;
+use crate::apps::asks;
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
 use crate::apps::official;
@@ -259,6 +261,8 @@ pub struct Config {
     /// How often deleted accounts past their grace period are emptied, and their
     /// messages deleted if they asked (beta slice 7).
     pub account_every: Duration,
+    /// How often apps that are open are looked at whose session another process ended.
+    pub sessions_every: Duration,
     /// Where exports of people's data are built and kept, and how often (beta slice 7).
     pub exports: crate::account::export::ExportConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
@@ -421,6 +425,7 @@ impl Default for Config {
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
             account_every: crate::account::deletion::EVERY,
+            sessions_every: Duration::from_secs(10),
             exports: Default::default(),
             call_join_pause: None,
             two_factor_key: random_two_factor_key(),
@@ -1104,6 +1109,18 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/account/threads", get(http::followed_threads))
         .route("/v1/account/password", post(http::change_password))
+        .route(
+            "/v1/account/keys",
+            get(account_keys::list).delete(account_keys::end_all),
+        )
+        .route(
+            "/v1/account/keys/bots/{installation}",
+            delete(account_keys::end_bot),
+        )
+        .route(
+            "/v1/account/keys/webhooks/{id}",
+            delete(account_keys::end_webhook),
+        )
         .route(
             "/v1/account/profile",
             axum::routing::patch(http::update_profile),
@@ -1908,6 +1925,11 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
         )
         .route("/v1/bot/interactions/{id}/answer", post(apps::bot_answer))
+        .route("/v1/bot/channels/{id}/asks", post(asks::ask))
+        .route(
+            "/v1/bot/asks/{id}",
+            axum::routing::delete(asks::own::take_back),
+        )
         .route(
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
@@ -2111,6 +2133,7 @@ async fn spawn_inner(
     crate::rooms::spawn_keeper(state.clone());
     crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
+    asks::ends::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
     crate::apps::speaking::spawn_clock(state.clone());
@@ -2119,6 +2142,7 @@ async fn spawn_inner(
     crate::apps::panels::jobs::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
+    crate::auth::spawn_looker(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::old_sign_ins::spawn_sweeper(state.clone());

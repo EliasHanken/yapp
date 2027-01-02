@@ -14,6 +14,7 @@ use yapp_protocol::http::UserDto;
 use super::AgentsBeside;
 use crate::a11y_tree;
 use crate::ai_field::made_up::agent;
+use crate::form::testing::run_jobs_until;
 use crate::motion::frames::a_second;
 use crate::shell_fixture::{Opened, open, person, workspace};
 
@@ -179,7 +180,11 @@ fn bots_wait_until_its_known_which_are_agents(cx: &mut TestAppContext) {
     assert!(lines(&mut o, "Apps").is_empty() && lines(&mut o, "Agents").is_empty());
     assert!(!lines(&mut o, "People").is_empty());
     // It couldn't be asked: they're bots, which is all that's known.
-    o.run_jobs();
+    let shell = o.shell.clone();
+    let asked = run_jobs_until(&o.rt, o.cx, |cx| {
+        shell.read_with(cx, |s, _| !s.agents_beside.known.is_empty())
+    });
+    assert!(asked, "the answer never came");
     assert_eq!(lines(&mut o, "Apps").len(), 2);
     let home = o.shell(|s, _, _| s.workspaces[0].id);
     o.shell(|s, _, cx| s.agents_beside_are(home, Ok(agents.to_vec()), cx));

@@ -28,6 +28,7 @@ account 01900000-0000-7000-8000-00000000000b 2026-12-30T17:06:00Z with-messages
 kept    01900000-0000-7000-8000-00000000000b 2026-12-31T08:00:00Z
 ```
 
+`with-messages` is what the person ticked, and `with-messages-and-comments` if their box said that too.
 `account` is the **request**, not the emptying a week later, or the second row above stays open. `kept` is a
 sign-in that called it off. The numbers still belong to a person (and a message's number holds when it was
 written), so the list is personal data too: it's kept as short as the backups, and nobody but root and the

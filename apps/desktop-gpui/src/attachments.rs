@@ -573,6 +573,7 @@ impl Shell {
                                 .over(c.bg)
                                 .framed(c.line)
                                 .build(&t)
+                                .aria_label(SharedString::from(format!("Remove {}", f.name)))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
                                 ),
@@ -819,6 +820,7 @@ impl Shell {
                     "Save…",
                     t,
                 )
+                .aria_label(SharedString::from(format!("Save {}…", file.name)))
                 .on_click(cx.listener(move |this, _, _, cx| this.save_file(save.clone(), cx))),
             )
             .into_any_element()
@@ -922,6 +924,7 @@ impl Shell {
                     .when(!sending, |d| {
                         d.child(
                             icon_button(("draft-file-remove", i), Icon::Close, "Remove file", &t)
+                                .aria_label(SharedString::from(format!("Remove {}", file.name)))
                                 .size(px(22.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_attachment(target, i, cx)

@@ -94,7 +94,7 @@ impl Place {
         let made: RegisterAppResponse = owner.post(&["v1", "apps"], &upload).await.unwrap();
         let place = community(&owner, &self.story).await.unwrap().unwrap();
         let path = ["v1", "workspaces", &place.id.to_string(), "apps"];
-        let ask = as_asked(&made.app).unwrap();
+        let ask = as_asked(&made.app, &self.story.owner().name).unwrap();
         let added: InstallAppResponse = owner.post(&path, &ask).await.unwrap();
         let token = BotToken::new(added.token).unwrap();
         let client = Client::new(&self.address, token).unwrap();

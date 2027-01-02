@@ -759,18 +759,28 @@ async fn asking_for_deletion_signs_this_device_out(pool: PgPool) {
         .unwrap();
 
     let wrong = bob
-        .delete_account("not it", "bob", false)
+        .delete_account("not it", "bob", false, false)
         .await
         .unwrap_err();
     assert!(matches!(wrong, ClientError::WrongPassword), "{wrong:?}");
-    let mistyped = bob.delete_account(PW, "bobby", false).await.unwrap_err();
+    let mistyped = bob
+        .delete_account(PW, "bobby", false, false)
+        .await
+        .unwrap_err();
     assert!(matches!(mistyped, ClientError::Refused(_)), "{mistyped:?}");
 
-    let when = bob.delete_account(PW, "Bob", false).await.unwrap();
+    let when = bob.delete_account(PW, "Bob", false, false).await.unwrap();
     let in_7_days = time::OffsetDateTime::now_utc() + time::Duration::days(7);
     assert!((when - in_7_days).abs() < time::Duration::minutes(1));
     assert!(signed_out(&bob).await, "this device is signed out");
     assert!(signed_out(&phone).await, "and every other");
+    let asked = async || -> (bool, bool) {
+        sqlx::query_as("SELECT delete_messages, delete_comments FROM account_deletions")
+            .fetch_one(&env.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(asked().await, (false, false));
     bob.logout().await.unwrap();
     assert!(
         ClientHandle::restore(env.config(env.origin(), "bob"))
@@ -785,6 +795,10 @@ async fn asking_for_deletion_signs_this_device_out(pool: PgPool) {
         .unwrap();
     assert!(back.take_deletion_cancelled());
     assert!(!back.take_deletion_cancelled());
+
+    // And what goes along is asked for as it was said.
+    back.delete_account(PW, "bob", true, true).await.unwrap();
+    assert_eq!(asked().await, (true, true));
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

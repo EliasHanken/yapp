@@ -1056,6 +1056,11 @@ impl Hub {
         stats
     }
 
+    /// Whose connections are open.
+    pub fn open_sessions(&self) -> Vec<SessionId> {
+        self.read().conns.values().map(|c| c.session).collect()
+    }
+
     /// Close every connection authenticated with `session`, including connections that
     /// register within the next minute (authenticate→register race).
     pub fn revoke_session(&self, session: SessionId) {

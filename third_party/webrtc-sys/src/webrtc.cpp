@@ -165,7 +165,9 @@ LogSink::LogSink(
   webrtc::LogMessage::SetLogToStderr(false);
   webrtc::LogMessage::LogToDebug(webrtc::LoggingSeverity::LS_NONE);
 
-  webrtc::LogMessage::AddLogToStream(this, webrtc::LoggingSeverity::LS_VERBOSE);
+  // YAPP: LS_INFO, was LS_VERBOSE. With that libwebrtc writes every packet of a data
+  // channel out as text, what's in it too, whether or not anybody reads the log.
+  webrtc::LogMessage::AddLogToStream(this, webrtc::LoggingSeverity::LS_INFO);
 }
 
 LogSink::~LogSink() {

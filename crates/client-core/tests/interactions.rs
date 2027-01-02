@@ -73,7 +73,7 @@ async fn poll_bot(env: &Env, http: &reqwest::Client) -> String {
         &alice,
         &format!("/v1/workspaces/{}/apps", env.s.ws_a),
         json!({ "app_id": app["app"]["id"], "version": "1.0.0",
-                "scopes": ["commands", "messages:write"] }),
+                "scopes": ["commands", "messages:write"], "proof": { "password": support::PW } }),
     )
     .await;
     installed["token"].as_str().unwrap().to_owned()
@@ -212,7 +212,7 @@ async fn a_widget_is_fetched_when_it_changes_and_its_button_waits_for_the_bot(po
         &env,
         &alice,
         &format!("/v1/workspaces/{}/apps", env.s.ws_a),
-        json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets"] }),
+        json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets"], "proof": { "password": support::PW } }),
     )
     .await;
     let bot = installed["token"].as_str().unwrap().to_owned();

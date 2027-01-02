@@ -232,8 +232,10 @@ pub(crate) async fn turn_off(conn: &mut PgConnection, user: UserId) -> Result<bo
 }
 
 /// `yapp-server admin two-factor-off`: turn it off for `username`, for someone who lost
-/// both their phone and their recovery codes. The account and whether it was on; `None`
-/// when there's no such account. Logged by the account's id.
+/// both their phone and their recovery codes. Every device of theirs is signed out, their passkeys
+/// are removed, and what they made that works without signing in ends, their unused recovery codes
+/// too. The account and whether it was on; `None` when there's no such account. Logged by the
+/// account's id.
 pub async fn turn_off_by_operator(
     pool: &PgPool,
     username: &Username,
@@ -249,11 +251,22 @@ pub async fn turn_off_by_operator(
         return Ok(None);
     };
     let was_on = turn_off(&mut tx, id).await?;
-    // A way into the account, used when its owner lost their factors: AI tokens made
-    // before it end, and agents lose their computers, as after a recovery code. Another process
-    // than the server's does this, so an agent's open connection ends at its next poll.
-    crate::ai_tokens::revoke_all_of(&mut tx, id).await?;
-    crate::apps::agents::unlink_all_of(&mut tx, id).await?;
+    // The sessions first, as after a recovery code. No network stays trusted for the sign-in
+    // delay either.
+    sqlx::query(
+        "UPDATE sessions SET client_key = NULL, revoked_at = coalesce(revoked_at, now()) \
+         WHERE user_id = $1",
+    )
+    .bind(id.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    // What they made that works without signing in, as after a recovery code. Another process
+    // than the server's does this, so what's open ends when the server looks next.
+    crate::account::end_ways_in(&mut tx, id).await?;
+    // And their passkeys: they sign in with their password.
+    crate::passkeys::remove_all_beside_the_server(&mut tx, id).await?;
+    // Every recovery code too, whoever made it: they save new ones.
+    crate::recovery::end_unused(&mut tx, id).await?;
     tx.commit().await?;
     tracing::info!(user = %id, was_on, "two-step sign-in turned off by the operator");
     Ok(Some((id, was_on)))

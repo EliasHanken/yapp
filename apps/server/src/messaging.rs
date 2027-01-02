@@ -18,6 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::apps::asks::{self, CheckedAsk};
 use crate::apps::components::Components;
 use crate::apps::outbox;
 use crate::authz;
@@ -108,6 +109,7 @@ pub(crate) struct MessageRow {
     poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
     event: Option<sqlx::types::Json<channel_events::StoredEvent>>,
     play: Option<sqlx::types::Json<StoredCard>>,
+    ask: Option<sqlx::types::Json<yapp_protocol::asks::AskDto>>,
     silent: bool,
     /// A forum post's title (NULL once deleted) and activity: set only on a post's root.
     forum_title: Option<String>,
@@ -177,6 +179,7 @@ impl MessageRow {
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
             event,
             play: self.play.map(|p| p.0.into_dto()).transpose()?.map(Box::new),
+            ask: self.ask.map(|a| Box::new(a.0)),
             silent: self.silent,
             forwarded: self.forwarded.map(|f| f.0),
             link_cards: None,
@@ -207,7 +210,8 @@ macro_rules! select_messages {
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
          fp.title AS forum_title, fp.last_activity_at AS forum_activity, m.forwarded, ", $crate::polls::poll_column!(), ", ",
-         $crate::channel_events::event_column!(), ", ", $crate::games::play_cards::card_column!(), " \
+         $crate::channel_events::event_column!(), ", ", $crate::games::play_cards::card_column!(), ", ",
+         $crate::apps::asks::ask_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages r ON r.id = m.reply_to \
          LEFT JOIN forum_posts fp ON fp.root_id = m.id ")
@@ -268,6 +272,7 @@ pub struct Content {
     poll: Option<CheckedPoll>,
     event: Option<CheckedEvent>,
     play: Option<CheckedCard>,
+    ask: Option<Box<CheckedAsk>>,
     silent: bool,
     /// A forum post's title: a root in a forum must have one, nothing else may.
     title: Option<PostTitle>,
@@ -296,6 +301,7 @@ impl Content {
             poll: None,
             event: None,
             play: None,
+            ask: None,
             silent: false,
             title: None,
             forwarded: None,
@@ -420,6 +426,7 @@ impl Content {
             && self.poll.is_none()
             && self.event.is_none()
             && self.play.is_none()
+            && self.ask.is_none()
             && self.title.is_none()
             && self.forwarded.is_none()
     }
@@ -457,6 +464,15 @@ impl Content {
         Content {
             body: card.body.as_str().to_owned(),
             play: Some(card),
+            ..Content::bare()
+        }
+    }
+
+    /// What a bot asks a yes for. The text says nothing of it.
+    pub(crate) fn ask(ask: CheckedAsk) -> Self {
+        Content {
+            body: yapp_protocol::asks::ASK_BODY.to_owned(),
+            ask: Some(Box::new(ask)),
             ..Content::bare()
         }
     }
@@ -821,6 +837,9 @@ async fn post_within(
     }
     if let Some(card) = &content.play {
         play_cards::create(&mut *tx, id, card).await?;
+    }
+    if let Some(ask) = &content.ask {
+        asks::create(&mut *tx, id, ask).await?;
     }
     if let Some(seq) = seq {
         sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
@@ -1242,6 +1261,7 @@ pub async fn edit_message(
     }
     channel_events::refuse_edit(&mut tx, message).await?;
     play_cards::refuse_edit(&mut tx, message).await?;
+    asks::refuse_edit(&mut tx, message).await?;
     polls::revise(
         &mut tx,
         message,
@@ -1364,7 +1384,9 @@ pub(crate) async fn delete_message_in(
             "a call's record can't be deleted".into(),
         ));
     }
-    if found.author != actor {
+    if found.author == actor {
+        asks::refuse_own_delete(&mut *tx, message).await?;
+    } else {
         let ws = may_delete_anothers(&mut *tx, actor, &found).await?;
         if !found.deleted {
             let place = moderated_where(&mut *tx, channel, found.thread_only).await?;
@@ -1444,6 +1466,7 @@ async fn erase(
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;
+    asks::forget(&mut *tx, message).await?;
     let event = channel_events::before_message_goes(&mut *tx, actor, message).await?;
     let mut inboxes = inbox::after_delete(&mut *tx, channel, message).await?;
     if let Some(event) = event {

@@ -48,6 +48,12 @@ pub(crate) fn menu_name(address: &str) -> String {
     }
 }
 
+/// Where a link showing `words` goes, for a list of several: nothing if its words say so.
+pub(crate) fn goes_to(words: &str, address: &str) -> Option<String> {
+    let goes = format::destination(address)?;
+    (!format::shows_its_target(words, address)).then_some(goes.host)
+}
+
 impl Shell {
     /// What a message's links do when pressed: [`Shell::open_link`].
     pub(crate) fn link_opener(
@@ -69,7 +75,7 @@ impl Shell {
     ) -> impl Fn(SharedString, SharedString, &MouseDownEvent, &mut Window, &mut App) + 'static {
         let (shell, menu) = (cx.entity().downgrade(), menu.clone());
         move |words, address, press, window, cx| {
-            let menu = menu.clone().with_link(Some((words, address)));
+            let menu = menu.clone().with_link(words, address);
             let _ = shell.update(cx, |s, cx| {
                 s.row_menu.right_clicked(menu, press, window, cx);
                 cx.notify();
@@ -77,10 +83,11 @@ impl Shell {
         }
     }
 
-    /// The words and the address of the link in `row`, if there's one and no other.
-    pub(crate) fn only_link(&self, row: &MessageView) -> Option<(SharedString, SharedString)> {
+    /// The words and the address of each link in `row`, in order. One that's there twice, the
+    /// same both times, is listed once.
+    pub(crate) fn links_of(&self, row: &MessageView) -> Vec<(SharedString, SharedString)> {
         if self.is_collapsed(row) {
-            return None;
+            return Vec::new();
         }
         let mut shown = format::rendered(&row.body);
         if let Some(numbers) = self.numbers_in(row) {
@@ -90,10 +97,14 @@ impl Shell {
         let own = self.emoji_here();
         let image = |name: &str| own.and_then(|set| set.image(name));
         let words = Words::new(&shown.text, shown.segments, image);
-        match links_in(&words.segments).as_slice() {
-            [link] => Some(link.said(as_read(&words.text, &words.emoji, link.range.clone()))),
-            _ => None,
+        let mut links = Vec::new();
+        for link in links_in(&words.segments) {
+            let said = link.said(as_read(&words.text, &words.emoji, link.range.clone()));
+            if !links.contains(&said) {
+                links.push(said);
+            }
         }
+        links
     }
 
     /// Put the address of the link showing `words` on the clipboard, as it was written.
@@ -300,11 +311,44 @@ mod tests {
             copied.as_deref(),
             Some("see **[the](https://a.example)** it")
         );
-        o.cx.simulate_keystrokes("up m");
-        assert_eq!(
-            menu(&mut o),
-            ("Message".into(), MESSAGE.map(Into::into).into())
-        );
+    }
+
+    /// With more than one they're listed beside the message's menu, each as it reads, and with
+    /// where it goes if its words don't say.
+    #[gpui::test]
+    fn by_key_each_link_of_a_message_can_be_opened_or_copied(cx: &mut TestAppContext) {
+        let links = "https://a.example, [the docs](https://b.example/x) or www.c.example";
+        let mut o = general(cx, &format!("{links}, and again https://a.example"));
+        o.shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
+        o.cx.simulate_keystrokes("m");
+        let own = ["Copy text", "Open link", "Copy address"];
+        assert_eq!(menu(&mut o).1, own);
+
+        o.cx.simulate_keystrokes("down down right");
+        o.cx.run_until_parked();
+        let listed = ["https://a.example", "the docs", "www.c.example"];
+        assert_eq!(menu(&mut o).1, [&own[..], &listed].concat());
+        let tree = a11y_tree::tree(o.cx);
+        let goes = |name| tree.labelled(name).description.clone();
+        assert_eq!(goes("the docs").as_deref(), Some("b.example"));
+        assert_eq!(goes("www.c.example"), None, "it says so itself");
+
+        // The third opens at once, and the second asks, as pressing them does.
+        o.cx.simulate_keystrokes("down down enter");
+        o.cx.run_until_parked();
+        let opened = o.cx.opened_url();
+        assert_eq!(opened.as_deref(), Some("https://www.c.example/"));
+        o.cx.simulate_keystrokes("m down down right down enter");
+        o.cx.run_until_parked();
+        let asks = "Open a link to b.example?";
+        assert!(a11y_tree::tree(o.cx).has("AlertDialog", asks));
+        o.cx.simulate_keystrokes("escape");
+
+        o.shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
+        o.cx.simulate_keystrokes("m down down down right down enter");
+        o.cx.run_until_parked();
+        let copied = o.cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("https://b.example/x"));
     }
 
     #[gpui::test]

@@ -104,6 +104,7 @@ fn bot_message() -> MessageDto {
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         link_cards: None,
     }
