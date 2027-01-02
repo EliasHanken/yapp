@@ -1245,7 +1245,7 @@ async fn a_request_given_up_on_doesnt_leave_a_seat_nobody_looked_at(pool: PgPool
     let (answer, ()) = tokio::join!(asking, async {
         t.c.someone_waits().await;
         // The first look is over; the second one waits for this.
-        meanwhile = Some(t.c.hold_table("channels").await);
+        meanwhile = Some(t.c.hold_table("workspaces").await);
         list.commit().await.unwrap();
     });
     assert!(answer.is_err(), "it should have had to wait");
