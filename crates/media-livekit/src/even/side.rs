@@ -183,6 +183,7 @@ impl Side {
             // Never more than the loudest the near ear hears, so always in range.
             *out = (heard * (from.gain + gain * by)).round() as i16;
         }
-        self.low[ear] = low;
+        // All the way to nothing in silence: numbers next to it are slow to reckon with.
+        self.low[ear] = if low.abs() < 1e-3 { 0.0 } else { low };
     }
 }

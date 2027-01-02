@@ -9,7 +9,7 @@ use livekit::webrtc::native::playout_source::PlayoutMix;
 
 use super::side::WIDEST;
 use super::side_tests::{Before, says};
-use super::tests::{FRAME, RATE, db, plays_at, speech};
+use super::tests::{FRAME, RATE, db, plays_at, rms, speech};
 use super::*;
 
 const MINUTE: usize = 60 * 100;
@@ -125,13 +125,13 @@ fn through(way: &[f32], played: &[i16]) -> Vec<f32> {
     heard
 }
 
-/// How much quieter the echo of what's played comes back out, second by second, with nobody
-/// talking on this side. Through speakers, which places aren't for; with headphones there's
-/// next to no echo.
+/// How much quieter the echo of what's played comes back out, in five made-up rooms, with
+/// nobody talking on this side. Through speakers, which places aren't for: headphones let
+/// next to no echo out.
 #[test]
 #[ignore = "a measurement, for a release build; run by hand"]
 fn what_echo_cancelling_makes_of_it() {
-    const SECONDS: usize = 40;
+    const SECONDS: usize = 60;
     let (ann, bo) = (speech(SECONDS, -22.0, 1.0), speech(SECONDS, -22.0, 1.3));
     // They take turns of four seconds.
     let turns = |said: &[i16], mine: usize| -> Vec<i16> {
@@ -141,45 +141,63 @@ fn what_echo_cancelling_makes_of_it() {
             .collect()
     };
     let (ann, bo) = (turns(&ann, 0), turns(&bo, 1));
-    let rooms = [room(1), room(2)];
-    for (what, on, apart) in [
-        ("as today", false, 0.0),
-        ("both 30° to the left", true, -30.0),
-        ("one on each side", true, 30.0),
+    for (what, places) in [
+        ("as today", None),
+        ("both 30° to the left", Some((-30.0, -30.0))),
+        ("one 30° to each side", Some((-30.0, 30.0))),
+        ("one 10° to each side", Some((-10.0, 10.0))),
     ] {
         let voices = EvenVoices::default();
-        voices.places.set_on(on);
-        voices.places.put("ann", -30.0);
-        voices.places.put("bo", apart);
+        voices.places.set_on(places.is_some());
+        let (left, right) = places.unwrap_or_default();
+        voices.places.put("ann", left);
+        voices.places.put("bo", right);
         let mix = PlayoutMix::default();
         for (who, said) in [("ann", &ann), ("bo", &bo)] {
             mix.add_voice(says(said), Box::new(voices.voice(who, plays_at(100))));
         }
         let played: Vec<i16> = (0..SECONDS * 100).flat_map(|_| mix.mix(2)).collect();
-        let side = |ear: usize| -> Vec<i16> { played[ear..].iter().step_by(2).copied().collect() };
-        let (left, right) = (through(&rooms[0], &side(0)), through(&rooms[1], &side(1)));
-        let mut random = fastrand::Rng::with_seed(3);
-        let echo: Vec<i16> = (left.iter().zip(&right))
-            // A little of the room's own noise.
-            .map(|(l, r)| (l + r + random.f32() * 8.0 - 4.0).round() as i16)
-            .collect();
-        let mut apm = AudioProcessingModule::new(true, false, true, false);
-        let mut left_of_it = echo.clone();
-        for (played, mic) in (played.chunks(2 * FRAME)).zip(left_of_it.chunks_mut(FRAME)) {
-            apm.process_reverse_stream(&mut played.to_vec(), RATE as i32, 2)
-                .unwrap();
-            apm.set_stream_delay_ms(0).unwrap();
-            apm.process_stream(mic, RATE as i32, 1).unwrap();
+        println!("{what}");
+        for seed in 0..5 {
+            let (echo, rest) = cancelled(&played, seed);
+            let of = |from: usize, to: usize| {
+                let seconds = from * RATE..to * RATE;
+                let (echo, rest) = (&echo[seconds.clone()], &rest[seconds]);
+                let level = |s: &[i16]| db(rms(s) + 1e-6);
+                let mut less: Vec<f64> = (echo.chunks(RATE).zip(rest.chunks(RATE)))
+                    .map(|(echo, rest)| level(echo) - level(rest))
+                    .collect();
+                less.sort_by(f64::total_cmp);
+                let loudest = rest.chunks(RATE).map(level).fold(-120.0, f64::max);
+                format!(
+                    "echo {:.0} dBFS, a median of {:.0} dB less, and what's left is at most {loudest:.0} dBFS",
+                    level(echo),
+                    less[less.len() / 2],
+                )
+            };
+            println!("  room {seed}, seconds 1 to 20: {}", of(0, 20));
+            println!("          seconds 21 to 60: {}", of(20, SECONDS));
         }
-        let power = |s: &[i16]| s.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() + 1.0;
-        let each: Vec<String> = (echo.chunks(RATE).zip(left_of_it.chunks(RATE)))
-            .map(|(echo, left)| format!("{:.0}", db((power(echo) / power(left)).sqrt())))
-            .collect();
-        println!("{what}: dB less, each second: {}", each.join(" "));
-        let half = echo.len() / 2;
-        println!(
-            "  in the second half {:.1} dB less",
-            db((power(&echo[half..]) / power(&left_of_it[half..])).sqrt())
-        );
     }
+}
+
+/// The echo of `played` in a microphone, and what echo cancelling leaves of it.
+fn cancelled(played: &[i16], seed: u64) -> (Vec<i16>, Vec<i16>) {
+    let side = |ear: usize| -> Vec<i16> { played[ear..].iter().step_by(2).copied().collect() };
+    let left = through(&room(2 * seed), &side(0));
+    let right = through(&room(2 * seed + 1), &side(1));
+    let mut random = fastrand::Rng::with_seed(seed);
+    let echo: Vec<i16> = (left.iter().zip(&right))
+        // A little of the room's own noise.
+        .map(|(l, r)| (l + r + random.f32() * 8.0 - 4.0).round() as i16)
+        .collect();
+    let mut apm = AudioProcessingModule::new(true, false, true, false);
+    let mut rest = echo.clone();
+    for (played, mic) in (played.chunks(2 * FRAME)).zip(rest.chunks_mut(FRAME)) {
+        apm.process_reverse_stream(&mut played.to_vec(), RATE as i32, 2)
+            .unwrap();
+        apm.set_stream_delay_ms(0).unwrap();
+        apm.process_stream(mic, RATE as i32, 1).unwrap();
+    }
+    (echo, rest)
 }
