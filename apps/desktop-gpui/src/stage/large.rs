@@ -140,6 +140,7 @@ impl Shell {
         let large = self.large_tile()?;
         self.stage_look.follow_keys(window, cx);
         self.stage_look.not_laid_out();
+        self.stage_look.opening.away();
         if self.picture_alone() {
             self.stage_look.strip = None;
             return Some(self.render_large_picture(large, cx));

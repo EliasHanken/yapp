@@ -13,6 +13,7 @@ use yapp_protocol::terminal::TerminalShareDto;
 use super::RING_FOR;
 use super::tile_size::{Grid, STAGE_MIN};
 use crate::a11y_tree::tree;
+use crate::motion::frames::a_second;
 use crate::shell_fixture::{Opened, open, person, workspace};
 
 /// Narrow and wide windows, low and high ones.
@@ -60,6 +61,8 @@ pub(crate) fn in_a_call_of(
         cx.notify();
         people
     });
+    // The stage has opened.
+    a_second(o.cx);
     (o, people, lounge)
 }
 
@@ -104,6 +107,7 @@ fn in_the_lounge(
         cx.notify();
         people
     });
+    a_second(o.cx);
     (o, people)
 }
 

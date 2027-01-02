@@ -43,6 +43,7 @@ mod arrange;
 mod kinds;
 mod large;
 mod moving;
+mod opening;
 mod order;
 mod ring_again;
 mod ringing;
@@ -57,6 +58,8 @@ mod tile_size;
 use arrange::LaidOut;
 pub(crate) use kinds::{Brings, InGame, Kind, Shown, StaysIn, TileAction, TileId};
 use moving::Arranging;
+pub(crate) use opening::InStrip;
+use opening::{Opening, shown_in_strip, shown_on_stage};
 use order::Order;
 pub(crate) use ring_again::Again;
 use ring_again::RingingAgain;
@@ -153,6 +156,8 @@ pub(crate) struct Standing {
     pub(crate) shown: ShownSize,
     /// Looks at the size again once it has rested.
     looking_again: Option<Task<()>>,
+    /// The strip's way into the stage, and back.
+    opening: Opening,
 }
 
 impl Standing {
@@ -173,7 +178,18 @@ impl Standing {
             keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
+            opening: Opening::new(Instant::now()),
         }
+    }
+
+    /// Whether the tiles that are drawn only go back into the strip.
+    pub(crate) fn goes_back(&self) -> bool {
+        self.opening.goes_back()
+    }
+
+    /// Finds out where `what` is in the strip: a child of it.
+    pub(crate) fn place_in_strip(&self, what: InStrip) -> impl IntoElement + use<> {
+        self.opening.place_of(what)
     }
 
     /// Whether the others' tiles are drawn along something large.
@@ -357,6 +373,19 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let drawn = self.draw_stage(fills, window, cx);
+        if drawn.is_none() {
+            self.stage_look.opening.away();
+        }
+        drawn
+    }
+
+    fn draw_stage(
+        &mut self,
+        fills: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.fixture {
             return None;
         }
@@ -422,35 +451,59 @@ impl Shell {
             }
             _ => None,
         };
+        let (now, less) = (cx.background_executor().now(), cx.reduce_motion());
+        let opening = &mut self.stage_look.opening;
+        let open = opening.follow(channel, !folded, &people, fills, less, now);
+        if open.is_some() {
+            crate::wake::again(window);
+        }
         let nobody_yet = self.render_nobody_yet(channel, voice_room);
         let element = match folded {
-            true => stage
-                .px(Theme::space(4))
-                .py(Theme::space(2))
-                .flex_row()
-                .items_center()
-                .gap(Theme::space(3))
-                .flex_wrap()
-                .map(|d| match nobody_yet {
-                    Some(words) => d.child(words),
-                    None => d
-                        .child(self.render_stage_strip(channel, &people, cx))
-                        .children(declined)
-                        .when(mode == StageMode::Preview, |d| d.child(div().flex_1())),
-                })
-                .child(self.render_call_controls(
-                    mode,
-                    bar_place,
-                    voice_room,
-                    people.is_empty(),
-                    cx,
-                )),
+            true => {
+                // Without an id of its own, so that the keys stay on its buttons all the way.
+                let strip = div()
+                    .relative()
+                    .w_full()
+                    .px(Theme::space(4))
+                    .py(Theme::space(2))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(3))
+                    .child(self.stage_look.place_in_strip(InStrip::Strip))
+                    .flex_wrap()
+                    .map(|d| match nobody_yet {
+                        Some(words) => {
+                            self.stage_look.opening.says(None);
+                            let place = self.stage_look.place_in_strip(InStrip::Words);
+                            d.child(words.relative().child(place))
+                        }
+                        None => d
+                            .child(self.render_stage_strip(channel, &people, cx))
+                            .children(declined)
+                            .when(mode == StageMode::Preview, |d| d.child(div().flex_1())),
+                    })
+                    .child(self.render_call_controls(
+                        mode,
+                        bar_place,
+                        voice_room,
+                        people.is_empty(),
+                        cx,
+                    ));
+                match open {
+                    Some(open) => self.closing_over(stage, strip, open, channel, window, cx),
+                    None => stage.child(strip),
+                }
+            }
             false => {
                 let stage = match mode {
                     StageMode::Live => self.chat_place_by_right_click(stage, cx),
                     StageMode::Preview => stage,
                 };
+                // A screen reader has heard what's there now.
+                let words = open.filter(|_| !window.is_a11y_active());
+                let words = words.and_then(|_| self.stage_look.opening.words_go(&t));
                 self.over_the_chat(stage, !fills, window, cx)
+                    .children(words)
                     .p(Theme::space(4))
                     .gap(Theme::space(3))
                     .child(self.render_stage_tiles(
@@ -467,6 +520,7 @@ impl Shell {
                         div()
                             .flex()
                             .justify_center()
+                            .when_some(open, |d, open| d.opacity(shown_on_stage(open)))
                             .child(self.render_call_controls(
                                 mode,
                                 bar_place,
@@ -480,11 +534,36 @@ impl Shell {
         Some(element.into_any_element())
     }
 
+    /// `stage`, `open` so much still, on its way back into `strip`. Whoever was on it goes along,
+    /// for the eye only: nothing there can be pressed any more, and the strip can already.
+    fn closing_over(
+        &mut self,
+        stage: Stateful<Div>,
+        strip: Div,
+        open: f32,
+        channel: ChannelId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        // A screen reader has heard that it's closed.
+        let tiles = (!window.is_a11y_active()).then(|| {
+            let people = self.stage_look.opening.leaving();
+            let mode = StageMode::Preview;
+            self.render_stage_tiles(channel, mode, people, Vec::new(), Vec::new(), cx)
+        });
+        let over = div().absolute().top_0().left_0().right_0();
+        self.over_the_chat(stage, true, window, cx)
+            .p(Theme::space(4))
+            .children(tiles)
+            .child(div().absolute().inset_0().occlude())
+            .child(over.child(strip.opacity(shown_in_strip(open))))
+    }
+
     /// `stage`, as high as it's to be: all the room there is, or, `over` the chat, its share
     /// of the window, which its bottom edge is dragged to change and which is kept on this
     /// computer.
     fn over_the_chat(
-        &self,
+        &mut self,
         stage: Stateful<Div>,
         over: bool,
         window: &Window,
@@ -522,10 +601,9 @@ impl Shell {
             );
         // What it asks for: it gives way to the chat's floor (`shell.rs`), which gives way in
         // turn once this is as short as it gets.
-        stage
-            .flex_none()
-            .h(px(stage_height(share, tall)))
-            .min_h(px(STAGE_MIN))
+        let high = stage_height(share, tall);
+        let stage = stage.flex_none().h(px(high)).min_h(px(STAGE_MIN));
+        (self.stage_look.opening.sized(stage, high, tall))
             .flex_shrink(GIVES_WAY)
             .relative()
             .on_drag_move(
@@ -702,6 +780,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ids: Vec<TileId> = tiles.iter().map(OnStage::id).collect();
+        // While the stage opens they already stand as they will in all of it.
+        let room = self.stage_look.opening.room(room);
         let bigger = |id: &TileId| live && self.stage_look.is_bigger(*id);
         let bigger: Vec<bool> = ids.iter().map(bigger).collect();
         let grid = Grid::fitting(room, &bigger, self.stage_look.columns);
@@ -717,14 +797,22 @@ impl Shell {
             let larger = sized.filter(|(_, size)| *size != grid.cell()).collect();
             self.tiles_are(grid.cell(), larger, window, cx);
             let columns = self.stage_look.columns;
+            // On its way none is whole in sight yet: what your share's tile says counts from then.
+            let stands = !self.stage_look.opening.moves();
             let lay = |room| {
                 let grid = Grid::fitting(room, &bigger, columns);
-                let size = |nth| grid.fits().then(|| grid.size(nth));
+                let size = |nth| (stands && grid.fits()).then(|| grid.size(nth));
                 (0..bigger.len()).map(size).collect()
             };
             self.tiles_laid_out(&ids, room, lay, window, cx);
         }
         let gliding = Gliding::default();
+        let on_the_way = (0..tiles.len()).map(|nth| {
+            let opening = &self.stage_look.opening;
+            opening.tile(ids[nth], grid.place(nth), sizes[nth])
+        });
+        let on_the_way: Vec<_> = on_the_way.collect();
+        let sizes: Vec<TileSize> = on_the_way.iter().map(|(_, size, _)| *size).collect();
         let drawn = self.render_tiles(tiles, &sizes, live, cx);
         let crowd = !grid.fits();
         let placed = tiles
@@ -732,12 +820,13 @@ impl Shell {
             .zip(drawn)
             .enumerate()
             .map(|(nth, (tile, drawn))| {
-                let (left, top) = grid.place(nth);
+                let ((left, top), _, seen) = on_the_way[nth];
                 let drawn = match crowd {
                     true => in_view(tile.id().part("in-crowd"), drawn).into_any_element(),
                     false => drawn,
                 };
                 let placed = div().absolute().left(px(left)).top(px(top)).child(drawn);
+                let placed = placed.when(seen < 1.0, |d| d.opacity(seen));
                 gliding.row(tile.id().part("stage-place").into(), nth, placed)
             });
         let placed: Vec<_> = placed.collect();
@@ -1135,6 +1224,8 @@ impl Shell {
                             this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                         }),
                     )
+                    .relative()
+                    .child(self.stage_look.place_in_strip(InStrip::Person(who)))
                     .m(px(1.0))
                     .border_2()
                     .rounded_full()
@@ -1157,6 +1248,7 @@ impl Shell {
             1 => "1 in the call".to_owned(),
             n => format!("{n} in the call"),
         };
+        self.stage_look.opening.says(Some(count.clone().into()));
         div()
             .flex()
             .items_center()
@@ -1164,6 +1256,8 @@ impl Shell {
             .children(faces)
             .child(
                 div()
+                    .relative()
+                    .child(self.stage_look.place_in_strip(InStrip::Words))
                     .text_size(px(t.size.small))
                     .text_color(c.muted)
                     .child(count),

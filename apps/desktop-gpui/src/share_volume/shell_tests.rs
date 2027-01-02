@@ -51,7 +51,7 @@ fn watching(cx: &mut TestAppContext) -> (Opened<'_>, UserId) {
         cx.notify();
         ada
     });
-    o.cx.run_until_parked();
+    crate::motion::frames::a_second(o.cx);
     (o, ada)
 }
 

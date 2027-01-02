@@ -63,6 +63,8 @@ pub(crate) fn in_call_beside<'a>(
         s.select_channel(lounge, cx);
         cx.notify();
     });
+    // The stage has opened.
+    crate::motion::frames::a_second(o.cx);
     o
 }
 
@@ -495,6 +497,8 @@ fn folded_the_bar_stays_beside_the_faces(cx: &mut TestAppContext) {
     o.tab_to("Fold the call away");
     o.press("enter");
     assert_eq!(focused(&mut o), "Show the call", "the keys stay on it");
+    crate::motion::frames::a_second(o.cx);
+    assert_eq!(focused(&mut o), "Show the call", "and once it's folded");
     let tree_now = tree(o.cx);
     assert_eq!(on(&tree_now, BAR, "Mute"), Some(false));
     let (bar, fold) = (

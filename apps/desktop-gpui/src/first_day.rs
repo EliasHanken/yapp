@@ -105,23 +105,23 @@ impl Shell {
             && client.voice_in(channel).is_empty()
             && client.my_voice_channel().is_none()
             && client.may_use(channel, ChannelUse::Join);
-        let t = self.theme;
-        yours_to_begin.then(|| {
-            div()
-                .flex_1()
-                .min_w(px(200.0))
-                .flex()
-                .flex_wrap()
-                .gap_x(Theme::space(1))
-                .text_size(px(t.size.small))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("Nobody's here yet."),
-                )
-                .child(note(JOIN_AND_THEY_SEE, &t).min_w_0())
-        })
+        yours_to_begin.then(|| nobody_yet(&self.theme).flex_1().min_w(px(200.0)))
     }
+}
+
+/// What it says there.
+pub(crate) fn nobody_yet(t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x(Theme::space(1))
+        .text_size(px(t.size.small))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Nobody's here yet."),
+        )
+        .child(note(JOIN_AND_THEY_SEE, t).min_w_0())
 }
 
 const JOIN_AND_THEY_SEE: &str = "Join, and the others see in the list that you're here.";

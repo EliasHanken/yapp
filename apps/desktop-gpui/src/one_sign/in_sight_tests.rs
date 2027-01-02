@@ -11,7 +11,7 @@ use yapp_client_core::{ClientEvent, call::ScreenShare};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 
-use super::in_sight::{InSight, say_it_all};
+use super::in_sight::{InSight, LEAST, say_it_all};
 use super::shell_tests::{HIDDEN, VISIBLE, back};
 use crate::a11y_tree::tree;
 use crate::call_controls::shell_tests::in_call;
@@ -32,6 +32,7 @@ fn sharing(cx: &mut TestAppContext, seen: bool) -> Opened<'_> {
     };
     o.shell(|s, _, _| s.client.pretend_sharing(SCREEN, started));
     news(&mut o);
+    crate::motion::frames::a_second(o.cx);
     o
 }
 
@@ -285,6 +286,25 @@ fn nor_with_your_terminal_hidden_from_yourself(cx: &mut TestAppContext) {
     });
     news(&mut o);
     always_a_sign_and_a_stop(&mut o);
+}
+
+/// Your tile counts once it stands: while the stage opens, the line stays.
+#[gpui::test]
+fn nor_while_the_stage_opens_or_folds(cx: &mut TestAppContext) {
+    let mut o = sharing(cx, false);
+    assert!(!line(&mut o));
+    for away in [true, false] {
+        folds(&mut o, away);
+        assert!(line(&mut o), "from the first frame, folds: {away}");
+        for frame in 0..60 {
+            crate::motion::frames::frame(o.cx);
+            let on = o.cx.debug_bounds("share-tile");
+            let stands = on.is_some_and(|on| on.size.height >= px(LEAST.height));
+            assert!(line(&mut o) || (stands && !away), "{frame}, folds: {away}");
+            assert!(stops(&mut o) > 0, "{frame}, folds: {away}");
+        }
+    }
+    assert!(!line(&mut o), "it stands");
 }
 
 /// On the smallest tile the line is away for, all its buttons are on it, beside each other.

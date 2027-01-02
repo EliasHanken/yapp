@@ -25,6 +25,7 @@ fn sharing(cx: &mut TestAppContext) -> (Opened<'_>, PretendShareSound) {
         s.client.pretend_share_sound()
     });
     shares(&mut o, 7);
+    crate::motion::frames::a_second(o.cx);
     (o, asked)
 }
 

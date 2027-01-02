@@ -253,6 +253,8 @@ impl Shell {
         let here = self.thrown.there.iter().filter(|one| one.on == id);
         let here: Vec<_> = here.map(|one| (one.spot, one.one.clone())).collect();
         let pictures = self.thrown.pictures.clone();
+        // At one that only goes back into the strip nothing is thrown any more.
+        let stays = !self.stage_look.goes_back();
         let closer = match id {
             TileId::Share(share) => self.closer.enlarged(share),
             _ => None,
@@ -264,7 +266,9 @@ impl Shell {
                     place,
                     ..Picture::drawn(all, of, fit, mirrored)
                 };
-                pictures.borrow_mut().insert(id, picture);
+                if stays {
+                    pictures.borrow_mut().insert(id, picture);
+                }
                 let draw = |(spot, one): (Spot, Entity<One>)| {
                     let room = size(px(ROOM.0), px(ROOM.1));
                     let from = picture.at(spot) - point(room.width / 2.0, px(EMOJI / 2.0));

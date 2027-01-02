@@ -65,6 +65,7 @@ fn in_call_in<'a>(cx: &'a mut TestAppContext, room: &str) -> InCall<'a> {
         s.select_channel(room, cx);
         cx.notify();
     });
+    crate::motion::frames::a_second(app.cx);
     InCall { app, mira }
 }
 
