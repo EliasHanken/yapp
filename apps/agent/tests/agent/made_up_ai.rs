@@ -552,6 +552,8 @@ impl Playing {
             // It hears nothing any more.
             "hang" => std::thread::sleep(Duration::from_secs(300)),
             "die" => std::process::exit(3),
+            // It had no more room, and says so itself.
+            "gives up" => return Some("max_tokens"),
             other => panic!("{other}"),
         }
         None
