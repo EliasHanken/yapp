@@ -263,7 +263,12 @@ pub fn way_today(way: Way) -> Result<String> {
     let session = as_an_agent(at.project, Path::new("/yapp-agent"), &own, walls, way)?;
     let (meta, server, mode) = (session.meta, session.server, session.mode);
     let how = include_str!("answers.rs");
-    Ok(format!("{meta}{server}{mode}{}{how}{more}", bridge::LOCK))
+    // What keeps it from its person's terminal is in no setting: how we start it.
+    let alone = include_str!("../alone.rs");
+    Ok(format!(
+        "{meta}{server}{mode}{}{how}{alone}{more}",
+        bridge::LOCK
+    ))
 }
 
 #[cfg(test)]
