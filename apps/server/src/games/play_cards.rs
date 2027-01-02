@@ -270,10 +270,11 @@ async fn press(
         next_rev,
     )
     .await;
-    // As in `seats::sit`: what they may do can have changed since it was read, and nobody may
-    // sit at a table that no card leads to. If it can't be read, they may not.
+    // As in `seats::sit`: what they may do can have changed since it was read, or the game been
+    // paused, and nobody may sit at a table that no card leads to. If it can't be read, they
+    // may not.
     let may = match &done {
-        Ok(_) => still_may(state, who.user, channel).await,
+        Ok(_) => still_may(state, who.user, channel, id).await,
         Err(_) => Ok(()),
     };
     if let (Some(seat), true) = (&seat, done.is_err() || may.is_err()) {
@@ -291,9 +292,15 @@ async fn press(
     Ok(PlayResponse { card, rev, seat })
 }
 
-async fn still_may(state: &AppState, user: UserId, channel: ChannelId) -> Result<(), AppError> {
+async fn still_may(
+    state: &AppState,
+    user: UserId,
+    channel: ChannelId,
+    game: GameId,
+) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
-    seats::ensure_may_sit(&mut conn, user, channel).await
+    seats::ensure_may_sit(&mut conn, user, channel).await?;
+    seats::ensure_goes_on(&mut conn, game, channel).await
 }
 
 /// Whether one of the two blocked the other.

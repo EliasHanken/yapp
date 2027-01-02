@@ -291,7 +291,7 @@ impl Place {
 }
 
 /// `game` isn't paused in the community of `channel`.
-async fn ensure_goes_on(
+pub(super) async fn ensure_goes_on(
     conn: &mut PgConnection,
     game: GameId,
     channel: ChannelId,

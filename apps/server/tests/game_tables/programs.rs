@@ -104,6 +104,18 @@ impl Program {
         self.ws.send(word).await.unwrap();
     }
 
+    /// The next it hears but for a table that's gone: whoever sat there may get up before the
+    /// connection ends, and it hears of that or not.
+    async fn is_closed_as_its_paused(&mut self, why: &str) -> Option<u16> {
+        loop {
+            match self.next(T).await {
+                Some(Ok(ProgramHears::Gone { .. })) => {}
+                Some(end) => return end.expect_err(why),
+                None => panic!("{why}: still open"),
+            }
+        }
+    }
+
     async fn is_closed(&mut self, why: &str) -> Option<u16> {
         let end = self.next(T).await;
         let end = end.unwrap_or_else(|| panic!("{why}: still open"));
@@ -564,7 +576,10 @@ async fn taking_the_app_or_its_right_away_ends_it_at_once(pool: PgPool) {
             .await;
         // It's closed either way. But where it said something after that, Windows may throw away
         // the reason before it's read.
-        let code = program.is_closed(step).await;
+        let code = match step {
+            "disable" => program.is_closed_as_its_paused(step).await,
+            _ => program.is_closed(step).await,
+        };
         let lost = cfg!(windows) && code.is_none();
         assert!(lost || code == Some(bot_close::REVOKED), "{step}: {code:?}");
         if step == "disable" {
