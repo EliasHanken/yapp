@@ -10,6 +10,7 @@ use yapp_client_core::ClientHandle;
 
 use super::SettingsTab;
 use super::appearance::{SHOW_BANNERS, SHOW_COLOURS};
+use super::still_sign_in;
 use crate::paged::Tab;
 use crate::paged::find::Setting;
 pub(crate) use crate::paged::find::{Findable, fit};
@@ -73,6 +74,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             (
                 "Passkeys",
                 "touch id face fingerprint windows hello security key yubikey passwordless login",
+            ),
+            (
+                still_sign_in::NAME,
+                "webhook agent token end unlink computer apps",
             ),
             ("Recovery codes", "backup lost phone 2fa locked out"),
             ("Your data", "export download copy archive gdpr"),
@@ -247,6 +252,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         }
         (SettingsTab::Account, "Two-step sign-in") => client.server_has_two_factor(),
         (SettingsTab::Account, "Passkeys") => client.server_has_passkeys(),
+        (SettingsTab::Account, still_sign_in::NAME) => client.server_has_keys(),
         (
             SettingsTab::Voice,
             "Microphone" | "Speakers" | "Make everyone equally loud" | QUIETER,

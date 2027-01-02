@@ -32,6 +32,8 @@ use crate::theme::Theme;
 use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
 use crate::watchers::render_beside;
 
+pub(crate) mod closer;
+
 /// The most pixels your own share is drawn with on its tile, each way: a tile is for
 /// seeing that it goes out, and what. Enlarged, it's drawn at the size it has there.
 const MOST_ON_A_TILE: (f32, f32) = (1280.0, 720.0);
@@ -443,7 +445,8 @@ impl Shell {
 
     /// Take the waiting picture of `share` if it is on screen: on the
     /// stage of your call, open here and not folded away, or enlarged. Its video draws
-    /// it; returns whether the shell must draw too, as it's the share's first.
+    /// it; returns whether the shell must draw too, as it's the share's first, or the large
+    /// one's in another size.
     fn take_share_frame(&mut self, share: ShareId, cx: &mut Context<Self>) -> bool {
         let in_view = in_view(
             share,
@@ -463,7 +466,11 @@ impl Shell {
         let Some(frame) = frame else {
             return false;
         };
-        self.share_videos.put(share, frame, cx)
+        let before = self.share_videos.size(share, cx);
+        let first = self.share_videos.put(share, frame, cx);
+        // Large, it says its size, and shows whole again in another shape.
+        let large = self.enlarged_share == Some(share);
+        first || large && self.share_videos.size(share, cx) != before
     }
 
     /// Fill the main area with `share` (`None`: back to the stage).
@@ -473,6 +480,7 @@ impl Shell {
         }
         self.enlarged_share = share;
         self.large_press = Default::default();
+        self.closer.whole();
         cx.notify();
     }
 
@@ -552,7 +560,18 @@ impl Shell {
             button.into_any_element()
         });
         let watched_by = brings.and_then(|tile| tile.watched_by);
+        let room = div()
+            .id("large-room")
+            .relative()
+            .group(LARGE)
+            .size_full()
+            .when(!alone, |d| d.rounded(px(t.radius.md)))
+            .overflow_hidden()
+            .bg(c.rail);
+        let video = self.render_share_video(tile.id, tile.yours, &title, false, cx);
+        let room = self.render_closer(room, tile.id, video, cx);
         let on_it = (!alone).then(|| {
+            let closer = self.closer_buttons(tile.id, cx);
             let mut button = |name, action| self.render_large_button(name, id, action, cx);
             let put_away = match tile.yours {
                 true => TileAction::Hide,
@@ -578,7 +597,7 @@ impl Shell {
                 size: (self.share_videos.size(tile.id, cx)).filter(|_| !tile.yours),
                 watched_by: (watched_by.as_ref())
                     .and_then(|by| render_beside(by, tile.yours, Detail::All, &t)),
-                buttons: (volume.into_iter().chain(pops_out))
+                buttons: (closer.into_iter().chain(volume).chain(pops_out))
                     .chain(buttons)
                     .collect(),
                 ends: ends.into_iter().flatten().collect(),
@@ -601,15 +620,7 @@ impl Shell {
                     .min_h_0()
                     .when(!alone, |d| d.p(Theme::space(3)))
                     .child(
-                        div()
-                            .relative()
-                            .group(LARGE)
-                            .size_full()
-                            .when(!alone, |d| d.rounded(px(t.radius.md)))
-                            .overflow_hidden()
-                            .bg(c.rail)
-                            .child(self.render_share_video(tile.id, tile.yours, &title, false, cx))
-                            .child(self.over_picture(TileId::Share(tile.id), Fit::Whole, cx))
+                        room.child(self.over_picture(TileId::Share(tile.id), Fit::Whole, cx))
                             .children(on_it.into_iter().flatten())
                             .children(said),
                     ),

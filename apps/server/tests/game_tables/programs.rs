@@ -474,7 +474,12 @@ async fn taking_the_app_or_its_right_away_ends_it_at_once(pool: PgPool) {
             "pause" => drop(ask(Method::PATCH, of_app(""), json!({ "paused": true })).await),
             "kill" => drop(ask(Method::PUT, of_app("/killed"), json!({ "killed": true })).await),
             "rotate" => {
-                let r = ask(Method::POST, of_it("/token"), none).await;
+                let r = ask(
+                    Method::POST,
+                    of_it("/token"),
+                    json!({ "proof": { "password": PW } }),
+                )
+                .await;
                 let r: Value = r.json().await.unwrap();
                 token = r["token"].as_str().unwrap().to_owned();
             }

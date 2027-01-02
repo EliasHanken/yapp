@@ -102,6 +102,7 @@ pub async fn interact(
     }
     crate::peace::ensure_may_act(&mut tx, person.id, channel).await?;
     let (mut from_panel, mut from_trial) = (false, false);
+    let mut command = None;
     let (target, action, scope) = match req {
         InteractRequest::Command {
             installation_id,
@@ -120,6 +121,7 @@ pub async fn interact(
             let mut answers = commands::that_may_answer(&mut tx, channel, target).await?;
             let target = answers.pop().ok_or(AppError::NotFound)?;
             from_trial = target.trying;
+            command = Some(name.clone());
             let command = (target.manifest.commands().iter())
                 .find(|c| c.name == name)
                 .ok_or(AppError::NotFound)?;
@@ -221,8 +223,9 @@ pub async fn interact(
     let id = InteractionId::new();
     let expires_at: OffsetDateTime = sqlx::query_scalar(
         "INSERT INTO app_interactions \
-         (id, installation_id, user_id, channel_id, scope, from_panel, from_trial, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8)) \
+         (id, installation_id, user_id, channel_id, scope, from_panel, from_trial, command, \
+          expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $9, now() + make_interval(secs => $8)) \
          RETURNING expires_at",
     )
     .bind(id.as_uuid())
@@ -233,6 +236,7 @@ pub async fn interact(
     .bind(from_panel)
     .bind(from_trial)
     .bind(state.config.delivery.interaction_timeout.as_secs_f64())
+    .bind(command)
     .fetch_one(&mut *tx)
     .await?;
     let data = InteractionData {
@@ -727,6 +731,7 @@ fn ephemeral(
         poll: None,
         event: None,
         play: None,
+        ask: None,
         silent: false,
         link_cards: None,
     }

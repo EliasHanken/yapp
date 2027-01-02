@@ -11,8 +11,10 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 use yapp_app_manifest::EventType;
 use yapp_domain::{
-    ChannelId, DeliveryId, InstallationId, MessageId, ReactionEmoji, UserId, WorkspaceId,
+    AskId, ChannelId, ClientAskId, DeliveryId, InstallationId, MessageId, ReactionEmoji, UserId,
+    WorkspaceId,
 };
+use yapp_protocol::asks::{AskOverData, AskState};
 use yapp_protocol::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
 use yapp_protocol::events::{
     AppInstalledData, AppPingData, AppUninstalledData, Event, MemberJoinedData, MessageDeletedData,
@@ -23,6 +25,7 @@ use yapp_protocol::interactions::InteractionData;
 use yapp_protocol::panels::PanelEventData;
 
 use crate::apps::api::bot_message;
+use crate::apps::live::may_hear;
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 
@@ -74,6 +77,8 @@ const IN_CHANNEL: &str = concat!(
     "JOIN channels c ON c.workspace_id = i.workspace_id WHERE c.id = $1 AND ",
     may_receive!(),
     " AND ",
+    may_hear!(),
+    " AND ",
     readable_predicate!("i.bot_id")
 );
 
@@ -81,10 +86,13 @@ const IN_CHANNEL: &str = concat!(
 const IN_WORKSPACE: &str = concat!(
     recipient_columns!(),
     "WHERE i.workspace_id = $1 AND ",
-    may_receive!()
+    may_receive!(),
+    " AND ",
+    may_hear!()
 );
 
-/// Whether installation `$1` may receive `kind` about itself.
+/// Whether installation `$1` may receive `kind` about itself. As it's installed it has no token
+/// yet: whether it [`may_hear`] is asked when it's sent.
 const ITSELF: &str = concat!(recipient_columns!(), "WHERE i.id = $1 AND ", may_receive!());
 
 /// Whether installation `$1`, being removed, may be told: only by webhook, since its
@@ -92,15 +100,20 @@ const ITSELF: &str = concat!(recipient_columns!(), "WHERE i.id = $1 AND ", may_r
 const LEAVING: &str = concat!(
     recipient_columns!(),
     "WHERE i.id = $1 AND a.webhook_url IS NOT NULL AND ",
-    may_receive!()
+    may_receive!(),
+    " AND ",
+    may_hear!()
 );
 
-/// Installation `$1`, if its bot may hear about its panel in channel `$2`.
-const PANEL: &str = concat!(
+/// Installation `$1`, if its bot may hear about something of its own in channel `$2`, which it has
+/// by the scope `$3`.
+const OWN: &str = concat!(
     recipient_columns!(),
     "JOIN channels c ON c.id = $2 WHERE i.id = $1 AND ",
     crate::apps::live::installation_live!(),
-    " AND 'widgets' = ANY(v.scopes) AND ",
+    " AND ",
+    may_hear!(),
+    " AND $3 = ANY(v.scopes) AND ",
     readable_predicate!("i.bot_id")
 );
 
@@ -413,16 +426,57 @@ pub async fn panel(
     panel_id: &str,
     event: fn(PanelEventData) -> Event,
 ) -> Result<(), AppError> {
-    let to: Vec<Recipient> = sqlx::query_as(PANEL)
-        .bind(installation.as_uuid())
-        .bind(channel.as_uuid())
-        .fetch_all(&mut *conn)
-        .await?;
+    let to = owner(conn, installation, channel, "widgets").await?;
     let event = event(PanelEventData {
         channel_id: channel,
         panel_id: panel_id.to_owned(),
     });
     enqueue(conn, &to, Some(channel), None, &event).await
+}
+
+/// `installation`, if its bot may hear about something of its own in `channel`.
+async fn owner(
+    conn: &mut PgConnection,
+    installation: InstallationId,
+    channel: ChannelId,
+    scope: &str,
+) -> Result<Vec<Recipient>, AppError> {
+    Ok(sqlx::query_as(OWN)
+        .bind(installation.as_uuid())
+        .bind(channel.as_uuid())
+        .bind(scope)
+        .fetch_all(conn)
+        .await?)
+}
+
+/// An ask that there's news of ([`super::asks`]).
+#[derive(Debug, Clone, Copy)]
+pub struct AskNews {
+    pub ask: AskId,
+    pub client: ClientAskId,
+    pub installation: InstallationId,
+    pub channel: ChannelId,
+    pub message: MessageId,
+}
+
+/// `ask.over`, to the bot that asked: it's in `state` now.
+pub async fn ask_over(
+    conn: &mut PgConnection,
+    ask: &AskNews,
+    state: AskState,
+) -> Result<(), AppError> {
+    let data = AskOverData {
+        ask_id: ask.ask,
+        client_ask_id: ask.client,
+        channel_id: ask.channel,
+        state,
+    };
+    ask_news(conn, ask, Event::AskOver(data)).await
+}
+
+async fn ask_news(conn: &mut PgConnection, ask: &AskNews, event: Event) -> Result<(), AppError> {
+    let to = owner(conn, ask.installation, ask.channel, "asks").await?;
+    enqueue(conn, &to, Some(ask.channel), Some(ask.message), &event).await
 }
 
 /// Hold the app of `installation` until the transaction ends, before storing something of the
@@ -461,7 +515,9 @@ pub async fn ping(pool: &sqlx::PgPool, installation: InstallationId) -> Result<b
         "INSERT INTO app_events (id, installation_id, app_id, workspace_id, type, data) \
          SELECT $2, i.id, i.app_id, i.workspace_id, $3, '{}'::jsonb \
          FROM app_installations i JOIN apps a ON a.id = i.app_id WHERE i.id = $1 AND ",
-        crate::apps::live::installation_live!()
+        crate::apps::live::installation_live!(),
+        " AND ",
+        may_hear!()
     ))
     .bind(installation.as_uuid())
     .bind(DeliveryId::new().as_uuid())

@@ -3,6 +3,8 @@
 //! this one too; the account is deleted 7 days later unless you sign in before then.
 //! The shell signs out and the sign-in screen says when.
 
+use std::cell::Cell;
+
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -24,6 +26,9 @@ pub(super) struct DeleteSection {
     pub(super) username: Entity<TextInput>,
     pub(super) password: Entity<TextInput>,
     delete_messages: bool,
+    /// The box said that comments in docs go along, as it was last drawn. It can't be undone, so
+    /// what's asked for is what was read there, whatever the server says since.
+    said_comments: Cell<bool>,
     busy: bool,
     problem: Option<String>,
 }
@@ -35,9 +40,16 @@ impl DeleteSection {
             username: cx.new(|cx| TextInput::new("Your username", colors, cx)),
             password: cx.new(|cx| TextInput::new("Your password", colors, cx).masked()),
             delete_messages: false,
+            said_comments: Cell::new(false),
             busy: false,
             problem: None,
         }
+    }
+
+    /// Whether messages go, and whether comments in docs do.
+    fn goes_along(&self) -> (bool, bool) {
+        let messages = self.delete_messages;
+        (messages, messages && self.said_comments.get())
     }
 }
 
@@ -70,14 +82,24 @@ const DELETE_NOTES: [&str; 4] = [
     "If you own a workspace or made apps, hand them over or delete them first.",
 ];
 
-/// What "Also delete my messages" leaves as it is, on a server with or without Docs.
-fn what_stays(has_docs: bool) -> &'static str {
-    match has_docs {
-        true => {
+/// What the box takes along, and what it leaves as it is: on a server with or without Docs, and
+/// one that `deletes_comments` there or not.
+fn what_goes(has_docs: bool, deletes_comments: bool) -> (&'static str, &'static str) {
+    match (has_docs, deletes_comments) {
+        (true, true) => (
+            "Also delete my messages and comments",
+            "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. Pages in Docs stay \
+             either way.",
+        ),
+        (true, false) => (
+            "Also delete my messages",
             "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. Pages and comments \
-             in Docs stay either way."
-        }
-        false => "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}.",
+             in Docs stay either way.",
+        ),
+        (false, _) => (
+            "Also delete my messages",
+            "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}.",
+        ),
     }
 }
 
@@ -107,14 +129,14 @@ impl SettingsPanel {
         }
         state.busy = true;
         state.problem = None;
-        let delete_messages = state.delete_messages;
+        let (messages, comments) = state.goes_along();
         // The server ends this session as it answers: the shell waits for the answer
         // instead of saying "signed out from another device".
         cx.emit(SettingsEvent::DeletingAccount);
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             client
-                .delete_account(&password, &typed, delete_messages)
+                .delete_account(&password, &typed, messages, comments)
                 .await
         });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -161,11 +183,15 @@ impl SettingsPanel {
         } else {
             "Delete account"
         };
+        let has_docs = self.client.server_has_docs();
+        let comments = has_docs && self.client.server_deletes_comments();
+        state.said_comments.set(comments);
+        let (label_of_box, detail) = what_goes(has_docs, comments);
         let messages = self.check_row(
             Check {
                 id: "delete-my-messages",
-                label: "Also delete my messages",
-                detail: what_stays(self.client.server_has_docs()),
+                label: label_of_box,
+                detail,
                 checked: state.delete_messages,
                 enabled: !state.busy,
             },
@@ -231,6 +257,33 @@ mod tests {
         for line in DELETE_NOTES {
             assert!(line.len() <= 80 && line.ends_with('.'), "{line}");
         }
+    }
+
+    /// On an older server, or one whose answer changed since the box was drawn, comments stay as
+    /// the box said.
+    #[gpui::test]
+    fn comments_go_only_if_the_box_said_so(cx: &mut gpui::TestAppContext) {
+        use crate::settings::{SettingsTab, tests::panel};
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        let asks = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |p, _| p.delete_account.goes_along())
+        };
+        let redraw = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        client.pretend_docs(true);
+        redraw(cx);
+        view.update(cx, |p, cx| p.set_delete_messages(true, cx));
+        cx.run_until_parked();
+        assert_eq!(asks(cx), (true, false), "an older server");
+        client.pretend_comments_can_go(true);
+        assert_eq!(asks(cx), (true, false), "the box doesn't say so yet");
+        redraw(cx);
+        assert_eq!(asks(cx), (true, true));
+        view.update(cx, |p, cx| p.set_delete_messages(false, cx));
+        cx.run_until_parked();
+        assert_eq!(asks(cx), (false, false), "nothing goes along unasked");
     }
 
     #[test]

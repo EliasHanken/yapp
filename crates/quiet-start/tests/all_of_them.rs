@@ -13,13 +13,14 @@ const APP: [&str; 7] = [
     "apps/term",
     "crates",
 ];
-/// Tools for whoever works on YAPP, a file that only tests use, and what runs a person's own shell
+/// Tools for whoever works on YAPP, files that only tests use, and what runs a person's own shell
 /// on macOS and Linux.
-const NOT_IT: [&str; 6] = [
+const NOT_IT: [&str; 7] = [
     "crates/lab/",
     "crates/play-pack/",
     "crates/quiet-start/",
     "crates/media-livekit/src/camera/effects/edge_check/",
+    "crates/media-livekit/src/camera/effects/windows_ml/cost.rs",
     "apps/term/src/unix/",
     "apps/term/src/guard.rs",
 ];

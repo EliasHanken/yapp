@@ -325,7 +325,7 @@ pub(crate) async fn keep_going(
         (panel.kind, panel.every),
         &link,
         window.clone(),
-        SWITCHED_ON,
+        Times::default(),
     );
     let ended = done.await;
     let how = match &ended {
@@ -340,8 +340,8 @@ pub(crate) async fn keep_going(
     }
     out(match ended {
         e if is_refused(&e) && window.app.is_some() => format!(
-            "This computer isn't linked to {} any more. Another one was linked, or the app was \
-             removed. Press Start to link this one again.",
+            "This computer isn't linked to {} any more. Another one was linked, its link was \
+             ended, or the app was removed. Press Start to link this one again.",
             link.name
         ),
         e if is_refused(&e) => no_longer_linked(&link.name),
@@ -362,22 +362,41 @@ impl Window {
     }
 }
 
+/// How long things take: a test may have them shorter.
+#[derive(Clone, Copy, Debug)]
+pub struct Times {
+    /// How often to look whether the app is switched on again.
+    pub look: Duration,
+    /// What a bot has for an answer: everyone who wrote after them waits.
+    pub for_an_answer: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Times {
+        Times {
+            look: SWITCHED_ON,
+            // What `check` gives it.
+            for_an_answer: FOR_A_PAGE,
+        }
+    }
+}
+
 /// Until it can't go on, and why. An app that's switched off may be switched on again: that's
-/// looked for every so often (`look`).
+/// looked for every so often.
 pub async fn serve(
     client: Client,
     program: Program,
     (kind, every): (Kind, Option<Duration>),
     link: &Link,
     window: impl Into<Window>,
-    look: Duration,
+    times: Times,
 ) -> Error {
     let window = window.into();
     loop {
         let (client, program) = (client.clone(), program.clone());
         let me = client.clone();
-        let ended = connected(client, program, (kind, every), link, window.clone()).await;
-        if !is_refused(&ended) || !comes_back(&me, &link.name, &window.out, look).await {
+        let ended = connected(client, program, (kind, every), link, window.clone(), times).await;
+        if !is_refused(&ended) || !comes_back(&me, &link.name, &window.out, times.look).await {
             return ended;
         }
     }
@@ -422,6 +441,7 @@ async fn connected(
     (kind, every): (Kind, Option<Duration>),
     link: &Link,
     window: Window,
+    times: Times,
 ) -> Error {
     let out = Arc::clone(&window.out);
     let (pressed, presses) = mpsc::channel(PRESSES);
@@ -432,6 +452,7 @@ async fn connected(
         program,
         kind,
         every,
+        for_an_answer: times.for_an_answer,
         link: link.clone(),
         window,
         presses,
@@ -604,6 +625,7 @@ struct Runner {
     program: Program,
     kind: Kind,
     every: Option<Duration>,
+    for_an_answer: Duration,
     link: Link,
     window: Window,
     presses: mpsc::Receiver<Waiting>,
@@ -762,8 +784,7 @@ impl Runner {
         };
         let limit = match self.kind {
             Kind::Panel => until - started,
-            // Everyone who wrote after them waits, so it gets what `check` gives it.
-            Kind::Bot => FOR_A_PAGE.min(until - started),
+            Kind::Bot => self.for_an_answer.min(until - started),
         };
         let gave = self.ask(&what, &asked, limit).await;
         let Some(gave) = gave else {
@@ -1065,6 +1086,11 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_bot_has_as_long_as_check_gives_it() {
+        assert_eq!(Times::default().for_an_answer, FOR_A_PAGE);
+    }
+
     #[tokio::test]
     async fn a_turn_that_comes_too_late_never_comes() {
         let soon = || Instant::now() + Duration::from_millis(20);
@@ -1092,6 +1118,7 @@ mod tests {
             program,
             kind: Kind::Panel,
             every: None,
+            for_an_answer: FOR_A_PAGE,
             link: Link {
                 server: Url::parse("http://127.0.0.1:9").unwrap(),
                 installation_id: InstallationId::new(),

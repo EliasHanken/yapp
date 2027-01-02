@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use yapp_domain::{AppId, ChannelId, ChannelUse, InstallationId, RoleId, Switch, UserId};
-use yapp_protocol::apps::InstallAppResponse;
+use yapp_protocol::apps::{BotTokenResponse, InstallAppResponse};
 use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::bot_voice::{
     AppVoiceRoomsResponse, BotVoiceRooms, CantPlay, HereResponse, PlaceEnded, PlaceResponse,
@@ -860,18 +860,26 @@ async fn a_bot_whose_keeper_is_banned_is_out_at_once(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert_eq!(l.c.srv.state().hub.speakers(), []);
     let r = l.play_as(&bot, l.room, json!({})).await;
-    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
     let path = format!("/v1/bot/voice/{}/here", l.room);
     let body = json!({ "ids": [l.c.s.alice] });
     let r = l.c.ask(&bot.token, Method::POST, &path, &body).await;
-    refused(r, StatusCode::NOT_FOUND, "not_found").await;
-    assert_eq!(gone().await, (Some(adam), Some(CantPlay::KeptOut)));
+    refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    assert_eq!(gone().await, (None, Some(CantPlay::KeptOut)));
 
-    // A ban that's lifted lets it play, and they still aren't here.
+    // A ban that's lifted lets the bot play, but not with the token they had.
     let r = l.c.ask(&l.alice, Method::DELETE, &ban, &json!({})).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(gone().await, (None, None));
+    let r = l.play_as(&bot, l.room, json!({})).await;
+    refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    let r = l.c.act(&l.alice, bot.installation, "token").await;
+    let new: BotTokenResponse = r.json().await.unwrap();
+    let bot = Bot {
+        token: new.token,
+        ..bot
+    };
     l.plays_as(&bot, l.room).await;
-    assert_eq!(gone().await, (Some(adam), None));
 }
 
 /// An agent can't ask for the scope. If one had it all the same, it wouldn't play.
@@ -968,6 +976,33 @@ async fn a_bot_plays_on_when_its_maker_leaves(pool: PgPool) {
     let who = Occupant::of(bot.id, l.room);
     assert!(eventually(|| !l.media.is_in(&who)).await);
     assert!(!l.media.enter_as_speaker(&placed.pass.unwrap().token));
+}
+
+/// Whoever made a bot's token gets their account back: the token ends, and with it the bot's place.
+#[sqlx::test]
+async fn a_bot_is_out_at_once_when_its_token_ends_with_a_recovery(pool: PgPool) {
+    let l = Lounge::new(pool).await;
+    let (_, admin) = l.c.joined("adam", l.c.s.ws_a, "admin").await;
+    let bot = l.c.bot_app(&admin, "com.example.radio", SPEAK, "").await;
+    let bot: Bot = bot.into();
+    l.allow(&bot, l.room).await;
+    l.plays().await;
+    let placed = l.plays_as(&bot, l.room).await;
+
+    let adam = yapp_domain::Username::parse("adam").unwrap();
+    let made = yapp_server::recovery::by_operator::make(&l.c.pool, &adam).await;
+    let body = json!({
+        "username": "adam", "recovery_code": made.unwrap().shown,
+        "new_password": "another long password",
+    });
+    let ask = l.c.http.post(l.c.url("/v1/account/recover")).json(&body);
+    assert_eq!(ask.send().await.unwrap().status(), StatusCode::OK);
+
+    assert!(!l.c.srv.state().hub.has_place(bot.id, l.room));
+    let who = Occupant::of(bot.id, l.room);
+    assert!(eventually(|| !l.media.is_in(&who)).await);
+    assert!(!l.media.enter_as_speaker(&placed.pass.unwrap().token));
+    assert!(l.has_place(), "alice made the other one's");
 }
 
 #[sqlx::test]
@@ -1360,6 +1395,30 @@ async fn the_list_says_why_a_bot_cant_play(pool: PgPool) {
     assert_eq!(why(l.room).await, Some(CantPlay::Lockdown));
 }
 
+/// A token that ended is nobody's, also when whoever had it isn't here any more.
+#[sqlx::test]
+async fn nobody_holds_a_token_that_ended(pool: PgPool) {
+    let l = Lounge::new(pool).await;
+    let (adam, admin) = l.c.joined("adam", l.c.s.ws_a, "admin").await;
+    let bot = l.c.bot_app(&admin, "com.example.radio", SPEAK, "").await;
+    let bot: Bot = bot.into();
+    let gone = async || {
+        let path = format!("/v1/installations/{}/voice-rooms", bot.installation);
+        let list: AppVoiceRoomsResponse = l.c.get(&l.alice, &path).await.json().await.unwrap();
+        list.token_holder_gone.map(|who| who.id)
+    };
+    let path = format!("/v1/workspaces/{}/members/{adam}", l.c.s.ws_a);
+    assert!(l.c.delete(&l.alice, &path).await.status().is_success());
+    assert_eq!(gone().await, Some(adam));
+    // As when they get their account back.
+    sqlx::query("DELETE FROM bot_tokens WHERE installation_id = $1")
+        .bind(bot.installation.as_uuid())
+        .execute(&l.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(gone().await, None);
+}
+
 /// Who is kept out of a room or banned is for those who may see both. Somebody else who manages
 /// apps is told only that the bot can't play, as when its roles keep it from that: a word for bans
 /// alone would tell of them.
@@ -1396,6 +1455,12 @@ async fn the_list_tells_of_a_ban_only_who_may_see_bans(pool: PgPool) {
     for room in [studio, den] {
         l.keep_out(room, l.bot.id).await;
     }
+    // Adam made the app; eve, who then leaves, its token, which a ban of adam doesn't end.
+    let (eve, hers) = c.joined("eve", ws, "admin").await;
+    let r = c.act(&hers, radio.installation, "token").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let path = format!("/v1/workspaces/{ws}/members/{eve}");
+    assert!(c.delete(&l.alice, &path).await.status().is_success());
     let ban = format!("/v1/workspaces/{ws}/bans/{adam}");
     let body = json!({ "reason": "" });
     let r = c.ask(&l.alice, Method::PUT, &ban, &body).await;
@@ -1434,7 +1499,7 @@ async fn the_list_tells_of_a_ban_only_who_may_see_bans(pool: PgPool) {
         let said = list(who, &radio).await;
         let kept_out = |room| (room, false, Some(CantPlay::KeptOut));
         assert_eq!(rooms(&said), [den, hall, l.room, studio].map(kept_out));
-        assert_eq!(gone(&said), Some(adam));
+        assert_eq!(gone(&said), Some(eve));
         let said = rooms(&list(who, &l.bot).await);
         assert_eq!(said[1], (hall, false, Some(CantPlay::Role)));
     }

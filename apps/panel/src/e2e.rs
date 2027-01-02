@@ -26,10 +26,10 @@ use super::computer::Computer;
 use super::folder::Panel;
 use super::link::{Folder, Link};
 use super::program::Program;
-use super::run::serve;
+use super::run::{Times, serve};
 use crate::{Output, http};
 
-const PW: &str = "pw-app-run-123";
+pub const PW: &str = "pw-app-run-123";
 const T: Duration = Duration::from_secs(20);
 /// How often to look whether the app is on again.
 const LOOK: Duration = Duration::from_millis(200);
@@ -46,6 +46,7 @@ pub struct Env {
     pub folder: tempfile::TempDir,
     _data: tempfile::TempDir,
     said: Arc<Mutex<Vec<String>>>,
+    pub times: Times,
 }
 
 impl Env {
@@ -79,7 +80,7 @@ impl Env {
         let manifest = json!({ "manifest": manifest });
         let app = ask(&http, &origin, "POST", &alice, "/v1/apps", manifest).await;
         let app: RegisterAppResponse = serde_json::from_value(app).unwrap();
-        let install = json!({ "app_id": app.app.id, "version": "1.0.0", "scopes": scopes });
+        let install = json!({ "app_id": app.app.id, "version": "1.0.0", "scopes": scopes, "proof": { "password": PW } });
         let path = format!("/v1/workspaces/{}/apps", s.ws_a);
         let app = ask(&http, &origin, "POST", &alice, &path, install).await;
 
@@ -103,6 +104,10 @@ impl Env {
             folder,
             _data: data,
             said: Arc::default(),
+            times: Times {
+                look: LOOK,
+                ..Times::default()
+            },
         }
     }
 
@@ -144,8 +149,8 @@ impl Env {
         let program = Program::find(panel.run, self.folder.path()).await.unwrap();
         let said = Arc::clone(&self.said);
         let out: Output = Arc::new(move |text| said.lock().unwrap().push(text));
-        let how = (panel.kind, panel.every);
-        tokio::spawn(async move { serve(client, program, how, &link, out, LOOK).await })
+        let (how, times) = ((panel.kind, panel.every), self.times);
+        tokio::spawn(async move { serve(client, program, how, &link, out, times).await })
     }
 
     /// The words on Bob's page.
@@ -473,7 +478,15 @@ async fn a_token_that_was_taken_back_ends_it(pool: PgPool) {
     env.shows(env.s.a_general, "Hi").await;
     let path = format!("/v1/installations/{}/token", env.app.installation.id);
     let origin = origin(&env.srv);
-    ask(&env.http, &origin, "POST", &env.alice, &path, Value::Null).await;
+    ask(
+        &env.http,
+        &origin,
+        "POST",
+        &env.alice,
+        &path,
+        json!({ "proof": { "password": PW } }),
+    )
+    .await;
     let ended = tokio::time::timeout(T, running).await.unwrap().unwrap();
     assert!(super::link::is_refused(&ended), "{ended}");
 }
@@ -492,7 +505,7 @@ async fn a_code_from_the_page_starts_a_panel(pool: PgPool) {
     std::fs::write(env.folder.path().join("maker"), env.s.alice.to_string()).unwrap();
     let (channel, at) = (env.s.a_general, origin(&env.srv));
     let path = format!("/v1/channels/{channel}/panels/make");
-    let mine = json!({ "name": "Mine" });
+    let mine = json!({ "name": "Mine", "proof": { "password": PW } });
     let made = ask(&env.http, &at, "POST", &env.alice, &path, mine).await;
     let made: MadePanelResponse = serde_json::from_value(made).unwrap();
     let key = PanelKey {

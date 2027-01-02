@@ -234,11 +234,16 @@ impl AppsPage {
             .id(("apps-installation", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
-                "{} {}, version {}, {}",
+                "{} {}, version {}, {}{}",
                 i.bot.display_name,
                 pill::spoken(i.official),
                 i.version,
-                state.label()
+                state.label(),
+                match (i.needs_token, i.made_by) {
+                    (true, Some(_)) => ", no computer linked",
+                    (true, None) => ", needs a new token",
+                    _ => "",
+                }
             )))
             .child(
                 div()
@@ -281,6 +286,10 @@ impl AppsPage {
                     .child(note(waits, &t).text_color(c.warning))
                     .child(
                         crate::form::link(("apps-upgrade", ix), "Review", c.accent_text, &t)
+                            .aria_label(format!(
+                                "Review version {} of {}",
+                                p.version, i.bot.display_name
+                            ))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     this.review_upgrade(&upgrade, cx)
@@ -288,9 +297,19 @@ impl AppsPage {
                             ),
                     )
             }))
+            .children(i.needs_token.then(|| {
+                let line = match i.made_by {
+                    Some(_) => "No computer is linked to it: its bot is offline until one is.",
+                    None => "Needs a new token: its bot is offline until it has one.",
+                };
+                div().text_color(c.warning).child(line)
+            }))
             .child(
                 property_list(&t)
                     .text_size(px(t.size.small))
+                    .children(
+                        (i.sends_to.clone()).map(|host| property_row("Sends events to", host, &t)),
+                    )
                     .child(property_row("May", scopes, &t))
                     .child(property_row(
                         "Events",
@@ -317,9 +336,12 @@ impl AppsPage {
                     .flex_wrap()
                     .gap(Theme::space(2))
                     .child(
-                        secondary_button(("apps-enable", ix), enable_label, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
-                        ),
+                        secondary_button(("apps-enable", ix), enable_label, &t)
+                            // Each card has these: they say whose they are.
+                            .aria_label(format!("{enable_label} {}", i.bot.display_name))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
+                            ),
                     )
                     .children(yours.then(|| {
                         let (name, kind) = (i.bot.display_name.clone(), kind_of(i));
@@ -347,17 +369,21 @@ impl AppsPage {
                     // The server gives YAPP's own bots theirs, and a code gives yours its own.
                     .when(!i.official && !yours, |d| {
                         d.child(
-                            secondary_button(("apps-token", ix), "New token", &t).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                            secondary_button(("apps-token", ix), "New token", &t)
+                                .aria_label(format!("New token for {}", i.bot.display_name))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.ask_for_new_token(&token, cx)
-                                }),
-                            ),
+                                })),
                         )
                     })
                     .child(div().flex_1())
-                    .child(danger_button(("apps-uninstall", ix), remove, &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.ask_to_uninstall(&uninstall, cx)),
-                    )),
+                    .child(
+                        danger_button(("apps-uninstall", ix), remove, &t)
+                            .aria_label(format!("{remove} {}", i.bot.display_name))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ask_to_uninstall(&uninstall, cx)
+                            })),
+                    ),
             )
     }
 }

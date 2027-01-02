@@ -28,6 +28,8 @@ pub const MAX_ASK_WHY_CHARS: usize = 300;
 /// Of an action's id and title: what a manifest takes.
 pub const MAX_ASK_ACTION_CHARS: usize = COMMAND_NAME_CHARS;
 pub const MAX_ASK_ACTION_TITLE_CHARS: usize = MAX_ACTION_TITLE_CHARS;
+/// Of the line with an answer, and of the bot's last one. Neither is on the card.
+pub const MAX_ASK_SAYS_CHARS: usize = 200;
 
 /// Why a card has no fingerprint, so that nobody can say yes to it. It names the field, as it's
 /// called on the wire, and never says what's in it.
@@ -161,11 +163,16 @@ impl Fields {
         max: usize,
     ) -> Result<(), AskCardError> {
         if let Some(text) = text.into() {
-            named(name, max, line_as_it_is(text, max))?;
+            check_line(name, text, max)?;
             self.add(number, text.as_bytes());
         }
         Ok(())
     }
+}
+
+/// Can `text`, called `name` on the wire, be shown on one line as it is?
+pub fn check_line(name: &'static str, text: &str, max: usize) -> Result<(), AskCardError> {
+    named(name, max, line_as_it_is(text, max))
 }
 
 /// What the domain says of a text, with the field's name.
