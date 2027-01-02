@@ -221,7 +221,8 @@ is over, or after a minute if your computer can't be reached any more.
 ## A tab for each job
 
 An agent that `yapp-agent run` starts can have a tab beside the chat for each job: how it stands, one sentence, the
-plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Whoever manages
+plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Pages in Docs that
+the job made, or put a picture into, are there too, with their titles only for those who may open them. Whoever manages
 the channel says yes once: open the channel's **Details**, and under **Tabs from agents** turn yours on. It
 counts from the next job on, so one that's under way gets no tab. It ends when the agent is taken out of the channel.
 
@@ -235,7 +236,7 @@ yapp-agent tabs forge-bot --off    # --on turns them on again
 Then no name of a file goes to a tab. Those that are there already stay until they go by themselves. It stays that way
 when you set the agent up or connect it anew.
 
-- **It comes once a file changed**, or once a job with a plan takes longer than half a minute. A short answer gets none.
+- **It comes once a file changed** or a page or picture was made, or once a job with a plan takes longer than half a minute. A short answer gets none.
 - **Everybody who reads the channel sees it**: names of files, never what's in them, no commands and nothing a test said.
 - **`yapp-agent` compares the folder itself**, so the files are those that really changed, also those you changed
   meanwhile. It looks at the folder before the agent gets your order, for 5 seconds at most. If that isn't

@@ -145,6 +145,7 @@ struct Playing {
     /// How its session was begun, and the MCP server from there once it's used.
     begun: Value,
     server: Option<Child>,
+    picture: String,
 }
 
 impl Playing {
@@ -169,6 +170,7 @@ impl Playing {
             asked: 0,
             begun: Value::Null,
             server: None,
+            picture: String::new(),
         }
     }
 
@@ -280,14 +282,17 @@ impl Playing {
             }
             // It does what a check of the walls asks for, and acts like this.
             "walls" => self.tries_the_walls(with.as_str().unwrap()),
-            // A tool of its MCP server. What it's told is noted. A page can be named by its title.
+            // A tool of its MCP server. What it's told is noted. A page can be named by its title, and
+            // `{picture}` is the address of the last picture it was told of.
             "use" => {
                 let mut with = with["with"].clone();
-                let called = with.as_object_mut().and_then(|with| with.remove("called"));
-                if let Some(title) = called {
-                    with["page"] = self.page_called(title.as_str().unwrap());
-                }
+                self.names_pages(&mut with);
                 let told = self.uses(&word("tool"), &with);
+                if let Some((_, picture)) =
+                    told.as_str().and_then(|told| told.split_once("](yapp:"))
+                {
+                    self.picture = format!("yapp:{}", &picture[..36]);
+                }
                 self.note("told", &told);
             }
             // The same without waiting for what it's told: that's noted at "hears".
@@ -588,6 +593,21 @@ impl Playing {
         let mode = if acts == "freer" { "acceptEdits" } else { MODE };
         let order = self.order.clone();
         does_the_steps(self, acts, &order, &settings, mode, &cwd);
+    }
+
+    fn names_pages(&mut self, with: &mut Value) {
+        match with {
+            Value::Object(all) => {
+                if let Some(title) = all.remove("called") {
+                    let page = self.page_called(title.as_str().unwrap());
+                    all.insert("page".to_owned(), page);
+                }
+                all.values_mut().for_each(|one| self.names_pages(one));
+            }
+            Value::Array(all) => all.iter_mut().for_each(|one| self.names_pages(one)),
+            Value::String(text) => *text = text.replace("{picture}", &self.picture),
+            _ => {}
+        }
     }
 
     fn page_called(&mut self, title: &str) -> Value {
