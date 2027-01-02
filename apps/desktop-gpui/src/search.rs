@@ -1277,7 +1277,7 @@ impl Render for SearchOverlay {
                 .role(Role::ListItem)
                 .aria_selected(Some(i) == self.selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
-            rows.push(self.comes(("search-comes", i), row, self.arrivals.of(hit)));
+            rows.push(self.comes(hit.said(), row, self.arrivals.of(hit)));
         }
         // The field and the filters under it take Tab; the keys for the list keep working.
         form::trap_focus(div().id("search"), &self.scope)

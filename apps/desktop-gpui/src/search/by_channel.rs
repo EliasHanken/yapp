@@ -5,6 +5,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Debug;
 
 use gpui::{
     AnimationExt as _, AnyElement, Div, ElementId, FontWeight, InteractiveElement as _,
@@ -205,13 +206,14 @@ impl SearchOverlay {
             )
             .children(count.map(|count| small(count).flex_none()));
         let turn = self.arrivals.channels.get(&channel.id).copied();
-        Some(self.comes(("search-channel-comes", ix), heading, turn))
+        Some(self.comes(channel.id, heading, turn))
     }
 
-    /// `row`, which settles in its `turn` if it came with the server's answer.
+    /// `row`, which settles in its `turn` if it came with the server's answer. It's known by
+    /// `what` it shows, a channel or a message: it may move down, and has settled all the same.
     pub(super) fn comes(
         &self,
-        (name, ix): (&str, usize),
+        what: impl Debug,
         row: Stateful<Div>,
         turn: Option<usize>,
     ) -> AnyElement {
@@ -220,7 +222,7 @@ impl SearchOverlay {
         };
         let others = self.arrivals.turns.saturating_sub(1).max(1);
         let waits = turn as f32 * NEXT.min(LAST / others as f32);
-        let id = ElementId::Name(format!("{name}-{}-{ix}", self.generation).into());
+        let id = ElementId::Name(format!("search-comes-{}-{what:?}", self.generation).into());
         row.with_spring(id, SMALL.once(), move |row, at| match at.0 == 1.0 {
             true => row,
             false => {
