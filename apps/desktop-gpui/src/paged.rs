@@ -15,7 +15,7 @@ use crate::confirm::{Ask, Confirmation, asks};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::ui::in_view::KeptInView;
+use crate::ui::in_view::{KeptInView, follow, in_view};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 
@@ -84,6 +84,8 @@ pub(crate) struct Frame<T> {
     pub tab: T,
     /// How far the page is scrolled.
     pub scroll: ScrollHandle,
+    /// And the list of pages.
+    list_scroll: ScrollHandle,
     kept_in_view: KeptInView,
     /// The page inside it, while there is one.
     pub inner: Inner,
@@ -107,6 +109,7 @@ impl<T: Tab> Frame<T> {
         Frame {
             tab,
             scroll: ScrollHandle::default(),
+            list_scroll: ScrollHandle::default(),
             kept_in_view: KeptInView::default(),
             inner: Inner::new(cx),
             finder: Finder::new(V::FIND, theme, window, cx),
@@ -505,6 +508,7 @@ fn list<V: Paged>(
         // The pages scroll when they outgrow the window; what's at the foot stays in view.
         .child(
             div()
+                .on_children_prepainted(follow(&view.frame().list_scroll))
                 .id(SharedString::from(format!("{}-tabs", V::NAME)))
                 .debug_selector(|| format!("{}-tabs", V::NAME))
                 .flex_1()
@@ -533,9 +537,12 @@ fn list<V: Paged>(
                                     .pb(px(4.0)),
                             )
                         })
-                        .children(group.tabs.into_iter().map(|tab| entry(view, tab, cx)))
+                        .children(group.tabs.into_iter().map(|tab| {
+                            let id = SharedString::from(format!("{tab:?}"));
+                            in_view(id, entry(view, tab, cx))
+                        }))
                 }))
-                .scrolls(&t),
+                .scrolls_with(&view.frame().list_scroll, &t),
         )
         .children(view.call())
         .children(foot.map(|foot| {
@@ -556,6 +563,7 @@ fn entry<V: Paged>(view: &V, tab: V::Tab, cx: &mut Context<V>) -> Stateful<gpui:
     div()
         // By its name in code: two may share a label ("AI tools").
         .id(SharedString::from(format!("{}-tab-{tab:?}", V::NAME)))
+        .debug_selector(|| format!("{}-tab-{}", V::NAME, view.name_of(tab)))
         .role(Role::Tab)
         .aria_label(view.name_of(tab))
         .when_some(view.more_of(tab), |d, more| d.aria_description(more))

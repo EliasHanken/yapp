@@ -71,6 +71,34 @@ Those numbers, and how good the edge is, are in
 YAPP_EDGE_PICTURES=/some/folder cargo test --release -p yapp-media-livekit --lib measure_camera_edges -- --ignored --nocapture
 ```
 
+## Finding you by Windows ML (#1021)
+
+On Windows 11 the model can also run on the Windows ML that's part of Windows
+(`src/camera/effects/windows_ml/`), on one thread of the processor. It's off in the app
+(`ON` in that folder's `mod.rs`) until an ordinary laptop's numbers are here. This measures it
+beside `tract` in about a minute, with drawn pictures only: no camera, no window, no network.
+
+```sh
+cargo test --release -p yapp-media-livekit --lib measure_outline_by_windows -- --ignored --nocapture
+```
+
+For a laptop that doesn't build YAPP, build it elsewhere:
+
+```sh
+cargo test --release -p yapp-media-livekit --lib --no-run
+```
+
+The last line names a file, `yapp_media_livekit-….exe` somewhere under `target\release`. Copy
+it to the laptop as `camera-cost.exe`, close big programs, and in PowerShell, once plugged in
+and once on battery:
+
+```
+.\camera-cost.exe measure_outline_by_windows --ignored --nocapture | Tee-Object outline.txt
+```
+
+It says the processor's name, whether it's plugged in, and whether an outline stays under the
+goal of 16 ms.
+
 # Drawing nine cameras (camera plan slice 7)
 
 What a new picture of a camera costs the app's UI thread, before and after each video
