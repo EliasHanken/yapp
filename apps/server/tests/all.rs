@@ -5,7 +5,7 @@
 //! A file that needs the whole process, as those that read everything it logs do, is a
 //! binary of its own instead: a `[[test]]` in Cargo.toml.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-// Each file has its own copy of the helpers in support/, and adds its own methods to them.
+// The `Ctx` of each file that has one of its own (support/own.rs).
 #![allow(clippy::duplicate_mod)]
 
 mod account;
@@ -121,6 +121,7 @@ mod scheduled;
 mod search;
 mod second_share;
 mod sections;
+mod shared;
 mod shipped_games;
 mod slow_mode;
 mod soundboard;

@@ -5,7 +5,7 @@
 //! people's own devices. What friendship grants comes in slice 1c.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::collections::BTreeMap;

@@ -4,7 +4,7 @@
 //! what it's asked stands in here; `gifs_klipy.rs` tests the Klipy adapter's formats.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::sync::{Arc, Mutex};

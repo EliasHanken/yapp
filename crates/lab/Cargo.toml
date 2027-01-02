@@ -48,6 +48,8 @@ yapp-mission-control = { path = "../../examples/mission-control" }
 yapp-tour = { path = "../../examples/tour" }
 yapp-workshop = { path = "../../examples/workshop" }
 tempfile = "3"
+# Reads a panel as the server does (tests/lamp_factory.rs).
+yapp-app-content = { path = "../app-content" }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }

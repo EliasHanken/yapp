@@ -161,6 +161,11 @@ impl Key {
         let order = Ordering::SeqCst;
         self.0.try_update(order, order, next).is_ok()
     }
+
+    /// Nothing here hears of it any more: as if it went up.
+    pub(crate) fn let_go(&self) {
+        self.is_held(false);
+    }
 }
 
 /// See [`super::Call::shuts_the_room`].

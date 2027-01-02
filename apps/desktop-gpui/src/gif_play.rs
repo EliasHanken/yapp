@@ -141,7 +141,7 @@ impl Source {
                     true => Duration::ZERO,
                     false => goes_round_in(image),
                 }));
-                window.request_animation_frame();
+                crate::wake::again(window);
             }
             loaded
         })

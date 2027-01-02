@@ -107,7 +107,7 @@ pub(crate) struct AiField {
     /// The channel and the agent that the empty field's words are for.
     said: (Option<ChannelId>, Option<UserId>),
     /// Whoever is asked is at work for as long as it's measured.
-    #[cfg(feature = "drawing-bench")]
+    #[cfg(any(test, feature = "drawing-bench"))]
     pub(crate) works_on: bool,
 }
 
@@ -132,7 +132,7 @@ impl AiField {
             typed: None,
             you: None,
             said: (None, None),
-            #[cfg(feature = "drawing-bench")]
+            #[cfg(any(test, feature = "drawing-bench"))]
             works_on: false,
         }
     }
@@ -452,7 +452,7 @@ impl Shell {
     /// asked first. One that says nothing of it shows itself as typing from its owner's word
     /// until its answer, and is just working.
     fn agent_does(&self, agent: UserId) -> Option<(State, SharedString)> {
-        #[cfg(feature = "drawing-bench")]
+        #[cfg(any(test, feature = "drawing-bench"))]
         if self.ai_field.works_on {
             return Some((State::Working, "Working".into()));
         }

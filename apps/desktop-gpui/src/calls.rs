@@ -246,6 +246,7 @@ impl Shell {
     pub(crate) fn call_person(&mut self, user: &UserDto, cx: &mut Context<Self>) {
         let (client, id) = (self.client.clone(), user.id);
         let name = shown_name(user).to_owned();
+        let press = client.pressed_to_join();
         let job = (self.rt).spawn(async move { client.open_direct(&[id]).await });
         cx.spawn(async move |this, cx| {
             let opened = job.await;
@@ -254,7 +255,10 @@ impl Shell {
                     Ok(Ok(channel)) => {
                         this.reload_workspaces();
                         this.select_channel(channel, cx);
-                        this.place_call(channel, cx);
+                        // Not if you've gone to a call on another server meanwhile.
+                        if this.client.still_to_join(press) {
+                            this.place_call(channel, cx);
+                        }
                     }
                     Ok(Err(e)) => this.call_failed(&name, true, &e, cx),
                     Err(e) => this.show_problem(format!("Couldn't start the call: {e}")),

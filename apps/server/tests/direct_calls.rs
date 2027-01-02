@@ -7,9 +7,7 @@
 //! nothing else, capped in size and rate, and a refusal never says why.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
 
 use std::sync::Arc;

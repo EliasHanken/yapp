@@ -3,14 +3,8 @@
 //! the channel, and told of once before they start. That the time on the clock is the
 //! right moment is tested where it's worked out (`channel_events::times`).
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/roles.rs"]
-mod roles;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/voice.rs"]
-mod voice;
 
 use std::time::Duration;
 
@@ -312,12 +306,12 @@ impl Ctx {
 
     /// Stop this server and start another on the same database.
     async fn restarted(self) -> Ctx {
-        self.srv.shutdown().await.unwrap();
-        let state = AppState::with_config(self.pool.clone(), quick());
+        self.0.srv.shutdown().await.unwrap();
+        let state = AppState::with_config(self.0.pool.clone(), quick());
         let srv = yapp_server::app::spawn(state, "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        Ctx { srv, ..self }
+        Ctx(crate::shared::support::Ctx { srv, ..self.0 })
     }
 
     async fn voice(&self, ws: WorkspaceId, name: &str, kind: &str) -> ChannelId {
