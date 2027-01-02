@@ -28,6 +28,7 @@ mod channel_bans;
 pub mod channel_events;
 mod channel_repository;
 pub mod chart;
+mod chosen_for;
 mod client;
 pub mod commands;
 pub mod composer;
@@ -145,6 +146,7 @@ pub use app_settings::AppSettings;
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;
+pub use chosen_for::{ChosenFor, Speed};
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
     LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,

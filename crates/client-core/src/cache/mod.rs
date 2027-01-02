@@ -14,6 +14,7 @@ mod images;
 mod inbox;
 mod link_cards;
 mod order;
+mod orders;
 mod people;
 mod play_cards;
 mod played;

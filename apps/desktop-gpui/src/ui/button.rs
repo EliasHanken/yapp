@@ -14,6 +14,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::segmented::LOW_CORNER;
 use crate::theme::Theme;
 use crate::ui::focus::{reachable, ring_around, says_disabled};
 use crate::ui::press::{Fill, ROUND, face, pointed_fill};
@@ -22,6 +23,8 @@ use crate::ui::press::{Fill, ROUND, face, pointed_fill};
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Primary,
+    /// Primary, lower and less round, as what's in a message field.
+    Low,
     Secondary,
     /// A secondary one over something else.
     Over {
@@ -167,6 +170,16 @@ pub fn answering_danger_button(
     danger_button_if(!busy, id, label, t).when(!ready && !busy, dimmed)
 }
 
+/// The one action of something in the chat that belongs to the message field, such as a yes to an
+/// agent's plan: as low and as round as the buttons there.
+pub(crate) fn low_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    button(id, label, Kind::Low, t)
+}
+
 /// An action that lies over what it's about (New lines), so it's filled with `fill`. `round` is
 /// its corner.
 pub(crate) fn button_over(
@@ -199,7 +212,7 @@ fn button_that(
     let c = t.colors;
     let label = label.into();
     let (color, words, line) = match kind {
-        Kind::Primary => (Some(c.act), c.on_act, None),
+        Kind::Primary | Kind::Low => (Some(c.act), c.on_act, None),
         Kind::Danger => (Some(c.danger_strong), c.on_danger, None),
         Kind::Secondary => (Some(c.fill), c.text, None),
         Kind::Over { fill, .. } => (Some(fill), c.text, Some(c.line)),
@@ -207,10 +220,11 @@ fn button_that(
     };
     let round = match kind {
         Kind::Over { round, .. } => round,
+        Kind::Low => LOW_CORNER,
         _ => ROUND,
     };
     // A filled button pales a touch when it's pointed at; a frame or nothing fills in.
-    let strong = matches!(kind, Kind::Primary | Kind::Danger);
+    let strong = matches!(kind, Kind::Primary | Kind::Low | Kind::Danger);
     let pointed_at = match strong {
         true => color,
         false => Some(pointed_fill(color, t)),
@@ -229,6 +243,7 @@ fn button_that(
         .flex()
         .justify_center()
         .map(|d| sized(d, t))
+        .when(matches!(kind, Kind::Low), |d| d.px(px(12.0)).py(px(2.0)))
         .rounded(px(round))
         // Its place alone, for the keyboard's ring: the rest is the face's.
         .border_color(gpui::transparent_black())

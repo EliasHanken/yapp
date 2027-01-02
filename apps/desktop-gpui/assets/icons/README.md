@@ -18,6 +18,8 @@ icons without `-solid`: filled, for what you're sending now.
 `talk-aside.svg` is our own, on the same grid: a head in profile and one arc of sound, for talking
 aside to someone in a call. Headphones are for Deafen alone.
 
+`bolt.svg` and `stack.svg` are our own, on the same grid: what's fast, and what goes deep.
+
 `map-pin.svg`, `house.svg`, `car.svg`, `utensils.svg`, `gamepad.svg`, `trophy.svg`, `book-open.svg`, `banknote.svg` and
 `star.svg` are our own, on the same grid: what a bot may put on a panel's row. So are `wrench.svg`, `box.svg`, and
 `circle-help.svg` for a value that nobody knows yet.

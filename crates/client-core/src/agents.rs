@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use yapp_domain::{ChannelId, DocId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::agent_offer::AgentWay;
 use yapp_protocol::agents::{
     AgentDto, AgentMay, AgentsResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
@@ -62,6 +62,25 @@ impl ClientHandle {
         self.shared.server_agents.store(has, Ordering::Relaxed);
     }
 
+    /// Pretend as [`Self::pretend_server_has_agents`], for what you choose with an order.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_agents_ways(&self, has: bool) {
+        self.shared.server_agents_ways.store(has, Ordering::Relaxed);
+    }
+
+    /// Pretend that your message `order` was sent from here with `choice`.
+    #[cfg(feature = "testing")]
+    pub async fn pretend_chosen(&self, order: MessageId, choice: AgentChoice) {
+        let set = self.shared.cache.pretend_choice_of(order, choice);
+        set.await.expect("kept");
+    }
+
+    /// The choice of what you sent last, of what's still on its way.
+    #[cfg(feature = "testing")]
+    pub fn last_choice(&self) -> Option<AgentChoice> {
+        self.shared.cache.last_choice().expect("read")
+    }
+
     /// Whether agents can be let in to write there (`agents.write.v1`), as [`Self::server_has_agents`].
     pub fn server_agents_write(&self) -> bool {
         self.shared.server_agents_write.load(Ordering::Relaxed)
@@ -73,7 +92,7 @@ impl ClientHandle {
         self.shared.server_agents_ways.load(Ordering::Relaxed)
     }
 
-    /// [`Self::send_with`] for an order to an agent of yours, with your `choice`. The server takes it
+    /// [`Self::send_at_once`] for an order to an agent of yours, with your `choice`. The server takes it
     /// only if that agent offers this in `channel`; if not, the message fails with the reason.
     /// Needs [`Self::server_agents_ways`].
     pub async fn send_order(
@@ -88,8 +107,25 @@ impl ClientHandle {
         if chosen.is_some() && !self.server_agents_ways() {
             return Err(ClientError::ServerOutdated);
         }
-        self.queue(channel, text, attachments, options, chosen)
+        self.at_once(channel, text, attachments, options, chosen)
             .await
+    }
+
+    /// Whether you asked for a plan with `order`, and didn't say yes to `answer`, which answers it, yet.
+    /// As far as this device knows, which is only of orders sent from here.
+    pub fn is_open_plan(&self, order: MessageId, answer: MessageId) -> bool {
+        let cache = &self.shared.cache;
+        let is = |choice: &AgentChoice, way| choice.way == Some(way);
+        let open = || -> Result<bool, ClientError> {
+            let asked = cache.choice_of(order)?;
+            Ok(asked.is_some_and(|choice| is(&choice, AgentWay::Plan))
+                && !(cache.choices_behind(answer)?.iter())
+                    .any(|choice| is(choice, AgentWay::Build)))
+        };
+        open().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "looking for a plan failed");
+            false
+        })
     }
 
     /// Make an agent of yours in `workspace`, with your password in `request`, and your two-step

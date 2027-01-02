@@ -428,4 +428,5 @@ mod alive;
 mod ends;
 mod lives;
 mod menu;
+mod ways;
 mod whom;

@@ -1,7 +1,8 @@
 //! Made-up agents of yours, for tests and for `drawing ai`.
 
 use gpui::Context;
-use yapp_domain::{InstallationId, UserId};
+use yapp_domain::{ChannelId, InstallationId, UserId};
+use yapp_protocol::agent_offer::{AgentEffortDto, AgentModelDto, AgentWay};
 use yapp_protocol::agents::AgentDto;
 use yapp_protocol::http::UserDto;
 
@@ -40,6 +41,38 @@ pub(crate) fn agent(name: &str, owner: UserId, connected: bool) -> AgentDto {
         deep_model: None,
         computer: None,
     }
+}
+
+/// A model that thinks as hard as each of `efforts`, and as the first of them without a choice.
+pub(crate) fn model(id: &str, name: &str, efforts: &[&str]) -> AgentModelDto {
+    let effort = |id: &&str| {
+        let mut name = id.to_string();
+        name[..1].make_ascii_uppercase();
+        AgentEffortDto {
+            id: id.to_string(),
+            name,
+        }
+    };
+    AgentModelDto {
+        id: id.into(),
+        name: name.into(),
+        usual_effort: efforts.first().map(|id| id.to_string()),
+        efforts: efforts.iter().map(effort).collect(),
+    }
+}
+
+/// `agent` takes orders in `channel`, and offers all there is to choose from.
+pub(crate) fn offering(mut agent: AgentDto, channel: ChannelId) -> AgentDto {
+    agent.channel = Some(channel);
+    agent.ways = vec![AgentWay::Ask, AgentWay::Plan, AgentWay::Build];
+    agent.models = vec![
+        model("swift", "Swift", &["low", "medium"]),
+        model("grand", "Grand", &["low", "medium", "high"]),
+    ];
+    agent.usual_model = Some("swift".into());
+    agent.quick_model = Some("swift".into());
+    agent.deep_model = Some("grand".into());
+    agent
 }
 
 impl Shell {

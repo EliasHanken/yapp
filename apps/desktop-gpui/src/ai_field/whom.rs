@@ -43,7 +43,7 @@ impl Whom {
         }
     }
 
-    fn set(&mut self, channel: ChannelId, agent: UserDto, client: &ClientHandle) {
+    pub(super) fn set(&mut self, channel: ChannelId, agent: UserDto, client: &ClientHandle) {
         client.set_asks_in(channel, Some(&agent));
         self.0.insert(channel, Kept { agent, on: true });
     }

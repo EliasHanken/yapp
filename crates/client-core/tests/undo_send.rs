@@ -227,7 +227,7 @@ async fn undo_removes_it_before_anyone_sees_it(pool: PgPool) {
     let oops = queued.message;
     assert_eq!(
         alice.take_back(ch, oops).await.unwrap(),
-        TakeBack::Taken("meant for someone else".into())
+        TakeBack::Taken("meant for someone else".into(), None)
     );
     // A later message arrives; the one taken back never does, here or there.
     alice.send_message(ch, "hello").await.unwrap();
@@ -332,7 +332,7 @@ async fn offline_what_was_held_can_still_be_taken_back(pool: PgPool) {
     asked.await.unwrap();
     assert!(alice.is_held(first));
     let taken = alice.take_back(ch, first).await.unwrap();
-    assert_eq!(taken, TakeBack::Taken("see the plan".into()));
+    assert_eq!(taken, TakeBack::Taken("see the plan".into(), None));
 }
 
 /// A reply that's only in a thread waits for nobody in the channel, and nobody there for it.

@@ -70,7 +70,8 @@ impl Drawn {
         self.is_narrower(if offers_ai { NARROW } else { NARROW_ALONE })
     }
 
-    fn is_narrower(&self, than: f32) -> bool {
+    /// Once it was drawn: less than `than` wide.
+    pub(crate) fn is_narrower(&self, than: f32) -> bool {
         let wide = f32::from(self.wide.get());
         wide > 0.0 && wide < than
     }

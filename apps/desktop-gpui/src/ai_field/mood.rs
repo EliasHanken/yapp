@@ -95,7 +95,7 @@ type Said = (MessageId, usize, bool);
 
 impl Followed {
     /// You wrote something: what ended before that is no news any more.
-    fn goes_on(&mut self) {
+    pub(super) fn goes_on(&mut self) {
         self.end = None;
     }
 }

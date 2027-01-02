@@ -42,6 +42,9 @@ macro_rules! icons {
 
 icons! {
     Account => "key-round",
+    HowHard => "gauge",
+    Bolt => "bolt",
+    Stack => "stack",
     Add => "plus",
     AtSign => "at-sign",
     Actions => "sparkles",
