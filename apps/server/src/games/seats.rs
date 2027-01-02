@@ -4,7 +4,7 @@
 //! before someone sits, again once they do, whenever anything they may do has changed, and now and
 //! then for every seat.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use sqlx::PgConnection;
@@ -142,9 +142,10 @@ pub async fn recheck(state: &AppState, users: &[UserId]) {
 /// ([`crate::voice::rights::spawn_clock`]).
 pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
     let seats = state.hub.all_at_games();
-    let mut over = who_may_not(state, &seats).await?;
-    over.extend(whose_game_is_gone(state, &seats).await?);
+    let over = who_may_not(state, &seats).await?;
+    let gone = whose_game_is_gone(state, &seats).await?;
     state.hub.end_held_games(&over);
+    gone.end(state);
     Ok(())
 }
 
@@ -154,7 +155,7 @@ pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
 pub async fn leave_gone(state: &AppState) {
     super::players::recheck_names(state).await;
     match whose_game_is_gone(state, &state.hub.all_at_games()).await {
-        Ok(over) => state.hub.end_held_games(&over),
+        Ok(gone) => gone.end(state),
         Err(e) => tracing::warn!(error = %e, "looking for seats at games that are gone failed"),
     }
 }
@@ -176,41 +177,65 @@ async fn who_may_not(
         .collect())
 }
 
-/// Those of `seats` at a game that isn't on the server's list any more, or not for that channel,
-/// or that's paused there.
-async fn whose_game_is_gone(
-    state: &AppState,
-    seats: &[HeldGameSeat],
-) -> Result<Vec<HeldGameSeat>, AppError> {
+/// Seats at games that aren't played where they are any more.
+#[derive(Default)]
+struct Gone {
+    /// The game isn't on the server's list any more, or not for that channel.
+    removed: Vec<HeldGameSeat>,
+    /// It's paused there.
+    paused: Vec<HeldGameSeat>,
+}
+
+impl Gone {
+    /// Whoever sits there gets up, and is told if it's for a pause.
+    fn end(self, state: &AppState) {
+        state.hub.end_held_games(&self.removed);
+        state.hub.end_paused_games(&self.paused);
+    }
+}
+
+/// Those of `seats` whose game is gone from there.
+async fn whose_game_is_gone(state: &AppState, seats: &[HeldGameSeat]) -> Result<Gone, AppError> {
     if seats.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Gone::default());
     }
     // One whose bot is official is played only where that was added and runs ([`shipped`]).
     const SQL: &str = concat!(
-        "SELECT DISTINCT s.game_id, s.channel_id \
+        "SELECT DISTINCT s.game_id, s.channel_id, ",
+        paused_in!("g.app_id", "s.channel_id"),
+        " AS paused \
          FROM unnest($1::uuid[], $2::uuid[]) AS s(game_id, channel_id) \
          JOIN games g ON g.id = s.game_id \
          LEFT JOIN apps a ON a.id = g.app_id AND a.official \
-         WHERE (a.id IS NULL OR EXISTS ( \
+         WHERE a.id IS NULL OR EXISTS ( \
              SELECT 1 FROM app_installations i JOIN channels c ON c.workspace_id = i.workspace_id \
              WHERE i.app_id = a.id AND c.id = s.channel_id AND ",
         installation_live!(),
-        ")) AND NOT ",
+        ") OR ",
         paused_in!("g.app_id", "s.channel_id"),
     );
     let (games, channels): (Vec<_>, Vec<_>) = (seats
         .iter()
         .map(|s| (s.game.as_uuid(), s.channel.as_uuid())))
     .unzip();
-    let there: HashSet<(Uuid, Uuid)> = sqlx::query_as(SQL)
+    let there: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(SQL)
         .bind(games)
         .bind(channels)
         .fetch_all(&state.pool)
-        .await?
+        .await?;
+    let there = there
         .into_iter()
-        .collect();
-    let gone = (seats.iter()).filter(|s| !there.contains(&(s.game.as_uuid(), s.channel.as_uuid())));
-    Ok(gone.copied().collect())
+        .map(|(game, channel, paused)| ((game, channel), paused));
+    let there: HashMap<_, _> = there.collect();
+    let mut gone = Gone::default();
+    for seat in seats {
+        match there.get(&(seat.game.as_uuid(), seat.channel.as_uuid())) {
+            None => gone.removed.push(*seat),
+            Some(true) => gone.paused.push(*seat),
+            Some(false) => {}
+        }
+    }
+    Ok(gone)
 }
 
 /// A connection of `session`, which is signed in until `ends_at`, ended: if its device held

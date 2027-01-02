@@ -92,6 +92,8 @@ pub enum NotShown {
     /// You may not write there.
     MayNotWrite,
     TimedOut,
+    /// Whoever runs the community paused the game while you played it there.
+    Paused,
     /// The channel, or the game on the server, is gone.
     Gone,
     /// As many people play there as can.
@@ -297,6 +299,10 @@ struct State {
     taken: Option<OffsetDateTime>,
     /// The last seat of yours the server ended: its answer to taking it may come later.
     ended: Option<(OffsetDateTime, GamePlace)>,
+    /// That one ended as its game was paused there.
+    ended_paused: bool,
+    /// Where this device sat at a game that was paused, until that's told.
+    was_paused: Option<GamePlace>,
     /// The places asked for by requests nobody knows the end of, and when that was: a seat of
     /// yours that turns up there is this device's.
     unsure: Vec<(GamePlace, Instant)>,
@@ -527,6 +533,10 @@ impl State {
     }
 
     fn left(&mut self, me: UserId, user: UserId, channel: ChannelId) {
+        self.left_for(me, user, channel, false);
+    }
+
+    fn left_for(&mut self, me: UserId, user: UserId, channel: ChannelId, paused: bool) {
         let there = (self.all.get(&user)).is_some_and(|s| s.channel_id == channel);
         // From a channel they moved away from, the seat they have now stays.
         let Some(seat) = there.then(|| self.all.remove(&user)).flatten() else {
@@ -536,9 +546,15 @@ impl State {
             return;
         }
         self.ended = Some((seat.since, place_of(&seat)));
+        self.ended_paused = paused;
         if self.asking.is_none() && self.taken == Some(seat.since) && self.seat != Seat::None {
             self.taken_out(place_of(&seat));
         }
+    }
+
+    /// The same, as their game was paused there.
+    fn paused(&mut self, me: UserId, user: UserId, channel: ChannelId) {
+        self.left_for(me, user, channel, true);
     }
 
     /// This device's seat at `place` ended, and it didn't ask for that.
@@ -550,6 +566,7 @@ impl State {
         } else if self.shown == Some(place) {
             // The server took you out: the game is only yours from here on.
             self.shown = None;
+            self.was_paused = self.ended_paused.then_some(place);
         }
     }
 
@@ -978,6 +995,7 @@ impl Seats {
                 Heard::Snapshot(seats) => state.snapshot(me, seats, open),
                 Heard::Joined(seat) => state.joined(me, seat, open),
                 Heard::Left(user, channel) => state.left(me, user, channel),
+                Heard::Paused(user, channel) => state.paused(me, user, channel),
             }
         }
         changed(sh);
@@ -1090,11 +1108,18 @@ pub(crate) enum Heard {
     Snapshot(Vec<GameSeatDto>),
     Joined(GameSeatDto),
     Left(UserId, ChannelId),
+    /// The same, as their game was paused there.
+    Paused(UserId, ChannelId),
 }
 
 fn changed(sh: &Shared) {
     sh.game_seats.look_again();
     let _ = sh.events.send(ClientEvent::GameSeatsChanged);
+    let paused = sh.game_seats.lock().was_paused.take();
+    if let Some(place) = paused {
+        let why = NotShown::Paused;
+        let _ = sh.events.send(ClientEvent::GameNotShown { place, why });
+    }
 }
 
 /// How it goes with the game you want to be seen at.

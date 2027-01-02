@@ -347,6 +347,14 @@ impl AppsPage {
                         .on_click(cx.listener(move |this, _, _, cx| this.let_write(&written, cx)))
                 }),
             )
+            .children((is_game && i.enabled).then(|| {
+                let does = format!(
+                    "Pause: everyone who plays {} here gets up, and nobody can play it here \
+                     until you press Go on.",
+                    i.bot.display_name
+                );
+                note(does, &t)
+            }))
             .child(
                 div()
                     .flex()
