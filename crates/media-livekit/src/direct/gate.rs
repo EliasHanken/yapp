@@ -9,11 +9,13 @@
 //! Evening out comes inside the gate, and only for what is heard: a person's leveller is
 //! one for both ways, and would be led astray by hearing everything twice.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
+use super::pulse::QUIET;
 use super::switch::{Switch, Want, Way};
 use crate::headless::Hear;
 
@@ -40,6 +42,9 @@ pub(super) struct Route {
     hushed: AtomicBool,
     /// The relay took over by itself, and nobody was told yet.
     took_over: AtomicBool,
+    /// When the direct way last brought a beat ([`since_the_first`]), or 0. Not behind a
+    /// lock: the playout thread would wait for whoever holds it.
+    last_beat: AtomicU64,
     /// Is told of each frame, by way.
     #[cfg(test)]
     pub(super) tap: Mutex<Option<Tap>>,
@@ -81,6 +86,22 @@ impl Route {
         self.hears() == way && !(way == Way::Direct && self.hushed.load(Ordering::SeqCst))
     }
 
+    /// The direct way brought a beat at `when`.
+    pub(super) fn beat(&self, when: Instant) {
+        self.last_beat
+            .store(since_the_first(when), Ordering::SeqCst);
+    }
+
+    /// Whether the direct way still brings beats, or never brought any. The app looks at them,
+    /// too ([`super::pulse`]), but on a busy computer it may be late.
+    fn beats(&self) -> bool {
+        // Read before the clock, as there.
+        match self.last_beat.load(Ordering::SeqCst) {
+            0 => true,
+            last => since_the_first(Instant::now()).saturating_sub(last) < QUIET.as_micros() as u64,
+        }
+    }
+
     /// Whether the relay took over by itself since this was last asked.
     pub(super) fn took_over(&self) -> bool {
         self.took_over.swap(false, Ordering::SeqCst)
@@ -88,6 +109,7 @@ impl Route {
 
     fn frame(&self, way: Way, loud: bool) {
         let mut switch = self.switch.lock().unwrap_or_else(PoisonError::into_inner);
+        switch.beats(self.beats());
         let heard = switch.frame(way, loud, self.wanted());
         if heard.took_over {
             self.want(Want::RelayAtOnce);
@@ -108,6 +130,13 @@ impl Route {
     }
 }
 
+/// Microseconds from the first time this was asked until `when`, and never 0.
+fn since_the_first(when: Instant) -> u64 {
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    let first = *FIRST.get_or_init(|| when);
+    when.saturating_duration_since(first).as_micros() as u64 + 1
+}
+
 /// On the stream that comes by `way`.
 pub(super) struct Gate {
     route: Arc<Route>,
@@ -121,6 +150,11 @@ pub(super) struct Gate {
 }
 
 impl Gate {
+    /// Whose voice it lets through.
+    pub(super) fn route(&self) -> Arc<Route> {
+        self.route.clone()
+    }
+
     pub(super) fn new(route: Arc<Route>, way: Way, voice: Box<dyn PlayoutProcessor>) -> Self {
         // As it is now: a stream that arrives to be heard isn't faded in, and one that
         // doesn't isn't heard for a frame first.

@@ -209,9 +209,16 @@ impl Call {
 
     /// They connect directly.
     async fn connect(&mut self) {
+        self.connect_on(&tokio::runtime::Handle::current()).await;
+    }
+
+    /// They connect directly, and bob's app watches the connection on `his` runtime.
+    async fn connect_on(&mut self, his: &tokio::runtime::Handle) {
         let offer = self.ada.offer(TRY, "bob").await.unwrap();
         let offer = self.wire.plug(0, &offer);
-        let answer = self.bob.answer(TRY, "ada", offer).await.unwrap();
+        let bob = self.bob.clone();
+        let answer = his.spawn(async move { bob.answer(TRY, "ada", offer).await });
+        let answer = answer.await.unwrap().unwrap();
         let answer = self.wire.plug(1, &answer);
         self.ada.accept(TRY, answer).await.unwrap();
         works(&mut self.bob_news).await;
@@ -544,6 +551,28 @@ async fn works(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
     }
 }
 
+/// What was said of a connection and not read yet.
+fn waiting(of: &mut mpsc::UnboundedReceiver<CallEvent>) -> Vec<DirectNews> {
+    let came = std::iter::from_fn(|| of.try_recv().ok());
+    came.map(|event| match event {
+        CallEvent::Direct(TRY, news) => news,
+        other => panic!("{other:?}"),
+    })
+    .collect()
+}
+
+/// Holds the only thread of `app`, until what comes back is dropped.
+async fn stands_still(app: &tokio::runtime::Runtime) -> std::sync::mpsc::Sender<()> {
+    let (stands, still) = tokio::sync::oneshot::channel();
+    let (goes_on, waits) = std::sync::mpsc::channel();
+    app.spawn(async move {
+        stands.send(()).unwrap();
+        let _ = waits.recv();
+    });
+    still.await.unwrap();
+    goes_on
+}
+
 /// Waits for the end of a connection, whatever came before it.
 async fn over(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
     while news(of).await != DirectNews::Over {}
@@ -634,8 +663,9 @@ async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     call.plays(Way::Relay).await;
     let since = call.since();
     eprintln!(
-        "cut: noticed after {noticed:?}, {} rounds lost",
-        since.lost()
+        "cut: noticed after {noticed:?}, {} rounds lost: {}",
+        since.lost(),
+        shown(&since.0)
     );
     since.assert_lost_at_most(10);
 
@@ -644,6 +674,63 @@ async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     call.plays(Way::Relay).await;
     call.goes_direct().await;
     call.end();
+}
+
+/// On a busy computer the app may come late to everything, and the sound plays on. Whoever
+/// listens hears no more of that than the cut itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_is_bridged_as_fast_while_the_app_stands_still() {
+    let his = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut call = Call::new().await;
+    call.connect_on(his.handle()).await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    // The beats stop for a moment, as they may on a busy computer: what's said of it waits.
+    call.wire.cut(true);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    call.wire.cut(false);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut before = Vec::new();
+    let goes_on = loop {
+        call.bob.listen(TRY, true);
+        call.plays(Way::Direct).await;
+        let goes_on = stands_still(&his).await;
+        // Once it's been quiet, the relay may play until the app asks again. So it's only cut
+        // when no news came since the last look, and it played directly.
+        let waited = waiting(&mut call.bob_news);
+        if waited.is_empty() {
+            break goes_on;
+        }
+        drop(goes_on);
+        if waited.last() != Some(&DirectNews::Works) {
+            works(&mut call.bob_news).await;
+        }
+        before.push(waited);
+    };
+    call.since();
+    call.wire.cut(true);
+    call.plays(Way::Relay).await;
+    let since = call.since();
+    let knows = waiting(&mut call.bob_news);
+    let rounds = format!("{} rounds lost: {}", since.lost(), shown(&since.0));
+    eprintln!("cut: {rounds}; news before it: {before:?}");
+    assert!(
+        knows.is_empty(),
+        "the app stands still and knows of it: {knows:?}; before it: {before:?}; {rounds}"
+    );
+    since.assert_lost_at_most(10);
+    // It hears of it once it goes on.
+    drop(goes_on);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Quiet);
+    // Once: what it hears next is that it works again.
+    call.wire.cut(false);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Works);
+    call.end();
+    his.shutdown_background();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -17,7 +17,7 @@ const BEAT: Duration = Duration::from_millis(20);
 
 /// Without a beat for this long, nothing is expected any more. Three lost in a row, or a
 /// short stall of a wireless network, are still fine.
-const QUIET: Duration = Duration::from_millis(80);
+pub(super) const QUIET: Duration = Duration::from_millis(80);
 
 /// Beats for this long without such a break make a connection that works. The jitter
 /// buffer has filled by then, too.
@@ -98,10 +98,11 @@ impl Pulse {
         })
     }
 
-    /// Something else than the beats says it's no good: it has to be steady anew.
-    pub(super) fn distrust(&mut self) {
+    /// It was found to be no good elsewhere: it has to be steady anew. Whether it worked until
+    /// now, as far as was said.
+    pub(super) fn distrust(&mut self) -> bool {
         self.steady_since = None;
-        self.works = false;
+        std::mem::take(&mut self.works)
     }
 
     /// When to look again, at the latest, to notice in time that it went quiet.
