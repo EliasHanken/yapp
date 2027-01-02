@@ -19,7 +19,8 @@ YAPP's Game night bot takes it and keeps the score. The game itself can't write 
 It also says how it goes, `yapp.score("4 of 6 tries")`, and YAPP shows that to your friends over the
 chat you play in.
 
-Open `index.html` in a browser to try it. Whoever runs a server adds it with
+Open `index.html` in a browser to try it, or run `yapp-panel play` in this folder: then it has `yapp` as in
+YAPP, and each tab is another player. Whoever runs a server adds it with
 `yapp-server admin games add examples/lantern` ([how](../../docs/self-hosting.md)).
 
 ## Make it yours

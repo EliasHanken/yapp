@@ -70,7 +70,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet, in a window of its own or as a picture for the app ([ADR-0021](adr/0021-web-games.md)) | web-game |
 | `apps/agent` | AGPL-3.0-only | `yapp-agent`: joins a person's own Claude Code to YAPP as their agent, with walls around it. In no release yet (docs/plans/2026-12-29-agents-console.md) | yapp-bot, domain, mcp-lines, panel, server-address |
-| `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md) | yapp-bot, app-content, domain, helper-program, protocol, quiet-start, server-address |
+| `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md), and lets a web game be tried without a server | yapp-bot, app-content, domain, helper-program, protocol, quiet-start, server-address, web-game |
 | `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |

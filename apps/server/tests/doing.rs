@@ -2,11 +2,9 @@
 //! who's told, who never is, when it ends, and that it's kept nowhere.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod apps;
-#[path = "support/bot_gateway.rs"]
-mod bot_gateway;
-#[path = "support/mod.rs"]
+use crate::shared::app_support as apps;
+use crate::shared::bot_gateway;
+#[path = "support/own.rs"]
 mod support;
 
 use std::io::Read;

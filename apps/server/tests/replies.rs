@@ -2,8 +2,7 @@
 //! where the original is, never a copy of what it says.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::support;
 
 use reqwest::StatusCode;
 use serde_json::json;

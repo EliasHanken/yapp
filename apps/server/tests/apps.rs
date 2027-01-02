@@ -3,10 +3,8 @@
 //! enabling, uninstalling, upgrades that need approval, and the instance kill switch.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/mod.rs"]
-mod support;
+use crate::shared::app_support;
+use crate::shared::support;
 
 use app_support::{SCOPES, manifest, manifest_for, names_all};
 use reqwest::StatusCode;

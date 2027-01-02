@@ -13,6 +13,8 @@ mod board;
 mod clocks;
 mod desk;
 mod ends;
+#[cfg(unix)]
+mod engine;
 mod known;
 mod line;
 mod random;

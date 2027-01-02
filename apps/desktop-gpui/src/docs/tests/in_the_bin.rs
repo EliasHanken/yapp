@@ -389,3 +389,11 @@ fn deleting_says_that_the_bin_keeps_it(cx: &mut TestAppContext) {
     f.click("docs-delete");
     assert!(f.warns("It stays in the bin for 30 days"));
 }
+
+/// Everything that can be pressed is reached by key.
+#[gpui::test]
+fn the_bin_can_be_walked(cx: &mut TestAppContext) {
+    let mut f = two_deleted(cx, true);
+    f.at_bin();
+    f.can_be_walked("the bin");
+}

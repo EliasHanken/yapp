@@ -3,12 +3,8 @@
 //! and nobody learns who is in one they don't see.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
+#[path = "support/own.rs"]
 mod support;
-#[path = "support/tree.rs"]
-mod tree;
 
 use std::time::{Duration, Instant};
 

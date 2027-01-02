@@ -13,7 +13,7 @@ use yapp_protocol::http::{HistoryResponse, MessageDto};
 use yapp_server::app::Config;
 use yapp_server::apps::limits::Budget;
 
-use super::apps::{manifest_for, names_all};
+use super::app_support::{manifest_for, names_all};
 use super::support::Ctx;
 
 pub const APP: &str = "com.example.shop";
