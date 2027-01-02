@@ -816,7 +816,7 @@ impl Worker {
             Heard::Looked(id, looked) => self.has_looked(id, &looked),
             Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
             Heard::Page(..) | Heard::Wrote(..) => {
-                if let Some(wanted) = self.docs.has_come(heard) {
+                if let Some(wanted) = self.docs.has_come(heard, &self.setup.secrets) {
                     self.asks_for_a_page(wanted);
                 }
             }
@@ -1468,7 +1468,8 @@ impl Worker {
                 why => (shown::why(why), Card::new()),
             }),
         };
-        self.tabs.ends(&now.job, ended, now.no, took);
+        self.tabs
+            .ends(&now.job, &self.docs.results, ended, now.no, took);
         self.doings.ends();
         now.steps.all_over();
         self.steps = now.steps.shown();
@@ -1530,13 +1531,21 @@ impl Worker {
         now.seen = Instant::now();
         let answers = now.order.id();
         self.tabs.hears_why(&call.with);
+        let mut hears = vec![shown::SEEN.to_owned()];
         let said = match call.tool.as_str() {
             BEGIN => now.job.begins(&call.with, secrets).map(|changed| {
                 let tells = changed && now.changes < CHANGES;
                 now.changes += u8::from(tells);
                 tells.then(|| shown::changed(&now.job))
             }),
-            NOW => now.job.is_at(&call.with).map(|()| None),
+            NOW => {
+                let helped = !now.helpers.is_empty();
+                let told = now.job.is_at(&call.with, helped, secrets);
+                told.map(|told| {
+                    hears.extend(told);
+                    None
+                })
+            }
             ADD_TO_ANSWER => {
                 let added = match &self.me {
                     Some(me) if me.shows_charts => now.shows.add(&call.with, secrets),
@@ -1572,7 +1581,7 @@ impl Worker {
         });
         match told {
             Ok(()) if call.tool == FINISH => self.finishes(call),
-            told => call.say(told.map(|()| shown::SEEN.to_owned())),
+            told => call.say(told.map(|()| hears.join(" "))),
         }
     }
 
@@ -1774,7 +1783,7 @@ impl Worker {
             let took = now.began.elapsed();
             let said = now.job.promise.is_some() || beside.asks || took >= QUICK;
             if said && now.stops.is_none() {
-                self.tabs.says(&now.job, beside.asks);
+                self.tabs.says(&now.job, &self.docs.results, beside.asks);
                 let text = match self.tabs.title() {
                     Some(tab) => shown::on_a_tab(&now.job, took, beside, &tab),
                     None => shown::work(&now.job, took, beside),
@@ -1876,7 +1885,9 @@ impl Worker {
                 match heard {
                     Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
                     // Nobody is asked any more.
-                    Heard::Page(..) | Heard::Wrote(..) => drop(self.docs.has_come(heard)),
+                    Heard::Page(..) | Heard::Wrote(..) => {
+                        drop(self.docs.has_come(heard, &self.setup.secrets));
+                    }
                     _ => continue,
                 }
                 self.shows();

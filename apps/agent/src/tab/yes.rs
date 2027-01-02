@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::Result;
 use panel_helper::terminal_safe;
 use tokio::time::sleep;
-use yapp_bot::types::{AGENTS_TAB, JobHow};
+use yapp_bot::types::{AGENTS_TAB, AGENTS_TAB_2, JobHow};
 use yapp_bot::{Client, Error};
 use yapp_domain::{ChannelId, MessageId};
 
@@ -21,6 +21,15 @@ use crate::own::Own;
 
 /// How often it's asked whether somebody allowed it meanwhile. Each job asks for itself, too.
 const EVERY: Duration = Duration::from_mins(1);
+
+/// What the server takes of a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Takes {
+    /// An older one.
+    Page,
+    /// Also what came of it, who does a step and which one didn't work.
+    More,
+}
 
 #[derive(Clone)]
 pub struct Yes {
@@ -81,16 +90,21 @@ impl Yes {
         }
     }
 
-    /// Whether whoever manages the channel allows its tabs there now. If so, its owner knows once this
-    /// is back.
-    pub(super) async fn is_there(&self) -> Result<bool, Error> {
+    /// What the server takes of its jobs, if whoever manages the channel allows its tabs there now. If so,
+    /// its owner knows once this is back.
+    pub(super) async fn is_there(&self) -> Result<Option<Takes>, Error> {
         let me = self.client.me().await?;
-        let is_there = me.features.iter().any(|f| f == AGENTS_TAB) && self.is_allowed().await?;
+        let knows = |feature: &str| me.features.iter().any(|f| f == feature);
+        let is_there = knows(AGENTS_TAB) && self.is_allowed().await?;
         let was_told = self.was_told.swap(is_there, Ordering::SeqCst);
         if is_there && !was_told {
             let _ = writeln!(std::io::stderr(), "{}", terminal_safe(&self.told()));
         }
-        Ok(is_there)
+        let takes = match knows(AGENTS_TAB_2) {
+            true => Takes::More,
+            false => Takes::Page,
+        };
+        Ok(is_there.then_some(takes))
     }
 
     /// The server says so of every tab, before it looks for it: one that nobody ever made is forbidden
@@ -108,8 +122,8 @@ impl Yes {
     fn told(&self) -> String {
         format!(
             "Its jobs have tabs in the channel it works in, {}: everybody there can read the plan, \
-             the names of the files that change, and in the agent's words why. If you don't want \
-             that, end this one and type: yapp-agent tabs {} --off",
+             the names of the files that change, and in the agent's words why, and that pages \
+             came of it. If you don't want that, end this one and type: yapp-agent tabs {} --off",
             self.channel, self.agent
         )
     }

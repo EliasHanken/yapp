@@ -173,6 +173,7 @@ fn about_games(frame: ServerFrame) -> Option<Told> {
         ServerFrame::GameLeft {
             user_id,
             channel_id,
+            ..
         } => Some(Told::Left(user_id, channel_id)),
         _ => None,
     }

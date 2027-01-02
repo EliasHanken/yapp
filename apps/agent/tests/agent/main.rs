@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod acp;
+mod between;
 mod channel;
 mod check;
 mod connect;
@@ -17,6 +18,8 @@ mod made_up_program;
 mod pages;
 mod setup;
 mod tab;
+mod tab_made;
+mod tab_steps;
 mod together;
 mod worker;
 #[cfg(target_os = "macos")]

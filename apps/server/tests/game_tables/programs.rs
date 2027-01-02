@@ -14,6 +14,7 @@ use yapp_protocol::bot_gateway::close as bot_close;
 use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto, ProgramHears};
 use yapp_protocol::game_seats::SeatGameDto;
 use yapp_protocol::games::{GameKind, GameListResponse};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_server::apps::panels::Whose;
 use yapp_server::games::tables::{OTHERS, OURS, Served, Whose as WhoseProgram};
@@ -21,6 +22,7 @@ use yapp_server::hub::WantedTable;
 use yapp_web_game::link::talk::LONGEST_HEARD;
 
 use super::app_support::manifest_for;
+use super::support::next_matching;
 use super::*;
 
 const GAMES: &[&str] = &["games"];
@@ -381,7 +383,17 @@ async fn a_game_paused_in_a_community_is_played_everywhere_else(pool: PgPool) {
     assert_eq!(pause(&carol, "disable").await, StatusCode::NOT_FOUND);
     assert_eq!(hub.players_in(e.general), [bob.user]);
 
+    let mut ws = e.c.gateway_with(&bob.token, APP).await;
     assert_eq!(pause(&alice, "disable").await, StatusCode::OK);
+    let left = next_matching(&mut ws, "that Bob got up", |frame| match frame {
+        ServerFrame::GameLeft {
+            user_id,
+            channel_id,
+            paused,
+        } => Some((user_id, channel_id, paused)),
+        _ => None,
+    });
+    assert_eq!(left.await, (bob.user, e.general, true), "and why");
     assert_eq!(hub.players_in(e.general), [], "not a moment later");
     assert_eq!(hub.players_in(e.c.s.b_general), [carol.user]);
     let r = e.try_sit(&bob, e.general, None).await;
