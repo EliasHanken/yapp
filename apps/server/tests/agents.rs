@@ -991,12 +991,13 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
     // Exactly: one that isn't found here isn't asked for below either.
-    assert_eq!(routes.len(), 42, "{routes:#?}");
+    assert_eq!(routes.len(), 43, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
         let upgrades = path.ends_with("/gateway") || path.ends_with("/games");
-        if upgrades {
+        // That one takes its token from it: below, as the last.
+        if upgrades || path.ends_with("/token") {
             continue;
         }
         let r = a
@@ -1039,6 +1040,10 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403),
         other => panic!("{other:?}"),
     }
+    let r = a.c.delete(&agent.token, "/v1/bot/token").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = a.c.bot_me(&agent.token).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// How the message about its work stays one: it changes its own, where it is, and nothing else.

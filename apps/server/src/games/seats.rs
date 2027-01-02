@@ -28,6 +28,22 @@ use crate::hub::{GameSeatRefused, HeldGameSeat, WantedTable};
 use crate::peace::Gate;
 use crate::word_filter;
 
+/// Whether the game whose program is app `$app` is paused in the community of channel `$channel`:
+/// whoever runs that switched the app off there.
+macro_rules! paused_in {
+    ($app:literal, $channel:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM app_installations p JOIN channels pc \
+             ON pc.workspace_id = p.workspace_id \
+             WHERE NOT p.enabled AND p.app_id = ",
+            $app,
+            " AND pc.id = ",
+            $channel,
+            ")"
+        )
+    };
+}
+
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
 
@@ -63,8 +79,12 @@ pub async fn sit(
     let seat = hub.sit_at_table(user, session, channel, game, turn, wanted);
     let seat = seat.map_err(refused)?;
     // What they may do can have changed since it was read, with the recheck that follows a
-    // change done before there was a seat to end.
-    if let Err(e) = ensure_may_sit(&mut conn, user, channel).await {
+    // change done before there was a seat to end. So can the game have been paused.
+    let still = match ensure_may_sit(&mut conn, user, channel).await {
+        Ok(()) => ensure_goes_on(&mut conn, seat.game.id, channel).await,
+        no => no,
+    };
+    if let Err(e) = still {
         let taken = HeldGameSeat {
             user,
             channel,
@@ -129,8 +149,8 @@ pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
 }
 
 /// An app was removed or switched off somewhere: whoever sits at a game that isn't played there
-/// without it gets up now, and until then hears no names. A failed read is made good by
-/// [`read_all_again`].
+/// without it, or that's paused there with it, gets up now, and until then hears no names. A
+/// failed read is made good by [`read_all_again`].
 pub async fn leave_gone(state: &AppState) {
     super::players::recheck_names(state).await;
     match whose_game_is_gone(state, &state.hub.all_at_games()).await {
@@ -156,7 +176,8 @@ async fn who_may_not(
         .collect())
 }
 
-/// Those of `seats` at a game that isn't on the server's list any more, or not for that channel.
+/// Those of `seats` at a game that isn't on the server's list any more, or not for that channel,
+/// or that's paused there.
 async fn whose_game_is_gone(
     state: &AppState,
     seats: &[HeldGameSeat],
@@ -170,11 +191,12 @@ async fn whose_game_is_gone(
          FROM unnest($1::uuid[], $2::uuid[]) AS s(game_id, channel_id) \
          JOIN games g ON g.id = s.game_id \
          LEFT JOIN apps a ON a.id = g.app_id AND a.official \
-         WHERE a.id IS NULL OR EXISTS ( \
+         WHERE (a.id IS NULL OR EXISTS ( \
              SELECT 1 FROM app_installations i JOIN channels c ON c.workspace_id = i.workspace_id \
              WHERE i.app_id = a.id AND c.id = s.channel_id AND ",
         installation_live!(),
-        ")",
+        ")) AND NOT ",
+        paused_in!("g.app_id", "s.channel_id"),
     );
     let (games, channels): (Vec<_>, Vec<_>) = (seats
         .iter()
@@ -296,6 +318,28 @@ impl Place {
     }
 }
 
+/// `game` isn't paused in the community of `channel`.
+pub(super) async fn ensure_goes_on(
+    conn: &mut PgConnection,
+    game: GameId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    const SQL: &str = concat!(
+        "SELECT EXISTS (SELECT 1 FROM games g WHERE g.id = $1 AND ",
+        paused_in!("g.app_id", "$2"),
+        ")",
+    );
+    let paused: bool = sqlx::query_scalar(SQL)
+        .bind(game.as_uuid())
+        .bind(channel.as_uuid())
+        .fetch_one(conn)
+        .await?;
+    match paused {
+        true => Err(AppError::GamePaused),
+        false => Ok(()),
+    }
+}
+
 /// The game `id` to play in `channel`, as the server's own list has it for an app that
 /// `knows_programs` or doesn't.
 pub(super) async fn game(
@@ -313,6 +357,7 @@ pub(super) async fn game(
         .fetch_optional(&mut *conn)
         .await?;
     let (name, places, official) = game.ok_or(AppError::NotFound)?;
+    ensure_goes_on(conn, id, channel).await?;
     if let Some(app) = official
         && !shipped::is_added(conn, app, channel).await?
     {
