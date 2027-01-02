@@ -2,12 +2,7 @@
 //! slices 15 and 16): comments stay on their words, and only who sees a page learns of either.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::support;
 
 use std::time::{Duration, Instant};
 

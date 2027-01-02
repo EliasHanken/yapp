@@ -43,7 +43,7 @@ fn holding(cx: &mut TestAppContext, files: Vec<AttachmentDto>) -> (Opened<'_>, M
     (o, said)
 }
 
-fn notes() -> AttachmentDto {
+pub(crate) fn notes() -> AttachmentDto {
     AttachmentDto {
         image: None,
         content_type: "application/pdf".into(),

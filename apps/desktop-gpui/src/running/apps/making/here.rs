@@ -179,7 +179,12 @@ impl Making {
                 start.name
             ));
         }
-        if shown(&found.run).is_none() {
+        if found
+            .game
+            .iter()
+            .chain([&found.run])
+            .any(|run| shown(run).is_none())
+        {
             return Err(
                 "What this folder starts is too long to show you here. Ask your AI to make it \
                  shorter."
@@ -208,6 +213,7 @@ impl Making {
             is_bot: found.is_bot,
             folder,
             run: found.run,
+            game: found.game,
             with_yapp: before.is_some_and(|before| before.with_yapp),
             server: link.as_ref().map_or(address, |link| link.server.clone()),
         };
@@ -243,6 +249,7 @@ impl Making {
             );
         };
         let program = shown(&what.run).unwrap_or_default();
+        let game = what.game.as_deref().and_then(shown);
         let cuts_off = match &ends {
             None => Ends::Nothing,
             Some(computer) if self.is_our_other_folder(&what, computer, cx) => {
@@ -250,7 +257,7 @@ impl Making {
             }
             Some(computer) => Ends::Computer(&computer.name),
         };
-        let ask = asks::start_here(&start.name, &program, &folder, cuts_off);
+        let ask = asks::start_here(&start.name, &program, game.as_deref(), &folder, cuts_off);
         let yes =
             move |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| match needs_code {
                 true => this.start_anew(what.clone(), ends.clone(), cx),

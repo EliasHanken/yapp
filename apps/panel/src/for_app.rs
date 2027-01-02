@@ -73,6 +73,7 @@ fn found(folder: &Path, here: &Here) -> Result<Found> {
     Ok(Found {
         is_bot: panel.kind == Kind::Bot,
         run: panel.run,
+        game: panel.game,
         link: link.map(|link| FoundLink {
             here: here.has_linked(folder, &link),
             server: link.server.to_string(),
@@ -88,17 +89,7 @@ fn panel_in(folder: &Path) -> Result<Panel> {
     }
     match folder::missing_in(folder) {
         Some(why) => bail!(why),
-        None => {
-            let panel = Panel::in_folder(folder)?;
-            // YAPP asks before it starts a program, and doesn't know yet that there may be two.
-            if panel.game.is_some() {
-                bail!(
-                    "There's a game beside the panel in this folder, and YAPP can't start that yet. \
-                     Start it in a terminal, with the line from YAPP."
-                );
-            }
-            Ok(panel)
-        }
+        None => Panel::in_folder(folder),
     }
 }
 
@@ -141,7 +132,8 @@ async fn keep(
     window: Window,
 ) -> Result<End> {
     let panel = panel_in(folder)?;
-    if panel.run != go.run || (panel.kind == Kind::Bot) != go.is_bot {
+    let same = panel.run == go.run && panel.game == go.game;
+    if !same || (panel.kind == Kind::Bot) != go.is_bot {
         return Ok(End::Over(Over::Changed));
     }
     let waits = Instant::now();

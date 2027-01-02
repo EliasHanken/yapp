@@ -20,7 +20,7 @@ use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 
 /// #general with a message of Kim's that names Kim, a poll and an event of yours, one message
 /// of yours waiting to be sent, and a section you may arrange. The Details are open.
-fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
+pub(crate) fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
     let mut home = workspace("Home", Role::Owner, &["general", "design"]);
     let section = SectionId::new();
     home.sections = vec![SectionDto {

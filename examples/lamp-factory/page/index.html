@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Lamp Factory</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <ol id="wire" aria-hidden="true"></ol>
+    <main>
+      <section class="bench" aria-label="Your bench">
+        <button id="light">
+          <svg viewBox="0 0 100 130" aria-hidden="true">
+            <path class="glass" d="M50 6a40 40 0 0 0-24 72c6 5 9 11 9 18h30c0-7 3-13 9-18A40 40 0 0 0 50 6z" />
+            <path class="thread" d="M38 58l6-12 6 12 6-12 6 12M44 58v38M56 58v38" />
+            <path class="foot" d="M35 102h30M37 111h26M42 120h16" />
+          </svg>
+          <span>Light a lamp</span>
+        </button>
+        <p class="lit"><strong id="lit">0</strong> <span id="lit-words">lamps lit</span></p>
+        <p id="who"></p>
+      </section>
+      <section class="shop" aria-label="For your lamps">
+        <p class="left"><strong id="lamps">0</strong> to spend</p>
+        <button id="hands"><b>Quicker hands</b><span class="does"></span><span class="cost"></span></button>
+        <button id="machines"><b>A machine</b><span class="does"></span><span class="cost"></span></button>
+      </section>
+    </main>
+    <p id="say" role="status"></p>
+    <script src="game.js"></script>
+  </body>
+</html>

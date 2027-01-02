@@ -409,9 +409,25 @@ pub enum Ends<'a> {
     OtherFolder(&'a str),
 }
 
-/// Starting `program` in `folder` for the bot or panel `name`, which cuts off what it `ends`. The
-/// folder is on a line of its own and in quotes: its name may be somebody else's words.
-pub fn start_here(name: &str, program: &str, folder: &str, ends: Ends<'_>) -> Ask {
+/// Starting `program` in `folder` for the bot or panel `name`, and that of the `game`
+/// beside it if there's one, which cuts off what it `ends`. The folder is on a line of its own and in quotes: its name may be somebody else's words.
+pub fn start_here(
+    name: &str,
+    program: &str,
+    game: Option<&str>,
+    folder: &str,
+    ends: Ends<'_>,
+) -> Ask {
+    let (programs, they) = match game {
+        None => (format!("\u{201c}{program}\u{201d}"), "It"),
+        Some(game) => {
+            let both = format!(
+                "two programs, \u{201c}{program}\u{201d} for the panel and \u{201c}{game}\u{201d} \
+                 for the game,"
+            );
+            (both, "They")
+        }
+    };
     let ends = match ends {
         Ends::Nothing => String::new(),
         Ends::Computer(name) => format!(" {name} was linked to it before. It ends there."),
@@ -427,7 +443,7 @@ pub fn start_here(name: &str, program: &str, folder: &str, ends: Ends<'_>) -> As
     Ask {
         title: format!("Start {name} on this computer?"),
         detail: format!(
-            "YAPP starts \u{201c}{program}\u{201d} in this folder:\n{folder}\nIt can do all that \
+            "YAPP starts {programs} in this folder:\n{folder}\n{they} can do all that \
              you can do on this computer, such as read and change your files{yapps}. Start only \
              what you asked your AI for.{ends}"
         ),

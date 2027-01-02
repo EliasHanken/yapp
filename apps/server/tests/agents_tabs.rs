@@ -3,16 +3,8 @@
 //! words that have a place on them.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/agents.rs"]
-mod agent_support;
-#[path = "support/apps.rs"]
-mod app_support;
-#[path = "support/peace.rs"]
-mod peace;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "support/tree.rs"]
-mod tree;
+use crate::shared::agent_support;
+use crate::shared::support;
 
 use std::time::Duration;
 
@@ -75,21 +67,6 @@ impl Agents {
     /// Bob, a member like any other, may have agents all the same.
     async fn bob_only_has_agents(&self) {
         self.bob_is_staff(&["manage_apps"]).await;
-    }
-
-    /// A message to the agents here.
-    async fn order(&self, person: &str, channel: ChannelId) -> MessageId {
-        let to_them = json!({ "body": "@skipper @forge a dark theme" });
-        self.says(person, channel, to_them).await
-    }
-
-    async fn says(&self, person: &str, channel: ChannelId, message: Value) -> MessageId {
-        let mut body = message;
-        body["client_message_id"] = json!(ClientMessageId::new());
-        let r = self.c.post(person, channel, body).await;
-        assert!(r.status().is_success(), "{}", r.status());
-        let sent: Value = r.json().await.unwrap();
-        serde_json::from_value(sent["id"].clone()).unwrap()
     }
 
     async fn allow(&self, by: &str, agent: &Linked, channel: ChannelId, yes: bool) -> Response {
