@@ -4,7 +4,7 @@ use gpui::{Bounds, Pixels, TestAppContext, px};
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 
-use crate::motion::frames::{a_second, frame, until_still};
+use crate::motion::frames::{a_second, frame};
 use crate::shell_fixture::{Opened, open, workspace};
 use crate::stage::shell_tests::{bounds, seat};
 
@@ -46,14 +46,25 @@ fn high(o: &mut Opened<'_>) -> f32 {
     bounds(o, "stage").size.height.into()
 }
 
-/// How high the stage is in each frame until it rests.
-fn heights(o: &mut Opened<'_>) -> Vec<f32> {
-    let mut seen = vec![high(o)];
-    while frame(o.cx) {
-        seen.push(high(o));
-        assert!(seen.len() < 300, "it never comes to rest");
+fn moves(o: &mut Opened<'_>) -> bool {
+    o.shell(|s, _, _| s.stage_look.opening.moves())
+}
+
+/// What `of` is in each frame until the stage rests. The shell's tests ask for frames all the
+/// time (`motion::frames::a_second`), so it's the way itself that's asked.
+fn until_rest(o: &mut Opened<'_>, of: impl Fn(&mut Opened<'_>) -> f32) -> Vec<f32> {
+    let mut seen = vec![of(o)];
+    while moves(o) {
+        frame(o.cx);
+        seen.push(of(o));
+        assert!(seen.len() < 120, "it never comes to rest");
     }
     seen
+}
+
+/// How high the stage is in each frame until it rests.
+fn heights(o: &mut Opened<'_>) -> Vec<f32> {
+    until_rest(o, high)
 }
 
 fn near(a: Bounds<Pixels>, b: Bounds<Pixels>, by: f32) -> bool {
@@ -89,7 +100,7 @@ fn joining_opens_the_strip_and_your_tile_comes_out_of_join(cx: &mut TestAppConte
     o.shell(|_, _, cx| cx.notify());
     assert!(near(bounds(&mut o, &tile), rests, 0.5));
     assert_eq!(high(&mut o), stage);
-    assert_eq!(until_still(o.cx), 0, "nothing is drawn at rest");
+    assert!(!moves(&mut o));
 }
 
 #[gpui::test]
@@ -97,10 +108,7 @@ fn your_tile_reaches_its_place_without_a_jump(cx: &mut TestAppContext) {
     let (mut o, [lounge, _], you) = before_the_lounge(cx);
     let tile = format!("tile-{you}");
     join(&mut o, lounge, you);
-    let mut wide: Vec<f32> = vec![bounds(&mut o, &tile).size.width.into()];
-    while frame(o.cx) {
-        wide.push(bounds(&mut o, &tile).size.width.into());
-    }
+    let wide = until_rest(&mut o, |o| bounds(o, &tile).size.width.into());
     let last = wide.len() - 1;
     assert!((wide[last] - wide[last - 1]).abs() < 3.0, "{wide:?}");
 }
@@ -122,7 +130,6 @@ fn leaving_goes_the_same_way_back_and_quicker(cx: &mut TestAppContext) {
     assert!((going[going.len() - 1] - strip).abs() < 1.0);
     let gone: &'static str = format!("tile-{you}").leak();
     assert!(o.cx.debug_bounds(gone).is_none());
-    assert_eq!(until_still(o.cx), 0);
 }
 
 #[gpui::test]
