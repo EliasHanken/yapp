@@ -284,3 +284,15 @@ fn a_url_is_enough_to_have_copied_and_github_takes_both() {
         assert_eq!(shown.is_copied(), enough, "{copied:?}");
     }
 }
+
+#[gpui::test]
+fn a_long_name_stays_inside_its_card(cx: &mut TestAppContext) {
+    let channel = ChannelId::new();
+    let mut hook = github(channel);
+    hook.name = "A webhook whose name is as long as a name may be, which is 64".into();
+    let (_, cx, _rt) = page(cx, channel, vec![hook]);
+    cx.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(600.0)));
+    cx.run_until_parked();
+    let name = cx.debug_bounds("webhook-name").expect("drawn");
+    assert!(name.right() < gpui::px(300.0), "{name:?}");
+}

@@ -849,10 +849,13 @@ impl RunPanel {
                             .items_center()
                             .gap(Theme::space(3))
                             .child(
+                                // In a small window the details go under what it is.
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .gap(Theme::space(2))
+                                    .flex_wrap()
+                                    .gap_x(Theme::space(2))
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
                                     .child(div().text_color(c.muted).child(detail)),
                             )
@@ -864,6 +867,7 @@ impl RunPanel {
                                         "Revoke",
                                         &t,
                                     )
+                                    .debug_selector(|| "revoke-link".to_owned())
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| this.revoke_link(&invite, cx),
                                     ))
@@ -995,8 +999,10 @@ pub(crate) fn person_row(
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));
     let picture = avatar::avatar_in(user, picture, ROW_AVATAR, colour);
     div().flex().items_center().gap(Theme::space(3)).child(
+        // As wide as what's left beside the buttons after it: long names are cut, not those.
         div()
             .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -1006,12 +1012,16 @@ pub(crate) fn person_row(
             })
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(user.display_name.clone()),
             )
             .when(user.bot, |d| d.child(crate::ui::pill::bot_tag(official, t)))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_color(c.muted)
                     .child(format!("@{}", user.username)),
             )
