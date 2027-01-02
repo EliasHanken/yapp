@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use reqwest::Body;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
@@ -1526,7 +1527,7 @@ impl ClientHandle {
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        self.upload_file(channel, path, &[]).await
+        self.upload_file(channel, path, &[], Body::from).await
     }
 
     pub(crate) async fn upload_file(
@@ -1534,12 +1535,14 @@ impl ClientHandle {
         channel: ChannelId,
         path: &Path,
         approved: &[StuckFile],
+        goes_as: impl FnOnce(Bytes) -> Body,
     ) -> Result<AttachmentDto> {
         let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
         let bytes = read_to_send(path, approved).await?;
-        self.upload_bytes(channel, Upload::File(&name), bytes).await
+        self.upload_as(channel, Upload::File(&name), bytes, goes_as)
+            .await
     }
 
     /// Whether `size` bytes can be uploaded as a file, as far as the server said. Refused
@@ -1583,13 +1586,24 @@ impl ClientHandle {
         what: Upload<'_>,
         bytes: Vec<u8>,
     ) -> Result<AttachmentDto> {
+        self.upload_as(channel, what, bytes, Body::from).await
+    }
+
+    /// [`Self::upload_bytes`], sent as what `goes_as` makes of them.
+    async fn upload_as(
+        &self,
+        channel: ChannelId,
+        what: Upload<'_>,
+        bytes: Vec<u8>,
+        goes_as: impl FnOnce(Bytes) -> Body,
+    ) -> Result<AttachmentDto> {
         self.check_size(what.kind(), bytes.len() as u64)?;
         // Shared from here on: sending and keeping it takes no second copy in memory.
         let bytes = Bytes::from(bytes);
         let uploaded = match self
             .shared
             .api
-            .upload_attachment(channel, what, bytes.clone())
+            .upload_attachment(channel, what, goes_as(bytes.clone()))
             .await
             .map_err(ClientError::from)
         {
