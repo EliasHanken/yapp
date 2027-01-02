@@ -1756,7 +1756,8 @@ async fn a_token_loses_a_channel_its_person_is_kept_out_of(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn no_log_holds_a_word_of_an_ask(pool: PgPool) {
     let buf = all_logs();
-    let c = Mcp::new(pool, with_mcp()).await;
+    let asks = true;
+    let c = Mcp::new(pool, Config { asks, ..with_mcp() }).await;
     let alice = c.login("alice").await;
     let more = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
     let scopes = ["asks", "messages:write"];

@@ -69,7 +69,9 @@ pub enum AppError {
     InvalidManifest(String),
     #[error("another app already uses that manifest id")]
     AppIdTaken,
-    #[error("the app has changed since you looked: review its version and scopes again")]
+    #[error(
+        "the app isn't as you saw it: look again at its version, what it may do and what it asks a yes for"
+    )]
     ManifestChanged,
     #[error("this app is switched off on this server")]
     AppKilled,

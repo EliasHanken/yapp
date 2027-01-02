@@ -11,7 +11,7 @@ use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
     AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WRITE,
-    ANSWER_LATER, BOT_FORWARDED, BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS,
+    ANSWER_LATER, ASKS, BOT_FORWARDED, BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS,
     MESSAGE_CARDS_2, PANEL_CHARTS, PANELS, PANELS_2,
 };
 
@@ -75,8 +75,9 @@ impl std::fmt::Debug for BotTokenHash {
 pub struct AgentOrBot(pub BotPrincipal);
 
 impl BotPrincipal {
-    /// What `GET /v1/bot/me` says.
-    pub fn to_dto(&self) -> BotSelfDto {
+    /// What `GET /v1/bot/me` says, on a server where bots may ask people for a yes
+    /// ([`Config::asks`](crate::app::Config::asks)) or may not. Agents never may.
+    pub fn to_dto(&self, asks: bool) -> BotSelfDto {
         BotSelfDto {
             user: self.user.clone(),
             installation_id: self.installation,
@@ -108,6 +109,7 @@ impl BotPrincipal {
                     AGENTS_TAB_2,
                 ]
             }))
+            .chain((asks && self.owner.is_none()).then_some(ASKS))
             .map(str::to_owned)
             .collect(),
             owner: self.owner.clone(),
