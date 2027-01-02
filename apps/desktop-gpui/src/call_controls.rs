@@ -26,7 +26,7 @@ use crate::only_sound;
 use crate::sections::Part;
 use crate::share::{ShareAction, on_the_button, share_action};
 use crate::shell::{ModalKind, Shell};
-use crate::stage::{StageMode, join_label};
+use crate::stage::{InStrip, StageMode, join_label};
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::focus::{reachable, ring_around};
@@ -390,9 +390,16 @@ impl Shell {
             .gap(Theme::space(2))
             .children(elsewhere)
             .children(others)
-            .child(primary_button("stage-join", label, may, &t).when(may, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
-            }))
+            .child(
+                primary_button("stage-join", label, may, &t)
+                    .when(may, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
+                    })
+                    .when(place == BarPlace::Beside, |d| {
+                        let you = InStrip::Person(self.client.user_id());
+                        d.child(self.stage_look.place_in_strip(you))
+                    }),
+            )
             .children((!empty).then(|| self.render_fold(channel, cx)))
             .into_any_element()
     }

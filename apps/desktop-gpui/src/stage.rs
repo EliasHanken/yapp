@@ -43,6 +43,7 @@ mod arrange;
 mod kinds;
 mod large;
 mod moving;
+mod opening;
 mod order;
 mod ring_again;
 mod ringing;
@@ -57,6 +58,8 @@ mod tile_size;
 use arrange::LaidOut;
 pub(crate) use kinds::{Brings, InGame, Kind, Shown, StaysIn, TileAction, TileId};
 use moving::Arranging;
+pub(crate) use opening::InStrip;
+use opening::{Opening, shown_in_strip, shown_on_stage};
 use order::Order;
 pub(crate) use ring_again::Again;
 use ring_again::RingingAgain;
@@ -153,6 +156,8 @@ pub(crate) struct Standing {
     pub(crate) shown: ShownSize,
     /// Looks at the size again once it has rested.
     looking_again: Option<Task<()>>,
+    /// The strip's way into the stage, and back.
+    opening: Opening,
 }
 
 impl Standing {
@@ -173,7 +178,13 @@ impl Standing {
             keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
+            opening: Opening::new(Instant::now()),
         }
+    }
+
+    /// Finds out where `what` is in the strip: a child of it.
+    pub(crate) fn place_in_strip(&self, what: InStrip) -> impl IntoElement + use<> {
+        self.opening.place_of(what)
     }
 
     /// Whether the others' tiles are drawn along something large.
@@ -357,6 +368,19 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let drawn = self.draw_stage(fills, window, cx);
+        if drawn.is_none() {
+            self.stage_look.opening.away();
+        }
+        drawn
+    }
+
+    fn draw_stage(
+        &mut self,
+        fills: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.fixture {
             return None;
         }
@@ -422,13 +446,26 @@ impl Shell {
             }
             _ => None,
         };
+        let (now, less) = (cx.background_executor().now(), cx.reduce_motion());
+        let opening = &mut self.stage_look.opening;
+        let open = opening.follow(channel, !folded, &people, fills, less, now);
+        if open.is_some() {
+            window.request_animation_frame();
+        }
+        // On its way back into the strip, which lies in it until it's as small.
+        let (stage, around) = match open.filter(|_| folded) {
+            Some(open) => (div().id("stage-strip"), Some((stage, open))),
+            None => (stage, None),
+        };
         let element = match folded {
             true => stage
+                .relative()
                 .px(Theme::space(4))
                 .py(Theme::space(2))
                 .flex_row()
                 .items_center()
                 .gap(Theme::space(3))
+                .child(self.stage_look.place_in_strip(InStrip::Strip))
                 .child(self.render_stage_strip(channel, &people, cx))
                 .children(declined)
                 .flex_wrap()
@@ -445,7 +482,9 @@ impl Shell {
                     StageMode::Live => self.chat_place_by_right_click(stage, cx),
                     StageMode::Preview => stage,
                 };
+                let words = open.and_then(|_| self.stage_look.opening.words_go(&t));
                 self.over_the_chat(stage, !fills, window, cx)
+                    .children(words)
                     .p(Theme::space(4))
                     .gap(Theme::space(3))
                     .child(self.render_stage_tiles(
@@ -462,6 +501,7 @@ impl Shell {
                         div()
                             .flex()
                             .justify_center()
+                            .when_some(open, |d, open| d.opacity(shown_on_stage(open)))
                             .child(self.render_call_controls(
                                 mode,
                                 bar_place,
@@ -472,14 +512,43 @@ impl Shell {
                     )
             }
         };
+        let element = match around {
+            Some((stage, open)) => self.closing_over(stage, element, open, channel, window, cx),
+            None => element,
+        };
         Some(element.into_any_element())
+    }
+
+    /// `stage`, `open` so much still, on its way back into `strip`. Whoever was on it goes along,
+    /// for the eye only: nothing there can be pressed any more, and the strip can already.
+    fn closing_over(
+        &mut self,
+        stage: Stateful<Div>,
+        strip: Stateful<Div>,
+        open: f32,
+        channel: ChannelId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        // A screen reader has heard that it's closed.
+        let tiles = (!window.is_a11y_active()).then(|| {
+            let people = self.stage_look.opening.leaving();
+            let mode = StageMode::Preview;
+            self.render_stage_tiles(channel, mode, people, Vec::new(), Vec::new(), cx)
+        });
+        let over = div().absolute().top_0().left_0().right_0();
+        self.over_the_chat(stage, true, window, cx)
+            .p(Theme::space(4))
+            .children(tiles)
+            .child(div().absolute().inset_0().occlude())
+            .child(over.child(strip.opacity(shown_in_strip(open))))
     }
 
     /// `stage`, as high as it's to be: all the room there is, or, `over` the chat, its share
     /// of the window, which its bottom edge is dragged to change and which is kept on this
     /// computer.
     fn over_the_chat(
-        &self,
+        &mut self,
         stage: Stateful<Div>,
         over: bool,
         window: &Window,
@@ -517,10 +586,9 @@ impl Shell {
             );
         // What it asks for: it gives way to the chat's floor (`shell.rs`), which gives way in
         // turn once this is as short as it gets.
-        stage
-            .flex_none()
-            .h(px(stage_height(share, tall)))
-            .min_h(px(STAGE_MIN))
+        let high = stage_height(share, tall);
+        let stage = stage.flex_none().h(px(high)).min_h(px(STAGE_MIN));
+        (self.stage_look.opening.sized(stage, high, tall))
             .flex_shrink(GIVES_WAY)
             .relative()
             .on_drag_move(
@@ -697,6 +765,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ids: Vec<TileId> = tiles.iter().map(OnStage::id).collect();
+        // While the stage opens they already stand as they will in all of it.
+        let room = self.stage_look.opening.room(room);
         let bigger = |id: &TileId| live && self.stage_look.is_bigger(*id);
         let bigger: Vec<bool> = ids.iter().map(bigger).collect();
         let grid = Grid::fitting(room, &bigger, self.stage_look.columns);
@@ -720,6 +790,12 @@ impl Shell {
             self.tiles_laid_out(&ids, room, lay, window, cx);
         }
         let gliding = Gliding::default();
+        let on_the_way = (0..tiles.len()).map(|nth| {
+            let opening = &self.stage_look.opening;
+            opening.tile(ids[nth], grid.place(nth), sizes[nth])
+        });
+        let on_the_way: Vec<_> = on_the_way.collect();
+        let sizes: Vec<TileSize> = on_the_way.iter().map(|(_, size, _)| *size).collect();
         let drawn = self.render_tiles(tiles, &sizes, live, cx);
         let crowd = !grid.fits();
         let placed = tiles
@@ -727,12 +803,13 @@ impl Shell {
             .zip(drawn)
             .enumerate()
             .map(|(nth, (tile, drawn))| {
-                let (left, top) = grid.place(nth);
+                let ((left, top), _, seen) = on_the_way[nth];
                 let drawn = match crowd {
                     true => in_view(tile.id().part("in-crowd"), drawn).into_any_element(),
                     false => drawn,
                 };
                 let placed = div().absolute().left(px(left)).top(px(top)).child(drawn);
+                let placed = placed.when(seen < 1.0, |d| d.opacity(seen));
                 gliding.row(tile.id().part("stage-place").into(), nth, placed)
             });
         let placed: Vec<_> = placed.collect();
@@ -1130,6 +1207,8 @@ impl Shell {
                             this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                         }),
                     )
+                    .relative()
+                    .child(self.stage_look.place_in_strip(InStrip::Person(who)))
                     .m(px(1.0))
                     .border_2()
                     .rounded_full()
@@ -1152,6 +1231,7 @@ impl Shell {
             1 => "1 in the call".to_owned(),
             n => format!("{n} in the call"),
         };
+        self.stage_look.opening.says(count.clone().into());
         div()
             .flex()
             .items_center()
@@ -1159,6 +1239,8 @@ impl Shell {
             .children(faces)
             .child(
                 div()
+                    .relative()
+                    .child(self.stage_look.place_in_strip(InStrip::Words))
                     .text_size(px(t.size.small))
                     .text_color(c.muted)
                     .child(count),
