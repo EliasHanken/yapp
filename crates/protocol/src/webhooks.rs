@@ -6,8 +6,9 @@
 //! - `GET /v1/workspaces/{id}/webhooks` lists them ([`WebhooksResponse`]);
 //! - `POST /v1/workspaces/{id}/webhooks` ([`CreateWebhookRequest`]) makes one and answers
 //!   [`WebhookCreatedResponse`], whose secrets are said this once;
-//! - `POST /v1/webhooks/{id}/regenerate` gives it a new URL and GitHub secret (the old
-//!   ones stop at once), answering [`WebhookCreatedResponse`] again;
+//! - `POST /v1/webhooks/{id}/regenerate` ([`ProofRequest`](crate::keys::ProofRequest)) gives it a
+//!   new URL and GitHub secret (the old ones stop at once), answering
+//!   [`WebhookCreatedResponse`] again;
 //! - `DELETE /v1/webhooks/{id}` deletes it (`204`); its messages stay.
 //!
 //! Sending (anyone holding the URL, no session):
@@ -22,6 +23,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, WebhookId, WorkspaceId};
 
 use crate::http::{Redacted, UserDto};
+use crate::keys::Proof;
 
 /// The most webhooks a workspace may have.
 pub const MAX_WEBHOOKS_PER_WORKSPACE: usize = 50;
@@ -45,6 +47,9 @@ pub struct WebhookDto {
     /// When it last posted; `None` if never.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub last_used_at: Option<OffsetDateTime>,
+    /// Its address was ended: nothing posts through it until it's given a new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_address: bool,
 }
 
 /// `GET /v1/workspaces/{id}/webhooks`: oldest first.
@@ -61,6 +66,9 @@ pub struct CreateWebhookRequest {
     pub name: String,
     /// A channel of the workspace, which the person making it can read.
     pub channel_id: ChannelId,
+    /// Asked for ([`crate::keys`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
 }
 
 /// A webhook's URL and GitHub secret, said once (when it's made or regenerated) and

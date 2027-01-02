@@ -5,7 +5,7 @@
 //! tests/calls.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ fn receives(listener: &Person, speaker: &Person) -> Option<u32> {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn someone_muted_for_you_is_neither_heard_nor_received_by_you_alone(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let mut people = Vec::new();
     for (name, hz) in [("alice", 440.0), ("bob", 660.0), ("dave", 880.0)] {

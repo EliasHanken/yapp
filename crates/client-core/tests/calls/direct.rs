@@ -559,10 +559,9 @@ async fn connecting_again_as_the_other_joins_begins_once(pool: PgPool) {
     let hub = &two.env.hub;
     let seated = || async { hub.voice_states(&[two.room]).len() == 2 };
     assert!(eventually(T, seated).await);
-    // It was read for the one who connected, as the server does then.
-    let offered = hub.offer_direct(two.low.id, session, two.room, two.high.id);
+    // It was read for the one who connected, as the server does then: both are told.
+    let offered = hub.offer_direct(two.low.id, session, two.room, two.high.id, true);
     assert_eq!(offered, Some(DirectOffer::Offered));
-    hub.tell_direct_again(two.low.id, session);
     let begun = [Asked::Offer(FIRST, two.high.id.to_string())];
     two.low.comes_to(0, &begun).await;
     assert!(!joining.is_finished(), "still asking");
@@ -705,7 +704,7 @@ async fn others_are_told_your_round_trip_to_the_server_while_you_hear_directly(p
     assert!(eventually(T, alices).await, "{:?}", alice.voice_delays());
     let report = alice.call_report();
     assert!(
-        report.contains("Path: direct, on the same network"),
+        report.contains("Path: direct, not through the server"),
         "{report}"
     );
 }

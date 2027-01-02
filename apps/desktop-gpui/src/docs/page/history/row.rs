@@ -22,7 +22,7 @@ use crate::theme::Theme;
 use crate::ui::closed_up::{Part, closed_up};
 use crate::ui::list::{self, AFTER_LEAD, Column, Held, ListRow, ROW, Wide};
 use crate::ui::pill;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// The room for two faces.
 const FACES: f32 = 38.0;
@@ -179,7 +179,7 @@ impl DocsPage {
             .aria_selected(is_chosen)
             .aria_position_in_set(ix + 1)
             .aria_size_of_set(history.count())
-            .tooltip(Tooltip::builder(tip, t))
+            .tip_beside(Tooltip::builder(tip, t))
             .on_click(cx.listener(move |this, _, _, cx| this.open_version(ix, false, cx)))
             .into_any_element()
     }

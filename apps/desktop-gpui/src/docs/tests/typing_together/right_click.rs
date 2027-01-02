@@ -152,8 +152,9 @@ fn whoever_may_goes_from_reading_to_writing_right_there(cx: &mut TestAppContext)
 fn a_link_is_opened_or_copied(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.right_in_text(5, 12);
-    f.choose("Copy link");
+    f.choose("Copy address");
     assert_eq!(f.copied().as_deref(), Some("https://a.example"));
+    assert!(f.o.says("Copied the address."));
     f.right_in_text(5, 12);
     f.choose("Open link");
     assert!(f.o.says("Open a link to a.example?"), "it asks as always");

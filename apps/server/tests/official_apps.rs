@@ -106,9 +106,10 @@ impl Ctx {
         let apps = self.official(token).await.apps;
         let version = apps[0].manifest["version"].as_str().unwrap().to_owned();
         let scopes = ["commands", "messages:write"];
-        let r = self
-            .install(token, self.s.ws_a, apps[0].id, &version, &scopes)
-            .await;
+        // No password: nobody is handed a token.
+        let body = json!({ "app_id": apps[0].id, "version": version, "scopes": scopes });
+        let path = format!("/v1/workspaces/{}/apps", self.s.ws_a);
+        let r = self.post_json(token, &path, &body).await;
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
     }
@@ -164,7 +165,11 @@ async fn an_admin_adds_an_official_app_and_nobody_sees_a_token(pool: PgPool) {
     // Nor by asking for a new one.
     let id = added.installation.id;
     let r = c
-        .post_json(&alice, &format!("/v1/installations/{id}/token"), &json!({}))
+        .post_json(
+            &alice,
+            &format!("/v1/installations/{id}/token"),
+            &json!({ "proof": { "password": PW } }),
+        )
         .await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
 
@@ -693,7 +698,7 @@ async fn nobody_else_gets_an_official_id_or_name(pool: PgPool) {
             .post_json(
                 &alice,
                 &path,
-                &json!({ "name": name, "channel_id": c.s.a_general }),
+                &json!({ "name": name, "channel_id": c.s.a_general, "proof": { "password": PW } }),
             )
             .await;
         assert_eq!(r.status(), status, "{name}");

@@ -27,6 +27,7 @@
       "mcp__yapp__ask",
       "mcp__yapp__read_request",
       "mcp__yapp__read_channel",
+      "mcp__yapp__add_to_answer",
       "Bash(cargo test *)",
       "Bash(cargo fmt)"
     ],

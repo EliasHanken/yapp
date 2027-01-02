@@ -16,6 +16,7 @@ use yapp_domain::{NewPassword, PasskeyId, SessionId, UserId, Username};
 use yapp_protocol::http::{SessionDto, UserDto};
 
 use crate::account;
+use crate::app::AppState;
 use crate::error::AppError;
 use crate::password_slots;
 use crate::profiles::user_dto;
@@ -75,6 +76,23 @@ pub struct AuthedSession {
     pub session_id: SessionId,
     pub user: UserDto,
     pub expires_at: OffsetDateTime,
+}
+
+/// Somebody by the session they ask with. For what works without signing in, which looks at it in
+/// the transaction that makes it ([`crate::account::hold_signed_in`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Signed {
+    pub user: UserId,
+    pub session: SessionId,
+}
+
+impl AuthedSession {
+    pub fn signed(&self) -> Signed {
+        Signed {
+            user: self.user.id,
+            session: self.session_id,
+        }
+    }
 }
 
 /// What the server stores of a secret token (sessions, invites).
@@ -209,6 +227,40 @@ pub(crate) async fn insert_session<'e>(
             expires_at,
         },
     ))
+}
+
+/// Close the apps that are open with a session another process ended, as the operator's
+/// `two-factor-off` does: their requests are refused at once, but not what they're sent.
+pub(crate) fn spawn_looker(state: AppState) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(state.config.sessions_every);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                () = state.shutdown.cancelled() => return,
+            }
+            if let Err(e) = close_ended(&state).await {
+                tracing::warn!(error = %e, "looking for sessions that ended failed");
+            }
+        }
+    });
+}
+
+async fn close_ended(state: &AppState) -> Result<(), AppError> {
+    let open: Vec<Uuid> = (state.hub.open_sessions().iter().map(|s| s.as_uuid())).collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    let ended: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE id = ANY($1) AND revoked_at IS NOT NULL")
+            .bind(open)
+            .fetch_all(&state.pool)
+            .await?;
+    for session in ended {
+        state.revoke_session(SessionId::from_uuid(session));
+    }
+    Ok(())
 }
 
 /// Resolve a bearer token to a live session.

@@ -58,7 +58,8 @@ files="$(cat)"
                elif .name | IN("yapp-server", "yapp-client-core") then "server"
                else "app" end),
         uses: [.dependencies[].name],
-        tests: [.targets[] | select(.kind == ["test"]) | .name]
+        # Not those with `test = false`: scripts/one-test.sh builds them, for one file at a time.
+        tests: [.targets[] | select(.kind == ["test"] and .test) | .name]
       }] as $crates
     # The crate each changed file is in; none for a file outside them all.
     | [.[1] | split("\n")[] | select(. != "")

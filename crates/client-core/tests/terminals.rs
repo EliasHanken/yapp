@@ -127,6 +127,7 @@ impl CallEngine for Engine {
                 token: pass.token,
                 room: String::new(),
                 sources: Vec::new(),
+                share_max_kbps: None,
                 expires_at: time::OffsetDateTime::now_utc(),
             };
             assert!(self.room.media.enter(&grant));

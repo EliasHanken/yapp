@@ -3,9 +3,11 @@
 //! Centred in the space it's given.
 
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement as _, ParentElement as _, SharedString, Stateful,
-    Styled as _, div, px,
+    AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
 };
+
+use yapp_client_core::{ClientHandle, ConnectionState};
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
@@ -21,6 +23,22 @@ pub fn empty_state(
     t: &Theme,
 ) -> Div {
     with_icon(glyph, title, noted(hint, t), t)
+}
+
+/// In place of an empty list while there's no connection: that it's empty may only mean
+/// that nothing was heard. `then` says what's there once there is one.
+pub fn not_connected(
+    client: &ClientHandle,
+    then: &'static str,
+    t: &Theme,
+) -> Option<Stateful<Div>> {
+    const TITLE: &str = "Not connected";
+    matches!(client.connection(), ConnectionState::Offline { .. }).then(|| {
+        empty_state(Icon::Offline, TITLE, Some(then.into()), t)
+            .id("not-connected")
+            .role(Role::Status)
+            .aria_label(TITLE)
+    })
 }
 
 /// In place of a page that couldn't be shown: `why`, which a screen reader says at once.
@@ -71,6 +89,8 @@ fn noted(hint: Option<SharedString>, t: &Theme) -> Option<AnyElement> {
 fn around_words() -> Div {
     div()
         .flex_1()
+        // In a row it would else be as wide as its hint wants.
+        .min_w_0()
         .flex()
         .flex_col()
         .items_center()
@@ -115,4 +135,35 @@ pub fn moves_row(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Option<Div
             .gap(Theme::space(2))
             .children(buttons),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window};
+
+    use super::*;
+
+    struct InARow;
+
+    impl Render for InARow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hint = "A hint with so many words that they take more than one line here.";
+            let page = empty_state(
+                Icon::Code,
+                "Nothing yet",
+                Some(hint.into()),
+                &Theme::load(true),
+            );
+            let page = page.debug_selector(|| "empty".to_owned());
+            div().w(px(240.0)).flex().child(page)
+        }
+    }
+
+    /// As on Settings' Developer page in the smallest window, where the hint ran out of it.
+    #[gpui::test]
+    fn its_no_wider_than_the_room_it_has(cx: &mut TestAppContext) {
+        let (_view, cx) = cx.add_window_view(|_, _| InARow);
+        let drawn = cx.debug_bounds("empty").expect("drawn");
+        assert_eq!(drawn.size.width, px(240.0));
+    }
 }

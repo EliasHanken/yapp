@@ -2,8 +2,7 @@
 //! jitter buffer and loss concealment have been at them.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/tone.rs"]
-mod tone;
+use crate::support::tone;
 
 use tone::tone_share;
 use yapp_media_livekit::{Headless, SAMPLES_PER_FRAME, Say};

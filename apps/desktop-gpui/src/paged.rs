@@ -15,7 +15,7 @@ use crate::confirm::{Ask, Confirmation, asks};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::ui::in_view::KeptInView;
+use crate::ui::in_view::{KeptInView, follow, in_view};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 
@@ -84,6 +84,8 @@ pub(crate) struct Frame<T> {
     pub tab: T,
     /// How far the page is scrolled.
     pub scroll: ScrollHandle,
+    /// And the list of pages.
+    list_scroll: ScrollHandle,
     kept_in_view: KeptInView,
     /// The page inside it, while there is one.
     pub inner: Inner,
@@ -107,6 +109,7 @@ impl<T: Tab> Frame<T> {
         Frame {
             tab,
             scroll: ScrollHandle::default(),
+            list_scroll: ScrollHandle::default(),
             kept_in_view: KeptInView::default(),
             inner: Inner::new(cx),
             finder: Finder::new(V::FIND, theme, window, cx),
@@ -174,6 +177,10 @@ pub(crate) trait Paged: Focusable + Render {
     fn inner_page(&self, _cx: &App) -> Option<SharedString> {
         None
     }
+    /// What that one is inside, if it isn't the page itself: the way back leads there.
+    fn around_inner_page(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
     /// Leave that one for the page it's inside.
     fn leave_inner_page(&mut self, _cx: &mut Context<Self>) {}
 
@@ -230,6 +237,14 @@ pub(crate) trait Paged: Focusable + Render {
         }
     }
 
+    /// Back to the page itself, from a page inside one inside it too.
+    fn go_all_the_way_back(&mut self, cx: &mut Context<Self>) {
+        if self.around_inner_page(cx).is_some() {
+            self.go_back(cx);
+        }
+        self.go_back(cx);
+    }
+
     /// The pages in the list now.
     fn pages(&self, cx: &App) -> Vec<Self::Tab> {
         let groups = self.menu(cx).into_iter();
@@ -242,7 +257,7 @@ pub(crate) trait Paged: Focusable + Render {
         self.leave(cx, move |this, cx| {
             find::forget(cx);
             if tab == this.frame().tab {
-                this.go_back(cx);
+                this.go_all_the_way_back(cx);
             }
             this.select_tab(tab, cx);
         });
@@ -253,7 +268,7 @@ pub(crate) trait Paged: Focusable + Render {
         self.leave(cx, move |this, cx| {
             this.select_tab(found.tab, cx);
             // It's on the page itself, not on one left open inside it.
-            this.go_back(cx);
+            this.go_all_the_way_back(cx);
             this.unfold(found, cx);
             let (frame, colour) = (this.frame(), this.theme().colors.accent);
             let resting = [frame.focus.clone(), frame.page.clone()];
@@ -297,6 +312,17 @@ pub(crate) fn size_in(room: Size<Pixels>) -> Size<Pixels> {
     )
 }
 
+/// How wide what's on a page is in an app window of `room`.
+pub(crate) fn column(room: Size<Pixels>) -> Pixels {
+    let list = match is_narrow(room) {
+        true => NARROW_LIST_WIDTH,
+        false => LIST_WIDTH,
+    };
+    // The window has a line around it.
+    let page = size_in(room).width - px(list + 2.0) - Theme::space(5) * 2.0;
+    page.min(px(COLUMN))
+}
+
 /// Whether the list is narrow in an app window of `room`.
 pub(crate) fn is_narrow(room: Size<Pixels>) -> bool {
     size_in(room).width < px(NARROW)
@@ -330,7 +356,7 @@ pub(crate) fn window<V: Paged>(
         .h(size_in(room).height)
         .flex()
         .overflow_hidden()
-        .rounded(px(t.radius.md))
+        .rounded(px(t.radius.xl))
         .border_1()
         .border_color(c.line)
         .bg(c.bg)
@@ -467,10 +493,8 @@ fn list<V: Paged>(
         .h_full()
         // GPUI clips children to a rectangle, not to the panel's rounded corners:
         // follow them (concentric, inside the 1 px border).
-        .rounded_l(px(t.radius.md - 1.0))
+        .rounded_l(px(t.radius.xl - 1.0))
         .bg(c.sidebar)
-        .border_r_1()
-        .border_color(c.line)
         .flex()
         .flex_col()
         .child(
@@ -484,6 +508,7 @@ fn list<V: Paged>(
         // The pages scroll when they outgrow the window; what's at the foot stays in view.
         .child(
             div()
+                .on_children_prepainted(follow(&view.frame().list_scroll))
                 .id(SharedString::from(format!("{}-tabs", V::NAME)))
                 .debug_selector(|| format!("{}-tabs", V::NAME))
                 .flex_1()
@@ -512,9 +537,12 @@ fn list<V: Paged>(
                                     .pb(px(4.0)),
                             )
                         })
-                        .children(group.tabs.into_iter().map(|tab| entry(view, tab, cx)))
+                        .children(group.tabs.into_iter().map(|tab| {
+                            let id = SharedString::from(format!("{tab:?}"));
+                            in_view(id, entry(view, tab, cx))
+                        }))
                 }))
-                .scrolls(&t),
+                .scrolls_with(&view.frame().list_scroll, &t),
         )
         .children(view.call())
         .children(foot.map(|foot| {
@@ -535,6 +563,7 @@ fn entry<V: Paged>(view: &V, tab: V::Tab, cx: &mut Context<V>) -> Stateful<gpui:
     div()
         // By its name in code: two may share a label ("AI tools").
         .id(SharedString::from(format!("{}-tab-{tab:?}", V::NAME)))
+        .debug_selector(|| format!("{}-tab-{}", V::NAME, view.name_of(tab)))
         .role(Role::Tab)
         .aria_label(view.name_of(tab))
         .when_some(view.more_of(tab), |d, more| d.aria_description(more))
@@ -545,12 +574,6 @@ fn entry<V: Paged>(view: &V, tab: V::Tab, cx: &mut Context<V>) -> Stateful<gpui:
         .py(px(5.0))
         .rounded(px(t.radius.sm))
         .cursor_pointer()
-        .border_l_2()
-        .border_color(if selected {
-            c.accent
-        } else {
-            gpui::transparent_black()
-        })
         .when(selected, |d| {
             d.bg(c.selected).font_weight(FontWeight::SEMIBOLD)
         })

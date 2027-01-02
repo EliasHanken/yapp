@@ -154,11 +154,13 @@ Wrap at 72 columns.
 - **No sleeps.** Wait for a condition with the `eventually` helper; a fixed sleep is slow on
   fast machines and flaky on slow ones.
 - **Where they live:** unit tests in the module (`#[cfg(test)] mod tests`), integration tests
-  in the crate's `tests/` folder, one file per feature. The server's and client-core's are
-  one program each, as linking one per file took CI minutes: list a new file in the
-  crate's `tests/all.rs` (a test fails if it's missing there), and run one file's tests
-  with `cargo test -p yapp-server --test server gateway::`, or
-  `-p yapp-client-core --test client_core <file>::`.
+  in the crate's `tests/` folder, one file per feature. The server's, client-core's and
+  most of the call engine's are one program each, as linking one per file took CI
+  minutes: list a new file in the crate's `tests/all.rs` (a test fails if it's missing
+  there), and run one file's tests with `cargo test -p yapp-server --test server gateway::`,
+  `-p yapp-client-core --test client_core <file>::` or
+  `-p yapp-media-livekit --test media_livekit <file>::`. While you work on one file,
+  `scripts/one-test.sh server gateway` answers much sooner.
 - **A pull request runs the tests its changes can break** (`scripts/affected-tests.sh`):
   those of the crates it touches and of every crate that uses them. Anything outside a
   crate, such as `Cargo.lock` or a workflow, runs them all, and so does the nightly run.
@@ -171,13 +173,18 @@ Wrap at 72 columns.
   ([docs/testing-on-screen.md](docs/testing-on-screen.md)).
 - **Flaky is broken.** A test that fails sometimes is fixed or removed in its own pull
   request, never retried until green.
+  `scripts/try-changed-tests.py` runs those a branch adds or changes 30 times: do it before
+  the pull request.
 
 ## Rules that are never relaxed
 
 - No secrets in the repository, logs, UI state or test fixtures. Real API keys live outside
   the repo (for example `~/.config/yapp/`).
 - No new dependency without checking its license and need; `cargo deny` enforces the
-  license policy ([ADR-0001](docs/adr/0001-licensing.md)).
+  license policy ([ADR-0001](docs/adr/0001-licensing.md)). When `Cargo.lock` changes, run
+  `scripts/licences.py` and commit what it writes: people get to read the licence of
+  everything that's built in. A font, a sound, a picture or code from elsewhere goes into
+  `crates/licences/by-hand.toml`, with its licence.
 - No claims without evidence: benchmark numbers, security properties and platform support
   come with how they were measured or tested.
 - Decisions that change the architecture, the protocol or a dependency get an ADR in

@@ -119,6 +119,9 @@ impl Shell {
             return window.focus(&self.focus, cx);
         }
         let had_them = window.focused(cx);
+        if self.card_is_gone(had_them.as_ref()) {
+            return self.focus_composer(window, cx);
+        }
         if self.back_from_settings.take().is_some() {
             // It went while the settings were open, or as they opened.
             return self.focus_where_you_were(window, cx);

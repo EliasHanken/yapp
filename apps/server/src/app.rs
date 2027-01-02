@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use yapp_protocol::live_lines::LINES_SENT_BYTES;
 
+use crate::account::keys as account_keys;
 use crate::apps::asks;
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
@@ -102,6 +103,12 @@ pub struct Config {
     pub workspace_sign_ups_per_hour: usize,
     /// Accounts made by any one workspace's sign-up links in an hour.
     pub sign_ups_per_workspace_per_hour: usize,
+    /// The most accounts of people this server takes, whoever invites them; 0 is no limit.
+    /// Nobody who has an account is ever shut out by it.
+    pub most_accounts: u32,
+    /// The most megabits a second each shared screen may use. It's told to the apps in calls,
+    /// which keep to it.
+    pub most_share_mbit: u32,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// How long a seat at a game outlives its device's dropped connection.
@@ -241,6 +248,11 @@ pub struct Config {
     pub bot_limits: crate::apps::limits::Budget,
     /// How often at most those who look at a panel are told that it has a new page.
     pub panel_told_every: Duration,
+    /// How often at most people are told that an agent does something else for a job
+    /// (`agents.doing.v1`).
+    pub agent_doing_told_every: Duration,
+    /// How long what an agent says it does holds, if it doesn't say it again.
+    pub agent_doing_holds: Duration,
     /// How events reach bots (ADR-0016 section 6).
     pub delivery: crate::apps::delivery::DeliveryConfig,
     /// How often scheduled messages that are due go out (#165), and reminders come due
@@ -249,6 +261,8 @@ pub struct Config {
     /// How often deleted accounts past their grace period are emptied, and their
     /// messages deleted if they asked (beta slice 7).
     pub account_every: Duration,
+    /// How often apps that are open are looked at whose session another process ended.
+    pub sessions_every: Duration,
     /// Where exports of people's data are built and kept, and how often (beta slice 7).
     pub exports: crate::account::export::ExportConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
@@ -335,6 +349,8 @@ impl Default for Config {
             downloads_url: None,
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
+            most_accounts: crate::invites::MOST_ACCOUNTS,
+            most_share_mbit: crate::media::MOST_SHARE_MBIT,
             voice_grace: crate::voice::DEFAULT_GRACE,
             game_seat_grace: crate::games::seats::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
@@ -402,9 +418,14 @@ impl Default for Config {
             per_address_ipv6: Default::default(),
             bot_limits: Default::default(),
             panel_told_every: crate::apps::panels::TOLD_EVERY,
+            agent_doing_told_every: crate::apps::agents::doing::TOLD_EVERY,
+            agent_doing_holds: Duration::from_secs(u64::from(
+                yapp_protocol::agent_doing::HOLDS_FOR_S,
+            )),
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
             account_every: crate::account::deletion::EVERY,
+            sessions_every: Duration::from_secs(10),
             exports: Default::default(),
             call_join_pause: None,
             two_factor_key: random_two_factor_key(),
@@ -500,6 +521,8 @@ pub struct AppState {
     pub kept_answers: Arc<crate::apps::kept_answers::KeptAnswers>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// Whose turn it is to say what an agent does.
+    pub(crate) agent_doing_turns: Arc<crate::apps::agents::doing::Turns>,
     /// Under what agents hear who reads something ([`crate::apps::agents`]).
     pub(crate) readers_key: Arc<tokio::sync::OnceCell<[u8; 32]>>,
     /// Who looks at which panel.
@@ -760,6 +783,7 @@ impl AppState {
             readers_key: Arc::default(),
             kept_answers: Arc::default(),
             bot_gateways: Arc::default(),
+            agent_doing_turns: Arc::default(),
             panel_lookers: Arc::default(),
             panel_rounds: Arc::default(),
             watched: Arc::default(),
@@ -810,16 +834,35 @@ impl AppState {
     /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), a game's
     /// program too ([`crate::games::programs::recheck`]), a bot that plays in a voice room
     /// ([`crate::apps::speaking::recheck`]), and before a panel's live lines
-    /// ([`crate::apps::panels::recheck_lines`]). Their agents are looked at too.
+    /// ([`crate::apps::panels::recheck_lines`]). Their agents are looked at too, and what those say
+    /// they do ([`crate::apps::agents::doing`]).
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
         crate::apps::speaking::recheck(self, users).await;
+        crate::apps::agents::doing::recheck(self, |bot| {
+            users.iter().any(|user| crate::hub::is_agent_of(bot, *user))
+        })
+        .await;
         crate::games::seats::recheck(self, users).await;
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
         crate::docs::live::recheck(self, crate::docs::live::Whose::People(users)).await;
         (self.bot_gateways).agents_look_again(|owner, _| users.contains(&owner));
+    }
+
+    /// The owners of the agents that `whose` picks, by owner and workspace, may not have them any more:
+    /// those look at their token now ([`crate::apps::gateway::BotGateways::agents_look_again`]), and
+    /// what they say they do is held to it ([`crate::apps::agents::doing`]).
+    pub(crate) async fn agents_look_again(
+        &self,
+        whose: impl Fn(yapp_domain::UserId, yapp_domain::WorkspaceId) -> bool,
+    ) {
+        self.bot_gateways.agents_look_again(&whose);
+        crate::apps::agents::doing::recheck(self, |bot| {
+            (bot.owner.as_ref()).is_some_and(|owner| whose(owner.id, bot.workspace))
+        })
+        .await;
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -1066,6 +1109,18 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/account/threads", get(http::followed_threads))
         .route("/v1/account/password", post(http::change_password))
+        .route(
+            "/v1/account/keys",
+            get(account_keys::list).delete(account_keys::end_all),
+        )
+        .route(
+            "/v1/account/keys/bots/{installation}",
+            delete(account_keys::end_bot),
+        )
+        .route(
+            "/v1/account/keys/webhooks/{id}",
+            delete(account_keys::end_webhook),
+        )
         .route(
             "/v1/account/profile",
             axum::routing::patch(http::update_profile),
@@ -2085,10 +2140,12 @@ async fn spawn_inner(
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
     crate::apps::speaking::spawn_clock(state.clone());
+    crate::apps::agents::doing::spawn_clock(state.clone());
     crate::apps::panels::spawn_lines_sweeper(state.clone());
     crate::apps::panels::jobs::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
+    crate::auth::spawn_looker(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::old_sign_ins::spawn_sweeper(state.clone());

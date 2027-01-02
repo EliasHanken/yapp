@@ -92,9 +92,18 @@ impl Beyond {
 
     #[cfg(test)]
     pub(super) fn is_looking(&self) -> bool {
-        [&self.older, &self.newer]
-            .iter()
-            .any(|side| matches!(side.known, Known::Looking { .. }))
+        self.look().is_some()
+    }
+
+    /// The job that looks for images.
+    #[cfg(test)]
+    pub(super) fn look(&self) -> Option<tokio::task::AbortHandle> {
+        ([&self.older, &self.newer].into_iter()).find_map(|side| match &side.known {
+            Known::Looking {
+                _look: (job, _), ..
+            } => Some(job.0.clone()),
+            _ => None,
+        })
     }
 
     fn side(&mut self, toward: Toward) -> &mut Side {

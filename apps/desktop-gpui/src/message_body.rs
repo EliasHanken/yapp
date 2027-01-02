@@ -12,12 +12,14 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px, relative,
 };
-use yapp_client_core::format::{PartKind, Rendered};
+use yapp_client_core::cache::MessageView;
+use yapp_client_core::format::{self, PartKind, Rendered};
 use yapp_domain::Tone;
 
 use crate::custom_emoji::in_text::{self, Words};
 use crate::icons::Icon;
 use crate::mention_pills;
+use crate::message_row::RowMenu;
 use crate::number_link::Numbers;
 use crate::rich_text::RichColors;
 use crate::selectable_text::{SelectEvent, SelectableText};
@@ -58,20 +60,35 @@ pub(crate) fn from_part(event: SelectEvent, base: usize) -> SelectEvent {
 }
 
 impl Shell {
-    /// `shown` drawn in `color`, a code block in a box; `key` tells this message's
-    /// Copy buttons from others'. Its `numbers`, if they mean something here, are links.
-    /// With `selecting`, it can be selected.
+    /// The code of each block in `row`, in order, as its Copy button copies it.
+    pub(crate) fn code_of(&self, row: &MessageView) -> Vec<SharedString> {
+        if self.is_collapsed(row) {
+            return Vec::new();
+        }
+        let shown = format::rendered(&row.body);
+        let parts = shown.parts().into_iter();
+        let blocks = parts.filter(|part| matches!(part.kind, PartKind::Code { .. }));
+        blocks
+            .map(|part| shown.text[part.range].to_owned().into())
+            .collect()
+    }
+
+    /// `shown` drawn in `color`, a code block in a box; `menu` is its message's, which a
+    /// right-click on a link opens with the link's rows too. Its `numbers`, if they mean
+    /// something here, are links. With `selecting`, it can be selected.
     pub(crate) fn render_message_text(
         &self,
         mut shown: Rendered,
         color: Hsla,
-        key: usize,
+        menu: RowMenu,
         numbers: Option<Numbers>,
         selecting: Option<Selecting>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let rich = RichColors::of(&t, color);
+        // Tells this message's Copy buttons from others'.
+        let key = menu.key();
         if let Some(numbers) = &numbers {
             shown.link_numbers(&numbers.repository);
         }
@@ -116,11 +133,15 @@ impl Shell {
                 None => SelectableText::read_only(words.clone(), color),
             }
             .formatted(segments, rich);
+            if let Some(tell) = self.toast_room.words_of(key) {
+                text = text.telling_where(tell);
+            }
             let Some(language) = code else {
                 text = text
                     .mentions(pills, &t)
                     .on_mention(self.mention_opens_card(cx))
-                    .on_link(self.link_opener(cx));
+                    .on_link(self.link_opener(cx))
+                    .on_link_menu(self.link_menu_opener(&menu, cx));
                 if let Some(numbers) = &numbers {
                     text =
                         text.number_hints(format!("number-{key}-{i}"), self.number_hint(numbers));
@@ -166,9 +187,9 @@ pub(crate) fn code_box(
         Icon::Copy,
         "Copy code",
     )
+    .over(c.panel)
     .build(t)
     .debug_selector(|| "Copy code".into())
-    .bg(c.panel)
     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.clone())));
     div()
         .debug_selector(|| CODE_GROUP.into())
@@ -206,8 +227,12 @@ pub(crate) fn code_box(
 mod tests {
     use gpui::{Context, Modifiers, Render, TestAppContext, Window};
     use yapp_client_core::format::rendered;
+    use yapp_domain::Role;
 
     use super::*;
+    use crate::a11y_tree;
+    use crate::composer::ComposeTarget;
+    use crate::shell_fixture::{message, open, person, workspace};
 
     /// One message's code block, drawn as a message draws it.
     struct Host {
@@ -246,6 +271,38 @@ mod tests {
         cx.simulate_click(copy.center(), Modifiers::none());
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
         assert_eq!(copied.as_deref(), Some("fn main() {\n    go();\n}"));
+    }
+
+    /// The button is there only under the pointer: by key it's in the message's menu.
+    #[gpui::test]
+    fn by_key_each_code_block_of_a_message_can_be_copied(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Member, &["general"]);
+        let said = [
+            "```rust\nfn main() {}\n```",
+            "one\n```\n\n  cd yapp\nls\n```\nand `this`\n```\ncargo run\n```",
+        ];
+        let mira = person("Mira");
+        let said = (said.iter().enumerate())
+            .map(|(n, body)| message(home.channels[0].id, n as i64 + 1, &mira, body));
+        let said = said.collect();
+        let mut o = open(cx, vec![home], said);
+        o.shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
+        let mut pressed = |keys: &str| {
+            o.cx.simulate_keystrokes(keys);
+            o.cx.run_until_parked();
+            let tree = a11y_tree::tree(o.cx);
+            let rows = tree.with_role("MenuItem").into_iter();
+            let rows: Vec<_> = rows.filter_map(|n| n.label.clone()).collect();
+            let copied = o.cx.read_from_clipboard().and_then(|c| c.text());
+            (rows, copied.unwrap_or_default())
+        };
+        let listed = ["Copy text", "Copy code", "cd yapp", "cargo run"];
+        assert_eq!(pressed("m down down right").0, listed);
+        assert_eq!(pressed("enter").1, "\n  cd yapp\nls");
+        assert_eq!(pressed("m down down right down enter").1, "cargo run");
+        // The only one in a message is copied at once.
+        assert_eq!(pressed("up m").0, listed[..2]);
+        assert_eq!(pressed("down down enter").1, "fn main() {}");
     }
 
     #[test]

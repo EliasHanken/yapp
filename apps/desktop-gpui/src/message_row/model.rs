@@ -151,6 +151,15 @@ pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
 pub(crate) enum MoreAction {
     /// With the file in it that the menu was opened on.
     File(FileAction),
+    /// With the link in it that the menu was opened on, or this one of them.
+    OpenLink(usize),
+    CopyAddress(usize),
+    /// Each opens the submenu of which link.
+    OpenOneOf,
+    CopyOneOf,
+    /// This code block in it, and what opens the submenu of which.
+    CopyCode(usize),
+    CopyOneCode,
     /// Mark unread from here.
     MarkUnread,
     CopyText,
@@ -171,8 +180,8 @@ pub(crate) enum MoreAction {
 /// The menu's groups (docs/design/right-click.md): a line goes between two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoreGroup {
-    /// The file's own rows come first.
-    File,
+    /// The file's or the link's own rows: first, or last where a key opened the menu.
+    Inside,
     Everyday,
     Copy,
     Settings,
@@ -182,7 +191,13 @@ pub enum MoreGroup {
 impl MoreAction {
     pub fn group(self) -> MoreGroup {
         match self {
-            MoreAction::File(_) => MoreGroup::File,
+            MoreAction::File(_)
+            | MoreAction::OpenLink(_)
+            | MoreAction::CopyAddress(_)
+            | MoreAction::OpenOneOf
+            | MoreAction::CopyOneOf
+            | MoreAction::CopyCode(_)
+            | MoreAction::CopyOneCode => MoreGroup::Inside,
             MoreAction::MarkUnread
             | MoreAction::Forward
             | MoreAction::RemindMe
@@ -221,13 +236,6 @@ pub fn key_target(
     over_toolbar: Option<i64>,
 ) -> Option<i64> {
     over_toolbar.or(cursor).or(hovered_row)
-}
-
-/// Whether a group of messages starting here is set off from the one before by a
-/// hairline: a new group, not the list's first row, and not right under a day line or
-/// the "New messages" line, which already separate it.
-pub fn hairline_above(header: bool, first: bool, day_line: bool, new_line: bool) -> bool {
-    header && !first && !day_line && !new_line
 }
 
 #[cfg(test)]
@@ -396,21 +404,6 @@ mod tests {
             key_target(Some(5), Some(3), Some(2)),
             Some(2),
             "but not over a bar the pointer is on"
-        );
-    }
-
-    #[test]
-    fn a_hairline_sets_off_a_new_group_unless_a_line_already_does() {
-        assert!(hairline_above(true, false, false, false));
-        assert!(!hairline_above(false, false, false, false), "same group");
-        assert!(!hairline_above(true, true, false, false), "the first row");
-        assert!(
-            !hairline_above(true, false, true, false),
-            "under a day line"
-        );
-        assert!(
-            !hairline_above(true, false, false, true),
-            "under New messages"
         );
     }
 }

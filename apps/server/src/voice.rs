@@ -96,14 +96,15 @@ pub async fn join(
     };
     let states = state.hub.voice_states(&[channel]);
     // No pass for a seat that's elsewhere already (taken from another device meanwhile).
+    let most = state.config.most_share_mbit;
     let media = state
         .media
         .as_ref()
         .zip(rights)
-        .map(|(m, rights)| crate::media::grant(m.as_ref(), user, channel, rights, from));
+        .map(|(m, rights)| crate::media::grant(m.as_ref(), user, channel, rights, from, most));
     // Last, with the seat standing: an offer is only ever made between two seats.
     let direct = if conversation && features.direct_calls {
-        direct_calls::offer(state, user, session, channel).await
+        direct_calls::offer(state, user, session, channel, false).await
     } else {
         None
     };
@@ -153,6 +154,7 @@ pub async fn media_grant(
         channel,
         rights,
         from,
+        state.config.most_share_mbit,
     ))
 }
 
@@ -188,7 +190,7 @@ pub async fn start_share(
     let now = OffsetDateTime::now_utc();
     // The seat may have moved or ended while the rights were looked up.
     let hub = &state.hub;
-    Ok(hub.start_sharing(user, session, channel, turn, (slot, req.kind), now)?)
+    Ok(hub.start_sharing(user, session, channel, turn, (slot, req), now)?)
 }
 
 /// `session`'s device turned its camera on (`camera.v1`): others in its room see it.

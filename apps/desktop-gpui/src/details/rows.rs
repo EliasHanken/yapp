@@ -115,6 +115,7 @@ impl Shell {
             .then(|| self.render_details_join(room, name, cx));
         div()
             .id(SharedString::from(format!("details-room-{room}")))
+            .debug_selector(|| "details-room".into())
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!("{count} in {name}")))
             .flex()
@@ -122,7 +123,7 @@ impl Shell {
             .gap(Theme::space(2))
             .child(self.render_faces(
                 &people[..people.len().min(STACKED)],
-                self.theme.colors.bg,
+                self.theme.colors.sidebar,
                 cx,
             ))
             .child(

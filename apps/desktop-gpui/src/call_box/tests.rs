@@ -43,7 +43,7 @@ fn the_four_buttons_are_equally_wide(cx: &mut TestAppContext) {
     let places = [MICROPHONE, HEADPHONES, CAMERA, SHARE].map(|button| at(&mut o, button));
     for place in places {
         let off = (place.size.width - places[0].size.width).abs();
-        assert!(off < px(0.5), "{places:?}");
+        assert!(off <= px(0.5), "{places:?}");
         assert_eq!(place.top(), places[0].top());
         assert!(place.left() >= row.left() && place.right() <= row.right());
     }

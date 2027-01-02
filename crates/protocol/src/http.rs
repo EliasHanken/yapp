@@ -72,6 +72,10 @@ pub struct LoginResponse {
     /// account may have added one. Only to apps with `passkeys.v1`, which say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passkeys_removed: bool,
+    /// A recovery code was used: how many bots' tokens and webhooks' addresses this person made
+    /// ended with it, without their agents. Only to apps with `keys.v1`, which say so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bots_and_webhooks_ended: u64,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -85,6 +89,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("deletion_cancelled", &self.deletion_cancelled)
             .field("two_factor_turned_off", &self.two_factor_turned_off)
             .field("passkeys_removed", &self.passkeys_removed)
+            .field("bots_and_webhooks_ended", &self.bots_and_webhooks_ended)
             .finish()
     }
 }
@@ -241,7 +246,8 @@ pub struct InviteDto {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
-    /// Who made it; missing for the operator's (CLI) invites or a deleted account.
+    /// Who made it; missing for the operator's (CLI) invites, a deleted account, and one of
+    /// the instance's in a workspace's list, unless you made it or administer the instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<UserDto>,
     /// The channel people who use it open first. Only to apps with `onboarding.v1`.
@@ -350,6 +356,10 @@ pub struct JoinWorkspaceResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListInvitesResponse {
     pub invites: Vec<InviteDto>,
+    /// Of a workspace's: its owner may make sign-up links there, so whoever may not knows to
+    /// ask them. Older servers don't say, and older apps ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_makes_accounts: bool,
 }
 
 /// `POST /v1/accounts`: create an account with an invite. Answered with a
@@ -1412,6 +1422,12 @@ pub enum ErrorCode {
     WordsChanged,
     /// An agent wants a task of a page that somebody else has: the message says who. `409`.
     TaskTaken,
+    /// A bot can't play in this voice room now ([`crate::bot_voice`]): nobody is there. `409`.
+    RoomEmpty,
+    /// The same: as many bots play there as may. `409`.
+    BotsFull,
+    /// The same: the bot plays in as many rooms as it may. `409`.
+    TooManyRooms,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1454,6 +1470,8 @@ pub enum AuditAction {
     AppEnabled,
     /// The bot's token was replaced. The token itself is never recorded.
     AppTokenRotated,
+    /// The bot's token was ended by whoever made it, and it's silent until it has a new one.
+    AppTokenEnded,
     /// The bot's maker linked a computer to it, which has a new token ([`crate::making`]).
     AppLinked,
     AppUninstalled,
@@ -1490,6 +1508,9 @@ pub enum AuditAction {
     WebhookCreated,
     WebhookRegenerated,
     WebhookDeleted,
+    /// A webhook's address was ended by whoever has it: it posts nothing until it has a new one.
+    /// The same `target` and `detail`.
+    WebhookEnded,
     /// A workspace's AI tools were turned on or off (ADR-0020). Turning them off revoked
     /// every member's AI token for it.
     AiToolsEnabled,
@@ -1906,6 +1927,11 @@ pub struct MediaGrantDto {
     /// from older servers don't say, and are the microphone's.
     #[serde(default = "crate::share::sources_before_sharing")]
     pub sources: Vec<crate::share::MediaSource>,
+    /// The most each screen you share may use, in kilobits a second, as whoever runs the
+    /// server set it. Your app keeps to it: the media server doesn't know of it. Missing from
+    /// an older server, which has no such setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_max_kbps: Option<u32>,
 }
 
 impl std::fmt::Debug for MediaGrantDto {
@@ -1917,6 +1943,7 @@ impl std::fmt::Debug for MediaGrantDto {
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
             .field("sources", &self.sources)
+            .field("share_max_kbps", &self.share_max_kbps)
             .finish()
     }
 }

@@ -93,7 +93,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         let servers = match &source {
-            Source::Live { servers } => Some(servers.clone()),
+            Source::Live { servers } => Some(Servers::clone(servers)),
             Source::Fixture { .. } => None,
         };
         let opening = rt.spawn(bridge::open(source));
@@ -427,8 +427,8 @@ impl Root {
                 },
             ),
         };
-        let (rt, theme) = (self.rt.clone(), appearance::theme(window, cx));
-        let view = cx.new(|cx| InviteOffer::new(offer, rt, servers, theme, cx));
+        let rt = self.rt.clone();
+        let view = cx.new(|cx| InviteOffer::new(offer, rt, servers, cx));
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -501,7 +501,7 @@ impl Root {
                         }
                     }
                     Err(e) => card.update(cx, |c, cx| {
-                        c.join_failed(crate::errors::user_message(&e, &host), cx)
+                        c.join_failed(crate::errors::user_message(&e, &host), window, cx)
                     }),
                 }
             });
@@ -513,8 +513,11 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = appearance::theme(window, cx);
         let content: AnyElement = match &self.screen {
-            Screen::Opening => centered(&t, "Opening…".into()).into_any_element(),
-            Screen::Failed(e) => centered(&t, e.clone()).into_any_element(),
+            Screen::Opening => centered(&t, "Opening…").into_any_element(),
+            Screen::Failed(e) => {
+                let why = crate::ui::problem::problem(e.clone(), &t).text_color(t.colors.muted);
+                centered(&t, why).into_any_element()
+            }
             Screen::TooOld(view) => view.clone().into_any_element(),
             Screen::SignIn { view, .. } => view.clone().into_any_element(),
             Screen::Codes { view, .. } => view.clone().into_any_element(),
@@ -527,6 +530,7 @@ impl Render for Root {
             .text_color(t.colors.text)
             .font(crate::ui_font::ui_font())
             .text_size(px(t.size.body))
+            .child(crate::ui::grows::leaving())
             .child(content)
             // Over everything, and nothing under it takes clicks: an invite is answered
             // or cancelled on its card.

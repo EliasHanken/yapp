@@ -19,6 +19,8 @@ use livekit::webrtc::peer_connection::{
     AnswerOptions, IceGatheringState, OfferOptions, PeerConnection, PeerConnectionState,
 };
 use livekit::webrtc::peer_connection_factory::{ContinualGatheringPolicy, RtcConfiguration};
+#[cfg(test)]
+use livekit::webrtc::rtp_sender::RtpSender;
 use livekit::webrtc::session_description::{SdpType, SessionDescription};
 use livekit::webrtc::stats::RtcStats;
 use livekit::webrtc::{MediaType, RtcError};
@@ -71,10 +73,12 @@ struct Heard {
 
 impl Path {
     /// A connection that sends `source`, if you're to `send`, and plays what comes through
-    /// `gate`. It finds no addresses and connects to nothing yet.
+    /// `gate`. It isn't even handed that unless it's `active` ([`Self::set_active`]). It finds
+    /// no addresses and connects to nothing yet.
     pub(super) fn new(
         source: RtcAudioSource,
         send: bool,
+        active: bool,
         gate: Gate,
         ear: Option<(String, Hear)>,
     ) -> Result<Path, CallError> {
@@ -97,6 +101,9 @@ impl Path {
             .map_err(|_| failed("it took no microphone"))?;
         let transceiver = (peer.transceivers().into_iter().next())
             .ok_or_else(|| failed("it has no place for a voice"))?;
+        // A mute alone comes too late for the first piece it's handed.
+        (transceiver.sender().set_active(active))
+            .map_err(|_| failed("its microphone couldn't be stopped"))?;
         // As through the media server: RED first (each packet also carries the one before,
         // so a single lost one is recovered), around Opus.
         let mut codecs = factory
@@ -248,6 +255,11 @@ impl Path {
         &self.peer
     }
 
+    #[cfg(test)]
+    pub(super) fn ends(&self) -> (RtpSender, RtcAudioTrack) {
+        (self.peer.senders().remove(0), self.theirs.clone())
+    }
+
     pub(super) fn ours(&self) -> &LocalAudioTrack {
         &self.ours
     }
@@ -255,6 +267,13 @@ impl Path {
     /// Sends your voice, or silence.
     pub(super) fn send(&self, send: bool) {
         turn(&self.ours, send);
+    }
+
+    /// Whether it's handed your voice at all: not while that's said to a few. False if it
+    /// couldn't be told, and may still send.
+    pub(super) fn set_active(&self, active: bool) -> bool {
+        let told = (self.peer.senders().iter()).all(|sender| sender.set_active(active).is_ok());
+        told || self.peer.connection_state() == PeerConnectionState::Closed
     }
 
     pub(super) fn beat(&self) {

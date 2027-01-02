@@ -2,6 +2,7 @@
 //! without the other, and an app from before it finds one. Against a real LiveKit; skipped
 //! unless one is running (tests/calls.rs's header says how).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use livekit::webrtc::stats::RtcStats;
@@ -33,15 +34,15 @@ struct Two {
 
 /// Pictures that came, counted.
 #[derive(Clone, Default)]
-struct Came(Arc<Mutex<u32>>);
+pub(super) struct Came(Arc<Mutex<u32>>);
 
 impl Came {
-    fn frames(&self) -> ShareFrames {
+    pub(super) fn frames(&self) -> ShareFrames {
         let came = self.clone();
         ShareFrames::new(move |_| *came.0.lock().unwrap() += 1)
     }
 
-    fn so_far(&self) -> u32 {
+    pub(super) fn so_far(&self) -> u32 {
         *self.0.lock().unwrap()
     }
 }
@@ -104,17 +105,22 @@ impl Two {
         theirs.find(|t| t.source() == source_of(slot)).unwrap()
     }
 
+    /// The track ada sends a share with.
+    fn sending(&self, slot: ShareSlot) -> LocalVideoTrack {
+        let sent = self.ada.call.room.local_participant().track_publications();
+        let sent = sent.into_values().find(|p| p.source() == source_of(slot));
+        let Some(LocalTrack::Video(track)) = sent.and_then(|p| p.track()) else {
+            panic!("a picture")
+        };
+        track
+    }
+
     /// What ada has sent of each share so far, in bytes.
     async fn sent(&self) -> [u64; 2] {
         let room = &self.ada.call.room;
         let stats = room.get_stats().await.unwrap().publisher_stats;
         ShareSlot::BOTH.map(|slot| {
-            let track = room.local_participant().track_publications();
-            let track = track.into_values().find(|p| p.source() == source_of(slot));
-            let track = track.and_then(|p| p.track()).unwrap();
-            let LocalTrack::Video(track) = track else {
-                panic!("a picture")
-            };
+            let track = self.sending(slot);
             let id = track.rtc_track().id();
             let source = stats.iter().find_map(|s| match s {
                 RtcStats::MediaSource(m) if m.source.track_identifier == id => Some(&m.rtc.id),
@@ -184,6 +190,37 @@ async fn each_of_two_shares_is_sent_and_received_only_while_opened() {
     assert!(eventually(async || call.theirs().len() == 1).await);
     you.watch(&ada, ShareSlot::Second, second.frames());
     assert!(eventually(async || second.so_far() > closed + 5).await);
+    call.over().await;
+}
+
+/// The media server says when a share is to be sent and when not, once. Whoever asks the same
+/// moment whether it's sent, as [`crate::share`] does all the time, doesn't make that get lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_whether_a_share_is_sent_never_keeps_it_from_being_sent() {
+    let Some(call) = two().await else { return };
+    let tracks = ShareSlot::BOTH.map(|slot| call.sending(slot));
+    let sent = |track: &LocalVideoTrack| track.publishing_layers().iter().any(|l| l.active);
+    let over = Arc::new(AtomicBool::new(false));
+    let asking = tracks.clone().map(|track| {
+        let over = over.clone();
+        std::thread::spawn(move || {
+            while !over.load(Ordering::SeqCst) {
+                track.publishing_layers();
+            }
+        })
+    });
+
+    let stopped = eventually(async || !tracks.iter().any(sent)).await;
+    for slot in ShareSlot::BOTH {
+        (call.you.call).watch(&call.ada(), slot, Came::default().frames());
+    }
+    let started = eventually(async || tracks.iter().all(sent)).await;
+    over.store(true, Ordering::SeqCst);
+    for asks in asking {
+        asks.join().unwrap();
+    }
+    assert!(stopped, "nobody watches, and it's sent");
+    assert!(started, "it's watched, and not sent");
     call.over().await;
 }
 

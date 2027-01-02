@@ -24,7 +24,9 @@ use std::time::Instant;
 use livekit::prelude::*;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 use yapp_client_core::call::ShareVolume;
+use yapp_protocol::share::ShareSlot;
 
+use super::open_shares::OpenShares;
 use super::watch::{as_it_says, tracks_of};
 use crate::arriving::open_again;
 #[cfg(test)]
@@ -49,7 +51,8 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// The name of its track: what others' apps go by.
+    /// The name of its track: what others' apps go by. A screen's has the id of the share
+    /// after it ([`super::open_shares`]).
     pub(crate) fn track(self) -> &'static str {
         match self {
             Kind::Screen => "screen_audio",
@@ -58,7 +61,7 @@ impl Kind {
     }
 
     /// Any other name is a screen's, as it was before there were two.
-    fn of(publication: &RemoteTrackPublication) -> Kind {
+    pub(super) fn of(publication: &RemoteTrackPublication) -> Kind {
         match publication.name() == Kind::Program.track() {
             true => Kind::Program,
             false => Kind::Screen,
@@ -90,6 +93,8 @@ pub(crate) struct ShareSounds {
     /// Held while a track is brought in line with it too, so that of two changes at once
     /// the later one stands.
     state: Mutex<State>,
+    /// Which shares are open.
+    opened: OpenShares,
     /// Says while people talk.
     quieter: Arc<Quieter>,
     /// Headless only: gets what is played.
@@ -136,8 +141,14 @@ impl State {
 }
 
 impl ShareSounds {
-    pub(crate) fn new(deafened: bool, quieter: Arc<Quieter>, ear: Option<Hear>) -> Self {
+    pub(crate) fn new(
+        deafened: bool,
+        quieter: Arc<Quieter>,
+        ear: Option<Hear>,
+        opened: OpenShares,
+    ) -> Self {
         ShareSounds {
+            opened,
             state: Mutex::new(State {
                 deafened,
                 sharers: HashMap::new(),
@@ -160,8 +171,12 @@ impl ShareSounds {
         self.lock()
     }
 
-    /// You opened the share of `identity`, or closed it.
+    /// You opened the share of `identity`, or closed it: the one whose picture you watch, if
+    /// you do.
     pub(crate) fn open(self: &Arc<Self>, room: &Arc<Room>, identity: &str, open: bool) {
+        if open {
+            self.opened.keep_open(identity, ShareSlot::First);
+        }
         self.change_share(room, identity, |sharer| sharer.open = open);
     }
 
@@ -228,10 +243,10 @@ impl ShareSounds {
         sharer.play(deafened);
         let heard = sharer.heard(deafened);
         if heard && !was_heard {
-            ask(room, sound);
+            self.ask(room, sound);
         }
         if heard {
-            receive(room, sound, true);
+            self.receive(room, sound, true);
         }
         if heard != was_heard {
             self.settle(room, sound);
@@ -248,7 +263,7 @@ impl ShareSounds {
             // As it is by then: opened again, perhaps.
             if let (Some(sounds), Some(room)) = (sounds.upgrade(), room.upgrade()) {
                 let state = sounds.lock();
-                receive(&room, &sound, state.hears(&sound));
+                sounds.receive(&room, &sound, state.hears(&sound));
             }
             tokio::time::sleep(SETTLED).await;
             if let Some(room) = room.upgrade() {
@@ -273,7 +288,41 @@ impl ShareSounds {
             return;
         };
         for sound in state.sharers.keys().filter(|sound| state.hears(sound)) {
-            open_again(tracks_with(room, sound));
+            open_again(self.tracks_open(room, sound));
+        }
+    }
+
+    /// The tracks of that `sound` that are of the share you opened, if it's a share's.
+    fn tracks_open(&self, room: &Room, sound: &Theirs) -> Vec<RemoteTrackPublication> {
+        let mut tracks = tracks_with(room, sound);
+        tracks.retain(|track| self.opened.lets_in(track, &sound.who));
+        tracks
+    }
+
+    /// Asks for that `sound`, now that it's to be heard. Also for one
+    /// asked for before that never came, as with the picture ([`super::watch`]).
+    fn ask(&self, room: &Room, sound: &Theirs) {
+        for track in self.tracks_open(room, sound) {
+            if !track.is_subscribed() {
+                track.set_subscribed(true);
+            }
+        }
+    }
+
+    /// Has that `sound` received, or paused. Of another share than the one you opened it's
+    /// paused either way.
+    ///
+    /// It's asked for only to be heard. On its way in it's silent until [`Playing`] has it
+    /// ([`crate::arriving`]).
+    fn receive(&self, room: &Room, sound: &Theirs, on: bool) {
+        for track in tracks_with(room, sound) {
+            let on = on && self.opened.lets_in(&track, &sound.who);
+            match track.is_subscribed() {
+                true => receiving::set(&track, on),
+                // On its way, `subscribed` decides once it's here.
+                false if on && !track.is_desired() => track.set_subscribed(true),
+                false => {}
+            }
         }
     }
 
@@ -287,6 +336,7 @@ impl ShareSounds {
         is_share_sound(source)
             && as_it_says(publication.kind(), source)
             && self.lock().hears(&Theirs::of(publication, by))
+            && self.opened.lets_in(publication, by.identity().as_str())
     }
 
     /// The sound of a share of `by` arrives from now on. You may have closed the share
@@ -320,7 +370,11 @@ impl ShareSounds {
             None => playing,
         };
         track.rtc_track().set_playout_processor(playing);
-        receiving::set(publication, sharer.heard(deafened));
+        let heard = sharer.heard(deafened);
+        receiving::set(
+            publication,
+            heard && self.opened.lets_in(publication, by.identity().as_str()),
+        );
     }
 
     /// The call is over: nothing more is heard.
@@ -339,31 +393,6 @@ fn tracks_with(room: &Room, sound: &Theirs) -> Vec<RemoteTrackPublication> {
     let mut tracks = tracks_of(room, &sound.who, TrackSource::ScreenshareAudio);
     tracks.retain(|track| Kind::of(track) == sound.kind);
     tracks
-}
-
-/// Asks for that `sound`, now that it's to be heard. Also for one
-/// asked for before that never came, as with the picture ([`super::watch`]).
-fn ask(room: &Room, sound: &Theirs) {
-    for track in tracks_with(room, sound) {
-        if !track.is_subscribed() {
-            track.set_subscribed(true);
-        }
-    }
-}
-
-/// Has that `sound` received, or paused.
-///
-/// It's asked for only to be heard. On its way in it's silent until [`Playing`] has it
-/// ([`crate::arriving`]).
-fn receive(room: &Room, sound: &Theirs, on: bool) {
-    for track in tracks_with(room, sound) {
-        match track.is_subscribed() {
-            true => receiving::set(&track, on),
-            // On its way, `subscribed` decides once it's here.
-            false if on && !track.is_desired() => track.set_subscribed(true),
-            false => {}
-        }
-    }
 }
 
 /// The sound of one share, on the playout thread.

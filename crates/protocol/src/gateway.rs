@@ -314,6 +314,10 @@ pub enum ServerFrame {
     /// nobody but that person's friends.
     #[serde(rename = "friend.doing")]
     FriendDoing(crate::doing::FriendDoing),
+    /// What an agent does for one of its jobs changed, or is over (`agents.doing.v1`,
+    /// [`crate::agent_doing`]). Sent to those who may read the message that began the job.
+    #[serde(rename = "agent.doing")]
+    AgentDoing(crate::agent_doing::AgentDoing),
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -703,6 +707,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "friends.changed",
     "friend.waved",
     "friend.doing",
+    "agent.doing",
     "inbox.changed",
     "passkeys.changed",
     "recovery.code_made",

@@ -611,10 +611,10 @@ fn no_enter_sends_what_came_under_a_page(cx: &mut TestAppContext) {
     no_enter_sends_it(&mut o, "a page");
 }
 
-/// ⌘J's list, and the menus of the message box, give it the keys as they close.
+/// ⇧⌘J's list, and the menus of the message box, give it the keys as they close.
 #[gpui::test]
 fn no_enter_sends_what_came_under_a_list(cx: &mut TestAppContext) {
-    for list in ["cmd-j", "composer-add", "composer-format"] {
+    for list in ["cmd-shift-j", "composer-add"] {
         let mut o = watching(cx, 1200.0);
         let said = an_edit_beside_the_box(&mut o);
         let is_open = |o: &mut Opened<'_>| {
@@ -623,7 +623,7 @@ fn no_enter_sends_what_came_under_a_list(cx: &mut TestAppContext) {
             })
         };
         match list {
-            "cmd-j" => o.press(list),
+            "cmd-shift-j" => o.press(list),
             button => {
                 let at = o.cx.debug_bounds(button).expect("a button").center();
                 press(&mut o, at, 1);
@@ -877,7 +877,7 @@ fn what_closes_later_leaves_your_keys_in_the_box(cx: &mut TestAppContext) {
     o.press("escape");
     assert!(!o.shell(|s, _, _| s.watching_large()));
     assert!(has_keys(&mut o, ComposeTarget::Channel));
-    o.press("cmd-j");
+    o.press("cmd-shift-j");
     o.press("escape");
     assert!(has_keys(&mut o, ComposeTarget::Channel));
 }

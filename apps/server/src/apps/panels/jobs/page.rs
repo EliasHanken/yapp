@@ -152,7 +152,9 @@ pub(super) fn ended(content: &mut [WidgetNode], of: Of, how: JobHow, why: &str) 
                 }
             }
             WidgetNode::Heading { text } if text == CHANGES => *text = CHANGED.into(),
-            WidgetNode::Text { text, small: true } if text == NOTHING_YET => {
+            WidgetNode::Text {
+                text, small: true, ..
+            } if text == NOTHING_YET => {
                 *text = NOT_KNOWN.into();
             }
             _ => {}
@@ -289,6 +291,7 @@ fn small(text: impl Into<String>) -> WidgetNode {
     WidgetNode::Text {
         text: text.into(),
         small: true,
+        stands_in: false,
     }
 }
 

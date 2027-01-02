@@ -318,7 +318,7 @@ fn a_page_holds_eight_charts() {
 }
 
 #[test]
-fn only_a_page_itself_holds_a_chart() {
+fn a_page_and_a_card_hold_a_chart_themselves_and_a_widget_none() {
     let list = json!([{ "type": "list", "items": chart(json!({})) }]);
     let told = problem(list);
     assert_eq!(
@@ -326,7 +326,7 @@ fn only_a_page_itself_holds_a_chart() {
         ("content[0].items[0]", "A chart can't stand in a list.")
     );
     let chart: Vec<WidgetNode> = serde_json::from_value(chart(json!({}))).unwrap();
-    assert!(card_ok(&chart, "card").is_err());
+    assert_eq!(card_ok(&chart, "card"), Ok(()));
     assert!(WidgetTree::parse(chart).is_err());
 }
 

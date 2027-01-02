@@ -2,8 +2,8 @@
 //! who hit a rate limit lately (spotting abuse, or a limit set too low).
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_domain::UserId;
 use yapp_protocol::http::{RateLimitKind, UserDto};
@@ -153,27 +153,37 @@ impl SettingsPanel {
                 Some(Remote::Loaded(hits)) if hits.is_empty() => {
                     div().child(note("No one has hit a limit since the server started.", &t))
                 }
-                Some(Remote::Loaded(hits)) => div()
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(2))
-                    .children(hits.iter().map(|h| {
-                        let times = match h.count {
-                            1 => "once".to_owned(),
-                            n => format!("{n} times"),
-                        };
-                        let when = self.local_time(h.last_at.unix_timestamp());
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap(Theme::space(3))
-                            .child(div().flex_1().child(format!(
+                Some(Remote::Loaded(hits)) => {
+                    div().flex().flex_col().gap(Theme::space(2)).children(
+                        hits.iter().enumerate().map(|(ix, h)| {
+                            let times = match h.count {
+                                1 => "once".to_owned(),
+                                n => format!("{n} times"),
+                            };
+                            let when = self.local_time(h.last_at.unix_timestamp());
+                            let what = format!(
                                 "{} hit the {} limit {times}",
                                 h.user.display_name,
                                 limit_name(h.limit)
-                            )))
-                            .child(div().flex_none().text_color(c.muted).child(when))
-                    })),
+                            );
+                            div()
+                                .id(("rate-limit", ix))
+                                .role(Role::Note)
+                                .aria_label(SharedString::from(format!("{what}, {when}")))
+                                .flex()
+                                .justify_between()
+                                .gap(Theme::space(3))
+                                .child(div().flex_1().min_w_0().child(what))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "rate-limit-when".to_owned())
+                                        .flex_none()
+                                        .text_color(c.muted)
+                                        .child(when),
+                                )
+                        }),
+                    )
+                }
             };
         div()
             .flex()

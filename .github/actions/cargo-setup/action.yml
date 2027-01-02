@@ -33,7 +33,42 @@ runs:
       id: profiles
       shell: bash
       run: echo "hash=$(awk '/^\[/ { on = /^\[profile\./ } on && !/^#/' Cargo.toml | tr -d '\r' | git hash-object --stdin | cut -c1-12)" >> "$GITHUB_OUTPUT"
+    # rust-cache's key goes by every Cargo.toml and Cargo.lock too, and it empties what it
+    # restored if they don't fit exactly. So one line in one crate's Cargo.toml had everybody's
+    # dependencies compiled anew, until main saved a new cache: a round took 33 minutes, not
+    # 21. Anywhere but on main they're taken as they are, the newest main has, since nothing is
+    # saved from there: cargo itself compiles what doesn't fit.
+    # The folders are written as rust-cache writes them, or GitHub doesn't find its caches.
+    - name: Where main's compiled dependencies are
+      if: github.ref != 'refs/heads/main'
+      id: folders
+      shell: bash
+      env:
+        CACHE: v0-rust-profiles-${{ steps.profiles.outputs.hash }}-${{ inputs.cache }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then
+          cargo="$(cygpath -w "${CARGO_HOME:-$HOME/.cargo}")" here="$(cygpath -w "$PWD")" slash='\' system=Windows_NT
+        else
+          cargo="${CARGO_HOME:-$HOME/.cargo}" here="$PWD" slash=/ system="$RUNNER_OS"
+        fi
+        {
+          echo "key=$CACHE-$system-${RUNNER_ARCH,,}-"
+          echo "folders<<END"
+          for folder in bin .crates.toml .crates2.json registry git; do echo "$cargo$slash$folder"; done
+          echo "$here${slash}target"
+          echo END
+        } | tee -a "$GITHUB_OUTPUT"
+    - name: Main's compiled dependencies, as they are
+      if: github.ref != 'refs/heads/main'
+      id: mains
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.folders.outputs.folders }}
+        key: ${{ steps.folders.outputs.key }}the-newest
+        restore-keys: ${{ steps.folders.outputs.key }}
+    # On main, and if nothing was found above.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.mains.outputs.cache-matched-key == ''
       with:
         shared-key: profiles-${{ steps.profiles.outputs.hash }}-${{ inputs.cache }}
         save-if: ${{ github.ref == 'refs/heads/main' && inputs.save == 'true' }}

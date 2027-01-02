@@ -453,7 +453,8 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
     let emoji = id(&made(("PUT", workspace("/emoji/old"), Image)).await, "/id");
     let sticker = made(("POST", workspace("/stickers?name=Old"), Image)).await;
     let sticker = id(&sticker, "/id");
-    let hook = json!({ "name": "Old", "channel_id": ch });
+    let proof = json!({ "password": PW });
+    let hook = json!({ "name": "Old", "channel_id": ch, "proof": proof });
     let hook = made(("POST", workspace("/webhooks"), Json(hook))).await;
     let hook = id(&hook, "/webhook/id");
     let tools = Json(json!({ "enabled": true }));
@@ -477,7 +478,7 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), StatusCode::OK);
-    let served = Json(json!({ "name": "Friday" }));
+    let served = Json(json!({ "name": "Friday", "proof": proof }));
     let served = ("POST", format!("/v1/channels/{ch}/panels/make"), served);
     let served = id(&made(served).await, "/installation_id");
     let word = json!({ "pattern": "durian", "action": "hold" });
@@ -534,14 +535,20 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         (
             "POST",
             workspace("/webhooks"),
-            Json(json!({ "name": "New", "channel_id": ch })),
+            Json(json!({ "name": "New", "channel_id": ch, "proof": proof })),
         ),
-        ("POST", format!("/v1/webhooks/{hook}/regenerate"), None),
+        (
+            "POST",
+            format!("/v1/webhooks/{hook}/regenerate"),
+            Json(json!({ "proof": proof })),
+        ),
         ("DELETE", format!("/v1/webhooks/{hook}"), None),
         (
             "POST",
             workspace("/apps"),
-            Json(json!({ "app_id": other, "version": "1.0.0", "scopes": SCOPES })),
+            Json(
+                json!({ "app_id": other, "version": "1.0.0", "scopes": SCOPES, "proof": { "password": PW } }),
+            ),
         ),
         (
             "POST",
@@ -550,13 +557,13 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         ),
         ("POST", app_at("/disable"), None),
         ("POST", app_at("/enable"), None),
-        ("POST", app_at("/token"), None),
+        ("POST", app_at("/token"), Json(json!({ "proof": proof }))),
         ("POST", app_at("/test-event"), None),
         ("POST", format!("/v1/installations/{served}/writes"), None),
         (
             "POST",
             channel("/panels/make"),
-            Json(json!({ "name": "Thursday" })),
+            Json(json!({ "name": "Thursday", "proof": proof })),
         ),
         ("DELETE", app_at(""), None),
         (

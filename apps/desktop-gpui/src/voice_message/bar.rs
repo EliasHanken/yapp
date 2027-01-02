@@ -256,7 +256,7 @@ impl Shell {
         let levels = recorded.waveform.levels().iter().enumerate();
         let levels = levels.map(|(i, level)| {
             let height = f32::from(*level) / f32::from(Waveform::LOUDEST);
-            (height, if i < played { c.accent } else { c.soft })
+            (height, if i < played { c.text } else { c.soft })
         });
         let (glyph, label) = match position {
             Some(_) => (Icon::Stop, "Stop playing"),

@@ -34,7 +34,7 @@ use yapp_protocol::aside::AsideDto;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::ping::VoicePingDto;
-use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
+use yapp_protocol::share::{ShareDto, ShareSlot, StartShareRequest};
 
 use crate::authz::MediaRights;
 
@@ -912,7 +912,7 @@ impl Hub {
     }
 
     /// `user`'s device `session` started its share in `slot` in `channel` at `now` (or switched to
-    /// another `kind`, keeping the time it started), as it asked in `turn`. Not there unless
+    /// something else, keeping the time it started), as it asked in `turn`. Not there unless
     /// that device holds their seat there and they may share.
     pub fn start_sharing(
         &self,
@@ -920,7 +920,7 @@ impl Hub {
         session: SessionId,
         channel: ChannelId,
         turn: u64,
-        (slot, kind): (ShareSlot, Option<ShareKind>),
+        (slot, req): (ShareSlot, StartShareRequest),
         now: OffsetDateTime,
     ) -> Result<(), CompanyRefused> {
         let mut refused = CompanyRefused::NotThere;
@@ -935,7 +935,12 @@ impl Hub {
             }
             seat.share_turns[at] = turn;
             let since = seat.sharing[at].map_or(now, |s| s.since);
-            seat.sharing[at] = Some(ShareDto { kind, since });
+            let share = ShareDto {
+                kind: req.kind,
+                since,
+                sound: req.sound,
+            };
+            seat.sharing[at] = Some(share.in_slot(slot));
             true
         });
         done.then_some(()).ok_or(refused)

@@ -56,6 +56,7 @@ enum Not {
     /// It may not: what the server said.
     Allowed(String),
     Full,
+    TooManyRooms,
     /// Worth trying again, not before this long.
     Now(JoinError, Duration),
 }
@@ -86,7 +87,7 @@ impl Keeping {
                 let (over, has_place) = match not {
                     Not::Over(over) => (over, over == Over::Left),
                     Not::Allowed(_) => (Over::NotAllowed, false),
-                    Not::NobodyThere | Not::Full => (Over::Left, false),
+                    Not::NobodyThere | Not::Full | Not::TooManyRooms => (Over::Left, false),
                     Not::Now(..) => (Over::Left, true),
                 };
                 let heard = self.finish(over, has_place).await;
@@ -143,7 +144,7 @@ impl Keeping {
                         return Over::NotAllowed;
                     }
                     Err(Not::NobodyThere) => empty = true,
-                    Err(Not::Full) => at_least = LONGEST_WAIT,
+                    Err(Not::Full | Not::TooManyRooms) => at_least = LONGEST_WAIT,
                     Err(Not::Now(e, wait)) => {
                         tracing::info!(room = %self.channel(), error = %e, "can't come back yet");
                         at_least = wait;
@@ -176,7 +177,7 @@ impl Keeping {
                 Ok(place) => break place,
                 // Its words aren't a reason to stay out.
                 Err(e) if title.is_some() && is_about_words(&e) => title = None,
-                Err(e) => return Err(self.why_not(e).await),
+                Err(e) => return Err(why_not(e)),
             }
         };
         let trouble = |why: String| Not::Now(JoinError::Media(why), Duration::ZERO);
@@ -188,31 +189,6 @@ impl Keeping {
             Ok(Ok(connected)) => Ok(connected),
             Ok(Err(why)) => Err(trouble(without_pass(&why, &pass))),
             Err(_) => Err(trouble("it didn't answer in time".into())),
-        }
-    }
-
-    async fn why_not(&self, e: yapp_bot::Error) -> Not {
-        use yapp_bot::Error;
-        match &e {
-            Error::Api {
-                code: ErrorCode::Conflict,
-                ..
-            } => match self.server.anyone_in(self.channel()).await {
-                Ok(false) => Not::NobodyThere,
-                _ => Not::Full,
-            },
-            Error::Api {
-                code: ErrorCode::RateLimited,
-                retry_after,
-                ..
-            } => {
-                let wait = retry_after.unwrap_or_default();
-                Not::Now(JoinError::Server(e), wait)
-            }
-            Error::Network(_) | Error::Decode(_) | Error::Api { status: 500.., .. } => {
-                Not::Now(JoinError::Server(e), Duration::ZERO)
-            }
-            _ => Not::Allowed(e.to_string()),
         }
     }
 
@@ -469,6 +445,39 @@ fn place_ended(wants: &mut Wants) -> Option<Stay> {
     })
 }
 
+/// What it means for the bot that the server didn't let it in.
+fn why_not(e: yapp_bot::Error) -> Not {
+    use yapp_bot::Error;
+    match &e {
+        // A server on 0.0.15 says `conflict` for all three reasons. This is the one to wait for,
+        // and to try again after.
+        Error::Api {
+            code: ErrorCode::RoomEmpty | ErrorCode::Conflict,
+            ..
+        } => Not::NobodyThere,
+        Error::Api {
+            code: ErrorCode::BotsFull,
+            ..
+        } => Not::Full,
+        Error::Api {
+            code: ErrorCode::TooManyRooms,
+            ..
+        } => Not::TooManyRooms,
+        Error::Api {
+            code: ErrorCode::RateLimited,
+            retry_after,
+            ..
+        } => {
+            let wait = retry_after.unwrap_or_default();
+            Not::Now(JoinError::Server(e), wait)
+        }
+        Error::Network(_) | Error::Decode(_) | Error::Api { status: 500.., .. } => {
+            Not::Now(JoinError::Server(e), Duration::ZERO)
+        }
+        _ => Not::Allowed(e.to_string()),
+    }
+}
+
 /// The server refused the words, and not the bot.
 fn is_about_words(e: &yapp_bot::Error) -> bool {
     e.is(ErrorCode::InvalidRequest) || e.is(ErrorCode::Filtered)
@@ -508,6 +517,7 @@ impl From<Not> for JoinError {
             Not::Allowed(why) => JoinError::NotAllowed(why),
             Not::NobodyThere | Not::Over(Over::Empty) => JoinError::NobodyThere,
             Not::Full => JoinError::Full,
+            Not::TooManyRooms => JoinError::TooManyRooms,
             Not::Now(e, _) => e,
         }
     }

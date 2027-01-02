@@ -12,7 +12,7 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::push_to_talk::key_label;
 use crate::theme::Theme;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::{Tone, call_line, microphone_line, no_microphone, tone_color};
 use crate::voice_host;
 
@@ -103,7 +103,7 @@ pub(super) fn render(client: &ClientHandle, t: &Theme) -> Option<AnyElement> {
             .debug_selector(|| "your-microphone".to_owned())
             .role(Role::Status)
             .aria_label(says.clone())
-            .tooltip(Tooltip::with_keys(says, keys, *t))
+            .tip(Tooltip::with_keys(says, keys, *t))
             .flex_none()
             .p(Theme::space(1))
             .child(icon(glyph, 16.0, tone_color(tone, &t.colors)))

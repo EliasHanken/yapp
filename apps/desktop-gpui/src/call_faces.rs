@@ -16,6 +16,7 @@ use gpui::{
 use yapp_domain::{ChannelId, Power, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
+use crate::call_box::bar_ground;
 use crate::icons::{Icon, icon};
 use crate::lit_faces::Face;
 use crate::person_menu::MenuPlace;
@@ -27,9 +28,10 @@ use crate::stage::Again;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button::secondary_button;
+use crate::ui::cut;
 use crate::ui::menu::{ShowMenu, UnderButton};
 use crate::ui::toolbar::Toolbar;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::voice::{mute_mark, speaking_ring};
 
 use self::lasted::InIt;
@@ -210,7 +212,7 @@ impl Shell {
             .debug_selector(move || format!("in-call-{user}"))
             .role(Role::ListItem)
             .aria_label(says.clone())
-            .tooltip(Tooltip::builder(says, t));
+            .tip(Tooltip::builder(says, t));
         let face = (self.call_faces.keys)
             .button(Spot::Person(user), face)
             .relative()
@@ -293,7 +295,7 @@ impl Shell {
         let more = div()
             .id("more-in-call")
             .debug_selector(|| "more-in-call".into())
-            .tooltip(Tooltip::builder(names, t))
+            .tip(Tooltip::builder(names, t))
             .flex_none()
             .m(px(AROUND))
             .h(px(FACE))
@@ -401,11 +403,11 @@ fn low(button: Stateful<Div>, t: &Theme) -> Stateful<Div> {
 /// `picture` with the signs for what `state`'s person does: one in the corner, and what they
 /// show above it when they're muted too.
 fn with_signs(picture: AnyElement, state: &VoiceStateDto, t: &Theme) -> AnyElement {
-    let c = t.colors;
-    let muted = mute_mark(state).map(|glyph| (glyph, c.danger_strong));
-    let shows = shows_sign(state).map(|glyph| (glyph, c.accent));
+    let (c, ground) = (t.colors, bar_ground(t));
+    let muted = mute_mark(state).map(|glyph| (glyph, c.danger_strong, c.on_danger));
+    let shows = shows_sign(state).map(|glyph| (glyph, c.accent_strong, c.on_strong));
     let signs = muted.into_iter().chain(shows).enumerate();
-    let signs = signs.map(|(nth, (glyph, fill))| {
+    let signs = signs.map(|(nth, (glyph, fill, ink))| {
         let disc = div()
             .absolute()
             .right(px(-4.0))
@@ -415,9 +417,10 @@ fn with_signs(picture: AnyElement, state: &VoiceStateDto, t: &Theme) -> AnyEleme
             .justify_center()
             .rounded_full()
             .border(px(1.5))
-            .border_color(c.panel)
+            .border_color(ground)
             .bg(fill)
-            .child(icon(glyph, SIGN, gpui::white()));
+            .child(icon(glyph, SIGN, ink));
+        let disc = cut::from(disc, ground, 1.5);
         match nth {
             0 => disc.bottom(px(-4.0)),
             _ => disc.top(px(-4.0)),

@@ -714,9 +714,10 @@ sub everything {
 sub state_of {
     my ($program) = @_;
     my $id        = $program->{id};
-    my $conf      = kept_json("$id.conf") // {};
+    # The other way round from how work_on() writes them: what's done has all of its news with it.
     my $doing     = kept_json("$id.doing");
     my $last      = kept_json("$id.last");
+    my $conf      = kept_json("$id.conf") // {};
     my $deploys   = grep { $_ eq 'deploy' } @{ $program->{can} };
     my %never     = (
         back   => !$conf->{previous},

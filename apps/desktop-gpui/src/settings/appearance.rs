@@ -4,15 +4,16 @@
 
 use gpui::{
     Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, hsla,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::{Appearance, LooksShown};
-use yapp_domain::Tone;
+use yapp_domain::{ProfileColour, Tone};
 
 use super::check::Check;
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::appearance;
+use crate::avatar::Paint;
 use crate::errors;
 use crate::segmented::{segment, segmented};
 use crate::settings::find::Findable as _;
@@ -47,28 +48,38 @@ fn tile_halves(choice: Appearance) -> [bool; 2] {
     }
 }
 
-/// The preview's messages: who, their colour's hue, when, and what they said.
-const SAMPLE: [(&str, f32, &str, &str); 3] = [
-    ("Mira", 0.58, "18:02", "Anyone up for a game tonight?"),
+/// The preview's messages: who, their colour, when, and what they said.
+const SAMPLE: [(&str, ProfileColour, &str, &str); 3] = [
+    (
+        "Mira",
+        ProfileColour::Blue,
+        "18:02",
+        "Anyone up for a game tonight?",
+    ),
     (
         "Jonas",
-        0.08,
+        ProfileColour::Amber,
         "18:03",
         "I'm in after dinner. Voice at eight?",
     ),
-    ("Mira", 0.58, "18:03", "Perfect, see you in the lounge."),
+    (
+        "Mira",
+        ProfileColour::Blue,
+        "18:03",
+        "Perfect, see you in the lounge.",
+    ),
 ];
 
 /// A few messages as the chat draws them, in `t`'s colours.
 fn preview(t: &Theme) -> impl IntoElement + use<> {
     let c = t.colors;
-    let face = |name: &str, h: f32| {
+    let face = |name: &str, colour: ProfileColour| {
         let size = t.layout.avatar_size;
         div()
             .flex_none()
             .size(px(size))
             .rounded(px(crate::avatar::corner(size)))
-            .bg(hsla(h, 0.5, 0.45, 1.0))
+            .bg(Paint::chosen(Some(colour)).map_or(c.raised, Paint::fill))
             .flex()
             .items_center()
             .justify_center()
@@ -79,11 +90,11 @@ fn preview(t: &Theme) -> impl IntoElement + use<> {
     };
     preview_frame("appearance-preview", "Preview of messages", t)
         .bg(c.bg)
-        .children(SAMPLE.map(|(name, h, time, text)| {
+        .children(SAMPLE.map(|(name, colour, time, text)| {
             div()
                 .flex()
                 .gap(Theme::space(3))
-                .child(face(name, h))
+                .child(face(name, colour))
                 .child(
                     div()
                         .flex()
@@ -292,7 +303,7 @@ impl SettingsPanel {
                 .p(Theme::space(2))
                 .rounded(px(t.radius.lg))
                 .border_2()
-                .border_color(if chosen { c.accent } else { c.line })
+                .border_color(if chosen { c.text } else { c.line })
                 .bg(c.panel)
                 .when(chosen, |d| d.takes_found_keys())
                 .cursor_pointer()

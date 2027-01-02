@@ -105,8 +105,6 @@ pub(crate) fn header(t: &Theme, add: impl FnOnce(Stateful<Div>) -> Stateful<Div>
         .items_center()
         .justify_between()
         .gap(Theme::space(2))
-        .border_b_1()
-        .border_color(t.colors.line)
         .child(
             div()
                 .id("friends-title")

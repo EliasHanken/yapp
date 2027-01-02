@@ -165,6 +165,21 @@ enum Command {
             default_value_t = 10
         )]
         max_sign_ups_per_workspace_per_hour: usize,
+        /// The most accounts this server takes, by any invite; 0 is no limit. Bots, agents and
+        /// deleted accounts don't count. Whoever has an account keeps it if there are more
+        /// already, and `admin create-user` makes one all the same.
+        #[arg(long, env = "YAPP_MAX_ACCOUNTS", default_value_t = invites::MOST_ACCOUNTS)]
+        max_accounts: u32,
+        /// The most megabits a second each shared screen in a call may use, for each person who
+        /// watches it: 10 is enough for 1080p, 12 for 1440p, 20 for 4K. With less than 10 it's
+        /// 1080p, and coarser when much of it moves. For calls that begin from then on.
+        #[arg(
+            long,
+            env = "YAPP_MAX_SHARE_MBIT",
+            default_value_t = yapp_server::media::MOST_SHARE_MBIT,
+            value_parser = clap::value_parser!(u32).range(1..)
+        )]
+        max_share_mbit: u32,
         /// The most crash reports one account sends in an hour (beta slice 8).
         #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_HOUR", default_value_t = 10)]
         max_crash_reports_per_hour: usize,
@@ -315,6 +330,9 @@ enum AdminCommand {
     },
     /// Turn two-step sign-in off for someone who lost both their authenticator and
     /// their recovery codes. Check it's really them first: this is a way into the account.
+    /// It signs them out everywhere, removes their passkeys, unlinks their agents, and ends the
+    /// bots' tokens, webhook addresses and AI tokens they made, and every recovery code that
+    /// wasn't used, also one you made for them.
     TwoFactorOff { username: String },
     /// Remove every passkey of someone who lost the device they're on. They sign in with
     /// their password. Devices already signed in stay so, with a passkey too: Settings ›
@@ -444,6 +462,13 @@ fn official_bots() -> &'static [OfficialBot] {
     yapp_official_bots::SHIPPED
 }
 
+/// What `two-factor-off` ends besides.
+const RESET_ENDS: &str = "they're signed out on every device, their passkeys are removed, and the \
+    bots' tokens, link codes, webhook addresses and AI tokens they made have ended. Their agents \
+    need linking again. No recovery code of theirs works any more, whoever made it: have them save \
+    new ones once they're in. They sign in with their password; to have them set a new one, make \
+    them a recovery code";
+
 fn main() -> anyhow::Result<()> {
     init_tracing();
     let cli = Cli::parse();
@@ -500,6 +525,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             workspace_sign_up,
             max_sign_ups_per_hour,
             max_sign_ups_per_workspace_per_hour,
+            max_accounts,
+            max_share_mbit,
             max_crash_reports_per_hour,
             max_crash_reports_per_day,
             max_games_kb_per_second,
@@ -621,6 +648,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
                 game_tables_send: max_games_kb_per_second as usize * 1024,
                 sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,
+                most_accounts: max_accounts,
+                most_share_mbit: max_share_mbit,
                 crash_reports_per_user: (
                     max_crash_reports_per_hour,
                     std::time::Duration::from_secs(60 * 60),
@@ -1032,11 +1061,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 None => anyhow::bail!("no user {}", username.as_str()),
                 Some((id, true)) => println!(
                     "two-step sign-in is now off for {} ({id}); they sign in with their \
-                     password alone",
+                     password alone\n{RESET_ENDS}",
                     username.as_str()
                 ),
                 Some((id, false)) => println!(
-                    "two-step sign-in was already off for {} ({id}); nothing changed",
+                    "two-step sign-in was already off for {} ({id})\n{RESET_ENDS}",
                     username.as_str()
                 ),
             }
@@ -1143,6 +1172,35 @@ mod tests {
             assert!(!takes(refused), "{refused}");
         }
         assert!(!takes("--allow Owls --rename Owls --to Workspace"));
+    }
+
+    #[test]
+    fn a_share_may_use_20_megabits_unless_told_otherwise_and_never_none() {
+        let command = Cli::command();
+        let serve = command.find_subcommand("serve").unwrap();
+        let most = (serve.get_arguments()).find(|a| a.get_id() == "max_share_mbit");
+        let most = most.unwrap();
+        assert_eq!(most.get_default_values(), ["20"]);
+        assert_eq!(most.get_env().unwrap(), "YAPP_MAX_SHARE_MBIT");
+        let given = |mbit| {
+            let of = ["yapp-server", "serve", "--max-share-mbit", mbit];
+            Cli::command()
+                .try_get_matches_from(of)
+                .err()
+                .map(|e| e.kind())
+        };
+        assert_eq!(given("0"), Some(clap::error::ErrorKind::ValueValidation));
+        assert_ne!(given("6"), Some(clap::error::ErrorKind::ValueValidation));
+    }
+
+    #[test]
+    fn a_server_takes_500_accounts_unless_told_otherwise() {
+        let command = Cli::command();
+        let serve = command.find_subcommand("serve").unwrap();
+        let most = serve.get_arguments().find(|a| a.get_id() == "max_accounts");
+        let most = most.unwrap();
+        assert_eq!(most.get_default_values(), ["500"]);
+        assert_eq!(most.get_env().unwrap(), "YAPP_MAX_ACCOUNTS");
     }
 
     /// Every switch that can be set in the environment takes `1`, as the documents say.

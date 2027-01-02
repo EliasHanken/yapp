@@ -162,7 +162,7 @@ impl SettingsPanel {
                 .rounded(px(t.radius.sm))
                 .border_1()
                 .text_size(px(t.size.small))
-                .border_color(if selected { c.accent } else { c.line })
+                .border_color(if selected { c.text } else { c.line })
                 .when(selected, |d| d.text_color(c.accent_text))
                 .when(on, |d| {
                     d.cursor_pointer()

@@ -35,6 +35,7 @@ p{margin:0 0 1rem}\
 ul{list-style:none;padding:0;margin:0 0 1.5rem}\
 li{margin:0 0 .5rem}\
 a{color:var(--accent)}\
+.new{margin:0 0 1rem;padding:0 0 0 1rem;border-left:3px solid var(--accent)}\
 .open{display:inline-block;padding:.6rem 1rem;border:1px solid var(--accent);border-radius:.5rem;font-weight:600;text-decoration:none;margin:0 0 1.5rem}\
 label{display:block;font-size:.9rem;color:var(--muted);margin:0 0 .25rem}\
 input{width:100%;box-sizing:border-box;font:inherit;padding:.5rem;border:1px solid var(--line);border-radius:.375rem;background:transparent;color:inherit}";
@@ -198,32 +199,44 @@ fn invite_body(
         Some(name) => format!("<h1>You’re invited to {}</h1>", escape(name)),
         None => "<h1>Join this YAPP server</h1>".to_owned(),
     };
-    out.push_str(if preview.creates_accounts {
-        "<p>Get YAPP, then open this link in it to make your account.</p>"
-    } else {
-        "<p>Get YAPP and sign in to this server, then open this link in it to join.</p>"
-    });
-    if let Some(downloads) = downloads {
-        out.push_str("<ul>");
-        for system in systems(agent) {
-            out.push_str(&format!(
-                "<li><a href=\"{}{}\">Download for {}</a></li>",
-                escape(downloads),
-                system.anchor(),
-                system.name()
-            ));
-        }
-        out.push_str("</ul>");
-    }
-    if let Some(origin) = origin {
-        if opens_app_links(visitor(agent))
-            && let Some(app) = yapp_protocol::invite::app_link(origin, code)
-        {
-            out.push_str(&format!(
+    let app = origin
+        .filter(|_| opens_app_links(visitor(agent)))
+        .and_then(|origin| yapp_protocol::invite::app_link(origin, code))
+        .map(|app| {
+            format!(
                 "<p><a class=\"open\" href=\"{}\">Open in YAPP</a></p>",
                 escape(&app)
-            ));
-        }
+            )
+        })
+        .unwrap_or_default();
+    let downloads = downloads
+        .map(|url| download_list(url, agent))
+        .unwrap_or_default();
+    if preview.creates_accounts {
+        out.push_str("<p>Get YAPP, then open this link in it to make your account.</p>");
+        out.push_str(&downloads);
+        out.push_str(&app);
+    } else {
+        // Who hasn't an account can't do what the rest of the page says: first what's missing
+        // and what to ask for, in the words of the app's page that makes links. Not whom by
+        // name: a link travels.
+        let server = match origin.and_then(|origin| origin.split_once("://")) {
+            Some((_, host)) => escape(host),
+            None => "this server".to_owned(),
+        };
+        out.push_str(&format!(
+            "<p>This link is for people who <strong>already have an account</strong> on \
+             {server}.</p>\
+             <p class=\"new\"><strong>New here?</strong><br>This link can’t make an account for \
+             you. Ask whoever sent it for a link “for someone new to YAPP”.</p>\
+             <p><strong>Have an account?</strong> Get YAPP, sign in, and open this link in \
+             it.</p>"
+        ));
+        // They may well have YAPP already.
+        out.push_str(&app);
+        out.push_str(&downloads);
+    }
+    if let Some(origin) = origin {
         let link = yapp_protocol::invite::link(origin, code);
         out.push_str(&format!(
             "<p><label for=\"link\">Invite link</label>\
@@ -236,6 +249,19 @@ fn invite_body(
          sharing, on a server your community runs.</p>",
     );
     out
+}
+
+/// The three downloads, the visitor's own first.
+fn download_list(url: &str, agent: &str) -> String {
+    let items = systems(agent).map(|system| {
+        format!(
+            "<li><a href=\"{}{}\">Download for {}</a></li>",
+            escape(url),
+            system.anchor(),
+            system.name()
+        )
+    });
+    format!("<ul>{}</ul>", items.concat())
 }
 
 /// Text for HTML, inside an element or a quoted attribute.

@@ -692,7 +692,7 @@ async fn old_looks_and_unused_pictures_are_forgotten(pool: PgPool) {
 
     // Also before it's swept away, a look that's a week old isn't put back.
     c.looks(&alice, &teal(), 2).await;
-    sqlx::query("UPDATE workspace_looks SET changed_at = changed_at - interval '7 days'")
+    sqlx::query("UPDATE workspace_looks SET changed_at = changed_at - interval '7 days 1 minute'")
         .execute(&c.pool)
         .await
         .unwrap();

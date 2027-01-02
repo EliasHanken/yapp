@@ -52,6 +52,7 @@ fn company() -> VoiceCompanyDto {
         shares: vec![WatchedShareDto {
             user_id: user(1),
             watchers: vec![user(2), user(6)],
+            up_to: None,
         }],
         second_shares: Vec::new(),
         sounds: vec![OnlySoundDto {
@@ -87,6 +88,7 @@ fn company_types() {
         channel_id: room(),
         user_id: user(1),
         second: false,
+        up_to: None,
     };
     check("watch_request", &watch);
     let second = WatchRequest {
@@ -94,10 +96,22 @@ fn company_types() {
         ..watch
     };
     check("watch_request_second", &second);
+    let large = WatchRequest {
+        up_to: Some(1440),
+        ..watch
+    };
+    check("watch_request_large", &large);
+    let mut watched = company();
+    watched.shares[0].up_to = Some(1440);
+    check(
+        "frame_voice_company_large",
+        &ServerFrame::VoiceCompany(watched),
+    );
     let watched = VoiceCompanyDto {
         second_shares: vec![WatchedShareDto {
             user_id: user(1),
             watchers: vec![user(6)],
+            up_to: None,
         }],
         ..VoiceCompanyDto::none(room())
     };
@@ -125,7 +139,7 @@ fn company_types() {
 fn a_second_share_is_told_apart_from_the_first() {
     let old: WatchRequest =
         serde_json::from_value(json!({ "channel_id": room(), "user_id": user(1) })).unwrap();
-    assert!(!old.second);
+    assert!(!old.second && old.up_to.is_none());
     let since = datetime!(2026-12-27 20:00:00 UTC);
     let seat = json!({
         "user_id": user(1),

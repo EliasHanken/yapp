@@ -35,9 +35,12 @@ use yapp_protocol::apps::{InstallAppResponse, RegisterAppResponse};
 use yapp_protocol::game_program::{ProgramHears, ProgramSays};
 use yapp_protocol::game_seats::GameSeatResponse;
 use yapp_protocol::game_tables::TableHello;
-use yapp_server::auth::create_session;
+use yapp_server::auth::{create_session, hash_password};
 use yapp_server::testing::{add_member, insert_channel, insert_user, insert_workspace};
 use yapp_web_game::link::talk::LONGEST_SAY;
+
+/// The owner's, which adding the app asks for.
+const PW: &str = "pw-table-load-123";
 
 #[derive(Parser)]
 struct Args {
@@ -258,7 +261,7 @@ impl Load {
         let app = asks("/v1/apps", json!({ "manifest": manifest })).await;
         let app = app.json::<RegisterAppResponse>().await.unwrap().app.id;
         let path = format!("/v1/workspaces/{}/apps", self.workspace);
-        let adds = json!({ "app_id": app, "version": "1.0.0", "scopes": ["games"] });
+        let adds = json!({ "app_id": app, "version": "1.0.0", "scopes": ["games"], "proof": { "password": PW } });
         let added = asks(&path, adds).await;
         let added: InstallAppResponse = added.json().await.unwrap();
         sqlx::query("UPDATE games SET app_id = $2 WHERE id = $1")
@@ -358,7 +361,7 @@ async fn main() {
     let owner = insert_user(
         &pool,
         &format!("o{}", &Uuid::new_v4().simple().to_string()[..12]),
-        "!",
+        &hash_password(PW).unwrap(),
     )
     .await;
     add_member(&pool, workspace, owner, "owner").await;

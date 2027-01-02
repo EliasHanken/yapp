@@ -13,7 +13,7 @@ use yapp_protocol::roles::{BuiltInRole, RoleDto};
 use crate::avatar::Paint;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::theme::contrast::{Need, legible_on};
+use crate::theme::contrast::{Need, legible_on, over};
 use crate::ui_font::{ui_font, width_of};
 
 /// The colours a role may have.
@@ -174,7 +174,7 @@ pub(crate) fn ink(colour: Option<ProfileColour>, t: &Theme) -> Hsla {
         Some(paint) => legible_on(
             t,
             paint.fill(),
-            &[c.bg, c.panel, c.sidebar, c.hover],
+            &[c.bg, c.panel, c.sidebar, over(c.hover, c.bg).into()],
             Need::Mark,
         ),
         None => c.muted,
@@ -403,7 +403,7 @@ pub(crate) mod tests {
             let t = Theme::load(dark);
             let c = t.colors;
             for colour in COLOURS {
-                for behind in [c.bg, c.panel, c.hover] {
+                for behind in [c.bg, c.panel, over(c.hover, c.bg).into()] {
                     let r = ratio(ink(Some(colour), &t).into(), behind.into());
                     assert!(r >= 3.0, "{colour:?}, dark {dark}: {r}");
                 }

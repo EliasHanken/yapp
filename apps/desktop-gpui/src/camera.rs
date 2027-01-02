@@ -10,8 +10,7 @@
 use std::collections::HashSet;
 
 use yapp_client_core::call::{
-    CameraEffectFallback, CameraError, CameraSettings, CameraStop, CameraView, TileSize, TileSizes,
-    YourCamera,
+    CameraEffectFallback, CameraError, CameraStop, CameraView, TileSize, TileSizes, YourCamera,
 };
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
@@ -169,12 +168,6 @@ pub(crate) fn effect_note(fallback: CameraEffectFallback) -> &'static str {
              Turn the camera off, or pick No effect to be seen."
         }
     }
-}
-
-/// Whether turning the camera on opens the preview first: until you turned it on from
-/// there once, or always, if you chose that.
-pub(crate) fn previews_first(settings: &CameraSettings) -> bool {
-    settings.preview_first || !settings.previewed
 }
 
 /// What to tell you when turning the camera on was turned down before it began. A
@@ -465,16 +458,6 @@ mod tests {
         assert!(yours.effect_note.is_some());
         yours.effect_changed(None);
         assert_eq!(yours.effect_note, None, "it works again");
-    }
-
-    #[test]
-    fn the_preview_comes_first_until_you_turned_the_camera_on_from_it() {
-        let mut settings = CameraSettings::default();
-        assert!(previews_first(&settings), "the first time");
-        settings.previewed = true;
-        assert!(!previews_first(&settings));
-        settings.preview_first = true;
-        assert!(previews_first(&settings), "as you chose");
     }
 
     #[test]

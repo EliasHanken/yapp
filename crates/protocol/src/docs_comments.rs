@@ -57,7 +57,8 @@ pub struct DocThreadDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocCommentDto {
     pub id: DocCommentId,
-    /// `None` if their account is gone.
+    /// `None` if their account is gone and took what they said along: the text is "Deleted" then,
+    /// kept for what others answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<UserDto>,
     pub text: String,

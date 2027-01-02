@@ -10,6 +10,7 @@ mod support;
 use reqwest::StatusCode;
 use sqlx::PgPool;
 use support::{Env, eventually, http};
+use yapp_client_core::keys::Proof;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 
 async fn online(c: &ClientHandle) {
@@ -40,7 +41,7 @@ async fn an_admin_makes_renews_and_deletes_a_webhook(pool: PgPool) {
     let (ws, general) = (env.s.ws_a, env.s.a_general);
 
     let made = alice
-        .create_webhook(ws, general, "  Deploys  ")
+        .create_webhook(ws, general, "  Deploys  ", support::proof())
         .await
         .unwrap();
     assert_eq!(made.webhook.name, "Deploys");
@@ -68,7 +69,10 @@ async fn an_admin_makes_renews_and_deletes_a_webhook(pool: PgPool) {
     assert_eq!(listed.len(), 1);
     assert!(listed[0].last_used_at.is_some());
 
-    let renewed = alice.regenerate_webhook(made.webhook.id).await.unwrap();
+    let renewed = alice
+        .regenerate_webhook(made.webhook.id, support::proof())
+        .await
+        .unwrap();
     assert!(renewed.url != made.url, "a new URL");
     assert_eq!(send(&made.url, "old").await, StatusCode::NOT_FOUND);
     assert_eq!(send(&renewed.url, "new").await, StatusCode::NO_CONTENT);
@@ -86,7 +90,7 @@ async fn a_member_is_refused_and_a_bad_name_says_why(pool: PgPool) {
     let bob = env.client("bob").await;
     online(&bob).await;
     let e = bob
-        .create_webhook(env.s.ws_a, env.s.a_general, "CI")
+        .create_webhook(env.s.ws_a, env.s.a_general, "CI", support::proof())
         .await
         .unwrap_err();
     assert!(matches!(e, ClientError::Forbidden), "{e:?}");
@@ -96,11 +100,62 @@ async fn a_member_is_refused_and_a_bad_name_says_why(pool: PgPool) {
     let alice = env.client("alice").await;
     online(&alice).await;
     let e = alice
-        .create_webhook(env.s.ws_a, env.s.a_general, "")
+        .create_webhook(env.s.ws_a, env.s.a_general, "", support::proof())
         .await
         .unwrap_err();
     assert!(
         matches!(&e, ClientError::Refused(m) if !m.is_empty()),
         "{e:?}"
     );
+}
+
+/// The password is asked for, and what you made with it is listed until you end it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_address_takes_your_password_and_is_listed_until_you_end_it(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    assert!(alice.server_has_keys());
+    let make = async |proof| {
+        alice
+            .create_webhook(env.s.ws_a, env.s.a_general, "CI", proof)
+            .await
+    };
+    let wrong = Proof {
+        password: "not-alices-1".into(),
+        code: None,
+    };
+    let e = make(Some(wrong)).await.unwrap_err();
+    assert!(matches!(e, ClientError::WrongPassword), "{e:?}");
+    let e = make(None).await.unwrap_err();
+    assert!(
+        matches!(&e, ClientError::Refused(m) if m.contains("password")),
+        "{e:?}"
+    );
+
+    let made = make(support::proof()).await.unwrap().webhook;
+    let keys = alice.keys().await.unwrap();
+    assert_eq!(keys.webhooks[0].webhook_id, made.id);
+    alice.end_webhook_key(made.id).await.unwrap();
+    assert!(alice.keys().await.unwrap().webhooks.is_empty());
+    alice.end_all_keys().await.unwrap();
+    assert!(alice.webhooks(env.s.ws_a).await.unwrap()[0].needs_address);
+    alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_recovery_code_says_once_how_many_stopped(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let made = alice.create_webhook(env.s.ws_a, env.s.a_general, "GitHub", support::proof());
+    made.await.unwrap();
+    let codes = alice.new_recovery_codes(support::PW).await.unwrap();
+    alice.confirm_recovery_codes(codes.batch()).await.unwrap();
+
+    let config = env.config(env.origin(), "alice-phone");
+    let phone = ClientHandle::recover(config, "alice", &codes.shown()[0], "another long password");
+    let phone = phone.await.unwrap();
+    assert_eq!(phone.take_bots_and_webhooks_ended(), 1);
+    assert_eq!(phone.take_bots_and_webhooks_ended(), 0, "said once");
 }

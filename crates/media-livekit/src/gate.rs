@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use livekit::webrtc::native::capture_processing::CaptureProcessor;
+use livekit::webrtc::native::capture_processing::{self, CaptureProcessor};
 
 use crate::ear::Tap;
 use crate::noise::CaptureNoise;
@@ -57,6 +57,8 @@ pub(crate) enum Feed {
     /// Silence goes out, and what's said is gone, what was held back with it. Unlike
     /// [`Feed::Shut`], noise suppression goes on hearing you.
     Silent = 5,
+    /// Silence goes out, and what's said is gone; what was held back stays as it is.
+    Kept = 6,
 }
 
 impl Feed {
@@ -67,7 +69,19 @@ impl Feed {
             3 => Feed::Behind,
             4 => Feed::RunningOut,
             5 => Feed::Silent,
+            6 => Feed::Kept,
             _ => Feed::Shut,
+        }
+    }
+
+    /// The same as long as nothing may go out. What's said is held back only where it would
+    /// wait its turn too: after you let go it's for nobody.
+    pub(crate) fn not_yet(self) -> Feed {
+        match self {
+            Feed::Behind => Feed::HeldBack,
+            Feed::RunningOut => Feed::Kept,
+            Feed::Live => Feed::Silent,
+            Feed::Shut | Feed::HeldBack | Feed::Silent | Feed::Kept => self,
         }
     }
 }
@@ -88,6 +102,12 @@ struct Shared {
     /// What's held back may go out until then, in ms since `began`.
     lent: AtomicU64,
     began: Instant,
+    /// Pieces that no device captured: begun, and handed on to all that send them.
+    begun: AtomicU64,
+    handed_on: AtomicU64,
+    /// The thread that brings them stands still for so long with the next one said to a few, in ms.
+    #[cfg(test)]
+    stands_still: AtomicU64,
 }
 
 /// The [`Feed`], and counts that say what changed since a piece before: how often a new line
@@ -137,6 +157,10 @@ impl Default for Gate {
             pieces: AtomicU64::new(0),
             lent: AtomicU64::new(0),
             began: Instant::now(),
+            begun: AtomicU64::new(0),
+            handed_on: AtomicU64::new(0),
+            #[cfg(test)]
+            stands_still: AtomicU64::new(0),
         }))
     }
 }
@@ -209,6 +233,30 @@ impl Gate {
         self.0.pieces.load(Ordering::SeqCst)
     }
 
+    /// For [`Self::are_handed_on`]: the pieces that have come by now.
+    pub(crate) fn pieces_by_now(&self) -> PiecesByNow {
+        PiecesByNow(self.0.begun.load(Ordering::SeqCst))
+    }
+
+    /// Whether those `pieces` are past here and with all that send them. The thread they're on
+    /// may stand still in between, and a piece then goes to whoever sends by when it goes on.
+    pub(crate) fn are_handed_on(&self, pieces: &PiecesByNow) -> bool {
+        // One after the other, where no device captures. Those of a device may come on two
+        // threads while it's changed, so there none may be in between.
+        self.0.handed_on.load(Ordering::SeqCst) >= pieces.0 && capture_processing::nothing_in_hand()
+    }
+
+    /// A piece that no device captured comes, and is handed on by when this is dropped.
+    pub(crate) fn in_hand(&self) -> InHand {
+        self.0.begun.fetch_add(1, Ordering::SeqCst);
+        InHand(self.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stand_still(&self, long: Duration) {
+        self.0.stands_still.store(ms(long), Ordering::SeqCst);
+    }
+
     /// What's held back may go out for so long from now, and not a moment longer unless it's
     /// said again.
     pub(crate) fn lend(&self, long: Duration) {
@@ -223,6 +271,18 @@ impl Gate {
 
     fn is_lent(&self) -> bool {
         ms(self.0.began.elapsed()) < self.0.lent.load(Ordering::SeqCst)
+    }
+}
+
+/// See [`Gate::pieces_by_now`].
+pub(crate) struct PiecesByNow(u64);
+
+/// See [`Gate::in_hand`].
+pub(crate) struct InHand(Gate);
+
+impl Drop for InHand {
+    fn drop(&mut self) {
+        self.0.0.handed_on.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -296,12 +356,29 @@ impl Gated {
         Gated::new(unchanged, gate)
     }
 
+    /// To be held from before a piece comes until it's handed on.
+    pub(crate) fn in_hand(&self) -> InHand {
+        self.gate.in_hand()
+    }
+
+    /// How long the thread is to stand still with the piece that just came through.
+    #[cfg(test)]
+    pub(crate) fn stands_still(&self) -> Duration {
+        let long = match matches!(self.instead, Instead::Earlier) {
+            true => self.gate.0.stands_still.swap(0, Ordering::SeqCst),
+            false => 0,
+        };
+        Duration::from_millis(long)
+    }
+
     /// One 10 ms mono frame, in place, as [`CaptureNoise::process_frame`] takes it.
     pub(crate) fn process_frame(&mut self, samples: &mut [f32]) {
         let was_shut = self.gate.feed() == Feed::Shut;
         if was_shut {
             samples.fill(0.0);
         }
+        // What's silent for the call may be for the tap.
+        self.noise.heard_here(self.gate.feed() == Feed::Silent);
         // As its first channel, which it keeps for the others.
         self.noise.process(0, samples);
         // Looked at again: it may have been changed meanwhile.
@@ -323,7 +400,8 @@ impl Gated {
                 self.silent = 0;
             }
         }
-        let done = match self.line.is_empty() || self.order.feed() == Feed::HeldBack {
+        let waits = matches!(self.order.feed(), Feed::HeldBack | Feed::Kept);
+        let done = match self.line.is_empty() || waits {
             true => self.silent,
             false => 0,
         };
@@ -342,7 +420,7 @@ impl Gated {
         }
         let went = match feed {
             _ if self.settling > 0 => false,
-            Feed::Shut | Feed::HeldBack | Feed::Silent => false,
+            Feed::Shut | Feed::HeldBack | Feed::Silent | Feed::Kept => false,
             Feed::Live if !was_shut => return Instead::Itself,
             Feed::Live => false,
             Feed::Behind | Feed::RunningOut => self.gate.is_lent() && self.line.leave(piece),
@@ -659,6 +737,30 @@ mod tests {
         gate.forget_line();
         gate.set(Feed::Behind);
         assert_eq!(come_out(&mut gated, 17..18), [Some(17)]);
+    }
+
+    #[test]
+    fn what_has_to_wait_is_kept_and_nothing_said_after_you_let_go_joins_it() {
+        for (feed, late) in [(Feed::Behind, Some(3)), (Feed::RunningOut, None)] {
+            let (mut gated, gate) = gated();
+            gate.lend(LONG);
+            gate.set(Feed::HeldBack);
+            come_out(&mut gated, 1..3);
+            gate.set(feed.not_yet());
+            assert_eq!(come_out(&mut gated, 3..5), [None, None]);
+            gate.set(Feed::RunningOut);
+            assert_eq!(come_out(&mut gated, 5..8), [Some(1), Some(2), late]);
+        }
+        for feed in [Feed::Shut, Feed::Live, Feed::Silent] {
+            let (mut gated, gate) = gated();
+            gate.lend(LONG);
+            gate.set(Feed::HeldBack);
+            come_out(&mut gated, 1..3);
+            gate.set(feed.not_yet());
+            assert_eq!(come_out(&mut gated, 3..4), [None]);
+            gate.set(Feed::RunningOut);
+            assert_eq!(come_out(&mut gated, 4..6), [None, None], "{feed:?}");
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@ use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::form;
 use crate::icons::Icon;
-use crate::shell::{MODAL_TOP, ModalKind, Shell, input_colors};
+use crate::shell::{ModalKind, Shell, input_colors, modal_top};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
@@ -264,7 +264,7 @@ impl AskToPlay {
             .py(Theme::space(2))
             .rounded(px(t.radius.sm))
             .border_1()
-            .border_color(if chosen { c.accent } else { c.bg })
+            .border_color(if chosen { c.text } else { c.bg })
             .when(chosen, |d| d.bg(c.selected))
             .hover(|s| s.bg(c.hover))
             .cursor_pointer()
@@ -297,6 +297,7 @@ impl Focusable for AskToPlay {
 
 impl Render for AskToPlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let games = self.games();
@@ -315,7 +316,7 @@ impl Render for AskToPlay {
         );
         let title: SharedString = self.spot.ask_title().into();
         let does = if self.busy { "Asking…" } else { "Ask" };
-        let room = window.viewport_size().height - px(MODAL_TOP + AROUND);
+        let room = window.viewport_size().height - modal_top(window) - px(AROUND);
         form::trap_focus(div().id("ask-to-play"), &self.focus)
             .role(Role::Dialog)
             .aria_label(title.clone())

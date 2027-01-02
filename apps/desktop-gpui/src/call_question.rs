@@ -205,7 +205,7 @@ impl Shell {
         ];
         let kept = Some(whats_kept().into());
         Some(notice::render(
-            t,
+            self,
             "call-question",
             QUESTION.into(),
             kept,

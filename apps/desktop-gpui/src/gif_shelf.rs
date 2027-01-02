@@ -29,9 +29,13 @@ use crate::shell::Shell;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::grid::Grid;
+use crate::ui::note::note;
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
+use crate::ui::tooltip::Tips as _;
 
 pub(crate) use keyboard::{SendGif, StarGif};
 
@@ -349,7 +353,7 @@ impl GifShelf {
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .hover(|s| s.border_color(c.accent))
+            .hover(|s| s.border_color(c.text))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), false, cx)))
             .child(gif_face(image, ("gif-img", i), &t))
             .child(
@@ -383,10 +387,10 @@ impl GifShelf {
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active { c.accent_text } else { c.muted })
-                .when(active, |d| d.bg(c.accent_pill))
+                .when(active, |d| d.child(here()))
                 .cursor_pointer()
                 .when(!active, |d| d.hover(|s| s.bg(c.hover)))
-                .child(name)
+                .child(words(name, active, [c.muted, c.accent_text]))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
         });
         let tabs: Vec<_> = tabs.collect();
@@ -404,6 +408,7 @@ impl GifShelf {
                 },
             )
             .aria_label("GIFs")
+            .child(pill(Look::new(c.accent_pill, t.radius.sm)))
             .flex()
             .gap(px(2.0))
             .px(Theme::space(2))
@@ -472,7 +477,7 @@ fn star(
         .text_size(px(14.0))
         .text_color(if favorite { c.accent } else { gpui::white() })
         .cursor_pointer()
-        .tooltip(crate::ui::tooltip::Tooltip::builder(label, *t))
+        .tip(crate::ui::tooltip::Tooltip::builder(label, *t))
         .when(!favorite, |d| match shown {
             StarShown::Always => d
                 .opacity(0.6)
@@ -488,6 +493,7 @@ fn star(
 
 impl Render for GifShelf {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let shown = self.shown(cx);
@@ -561,11 +567,12 @@ impl Render for GifShelf {
                     .flex_col()
                     .gap(px(GAP))
                     .children(message.map(|text| {
-                        div()
-                            .px(Theme::space(1))
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(text)
+                        let failed = matches!(&self.fetched, Remote::Failed(e) if *e == text);
+                        let line = match failed {
+                            true => problem(text, &t).text_color(c.muted),
+                            false => note(text, &t),
+                        };
+                        line.px(Theme::space(1)).text_size(px(t.size.caption))
                     }))
                     .child(grid.flex().gap(px(GAP)).children(cols))
                     .when(more, |d| {
@@ -705,6 +712,13 @@ pub(crate) mod testing {
                 next_page,
             };
             self.arrived(1, Remote::Loaded(Some(page)), cx);
+            cx.notify();
+        }
+
+        /// The provider couldn't be asked.
+        pub(crate) fn pretend_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+            self.load = None;
+            self.arrived(1, Remote::Failed(why.into()), cx);
             cx.notify();
         }
 

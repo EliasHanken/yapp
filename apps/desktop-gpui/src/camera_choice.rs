@@ -139,7 +139,8 @@ impl CameraChoice {
 }
 
 impl Render for CameraChoice {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let rows = self.rows();
         let note = (self.listed.as_ref()).and_then(|listed| note(listed, &rows));

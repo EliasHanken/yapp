@@ -175,6 +175,8 @@ struct TrackInfo {
     pub stream_state: StreamState,
     pub muted: bool,
     pub transceiver: Option<RtpTransceiver>,
+    /// YAPP: which one that is, of all that any track has had.
+    pub transceiver_number: u64,
     pub audio_features: Vec<proto::AudioTrackFeature>,
 }
 
@@ -199,6 +201,7 @@ pub(super) fn new_inner(
             stream_state: StreamState::Active,
             muted: false,
             transceiver: None,
+            transceiver_number: 0,
             audio_features: Vec::new(),
         }),
         rtc_track,

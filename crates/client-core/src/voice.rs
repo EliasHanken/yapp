@@ -411,7 +411,7 @@ impl ClientHandle {
     pub async fn start_sharing(&self, kind: Option<ShareKind>) -> Result<(), ClientError> {
         self.shared
             .api
-            .start_share(&StartShareRequest { kind })
+            .start_share(&StartShareRequest { kind, sound: false })
             .await?;
         Ok(())
     }
@@ -2732,6 +2732,7 @@ mod tests {
             token: "join".into(),
             expires_at: time::OffsetDateTime::now_utc() + time::Duration::minutes(1),
             sources: vec![yapp_protocol::share::MediaSource::Microphone],
+            share_max_kbps: None,
         }
     }
 

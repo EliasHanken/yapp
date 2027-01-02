@@ -268,7 +268,7 @@ impl Shell {
             .border_color(c.line)
             .bg(c.accent_pill)
             .text_size(px(t.size.small))
-            .child(icon(Icon::Terminal, 16.0, c.accent))
+            .child(icon(Icon::Terminal, 16.0, c.soft))
             .child(
                 // The buttons go below the words where there isn't room for both.
                 div()

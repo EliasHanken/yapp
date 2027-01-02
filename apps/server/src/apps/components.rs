@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use yapp_app_content::stand_in;
 use yapp_app_content::text::{custom, label, trimmed_line};
 use yapp_app_content::tree::{Named, card_ok, words};
 use yapp_protocol::interactions::{ButtonStyle, CardDto, ComponentDto, NoteDto, SelectDto};
@@ -29,9 +30,12 @@ pub const NOTE_CHARS: usize = 100;
 pub struct Components(Vec<ComponentDto>);
 
 impl Components {
-    /// Check `components` as a bot sent them.
-    pub fn parse(components: Vec<ComponentDto>) -> Result<Self, AppError> {
+    /// Check `components` as a bot sent them, and put words before what an older app can't draw.
+    pub fn parse(mut components: Vec<ComponentDto>) -> Result<Self, AppError> {
+        // Without those it read from us, which count for nothing.
+        each_card(&mut components, stand_in::removed);
         check(&components).map_err(AppError::InvalidRequest)?;
+        each_card(&mut components, stand_in::added);
         Ok(Components(components))
     }
 
@@ -41,6 +45,14 @@ impl Components {
 
     pub fn as_slice(&self) -> &[ComponentDto] {
         &self.0
+    }
+}
+
+fn each_card(components: &mut [ComponentDto], change: fn(Vec<WidgetNode>) -> Vec<WidgetNode>) {
+    for component in components {
+        if let ComponentDto::Card(CardDto { content }) = component {
+            *content = change(std::mem::take(content));
+        }
     }
 }
 

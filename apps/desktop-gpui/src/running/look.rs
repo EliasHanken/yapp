@@ -10,6 +10,9 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(super) use left::is_saving;
+
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -176,7 +179,7 @@ impl LookPage {
     }
 
     fn whose(&self) -> Whose {
-        (self.client.user_id(), self.workspace)
+        (self.client.account_key(), self.workspace)
     }
 
     /// Go on with what wasn't saved when the page last closed.
@@ -187,7 +190,7 @@ impl LookPage {
         };
         self.draft = left.draft;
         if let Some(page) = self.saved.loaded() {
-            self.draft.follow(page, whose.0);
+            self.draft.follow(page, whose.0.user());
         }
         self.show_letters(cx);
         if let Some(name) = left.name {

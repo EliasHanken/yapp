@@ -147,6 +147,24 @@ of its own, so no permission was needed, but the screen was locked. Its numbers 
 Those runs went through the spike's own code, not the app's, so they are a guide, not a
 measurement of M2b's code.
 
+## A page that stood still and is then scrolled (#1064)
+
+`scrolled_after_a_rest_1080p`, 2027-01-01, on an Apple silicon Mac mini: a drawn page of small text
+that hands over nothing while it stands still, as macOS does, and is scrolled now and then.
+1080p60 at up to 6 Mbit/s, through a LiveKit, 12 seconds of each, three rounds before and after the
+last picture was sent again meanwhile (`share/resting.rs`). Other work ran on the Mac at times.
+
+| | Before | After |
+|---|---|---|
+| Scrolled while a mark blinks: late, p50 | 1.30–1.49 s | 0.19–0.20 s |
+| The same, p95 | 1.86–2.01 s | 0.25–0.36 s |
+| First picture for who opens it while still | none within 20 s | 0.29–0.34 s |
+| Still and watched: sent | nothing | 0.15 Mbit/s |
+| Still and watched: both apps, of one core | 6–7 % | 12–17 % |
+
+At 5, 10 and 15 pictures a second it was still 0.9 to 1.5 s late, and at 30 about 0.4 s (one round
+each).
+
 ## What these numbers can't tell
 
 - **ScreenCaptureKit's cost and delay.** A real capture spends its own time and power,
@@ -177,7 +195,7 @@ repository root:
 ```sh
 YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
   YAPP_TEST_LIVEKIT_SECRET=secret YAPP_BENCH_SECONDS=40 \
-  cargo test --release -p yapp-media-livekit --test share_bench -- --ignored \
+  cargo test --release -p yapp-media-livekit --test media_livekit share_bench:: -- --ignored \
   --nocapture --test-threads=1
 ```
 

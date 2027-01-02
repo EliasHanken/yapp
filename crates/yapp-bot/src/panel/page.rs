@@ -71,6 +71,7 @@ impl PanelPage {
         self.block(WidgetNode::Text {
             text: text.into(),
             small: true,
+            stands_in: false,
         })
     }
 
@@ -252,7 +253,7 @@ impl PanelPage {
     }
 }
 
-/// One row of a page: a person in a score list, a lift, a machine, a task. It needs a
+/// One row of a page or a card: a person in a score list, a lift, a machine, a task. It needs a
 /// [`title`](Self::title) or a [`person`](Self::person); the rest is up to you.
 ///
 /// ```text
@@ -263,6 +264,10 @@ impl PanelPage {
 pub struct Row(PanelRow);
 
 impl Row {
+    pub(crate) fn into_row(self) -> PanelRow {
+        self.0
+    }
+
     /// `id` is your own name for the row, once on the page and without spaces. The app
     /// follows the row by it when it moves, and a press says it ([`crate::Interaction::row`]).
     pub fn new(id: impl Into<String>) -> Row {

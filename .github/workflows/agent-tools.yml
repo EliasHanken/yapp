@@ -1,0 +1,47 @@
+# Claude Code gets new tools without us. What an agent may do with each is decided in one table
+# (apps/agent/src/abilities.rs, ADR-0022), and one that isn't in there is off. This compares the
+# table with Claude Code's own list once a week, and goes red at a tool that nobody decided on.
+#
+# It reads one public page. It keeps nothing and has no secrets.
+name: agent-tools
+
+on:
+  pull_request:
+    paths:
+      - apps/agent/src/abilities.rs
+      - .github/workflows/agent-tools.yml
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  decided:
+    name: Every tool of Claude Code is decided
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Claude Code's page about its tools
+        run: >
+          curl --fail --silent --show-error --location --proto '=https' --max-filesize 2000000
+          --retry 3 --output "$RUNNER_TEMP/tools.md" https://code.claude.com/docs/en/tools-reference.md
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
+        with:
+          cache: linux
+          save: "false"
+      - name: Compare it with our table
+        run: |
+          CLAUDE_TOOLS_PAGE="$RUNNER_TEMP/tools.md" cargo test --locked -p yapp-agent --lib \
+            abilities::tests::every_tool_of_claude_code_is_decided -- --ignored --exact | tee "$RUNNER_TEMP/said"
+          # A run in which it isn't there would pass as well.
+          grep -q "1 passed" "$RUNNER_TEMP/said"

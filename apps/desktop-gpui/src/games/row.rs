@@ -273,7 +273,9 @@ impl Shell {
         let room = self.room_of_the_channel();
         match self.chat_is() {
             Some(Chat::Beside(width)) => width,
-            _ if self.thread.is_some() => room - self.thread_beside_the_chat().unwrap_or_default(),
+            _ if self.what_is_beside().is_some() => {
+                room - self.width_beside_the_chat().unwrap_or_default()
+            }
             _ => room,
         }
     }
