@@ -334,8 +334,9 @@ async fn a_reply_held_in_a_thread_keeps_its_undo(pool: PgPool) {
         rows.last().and_then(|row| row.id)
     };
     assert!(eventually(T, || async { sent().is_some() }).await);
+    let root = sent();
     let in_thread = |also| SendOptions {
-        thread_root: sent(),
+        thread_root: root,
         also_in_channel: also,
         ..held(30)
     };
