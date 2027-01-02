@@ -434,7 +434,11 @@ impl Client {
     }
 
     /// For an agent: say how the job of its tab stands. `conflict` once it's over, `not_found` if
-    /// somebody took the tab out.
+    /// somebody took the tab out. Only a server that names
+    /// [`AGENTS_TAB_2`](yapp_protocol::version::AGENTS_TAB_2) takes [`JobPage::made`],
+    /// [`JobStep::by`](crate::types::JobStep::by), [`JobStep::count`](crate::types::JobStep::count) and
+    /// [`JobStep::failed`](crate::types::JobStep::failed). A page there that the agent can't read is
+    /// `invalid_request`: leave it out then.
     pub async fn set_tab(
         &self,
         channel: ChannelId,

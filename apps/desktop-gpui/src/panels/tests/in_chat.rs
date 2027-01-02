@@ -67,6 +67,7 @@ fn held((says, tone): (&str, RowTone), plan: Plan) -> PanelPage {
         sent_at: now,
         quiet_since: None,
         ahead: time::Duration::ZERO,
+        job: None,
     }
 }
 
@@ -508,6 +509,7 @@ fn served<'a>(cx: &'a mut TestAppContext, first: PanelPage) -> (Opened<'a>, Chan
                     sent_at: page.sent_at,
                     quiet_since: page.quiet_since,
                     now: None,
+                    job: None,
                 };
                 (200, serde_json::to_vec(&answer).expect("an answer"))
             }

@@ -8,12 +8,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{DocChange, DocEditId, DocId, InstallationId, MessageId};
+use yapp_domain::{DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId};
 use yapp_protocol::agent_tabs::*;
 use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::http::{AuditAction, ErrorBody, ErrorCode, ErrorDetail, UserDto};
 use yapp_protocol::making::LinkCodeDto;
+use yapp_protocol::panels::PanelAnswer;
+use yapp_protocol::widgets::WidgetNode;
 
 fn user(id: u128, username: &str, name: &str) -> UserDto {
     serde_json::from_value(json!({
@@ -272,10 +274,18 @@ fn job_page() -> JobPage {
             JobStep {
                 title: "Make the dark colours".into(),
                 how: StepHow::Past,
+                failed: false,
+                instead: None,
+                count: None,
+                by: None,
             },
             JobStep {
                 title: "Run the tests".into(),
                 how: StepHow::Now,
+                failed: false,
+                instead: None,
+                count: None,
+                by: None,
             },
         ],
         files: Some(JobFiles {
@@ -288,7 +298,76 @@ fn job_page() -> JobPage {
             more: 2,
             others: true,
         }),
+        made: Vec::new(),
     }
+}
+
+fn job_shown() -> JobDto {
+    let step = |title: &str, how| JobStepDto {
+        title: title.into(),
+        how,
+        by: None,
+        failed: false,
+        instead: None,
+        count: None,
+    };
+    JobDto {
+        steps: vec![
+            JobStepDto {
+                failed: true,
+                instead: Some(3),
+                ..step("Make the dark colours", StepStands::Past)
+            },
+            JobStepDto {
+                by: Some(2),
+                count: Some(StepCountDto { done: 18, of: 40 }),
+                ..step("Run the tests", StepStands::Unfinished)
+            },
+            step("Ask Mira", StepStands::Open),
+        ],
+        made: made_shown(),
+    }
+}
+
+fn made_shown() -> JobMadeDto {
+    JobMadeDto {
+        pages: vec![MadePageDto {
+            doc: doc(40),
+            title: "Settings".into(),
+            picture: Some(DocPictureId::from_uuid(Uuid::from_u128(41))),
+            says: Some("The settings with a dark theme".into()),
+        }],
+        hidden: 1,
+    }
+}
+
+/// How 0.0.14 reads a page and that it's unchanged: what came after it costs it nothing.
+#[test]
+fn an_app_from_before_still_reads_a_jobs_page() {
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Before {
+        Page {
+            rev: u64,
+            content: Vec<WidgetNode>,
+        },
+        Unchanged {
+            rev: u64,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+    let page: Value = serde_json::from_str(include_str!("golden/panel_page_job.json")).unwrap();
+    assert!(page["job"]["steps"].is_array());
+    let Before::Page { rev, content } = serde_json::from_value(page).unwrap() else {
+        panic!("still a page")
+    };
+    assert_eq!((rev, content.len()), (42, 1));
+    let same: Value =
+        serde_json::from_str(include_str!("golden/panel_unchanged_job.json")).unwrap();
+    assert!(same["made"]["pages"].is_array());
+    let same = serde_json::from_value(same).unwrap();
+    assert!(matches!(same, Before::Unchanged { rev: 42 }));
 }
 
 #[test]
@@ -311,6 +390,40 @@ fn golden_agent_tabs() {
         ..job_page()
     };
     check("job_page_over", &over);
+    let says = Some("The settings with a dark theme".to_owned());
+    let picture = Some(DocPictureId::from_uuid(Uuid::from_u128(41)));
+    let made = vec![
+        JobMade {
+            doc: doc(40),
+            picture,
+            says: says.clone(),
+        },
+        JobMade {
+            doc: doc(42),
+            picture: None,
+            says: None,
+        },
+    ];
+    check("job_page_made", &JobPage { made, ..job_page() });
+    check(
+        "panel_unchanged_job",
+        &PanelAnswer::Unchanged {
+            rev: 42,
+            sent_at: datetime!(2027-01-01 17:50 UTC),
+            quiet_since: None,
+            made: made_shown(),
+        },
+    );
+    let mut helped = job_page();
+    helped.steps[1].by = Some(2);
+    check("job_page_helper", &helped);
+    let mut failed = job_page();
+    failed.steps[0].failed = true;
+    failed.steps[0].instead = Some(2);
+    check("job_page_failed_step", &failed);
+    let mut counted = job_page();
+    counted.steps[1].count = Some(StepCount { done: 18, of: 40 });
+    check("job_page_count", &counted);
     let how = JobHow::CutOff;
     check("end_tab_request", &EndTabRequest { how });
     check(
@@ -334,6 +447,18 @@ fn golden_agent_tabs() {
             }],
         },
     );
+    check(
+        "panel_page_job",
+        &PanelAnswer::Page {
+            rev: 42,
+            content: vec![WidgetNode::text("Customers can pick Light or Dark.")],
+            changed_at: datetime!(2027-01-01 17:49 UTC),
+            sent_at: datetime!(2027-01-01 17:49 UTC),
+            quiet_since: None,
+            now: None,
+            job: Some(job_shown()),
+        },
+    );
     check("allow_tabs_request", &AllowTabsRequest { allowed: true });
     check("keep_tab_request", &KeepTabRequest { kept: true });
 }
@@ -351,6 +476,21 @@ fn a_job_says_only_what_it_may() {
         ("/steps/0/how", json!("checked")),
         ("/files/named/0/is", json!("safe")),
         ("/content", json!([])),
+        ("/steps/0/by", json!("Mira")),
+        ("/steps/0/by", json!(-1)),
+        ("/steps/0/by", json!({ "n": 1, "name": "Mira" })),
+        ("/made", json!([{ "doc": doc(40), "title": "Approved" }])),
+        ("/made", json!([{ "doc": "https://a.example" }])),
+        ("/steps/0/failed", json!("yes")),
+        ("/steps/0/count", json!("18 of 40")),
+        ("/steps/0/count", json!({ "done": 18 })),
+        ("/steps/0/count", json!({ "done": -1, "of": 40 })),
+        (
+            "/steps/0/count",
+            json!({ "done": 18, "of": 40, "what": "files" }),
+        ),
+        ("/steps/0/instead", json!(-1)),
+        ("/steps/0/why", json!("It was too slow")),
         ("/files/named/0/text", json!("let a = 1;")),
         ("/files/named/0/lines/new", json!(-1)),
     ] {
