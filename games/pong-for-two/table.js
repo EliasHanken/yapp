@@ -17,6 +17,27 @@ const GUESSES = 0.15;
 /** How long the leader's answer takes at most, when I ask for a place. */
 const ANSWERS = 1;
 
+// What others send is looked at before it's used: one page with a fault would stop all the others.
+const is = (least, most) => (n) => Number.isFinite(n) && n >= least && n <= most;
+const isText = (text, longest) => typeof text === "string" && text !== "" && text.length <= longest;
+const areTwo = (two, fits) => Array.isArray(two) && two.length === 2 && two.every(fits);
+const isPlace = (one) => one === null || (isText(one?.id, 40) && isText(one.name, 128) && is(0, KEPT)(one.gone));
+
+/** The game in what somebody sent, with nothing else in it, or `null` if that's no game. */
+function gameIn(sent) {
+  const { round, on, wait, points, paddles, ball, speed, places } = sent ?? {};
+  const fits = Number.isSafeInteger(round) && round > 0 && typeof on === "boolean" && is(0, BREATH)(wait)
+    && areTwo(points, (n) => Number.isInteger(n) && is(0, TO_WIN)(n)) && areTwo(paddles, is(0, HIGH - PADDLE))
+    && areTwo(ball, is(0, WIDE)) && ball[1] <= HIGH && areTwo(speed, is(-FASTEST, FASTEST)) && areTwo(places, isPlace);
+  return fits ? { round, on, wait, points, paddles, ball, speed, places } : null;
+}
+/** The same for what a page says of itself. Who can't say that leads nobody. */
+function meIn(sent) {
+  const { id, plays, ready, away, knows } = sent ?? {};
+  const fits = isText(id, 40) && Number.isFinite(ready) && [plays, away, knows].every((one) => typeof one === "boolean");
+  return fits ? { id, plays, ready, away, knows } : null;
+}
+
 class Table {
   /** `yapp`: what YAPP puts into every game's page. `clock`: seconds. */
   constructor(yapp, clock) {
@@ -67,16 +88,18 @@ class Table {
   }
 
   hears(m, seat) {
-    const one = { ...this.others.get(seat), ...m.me, heard: this.clock() };
+    const me = meIn(m?.me), game = gameIn(m?.game), paddle = m?.paddle;
+    const says = m?.me === undefined ? {} : me ? { ...me, fault: false } : { knows: false, fault: true };
+    const one = { ...this.others.get(seat), ...says, heard: this.clock() };
     this.others.set(seat, one);
     const side = this.game.places.findIndex((place) => place && place.id === one.id);
-    if (Number.isFinite(m.paddle) && side >= 0) this.game.paddles[side] = within(0, HIGH - PADDLE, m.paddle);
-    if (m.me && this.leads) {
+    if (Number.isFinite(paddle) && side >= 0) this.game.paddles[side] = within(0, HIGH - PADDLE, paddle);
+    if (me && this.leads) {
       this.settles(one, this.yapp.people.find((who) => who.seat === seat)?.name);
       if (!one.knows) this.yapp.say({ game: this.game }, seat);
     }
-    if (m.game && !this.leads) {
-      this.game = m.game;
+    if (game && !this.leads) {
+      this.game = game;
       this.heard = this.clock();
       if (!this.i.knows) this.is({ knows: true });
     }
@@ -110,8 +133,9 @@ class Table {
     const now = this.clock(), seconds = Math.min(0.1, now - this.last);
     this.last = now;
     if (!this.yapp.me) return;
-    // Nobody here knows of a game, and I'm the first in line: it begins with me.
-    if (!this.leader && this.yapp.lead === this.yapp.me.seat) this.is({ knows: true });
+    // Nobody here knows of a game, and I'm the first in line who can say so: it begins with me.
+    const first = this.yapp.people.find(({ seat }) => !this.others.get(seat)?.fault);
+    if (!this.leader && first?.seat === this.yapp.me.seat) this.is({ knows: true });
     // No place for me: then I watch, until I ask for one.
     this.i.plays = this.side >= 0 || now - this.asked < ANSWERS;
     this.steers(seconds);

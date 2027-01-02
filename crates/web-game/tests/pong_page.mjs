@@ -77,6 +77,13 @@ const tests = {
     assert.deepEqual([game.on, game.round, game.points[1]], [false, 8, TO_WIN]);
   },
 
+  "a ball that's out stays at the edge, however long nobody gives the point"() {
+    const game = begins();
+    Object.assign(game, { ball: [20, 300], speed: [-300, 0], paddles: [0, 0] });
+    for (let n = 0; n < 5; n++) move(game, 0.1);
+    assert.deepEqual([game.ball[0], move(game, 0.01)], [0, 0], "whoever leads next still knows who missed");
+  },
+
   "two friends play to the end, and a third sees the same"() {
     const { at, ada, bo } = two();
     const cleo = at.comes("Cleo");
@@ -267,6 +274,53 @@ const tests = {
     at.runs(1);
     assert.deepEqual([leads(at), points(ada), players(ada)], [["Bo"], had, ["Ada", "Bo"]]);
     assert.ok(goesOn(at, ada));
+  },
+  "a page with a fault stops nobody's picture"() {
+    const { at, ada, bo } = two();
+    const cleo = at.comes("Cleo");
+    at.runs(1);
+    const good = plain(cleo.table.game), [place] = good.places;
+    const broken = [
+      null, 7, "game", [], {}, { ...good, places: undefined }, { ...good, places: [] }, { ...good, places: [place, 7] },
+      ...[{ id: 1 }, { id: "" }, { name: null }, { name: "x".repeat(200) }, { gone: null }, { gone: -1 }, { gone: 99 }]
+        .map((more) => ({ ...good, places: [place, { ...place, ...more }] })),
+      ...[{ ball: null }, { ball: [1] }, { ball: [1, 2, 3] }, { ball: [null, 5] }, { ball: [-9, 5] }, { ball: [5, 999] },
+        { speed: [1e9, 0] }, { speed: ["1", 0] }, { paddles: [0, HIGH] }, { points: [0, 1.5] }, { points: [0, 6] },
+        { round: 0 }, { round: "2" }, { on: 1 }, { wait: -1 }, { wait: null }].map((more) => ({ ...good, ...more })),
+    ];
+    for (const game of broken) {
+      const { heard } = cleo.table, was = cleo.table.game;
+      at.now += 0.001;
+      cleo.table.hears({ game }, bo.seat);
+      assert.ok(cleo.table.game === was && cleo.table.heard === heard, JSON.stringify(game));
+    }
+    // What's right is taken, and nothing else that came with it.
+    cleo.table.hears({ game: { ...good, points: [3, 2], more: "!" } }, ada.seat);
+    assert.deepEqual(plain(cleo.table.game), { ...good, points: [3, 2] });
+    // The same over the line, with all else that isn't what it should be.
+    const { yapp } = bo.window;
+    const mes = [null, 7, "me", {}, { id: 5 }, { ...bo.table.i, ready: "1" }, { ...bo.table.i, away: 0 }, { ...bo.table.i, knows: null }];
+    for (const m of [null, 7, "?", [], { paddle: "low" }, { game: {} }, ...mes.map((me) => ({ me }))]) {
+      yapp.say(m);
+      at.runs(0.1);
+      for (const one of at.pages) assert.ok(one.words().says);
+    }
+    at.runs(1);
+    assert.deepEqual(players(cleo), ["Ada", "Bo"]);
+    assert.ok(goesOn(at, cleo) && goesOn(at, ada));
+  },
+  "the first in line has a fault: the others play without it"() {
+    for (const me of [null, "?", { id: 5, knows: "yes" }]) {
+      const at = new Pretend();
+      const [ada, bo, cleo] = ["Ada", "Bo", "Cleo"].map((name) => at.comes(name));
+      ada.table.is = () => ada.window.yapp.say({ me });
+      ada.table.beat = () => {};
+      at.runs(1);
+      assert.deepEqual([bo.table.leads, players(cleo)], [true, ["Bo", "Cleo"]]);
+      for (const one of [bo, cleo]) one.presses("Start"), (one.keen = true);
+      at.runs(1);
+      assert.ok(goesOn(at, cleo));
+    }
   },
   "two who come in the same moment find each other"() {
     const at = new Pretend();

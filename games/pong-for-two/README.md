@@ -16,6 +16,7 @@ It's here to be played and to be copied.
 3. **A page that isn't seen stands still,** so the first one in line *that is on a screen* leads.
 4. **Who says nothing for 1.5 seconds is away,** and the ball waits. YAPP itself needs up to 20 seconds to notice a dead line.
 5. **A place belongs to a page's own number, not to a seat:** seats change after a long absence.
+6. **What others send is checked before it's used** (`gameIn`, `meIn`): one page with a fault would stop everybody's picture.
 
 Whoever leads is believed, so this is for friends. A game where nobody may cheat needs a program.
 

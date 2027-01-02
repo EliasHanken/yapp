@@ -51,7 +51,9 @@ function move(game, seconds) {
       // The further from the paddle's middle, the steeper.
       speed[1] = (off / (PADDLE / 2)) * fast * 0.8;
     }
-    if (ball[0] < 0 || ball[0] > WIDE) return side;
+    if (ball[0] > 0 && ball[0] < WIDE) continue;
+    ball[0] = within(0, WIDE, ball[0]);
+    return side;
   }
   return null;
 }
