@@ -364,6 +364,7 @@ pub struct Shell {
     pub(crate) hearing: crate::listen_together::Hearing,
     /// The presses on what fills the main area.
     pub(crate) large_press: crate::watch_and_talk::Presses,
+    pub(crate) closer: crate::watching::closer::Closer,
     /// Where the bars at the top of the main area ended when last drawn.
     pub(crate) bars_end: Rc<Cell<gpui::Pixels>>,
     /// What a toast keeps clear of.
@@ -892,6 +893,7 @@ impl Shell {
             listen_menu: crate::ui::menu::ContextMenu::new(cx),
             hearing: Default::default(),
             large_press: Default::default(),
+            closer: Default::default(),
             bars_end: Rc::default(),
             toast_room: Default::default(),
             ring_clock: Default::default(),
@@ -3859,6 +3861,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
                 this.escape_or_leave_page(window, cx)
             }))
+            .on_key_down(cx.listener(Self::closer_key))
             .on_action(
                 cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {
                     this.step_control(true, window, cx)
