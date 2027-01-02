@@ -769,6 +769,11 @@ page with the buttons, and its rules name only that one. Calls, and leaving the 
 that only Chromium knows (tried in Chromium 159): **in Firefox and Safari a game can still do both.** All players share
 what the page saves, as they're in one browser, and the page with the buttons says so.
 
+**As built** (#702, steps 1 and 2): *A game* stands beside *A panel* and *A bot that answers* where the server has games. It
+asks for a name alone. The two questions aren't there: the AI asks what the game is, and a game that needs a program of its
+own can't be made here yet, which the text says. The server hears nothing of it: step 5 and 6 are later, and until then
+whoever runs the server adds the folder. The example in the text is [Last Match](../../examples/last-match).
+
 **Keeping it on.** Bo's game has a program, so its page in YAPP asks one thing more: **Where should it run?** Three cards,
 each with the signs of its systems (in the drawings from our own set, not these).
 *The same page as a panel's*, once "always on" is there.
