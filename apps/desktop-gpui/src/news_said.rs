@@ -271,7 +271,8 @@ impl Shell {
         let channel = self.channel?;
         let thread = self.thread.as_ref().map(|thread| thread.root);
         let in_thread = pane == ComposeTarget::Thread;
-        let up_to = match self.told_in(pane)?.up_to {
+        let told = self.told_in(pane)?.up_to;
+        let up_to = match told {
             Some(up_to) => up_to,
             None if in_thread || self.has_nothing_yet(channel) => Seq::ZERO,
             // Its history is only just coming.

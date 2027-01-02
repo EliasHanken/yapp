@@ -14,6 +14,8 @@ fn with_thread(cx: &mut TestAppContext, count: i64) -> (General<'_>, MessageId) 
     g.o.shell(|s, _, _| s.client.pretend_server_has_threads(true));
     let replies = (1..=count).map(|n| g.reply(root, n));
     g.come(std::iter::once(asked).chain(replies).collect());
+    // Said, and nothing waits for it any more.
+    g.wait();
     g.wait();
     g.o.shell(|s, window, cx| {
         let row = s.list.as_mut().and_then(|list| list.row(1));
@@ -107,16 +109,19 @@ fn a_reply_in_the_open_thread_is_said_once(cx: &mut TestAppContext) {
     let row = g.row("reply 3");
     assert!(row.starts_with("Mira, "), "{row}");
     assert_eq!(g.news(), Some(format!("New reply: {row}")));
-    g.wait();
-    g.thread_changed(root);
-    g.changed();
-    assert_eq!(g.said(), None);
-    // What comes right after waits for it, and is counted.
-    for n in 4..=6 {
+    for _ in 0..2 {
+        g.wait();
+        g.thread_changed(root);
+        g.changed();
+        assert_eq!(g.said(), None);
+    }
+    // What comes right after one waits for it, and is counted.
+    for n in 4..=7 {
         g.answered(root, vec![g.reply(root, n)]);
     }
+    assert!(g.news().is_some_and(|said| said.ends_with("reply 4")));
     g.wait();
-    let newest = g.row("reply 6");
+    let newest = g.row("reply 7");
     let rest = format!("3 new replies. The newest: {newest}");
     assert_eq!(g.news(), Some(rest));
 }
