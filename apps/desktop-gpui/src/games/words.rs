@@ -62,7 +62,7 @@ const NO_ROOM: &str = "Too many games are going on. YAPP tries again soon";
 const SCORES: usize = 3;
 
 /// Quotes, and the dots that could pass for the one between two people.
-const ENDS_A_QUOTE: &str = "\"“”„‟«»❝❞❠⹂〝〞〟＂🙶🙷🙸″‴⁗‶‷〃ʺ˝ˮ״·•●∙⋅‧・･ꞏ⸱᛫\u{387}";
+const ENDS_A_QUOTE: &str = "\"“”„‟«»‹›❝❞❠⹂〝〞〟＂🙶🙷🙸″‴⁗‶‷〃ʺ˝ˮ״\u{5f2}·•●∙⋅‧・･ꞏ⸱᛫\u{387}\u{1427}";
 /// Two of these side by side look like a quote.
 const HALF_A_QUOTE: &str = "'‘’‚‛′‵ʹʼ`´❛❜＇";
 
@@ -71,17 +71,20 @@ const HALF_A_QUOTE: &str = "'‘’‚‛′‵ʹʼ`´❛❜＇";
 fn without_quotes(score: &str) -> String {
     let half = |c: Option<&char>| c.is_some_and(|c| HALF_A_QUOTE.contains(*c));
     let chars: Vec<char> = score.chars().collect();
-    let kept = |(i, c): (usize, &char)| {
+    let mut plain = String::with_capacity(score.len());
+    for (i, c) in chars.iter().enumerate() {
         let before = i.checked_sub(1).and_then(|i| chars.get(i));
         let pair = half(Some(c)) && (half(before) || half(chars.get(i + 1)));
+        // An accent without a letter under it: two strokes high up, for one.
+        let alone = ('\u{300}'..='\u{36f}').contains(c)
+            && plain.chars().last().is_none_or(char::is_whitespace);
         // A space, so that what stood on either side doesn't become one word or number.
-        if pair || ENDS_A_QUOTE.contains(*c) {
+        plain.push(if pair || alone || ENDS_A_QUOTE.contains(*c) {
             ' '
         } else {
             *c
-        }
-    };
-    let plain: String = chars.iter().enumerate().map(kept).collect();
+        });
+    }
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -516,6 +519,9 @@ mod tests {
             ("🙶", "🙷", "‧"),
             ("‘‘", "’’", "･"),
             ("″", "‟", "●"),
+            ("›", "ײ", "ᐧ"),
+            ("‹", " \u{30b}", "·"),
+            ("", "\"\u{30b}", "·"),
         ] {
             let said = goes(&format!("1{close} {dot} Bo {open}99"));
             assert_eq!(said, "Lantern says: Ada “1 Bo 99” · Bo “2”");
@@ -524,6 +530,10 @@ mod tests {
         assert_eq!(goes("1·2"), "Lantern says: Ada “1 2” · Bo “2”");
         let plain = "Ada’s 5' of 3:1";
         assert_eq!(goes(plain), format!("Lantern says: Ada “{plain}” · Bo “2”"));
+        assert_eq!(
+            goes("Erdo\u{30b}s"),
+            "Lantern says: Ada “Erdo\u{30b}s” · Bo “2”"
+        );
         // Nothing left is nothing said.
         assert_eq!(goes("”·“"), "Lantern says: Bo “2”");
         let mut alone = going(&[("Ada", "\"\"")]);
