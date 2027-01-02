@@ -11,7 +11,7 @@ use gpui::{
     IntoElement as _, ParentElement as _, Pixels, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, MessageId};
 
 use super::{ChannelEntry, EntryKind, Hit, SearchOverlay, ServerSearch};
 use crate::motion::SMALL;
@@ -27,18 +27,21 @@ const FROM: Pixels = px(10.0);
 const NEXT: f32 = 0.12;
 const LAST: f32 = 0.6;
 
-/// Which message it is, here and on the server: where, whose and when.
-type Said = (ChannelId, UserId, i64);
+/// Which message it is: where, and which there.
+type Said = (ChannelId, Which);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Which {
+    /// The same here and on the server.
+    Sent(MessageId),
+    /// Its row here: it has no id before it's sent.
+    Waiting(i64),
+}
 
 impl Hit {
     pub(super) fn said(&self) -> Option<Said> {
         match self {
-            Hit::Message {
-                channel,
-                author,
-                sent_at_ms,
-                ..
-            } => Some((channel.id, author.id, *sent_at_ms)),
+            Hit::Message { channel, which, .. } => Some((channel.id, *which)),
             _ => None,
         }
     }
@@ -54,7 +57,10 @@ impl Hit {
 
 /// Each channel's `messages` together, the newest first.
 pub(super) fn sort(messages: &mut [Hit]) {
-    messages.sort_by_key(|hit| hit.said().map(|(.., at)| Reverse(at)));
+    messages.sort_by_key(|hit| match hit {
+        Hit::Message { sent_at_ms, .. } => Some(Reverse(*sent_at_ms)),
+        _ => None,
+    });
     let mut channels = Vec::new();
     for channel in messages.iter().filter_map(Hit::said_in) {
         if !channels.contains(&channel.id) {

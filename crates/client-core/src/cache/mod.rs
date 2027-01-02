@@ -312,6 +312,8 @@ impl Draft {
 pub struct SearchHit {
     pub channel_id: ChannelId,
     pub local_id: i64,
+    /// `None` for one that isn't sent yet.
+    pub id: Option<MessageId>,
     pub author: UserDto,
     pub created_at_ms: i64,
     /// Matching excerpt with the match wrapped in `[` and `]` (for a word search), or
@@ -2370,7 +2372,7 @@ impl Cache {
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))
              AND (?5 IS NULL OR m.created_at_ms >= ?5)";
         const ROW: &str = "m.thread_root, m.seq, m.created_at_ms, u.id, u.username, \
-             u.display_name, u.avatar_id, u.bot, m.event";
+             u.display_name, u.avatar_id, u.bot, m.event, m.id";
         let filtered = query.from.is_some() || query.channel.is_some() || query.since_ms.is_some();
         let indexed = query.text.chars().count() >= 3;
         if !indexed && !filtered {
@@ -2424,6 +2426,7 @@ impl Cache {
                     snippet: if indexed { text } else { plain_snippet(&text) },
                     in_thread,
                     event: channel_events::event_from(r.get(11)?),
+                    id: opt_uuid_at(r, 12)?.map(MessageId::from_uuid),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

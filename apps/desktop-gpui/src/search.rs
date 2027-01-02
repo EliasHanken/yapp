@@ -51,7 +51,7 @@ use crate::settings::find::{self, Found};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::theme::contrast::over;
-use by_channel::Arrivals;
+use by_channel::{Arrivals, Which};
 use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
@@ -207,6 +207,7 @@ enum Hit {
     Choice(Choice),
     Message {
         channel: ChannelEntry,
+        which: Which,
         target: Target,
         author: UserDto,
         sent_at_ms: i64,
@@ -588,6 +589,7 @@ impl SearchOverlay {
                     let (text, highlight) = parse_snippet(&h.snippet);
                     Some(Hit::Message {
                         channel,
+                        which: h.id.map_or(Which::Waiting(h.local_id), Which::Sent),
                         target: Target::of_cached(&h),
                         author: h.author,
                         sent_at_ms: h.created_at_ms,
@@ -783,6 +785,7 @@ impl SearchOverlay {
             let (text, highlight) = excerpt(&shown, words);
             Some(Hit::Message {
                 channel,
+                which: Which::Sent(m.id),
                 target,
                 sent_at_ms: unix_ms(m.created_at),
                 author: m.author,
@@ -1417,6 +1420,7 @@ mod tests {
         let cached = yapp_client_core::cache::SearchHit {
             channel_id: ChannelId::new(),
             local_id: 7,
+            id: None,
             author: person("mira"),
             created_at_ms: 0,
             snippet: "zebra".into(),
@@ -1444,6 +1448,7 @@ mod tests {
     fn message(text: &str) -> Hit {
         Hit::Message {
             channel: general(),
+            which: Which::Sent(MessageId::new()),
             target: Target::Local(1),
             author: person("mira"),
             sent_at_ms: 0,
