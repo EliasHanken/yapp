@@ -26,10 +26,11 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
 use uuid::Uuid;
 use yapp_bot::Card;
-use yapp_bot::types::{AgentModelDto, BotMessageDto};
+use yapp_bot::types::{AgentModelDto, AgentStopId, BotMessageDto, BotStopDto};
 use yapp_domain::{MessageId, UserId};
 
 use crate::acp::{self, Ai, Asked, End, Kind, Question, TaskHow, Tells};
+use crate::all_stop;
 use crate::allows::{self, Learned};
 use crate::board::Board;
 use crate::bridge::{self, Bridge, May};
@@ -101,6 +102,8 @@ const LAST_WORDS: usize = 16_000;
 const LAST_WORDS_SHOWN: usize = 2000;
 /// How long the last messages may take when the program ends.
 const LAST_POSTS: Duration = Duration::from_secs(5);
+/// Who stopped it, if the server can't say.
+const SOMEBODY: &str = "Somebody who manages this community";
 const TWICE: &str = "This is finished already, and its result is in its page.";
 
 /// For a Builder's person. An agent can't make one, as git would go by what it put in there.
@@ -175,8 +178,10 @@ struct Now {
     said_shut: bool,
     /// A question of the AI's got a no, in words for the channel.
     no: Option<&'static str>,
-    /// Its owner said stop, and by then it's ended.
+    /// Its owner said stop, or all agents are stopped, and by then it's ended.
     stops: Option<Instant>,
+    /// Who stopped it, if that wasn't its owner.
+    stopped_by: Option<String>,
     /// The AI or this program ended in the middle.
     is_cut_off: bool,
     /// The AI promised nothing and ended with a short answer: that's all there is to it.
@@ -411,6 +416,10 @@ struct Worker {
     said_ready: Option<Instant>,
     /// When a Stop could have come last.
     last_heard: Instant,
+    /// The last stop of all agents that it heard.
+    all_stop: Option<AgentStopId>,
+    /// That one is kept, and still to be answered.
+    answers_it: bool,
 }
 
 /// Run the agent in `own` until its program is ended, or the server doesn't know it any more.
@@ -491,6 +500,8 @@ pub async fn run(own: &Own) -> Result<()> {
         told_strangers: None,
         said_ready: None,
         last_heard: Instant::now(),
+        all_stop: None,
+        answers_it: false,
     };
     tokio::spawn(yapp::run(
         client,
@@ -807,7 +818,10 @@ impl Worker {
                 Event::Ends => Ok(false),
             };
             match goes_on {
-                Ok(true) => self.shows(),
+                Ok(true) => {
+                    self.shows();
+                    self.says_it_stopped();
+                }
                 Ok(false) => {
                     self.closes().await;
                     return Ok(());
@@ -857,7 +871,11 @@ impl Worker {
                 self.docs.were_left(&self.setup.own);
                 self.tells_of_the_one_before();
             }
+            Heard::Stop(stop) => self.hears_an_all_stop(&stop),
             Heard::Words(words) => {
+                if let Err(why) = all_stop::is_on_here(&self.setup.own) {
+                    tell(&format!("{why:#}"));
+                }
                 for message in &words {
                     self.word(message).await;
                 }
@@ -970,23 +988,70 @@ impl Worker {
     /// Its owner says stop: nothing that waits is begun, and the AI is ended.
     fn stops(&mut self, id: MessageId) {
         let waited = !self.waiting.is_empty() || self.looks.is_some();
-        self.waiting.clear();
-        self.looks = None;
-        self.looks_at = None;
-        let owner = self.owner();
-        self.docs.stops(&owner);
-        let Some(now) = &mut self.now else {
+        self.drops_all(None);
+        if self.now.is_none() {
             let text = match waited {
                 true => shown::STOPPED_EARLY,
                 false => shown::NOTHING_RUNS,
             };
-            return self.says(id, text.to_owned());
+            self.says(id, text.to_owned());
+        }
+    }
+
+    /// All agents are stopped. It comes again and again until it's answered.
+    fn hears_an_all_stop(&mut self, stop: &BotStopDto) {
+        let by = (!stop.by_owner).then(|| stop.by.clone().unwrap_or_else(|| SOMEBODY.to_owned()));
+        let is_new = self.all_stop.replace(stop.id) != Some(stop.id);
+        if is_new {
+            tell(&shown::all_stopped(by.as_deref(), stop.lasts));
+        }
+        let goes_on = self.now.as_ref().is_some_and(|now| now.stops.is_none());
+        if is_new || goes_on || !self.waiting.is_empty() || self.looks.is_some() {
+            self.drops_all(by);
+        }
+        // Before anybody hears that it stopped. If it can't be kept, nobody does.
+        self.answers_it = match all_stop::hears(&self.setup.own, stop) {
+            Ok(()) => true,
+            Err(why) => {
+                tell(&format!("{why:#}"));
+                false
+            }
         };
+    }
+
+    /// Once nothing runs and nothing waits.
+    fn says_it_stopped(&mut self) {
+        let is_over = self.now.is_none() && matches!(self.at, At::Rest);
+        let waits = !self.waiting.is_empty() || self.looks.is_some();
+        if let Some(stop) = self
+            .all_stop
+            .filter(|_| self.answers_it && is_over && !waits)
+        {
+            self.answers_it = self.wishes.try_send(Wish::Stopped(stop)).is_err();
+        }
+    }
+
+    /// Nothing that waits is begun, and the AI is ended. `by` says who wants that, if not its owner.
+    fn drops_all(&mut self, by: Option<String>) {
+        self.waiting.clear();
+        self.looks = None;
+        self.looks_at = None;
+        let owner = self.owner();
+        self.docs.stops(by.as_ref().unwrap_or(&owner));
+        let Some(now) = &mut self.now else { return };
         now.in_line.clear();
         if now.question.take().is_some() {
             self.ended_by_itself = true;
-            tell(shown::STOPPED_BEFORE);
+            tell(match by {
+                Some(_) => shown::STOPPED_BY_OTHERS,
+                None => shown::STOPPED_BEFORE,
+            });
         }
+        // Whoever stopped it first did.
+        if now.stops.is_some() {
+            return;
+        }
+        now.stopped_by = by;
         // At once if there's no turn to end.
         now.stops = Some(Instant::now());
         if let At::Works(ai) = &mut self.at
@@ -1113,6 +1178,7 @@ impl Worker {
             said_shut: false,
             no: None,
             stops: None,
+            stopped_by: None,
             is_cut_off: false,
             only_answered: false,
         });
@@ -1541,7 +1607,10 @@ impl Worker {
         now.steps.all_over();
         self.steps = now.steps.shown();
         let no = now.no.filter(|_| now.job.result.is_none());
-        let how = shown::over(ended, took, no);
+        let how = match &now.stopped_by {
+            Some(by) if ended == Ended::Stopped => shown::stopped_by(by, took),
+            _ => shown::over(ended, took, no),
+        };
         let how = match tab {
             Some(title) => shown::stays_on_the_tab(&how, &title),
             None => how,

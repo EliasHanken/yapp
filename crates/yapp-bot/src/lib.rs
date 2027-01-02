@@ -63,6 +63,7 @@ pub use webhook::{WebhookRequest, WebhookVerifier};
 
 /// The wire types a bot handles, from `yapp-protocol` (not copies, so they can't drift).
 pub mod types {
+    pub use yapp_domain::AgentStopId;
     pub use yapp_domain::{
         AppId, ChannelId, ClientMessageId, DeliveryId, DocChange, DocEditId, DocId, DocPictureId,
         InstallationId, InteractionId, MessageId, UserId, WorkspaceId,
@@ -74,6 +75,7 @@ pub mod types {
         AgentEffortDto, AgentModelDto, AgentWay, MODEL_ID_CHARS, MODEL_NAME_CHARS, MOST_EFFORTS,
         MOST_MODELS, SayAgentOfferRequest, wrong_with_models, wrong_with_picks,
     };
+    pub use yapp_protocol::agent_stops::BotStopDto;
     pub use yapp_protocol::agent_tabs::{
         FileIs, JobFile, JobFiles, JobHow, JobMade, JobPage, JobStep, LinesChanged, MakeTabRequest,
         StepCount, StepHow,
@@ -100,8 +102,8 @@ pub mod types {
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
     pub use yapp_protocol::version::{
-        AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WAYS,
-        BOT_FORWARDED, MESSAGE_CARDS_2,
+        AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_STOP, AGENTS_TAB, AGENTS_TAB_2,
+        AGENTS_WAYS, BOT_FORWARDED, MESSAGE_CARDS_2,
     };
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

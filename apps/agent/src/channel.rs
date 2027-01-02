@@ -271,6 +271,8 @@ struct Stop {
     refused: bool,
     /// What waited and was dropped.
     dropped: usize,
+    /// Who stopped all agents in its community, if it was that.
+    here: Option<String>,
 }
 
 /// How a turn came to its end.
@@ -524,6 +526,12 @@ impl Channel {
         self.alive = now;
     }
 
+    /// What it said before, if nobody could read that at the start.
+    pub fn knows_its_own(&mut self, before: &[BotMessageDto]) {
+        let ours = before.iter().filter(|said| said.author.id == self.me.agent);
+        self.ours.extend(ours.map(|said| said.id));
+    }
+
     /// Somebody wrote. `right` says whether the console may still take orders.
     pub fn heard(&mut self, message: &BotMessageDto, right: bool, now: Instant) -> Vec<Do> {
         let mut then = self.hears(message, right, now);
@@ -742,6 +750,21 @@ impl Channel {
 
     /// The owner said stop, with the message `id`.
     fn stops(&mut self, id: MessageId, now: Instant) -> Vec<Do> {
+        self.boards.push(Board::new(id, true));
+        // It counts once, and it's answered here.
+        self.given.insert(id, true);
+        self.holds(Some(id), None, now)
+    }
+
+    /// All agents are stopped: by its owner, or `here` by somebody else. No message says so, and none
+    /// of ours answers it.
+    pub fn all_stop(&mut self, here: Option<String>, now: Instant) -> Vec<Do> {
+        let then = self.holds(None, here, now);
+        self.and_shown(then, now)
+    }
+
+    /// Nothing goes on, and what waits is dropped.
+    fn holds(&mut self, by: Option<MessageId>, here: Option<String>, now: Instant) -> Vec<Do> {
         let before = self.stop.take().filter(|stop| !stop.over);
         let (since, already) = before.map_or((now, 0), |stop| (stop.since, stop.dropped));
         let waited = self.waiting.len() + self.asides.len();
@@ -751,23 +774,21 @@ impl Channel {
             self.given.insert(aside, true);
         }
         self.looking = None;
-        self.boards.push(Board::new(id, true));
         // From here on the pages of its jobs say that, and nothing else.
-        let owner = &self.me.owner_name;
+        let owner = here.as_ref().unwrap_or(&self.me.owner_name);
         let why = format!("**Stopped.** {owner} stopped me, so nothing more is written here.");
         self.jobs.all_mut().for_each(|job| job.stops(&why));
-        // It counts once, and it's answered here.
-        self.given.insert(id, true);
         // Its answer is no longer wanted.
         if let Some(open) = &self.open {
             self.given.insert(open.id, true);
         }
         self.stop = Some(Stop {
-            by: Some(id),
+            by,
             since,
             over: false,
             refused: false,
             dropped,
+            here,
         });
         // One that went in may begin any moment, and is refused then.
         if self.turn.is_none() && self.open.is_none() && !self.again {
@@ -784,7 +805,11 @@ impl Channel {
         self.turn = None;
         self.again = false;
         self.steps.all_over();
-        self.close("**Stopped**");
+        let here = self.stop.as_ref().and_then(|stop| stop.here.as_ref());
+        match here.map(|by| format!("**Stopped.** {by} stopped all agents here.")) {
+            Some(how) => self.close(&how),
+            None => self.close("**Stopped**"),
+        }
         // It waited for the other agent, so nothing was open.
         self.jobs.puts_away();
         if !first {
@@ -820,7 +845,9 @@ impl Channel {
         if its && let Some(job) = self.jobs.ends(ended) {
             text += &format!("\n{}", job.line());
         }
-        if !self.steps.is_empty() {
+        // While all agents here are stopped the server takes only a short last word.
+        let is_short = self.stop.as_ref().is_some_and(|stop| stop.here.is_some());
+        if !self.steps.is_empty() && !is_short {
             text += &format!("\n{}", self.steps.shown());
         }
         if let Some(board) = self.board_of(open.id) {
@@ -1056,7 +1083,16 @@ impl Channel {
 
     /// Why nothing goes on, and how it does again.
     pub fn stopped(&self) -> String {
-        stopped(&format!("@{}", self.me.username))
+        let name = format!("@{}", self.me.username);
+        match self.stop.as_ref().and_then(|stop| stop.here.as_ref()) {
+            Some(by) => stopped_here(by, &name),
+            None => stopped(&name),
+        }
+    }
+
+    /// A Stop holds, and nothing runs any more as far as we can tell.
+    pub fn has_ended(&self) -> bool {
+        self.stop.as_ref().is_some_and(|stop| stop.over)
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -1929,6 +1965,7 @@ impl Stop {
             over: true,
             refused: false,
             dropped: 0,
+            here: None,
         }
     }
 }
@@ -1987,6 +2024,15 @@ pub fn stopped(name: &str) -> String {
         "Your person stopped you from YAPP. End here and do nothing more, also if they type \
          something in this console. To go on, they write {name} in YAPP with what to do next, or \
          close this console and start it again."
+    )
+}
+
+/// The same, if `by` stopped all agents in its community.
+fn stopped_here(by: &str, name: &str) -> String {
+    format!(
+        "{by} stopped all agents in this YAPP community. End here and do nothing more, also if \
+         your person types something in this console. To go on, the agents there have to be turned \
+         on again, and then your person writes {name} in YAPP with what to do next."
     )
 }
 

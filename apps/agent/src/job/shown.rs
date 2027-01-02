@@ -155,6 +155,27 @@ pub fn over(ended: Ended, took: Duration, no: Option<&str>) -> String {
     }
 }
 
+/// How it ended, if somebody other than its owner stopped all agents.
+pub fn stopped_by(by: &str, took: Duration) -> String {
+    let how = over(Ended::Stopped, took, None);
+    format!("{how} {by} stopped all agents here.")
+}
+
+/// At the computer: all agents are stopped, `by` somebody else or its owner.
+pub fn all_stopped(by: Option<&str>, lasts: bool) -> String {
+    match (by, lasts) {
+        (None, _) => {
+            "You stopped all your agents, so this one stops. New orders go in as always.".to_owned()
+        }
+        (Some(by), true) => format!(
+            "{by} stopped all agents in this community. This one begins nothing until they're turned on again."
+        ),
+        (Some(by), false) => {
+            format!("{by} stopped all agents in this community. They're turned on again by now.")
+        }
+    }
+}
+
 /// The top of its page if there's no result.
 pub fn on_a_page_without_a_result(ended: Ended) -> String {
     format!("**{}.** The channel says why.", word(ended))
@@ -172,6 +193,9 @@ pub const GIVEN_UP: &str = "The AI didn't wait for this any longer, so nothing c
 
 /// The same after a Stop in YAPP.
 pub const STOPPED_BEFORE: &str = "You said stop, so nothing comes of this question.";
+
+/// The same, if somebody else stopped all agents.
+pub const STOPPED_BY_OTHERS: &str = "All agents were stopped, so nothing comes of this question.";
 
 /// Why each step is refused by now, as a console says it (`told`). Here it's no console.
 pub fn refuses_all(told: &str) -> String {

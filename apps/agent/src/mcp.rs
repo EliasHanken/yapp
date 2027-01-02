@@ -17,11 +17,12 @@ use time::OffsetDateTime;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
-use yapp_bot::types::BotMessageDto;
+use yapp_bot::types::{AGENTS_STOP, AgentStopId, BotMessageDto, BotStopDto};
 use yapp_bot::{BotToken, Card, Client};
 use yapp_domain::{DocEditId, DocId, MessageId, Seq};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
+use crate::all_stop;
 use crate::board::Show;
 use crate::channel::{self, Called, Channel, Do, End, May, Since, Tells};
 use crate::checked::Checked;
@@ -160,7 +161,7 @@ fn reach(own: &Own) -> Result<(Client, Config, String)> {
     let words = token.expose().to_owned();
     // It can't do an order by less than its person set for the whole console, so it doesn't say that it
     // knows of a choice, and gets none.
-    let client = Client::new(config.server.as_str(), token)?;
+    let client = Client::knowing(config.server.as_str(), token, &[AGENTS_STOP])?;
     Ok((client, config, words))
 }
 
@@ -283,8 +284,13 @@ impl Way {
 
     /// `page` was heard, and what came of it is kept.
     fn has_read(&self, page: &[BotMessageDto]) {
-        let newest = page.iter().filter_map(|message| message.seq).max();
-        if let (Some(own), Some(newest)) = (&self.own, newest) {
+        if let Some(newest) = page.iter().filter_map(|message| message.seq).max() {
+            self.has_read_up_to(newest);
+        }
+    }
+
+    fn has_read_up_to(&self, newest: Seq) {
+        if let Some(own) = &self.own {
             // With an older one there, a Stop is only taken twice.
             let _ = own.put(&own.read_up_to(), &newest.get().to_string(), Kind::Kept);
         }
@@ -386,6 +392,10 @@ struct Console {
     stopped: bool,
     /// There was one before this, in the same console, and what it didn't hear.
     again: Option<Since>,
+    /// The last stop of all agents that it heard.
+    all_stop: Option<AgentStopId>,
+    /// That one is kept, and still to be answered.
+    answers_it: bool,
 }
 
 impl Console {
@@ -406,6 +416,8 @@ impl Console {
             at_work: Vec::new(),
             writes: HashMap::new(),
             posts: 0,
+            all_stop: None,
+            answers_it: false,
         }
     }
 
@@ -850,6 +862,14 @@ impl Console {
     fn heard(&mut self, heard: Heard) -> Vec<Value> {
         let now = Instant::now();
         match heard {
+            // After a stop that was there from the start.
+            Heard::Open(_, before) if self.channel.is_some() => {
+                if let Some(channel) = &mut self.channel {
+                    channel.is_alive(now);
+                    channel.knows_its_own(&before);
+                }
+                Vec::new()
+            }
             Heard::Open(me, before) => {
                 let secrets = self.way.secrets.clone();
                 let mut channel = Channel::new(me, &before, secrets, self.stopped);
@@ -869,7 +889,10 @@ impl Console {
                 out.extend(self.open());
                 out
             }
+            Heard::Stop(stop) => self.hears_an_all_stop(stop, now),
             Heard::Words(words) => {
+                // If that can't be kept, nothing begins by itself, and that's all.
+                let _ = self.way.own.as_ref().map(all_stop::is_on_here);
                 let right = self.is_right();
                 let Some(channel) = &mut self.channel else {
                     return Vec::new();
@@ -959,6 +982,37 @@ impl Console {
         }
     }
 
+    /// All agents are stopped. It comes again and again until it's answered.
+    fn hears_an_all_stop(&mut self, stop: BotStopDto, now: Instant) -> Vec<Value> {
+        let Some(channel) = &mut self.channel else {
+            return Vec::new();
+        };
+        channel.is_alive(now);
+        let is_new = self.all_stop.replace(stop.id) != Some(stop.id);
+        let mut out = Vec::new();
+        if is_new || !channel.is_stopped() {
+            let by = stop.by.clone();
+            let by = by.unwrap_or_else(|| "Somebody who manages it".to_owned());
+            let then = channel.all_stop((!stop.by_owner).then_some(by), now);
+            out = self.all(then);
+        }
+        // Before anybody hears that it stopped. If it can't be kept, nobody does.
+        let own = self.way.own.as_ref();
+        self.answers_it = own.is_none_or(|own| all_stop::hears(own, &stop).is_ok())
+            && (self.way.is_stopped() || self.way.keep(true).is_ok());
+        self.way.has_read_up_to(stop.up_to);
+        self.says_it_stopped();
+        out
+    }
+
+    /// Once nothing runs any more, as far as we can tell.
+    fn says_it_stopped(&mut self) {
+        let is_over = self.channel.as_ref().is_some_and(Channel::has_ended);
+        if let Some(stop) = self.all_stop.filter(|_| self.answers_it && is_over) {
+            self.answers_it = self.way.wishes.try_send(Wish::Stopped(stop)).is_err();
+        }
+    }
+
     /// Whether an order may go in now.
     fn is_right(&self) -> bool {
         // Which Claude Code it is comes with its first word.
@@ -997,7 +1051,9 @@ impl Console {
             return Vec::new();
         };
         let then = channel.tick(Instant::now());
-        self.all(then)
+        let out = self.all(then);
+        self.says_it_stopped();
+        out
     }
 
     fn all(&mut self, todo: Vec<Do>) -> Vec<Value> {

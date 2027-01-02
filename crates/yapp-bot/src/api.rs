@@ -17,7 +17,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
-use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
+use yapp_domain::{
+    AgentStopId, ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId,
+};
 use yapp_protocol::agent_doing::SayAgentDoingRequest;
 use yapp_protocol::agent_offer::SayAgentOfferRequest;
 use yapp_protocol::agent_tabs::{EndTabRequest, JobHow, JobPage, MakeTabRequest};
@@ -506,6 +508,15 @@ impl Client {
     pub async fn end_agent_doing(&self, channel: ChannelId, order: MessageId) -> Result<()> {
         let url = self.doing_url(channel, order);
         self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
+    /// For an agent: everything that `stop` was about has ended, as far as its program can tell. The stop
+    /// comes with [`Client::history`], to a program that names
+    /// [`AGENTS_STOP`](yapp_protocol::version::AGENTS_STOP) ([`Client::knowing`]), and its people read
+    /// this as the program's own word. So say it only once nothing runs or waits any more.
+    pub async fn says_stopped(&self, stop: AgentStopId) -> Result<()> {
+        let url = self.url(&["stops", &stop.to_string()]);
+        self.send(Method::POST, url, None::<&()>).await.map(drop)
     }
 
     fn doing_url(&self, channel: ChannelId, order: MessageId) -> Url {

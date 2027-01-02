@@ -34,7 +34,7 @@ use crate::changed::{Changed, First, Found, Is, Look, Looker, Most};
 use crate::job::{Ended, How, Job, Theirs, shown};
 use crate::results::Results;
 use crate::tokens;
-use crate::yapp::passes;
+use crate::yapp::{is_stopped_here, passes};
 use made::Names;
 use yes::Takes;
 pub use yes::{Yes, may};
@@ -525,6 +525,9 @@ impl Keeper {
             Err(e) if passes(&e) => return Came::Later(wait(&e)),
             Err(why) => why,
         };
+        if is_stopped_here(&why) {
+            return self.ends_stopped(page.how, is_new, is_over).await;
+        }
         match &why {
             // There's no room, or somebody took it out before we heard that it was made.
             Error::Api { status: 409, .. } if is_new => match is_over {
@@ -541,6 +544,26 @@ impl Keeper {
                 Came::Over
             }
             _ => Came::Refused(why),
+        }
+    }
+
+    /// All agents in its community are stopped. A tab takes one word then: that its job is over.
+    async fn ends_stopped(&self, how: JobHow, is_new: bool, is_over: bool) -> Came {
+        match (is_new, is_over) {
+            (true, _) => return Came::Over,
+            // The stop is on its way here.
+            (false, false) => return Came::Later(AGAIN),
+            (false, true) => {}
+        }
+        // What came of one that ended right before is lost, so it isn't done.
+        let how = match how {
+            JobHow::Stopped => JobHow::Stopped,
+            _ => JobHow::CutOff,
+        };
+        let ended = self.client.end_tab(self.yes.channel, self.order, how);
+        match ended.await {
+            Err(e) if passes(&e) => Came::Later(wait(&e)),
+            _ => Came::Over,
         }
     }
 }

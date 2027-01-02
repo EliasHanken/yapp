@@ -7,6 +7,7 @@
 //! that Claude Code's hook calls ([`mcp`]). Before a whole folder goes it asks ([`deletes`]). What's said in YAPP comes in over [`yapp`],
 //! [`words`] says whose of it is an order, and the [`channel`] brings those to the AI and its
 //! answers back, with a [`board`] that shows its [`steps`] and holds it back after a Stop.
+//! All agents can be stopped at once, and then nothing begins by itself ([`all_stop`]).
 //! The [`pages`] are what it reads and changes in Docs, at its [`pace`], and a job has one that grows as
 //! it's done ([`job_page`]), with pictures that are drawn here ([`draw`]). With another agent of the
 //! same owner, once [`together`] joined the two, it has a [`talk`]: questions and answers, six at a
@@ -24,6 +25,7 @@
 
 pub mod abilities;
 pub mod acp;
+pub mod all_stop;
 pub mod allows;
 pub mod alone;
 pub mod at_home;

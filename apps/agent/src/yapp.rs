@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use url::Url;
 use yapp_bot::types::{
-    AGENTS_WAYS, BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId, MESSAGE_CARDS_2,
+    AGENTS_STOP, AGENTS_WAYS, AgentStopId, BOT_FORWARDED, BotMessageDto, BotSelfDto, BotStopDto,
+    ClientMessageId, ErrorCode, MESSAGE_CARDS_2,
 };
 use yapp_bot::{BotToken, Card, Client, Error, Message, Page};
 use yapp_domain::{DocId, MessageId, Seq};
@@ -34,10 +35,15 @@ const TRIES: u32 = 3;
 /// What comes from YAPP.
 #[derive(Debug)]
 pub enum Heard {
-    /// The way is open. What's said from now on counts; these were there before, oldest first.
+    /// The way is open. What's said from now on counts; these were there before, oldest first. It comes
+    /// once more after a [`Heard::Stop`] that was there from the start, with what nobody could read
+    /// until then.
     Open(Me, Vec<BotMessageDto>),
     /// What was said since, maybe nothing: it also shows that YAPP is there.
     Words(Vec<BotMessageDto>),
+    /// All agents are stopped, and this one with them. It comes again until [`Wish::Stopped`] got
+    /// through, and for as long as it lasts.
+    Stop(BotStopDto),
     /// What became of a [`Post`] with this `id`.
     Posted(u64, Result<MessageId, String>),
     /// The message with this id as it stands now, or nothing if it's gone.
@@ -56,7 +62,7 @@ impl Heard {
     /// Whether a Stop would have come along with it. What became of our own posts says nothing of
     /// that: it comes too while the server can't be reached, as a failure.
     pub fn brings_words(&self) -> bool {
-        matches!(self, Heard::Open(..) | Heard::Words(_))
+        matches!(self, Heard::Open(..) | Heard::Words(_) | Heard::Stop(_))
     }
 }
 
@@ -68,6 +74,8 @@ pub enum Wish {
     Post(Post),
     /// Read this message once more.
     Look(MessageId, Seq),
+    /// Say that everything ended for this stop.
+    Stopped(AgentStopId),
 }
 
 /// What the console wants.
@@ -91,9 +99,9 @@ pub struct Post {
 }
 
 /// The way to YAPP with this agent's `token`. It says that this program goes by what's chosen with an
-/// order: the server keeps such an order from one that doesn't.
+/// order, as the server keeps such an order from one that doesn't, and that it knows of stops.
 pub fn client(server: &Url, token: BotToken) -> yapp_bot::Result<Client> {
-    Client::knowing(server.as_str(), token, &[AGENTS_WAYS])
+    Client::knowing(server.as_str(), token, &[AGENTS_WAYS, AGENTS_STOP])
 }
 
 /// For whoever starts the console: why their words won't get through now, if that's so.
@@ -166,32 +174,25 @@ async fn go_between(
             looked => break looked?,
         }
     };
-    let before = loop {
-        match client.history(config.channel, Page::Latest, AT_ONCE).await {
-            Err(e) if passes(&e) => sleep(AFTER_A_FAILURE).await,
-            page => break page?.messages,
-        }
-    };
-    let mut last = newest(&before);
-    if heard.send(Heard::Open(me.clone(), before)).await.is_err() {
-        return Ok(());
-    }
     // Side by side: a post that takes long must not hold up a Stop that comes in meanwhile.
     tokio::select! {
-        ended = listen(client, config, heard, &mut last) => ended,
+        ended = listen(client, config, &me, heard) => ended,
         () = speak(client, config, heard, &mut wishes.channel) => Ok(()),
         // Nor may a page hold up what's said, or the other way round.
         () = pages::serve(client, &me, &wishes.secrets, heard, &mut wishes.pages) => Ok(()),
     }
 }
 
-/// Bring in what's said after `last`, until the console is gone.
+/// Bring in what was there, and what's said after it, until the console is gone.
 async fn listen(
     client: &Client,
     config: &Config,
+    me: &Me,
     heard: &mpsc::Sender<Heard>,
-    last: &mut Option<Seq>,
 ) -> Result<()> {
+    let Some(mut last) = opens(client, config, me, heard).await? else {
+        return Ok(());
+    };
     let mut ask = interval(EVERY);
     ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -203,12 +204,53 @@ async fn listen(
                 ask.reset_after(AFTER_A_FAILURE);
                 continue;
             }
-            page => page?.messages,
+            page => page?,
         };
-        *last = newest(&page).or(*last);
-        if heard.send(Heard::Words(page)).await.is_err() {
+        // Also of an empty channel: what was written before a stop never counts after it.
+        let up_to = page.stop.as_ref().map(|stop| stop.up_to);
+        last = last.max(up_to).max(newest(&page.messages));
+        let came = page.stop.map_or(Heard::Words(page.messages), Heard::Stop);
+        if heard.send(came).await.is_err() {
             return Ok(());
         }
+    }
+}
+
+/// Bring in what was there, and from where on messages count. Nothing if the console is gone.
+///
+/// A stop that waits comes before that. Whoever's there can answer it, and say what the program before
+/// left in the middle.
+async fn opens(
+    client: &Client,
+    config: &Config,
+    me: &Me,
+    heard: &mpsc::Sender<Heard>,
+) -> Result<Option<Option<Seq>>> {
+    let mut up_to = None;
+    let mut is_open = false;
+    loop {
+        let page = match client.history(config.channel, Page::Latest, AT_ONCE).await {
+            Err(e) if passes(&e) => {
+                sleep(AFTER_A_FAILURE).await;
+                continue;
+            }
+            page => page?,
+        };
+        let is_stopped = page.stop.is_some();
+        up_to = up_to.max(page.stop.as_ref().map(|stop| stop.up_to));
+        // What was written after the stop counts, and the server leaves out what doesn't.
+        let last = up_to.or(newest(&page.messages));
+        let open = (!is_stopped || !is_open).then(|| Heard::Open(me.clone(), page.messages));
+        is_open = true;
+        for came in open.into_iter().chain(page.stop.map(Heard::Stop)) {
+            if heard.send(came).await.is_err() {
+                return Ok(None);
+            }
+        }
+        if !is_stopped {
+            return Ok(Some(last));
+        }
+        sleep(EVERY).await;
     }
 }
 
@@ -219,10 +261,18 @@ async fn speak(
     heard: &mpsc::Sender<Heard>,
     wishes: &mut mpsc::Receiver<Wish>,
 ) {
+    let mut answered = None;
     while let Some(wish) = wishes.recv().await {
         let done = match wish {
             Wish::Typing => {
                 let _ = client.typing(config.channel).await;
+                continue;
+            }
+            Wish::Stopped(stop) => {
+                // If it doesn't get there, the stop comes again, and so does this.
+                if answered != Some(stop) && client.says_stopped(stop).await.is_ok() {
+                    answered = Some(stop);
+                }
                 continue;
             }
             Wish::Post(post) => Heard::Posted(post.id, say(client, config, &post).await),
@@ -295,6 +345,17 @@ async fn again(e: Error, tries: &mut u32) -> Result<(), String> {
 /// what was asked, and may be done with it already.
 pub(crate) fn took_too_long(e: &Error) -> bool {
     matches!(e, Error::Api { status: 408, .. })
+}
+
+/// Whether it's refused because all agents in its community are stopped.
+pub(crate) fn is_stopped_here(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Api {
+            code: ErrorCode::AgentsStopped,
+            ..
+        }
+    )
 }
 
 /// Whether it may be better in a while.

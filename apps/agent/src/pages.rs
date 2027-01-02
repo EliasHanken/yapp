@@ -35,7 +35,7 @@ use crate::place::{self, Told};
 use crate::said;
 use crate::settings::{ADD_PICTURE, EDIT_PAGE, MAKE_PAGE, READ_CHANNEL, READ_PAGE, TAKE_TASK};
 use crate::words::Me;
-use crate::yapp::{Heard, took_too_long};
+use crate::yapp::{Heard, is_stopped_here, took_too_long};
 
 mod gate;
 
@@ -52,6 +52,8 @@ const LOST_AT_ONCE: usize = 20;
 const AFTER_A_FAILURE: Duration = Duration::from_secs(1);
 /// How many pictures are drawn and sent at once.
 const PICTURES_AT_ONCE: usize = 2;
+/// How long it rests while all agents in its community are stopped.
+const STOPPED_HERE: Duration = Duration::from_secs(30);
 /// How long the page of a job rests after people changed the same words twice.
 const LET_THEM_TYPE: Duration = Duration::from_secs(10);
 
@@ -739,6 +741,8 @@ fn not(left: &Left) -> Not {
                 },
             ..
         } => Not::Yet(*wait),
+        // It says what became of it once they're turned on again.
+        Left::Refused { why, .. } if is_stopped_here(why) => Not::Yet(STOPPED_HERE),
         Left::Refused { .. } => Not::Ever,
         Left::Held { held, .. } => held.why,
     }
