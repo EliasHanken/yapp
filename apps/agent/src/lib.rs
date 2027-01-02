@@ -81,6 +81,7 @@ pub mod tool;
 #[cfg(unix)]
 pub mod tools;
 pub mod trust;
+pub mod unused;
 pub mod wants;
 pub mod words;
 #[cfg(unix)]

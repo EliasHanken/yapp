@@ -349,6 +349,15 @@ async fn whatever_stops_a_bot_ends_its_open_asks_for_good(pool: PgPool) {
     s.new_token().await;
     assert_eq!(s.state(&open).await, AskState::Stopped, "a new token");
     let open = s.asks().await;
+    let r = s.c.delete(&s.app.token, "/v1/bot/token").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        s.state(&open).await,
+        AskState::Stopped,
+        "it gave its token up"
+    );
+    s.new_token().await;
+    let open = s.asks().await;
     s.uninstalls().await;
     assert_eq!(s.state(&open).await, AskState::Stopped, "its card stays");
 }

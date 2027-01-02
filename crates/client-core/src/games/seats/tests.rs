@@ -464,7 +464,11 @@ fn a_request_overtaken_by_another_device_of_yours_isnt_made_again() {
 fn a_refusal_in_words_keeps_them() {
     let why = |code, message: &str| NotShown::from(status(code, 403, message));
     let off = "games are turned off in this community's channels";
-    assert_eq!(why(ErrorCode::Forbidden, off), NotShown::Other(off.into()));
+    let paused = "this game is paused here";
+    for words in [off, paused] {
+        let said = why(ErrorCode::Forbidden, words);
+        assert_eq!(said, NotShown::Other(words.into()));
+    }
     assert_eq!(
         why(ErrorCode::Forbidden, "forbidden"),
         NotShown::MayNotWrite

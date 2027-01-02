@@ -8,9 +8,10 @@
 //!   channel, from a device with a gateway connection. A person has one seat, so this leaves
 //!   the one they had; the same seat again changes nothing. Answers [`GameSeatResponse`].
 //!   `not_found`: no such channel for you, or no such game. `forbidden`: you may not write
-//!   there, or its community turned games off. `invalid_request`: a forum, no connection, or
-//!   overtaken: since asking, this device got up or you sat down again. `conflict`: the
-//!   channel is full.
+//!   there, its community turned games off, or the game is paused there (its program's app is
+//!   disabled in that community, which also ends every seat at it): `message` says which.
+//!   `invalid_request`: a forum, no connection, or overtaken: since asking, this device got up
+//!   or you sat down again. `conflict`: the channel is full.
 //! - `DELETE /v1/games/seat`: get up. `204`, also without a seat; a seat another device of
 //!   yours holds stays. It counts for every `PUT` this device sent before it, also one that
 //!   is still on its way.

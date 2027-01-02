@@ -252,7 +252,7 @@ that stays open.
 
 The console stays as it is. Beside it there's a second way, over the Agent Client Protocol (ACP):
 
-- **One line connects a computer:** `yapp-agent connect HOST/CODE-FINGERPRINT`, in the project's folder. It finds the AI tool, shows what it found, and asks once. The channel is still asked for, since the server doesn't say it with the code yet.
+- **One line connects a computer:** `yapp-agent connect HOST/CODE-FINGERPRINT`, in the project's folder. It finds the AI tool, shows what it found, and asks once. The channel is still asked for, since the server doesn't say it with the code yet. The server gives the agent's token for the code, so before that question. On a no, Ctrl+C or anything that goes wrong before the agent is set up, `connect` ends that token (`DELETE /v1/bot/token`), and says so if it couldn't.
 - **The token lies in the Mac's keychain,** and on a server in a file for its person alone. This changes point 8: with ACP the AI's commands run in a sandbox that reads neither, and a keychain keeps the token out of backups. A program that already runs as the owner can still get at it.
 - **The agent has a key pair of its own,** made there and kept beside the token. Its fingerprint is shown at the computer. Nothing signs with it yet, and the app doesn't show it yet, so nobody can compare it. The owner's fingerprint from the line is kept, and said to be unchecked: the server doesn't pass the owner's key on yet.
 - **Every order goes through one function** (`orders.rs`), which gets the bytes as they came. What it took last is written down before the AI hears it, so an order counts once, also after a restart. "This agent wants signatures" lies at the computer. The server can't change it.

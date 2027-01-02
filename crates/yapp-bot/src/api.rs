@@ -180,6 +180,14 @@ impl Client {
         self.get(&["me"]).await
     }
 
+    /// End the token this client has: for a computer whose person said no to the bot after all.
+    /// From then on the bot is silent, here too, until somebody makes it a new one. A server from
+    /// before this was there doesn't know it, and the token stays.
+    pub async fn give_up_token(&self) -> Result<()> {
+        let url = self.url(&["token"]);
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
     /// The workspace's members (`members:read`).
     pub async fn members(&self) -> Result<Vec<BotMemberDto>> {
         let r: BotMembersResponse = self.get(&["members"]).await?;
