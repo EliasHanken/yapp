@@ -36,6 +36,8 @@ struct Place {
     refuses: Option<&'static str>,
     /// Whoever holds the token, if they're gone.
     holder_gone: Option<UserDto>,
+    /// A new token takes this password.
+    password: Option<&'static str>,
     /// What still keeps the bot from playing once it's let in.
     behind: Option<CantPlay>,
     /// It does what the next so many changes of a room ask, and the answer never arrives.
@@ -68,6 +70,13 @@ impl Place {
         }
         if asked.path.ends_with("/token") {
             (self.changes).push((asked.method.clone(), asked.path.clone()));
+            if self
+                .password
+                .is_some_and(|right| !asked.body.contains(right))
+            {
+                let said = r#"{"error":{"code":"wrong_password","message":"-"}}"#;
+                return (403, said.into());
+            }
             let token = "made-up".to_owned();
             return json(&BotTokenResponse { token });
         }
@@ -114,6 +123,9 @@ fn music(scopes: &[&str]) -> InstallationDto {
         last_delivery: None,
         needs_newer_server: false,
         official: false,
+        needs_token: false,
+        sends_to: None,
+        games: Vec::new(),
         made_by: None,
     }
 }
@@ -169,6 +181,7 @@ fn general_as<'a>(
         changes: Vec::new(),
         refuses: None,
         holder_gone: None,
+        password: None,
         behind: None,
         loses: 0,
     }));
@@ -659,4 +672,46 @@ fn a_token_whose_holder_is_gone_says_who_and_leads_to_a_new_one(cx: &mut TestApp
     let told = ("POST".to_owned(), format!("/v1/installations/{app}/token"));
     assert_eq!(changes(&place), [told]);
     assert!(!tree(&mut o).has("Heading", OPENS), "back on Apps");
+}
+
+/// While the sheet asks for the password again, the page under it stays where it was.
+#[gpui::test]
+fn a_wrong_password_for_a_new_token_leaves_the_rooms_open(cx: &mut TestAppContext) {
+    let (mut o, place, _) = rooms(cx, &["voice:speak"]);
+    {
+        let mut place = place.lock().expect("whole");
+        place.holder_gone = Some(person("Ada"));
+        place.password = Some("right one");
+    }
+    asked_again(&mut o);
+    o.shell(|s, _, _| s.client.pretend_server_has_keys(true));
+    o.tab_to(NEW_TOKEN);
+    o.press("enter");
+    o.cx.run_until_parked();
+    let says = |o: &mut Opened<'_>, what: &str| {
+        for _ in 0..50 {
+            o.run_jobs();
+            let tree = tree(o);
+            if (tree.nodes.iter()).any(|n| n.label.as_deref().is_some_and(|l| l.contains(what))) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    };
+    o.cx.simulate_input("not it");
+    o.press("enter");
+    assert!(says(&mut o, "That password is wrong."));
+    let rooms_open = |o: &mut Opened<'_>| {
+        o.shell(|s, _, cx| {
+            s.run_panel()
+                .is_some_and(|p| p.read(cx).voice_rooms(cx).is_some())
+        })
+    };
+    assert!(rooms_open(&mut o));
+    o.cx.simulate_input("right one");
+    o.press("enter");
+    assert!(says(&mut o, "Copy token"));
+    assert!(!rooms_open(&mut o), "back on Apps");
+    assert_eq!(changes(&place).len(), 2);
 }

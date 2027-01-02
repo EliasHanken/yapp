@@ -24,6 +24,8 @@ pub mod ffi {
     unsafe extern "C++" {
         include!("livekit/playout_source.h");
 
+        type PlayoutProcessorSink = crate::playout_processing::ffi::PlayoutProcessorSink;
+
         type PlayoutSourceSlot;
 
         fn set(self: &PlayoutSourceSlot, source: Box<PlayoutSourceWrapper>) -> bool;
@@ -34,6 +36,11 @@ pub mod ffi {
         fn create_playout_mix() -> UniquePtr<PlayoutMix>;
         fn playout_source(self: &PlayoutMix) -> SharedPtr<PlayoutSourceSlot>;
         fn set_received(self: &PlayoutMix, received: bool);
+        fn add_voice(
+            self: &PlayoutMix,
+            source: Box<PlayoutSourceWrapper>,
+            processor: SharedPtr<PlayoutProcessorSink>,
+        );
         fn mix(self: &PlayoutMix, num_channels: usize) -> Vec<i16>;
     }
 

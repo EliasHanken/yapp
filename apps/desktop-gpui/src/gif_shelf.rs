@@ -36,6 +36,7 @@ use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
 use crate::ui::tooltip::Tips as _;
+use crate::ui::waiting::loading;
 
 pub(crate) use keyboard::{SendGif, StarGif};
 
@@ -570,6 +571,9 @@ impl Render for GifShelf {
                         let failed = matches!(&self.fetched, Remote::Failed(e) if *e == text);
                         let line = match failed {
                             true => problem(text, &t).text_color(c.muted),
+                            false if matches!(self.fetched, Remote::Loading) => {
+                                div().id("gifs-loading").child(loading(text, &t))
+                            }
                             false => note(text, &t),
                         };
                         line.px(Theme::space(1)).text_size(px(t.size.caption))

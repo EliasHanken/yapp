@@ -34,6 +34,7 @@ use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 use crate::ui::way_back::{self, GoBack, back_button, out_of};
 use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
@@ -527,12 +528,7 @@ impl Render for WelcomeSheet {
         let banner = self.banner(window, cx);
         let top = self.render_top(&title, cx);
         let body: Vec<AnyElement> = match &self.page {
-            Remote::Loading => vec![
-                div()
-                    .text_color(c.muted)
-                    .child("Loading…")
-                    .into_any_element(),
-            ],
+            Remote::Loading => vec![loading("Loading…", &t).into_any_element()],
             Remote::Failed(why) => vec![problem(why.clone(), &t).into_any_element()],
             Remote::Loaded(page) => self.render_page(page, cx),
         };

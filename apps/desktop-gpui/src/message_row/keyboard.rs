@@ -367,10 +367,11 @@ impl Shell {
         if super::model::more(&can).is_empty() {
             return;
         }
-        // The keys can't go to a link, so its rows are here when it's clear which one: last,
-        // as M, Down and Enter is a habit for the first row and mustn't open a site.
-        let link = self.only_link(&row);
-        let target = RowMenu::of_message(row.local_id, pane).with_link_last(link);
+        // The keys can't go to a link or a code block, so their rows are here: last, as M,
+        // Down and Enter is a habit for the first row and mustn't open a site.
+        let links = self.links_of(&row);
+        let target = RowMenu::of_message(row.local_id, pane).with_links_last(links);
+        let target = target.with_code(self.code_of(&row));
         self.row_menu.keyed(target, window, cx);
         cx.notify();
     }

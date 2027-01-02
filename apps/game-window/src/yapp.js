@@ -65,6 +65,10 @@
     say: (m, to = "all") => post({ say: { to: typeof to === "number" ? { seat: to } : to, m } }),
     // Only the newest counts: where I stand now.
     now: (m) => post({ now: { m } }),
+    // How it goes for whoever plays here, in a few words: yapp.score("4 of 6 tries"). It stands on
+    // their line in the channel, as what the game said, for everybody who reads it. 40 characters
+    // at most, and only the newest counts. Without words it goes away.
+    score: (text) => post({ score: { text: String(text ?? "") } }),
     // `ear(message, from)`: from a seat's number, "program", or "yapp" for a word of YAPP's own.
     // What came before the first `hear` waited, and comes first. {missed: true} from "yapp":
     // something is lost, so ask whoever leads how things are.

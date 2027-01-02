@@ -247,7 +247,8 @@ async fn an_older_cache_gains_sections_and_knows_when_you_were_last_there() {
     let before_sections = "DROP TABLE section_channels; DROP TABLE channel_sections;
          DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
-         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev; PRAGMA user_version = 37;";
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
+         ALTER TABLE messages DROP COLUMN agent_choice; PRAGMA user_version = 37;";
     let before_roles = "ALTER TABLE messages DROP COLUMN event;
          ALTER TABLE messages DROP COLUMN event_rev;
          ALTER TABLE workspaces DROP COLUMN standing; PRAGMA user_version = 35;";

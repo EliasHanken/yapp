@@ -77,6 +77,7 @@ impl Crowd {
             wants_panels: false,
             wants_later: false,
             wants_games_together: false,
+            wants_games_score: false,
             wants_live_lines: false,
         });
         self.hub.speaks_docs(conn);

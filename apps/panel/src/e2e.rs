@@ -29,7 +29,7 @@ use super::program::Program;
 use super::run::{Times, serve};
 use crate::{Output, http};
 
-const PW: &str = "pw-app-run-123";
+pub const PW: &str = "pw-app-run-123";
 const T: Duration = Duration::from_secs(20);
 /// How often to look whether the app is on again.
 const LOOK: Duration = Duration::from_millis(200);
@@ -80,7 +80,7 @@ impl Env {
         let manifest = json!({ "manifest": manifest });
         let app = ask(&http, &origin, "POST", &alice, "/v1/apps", manifest).await;
         let app: RegisterAppResponse = serde_json::from_value(app).unwrap();
-        let install = json!({ "app_id": app.app.id, "version": "1.0.0", "scopes": scopes });
+        let install = json!({ "app_id": app.app.id, "version": "1.0.0", "scopes": scopes, "proof": { "password": PW } });
         let path = format!("/v1/workspaces/{}/apps", s.ws_a);
         let app = ask(&http, &origin, "POST", &alice, &path, install).await;
 
@@ -147,10 +147,14 @@ impl Env {
     pub async fn start(&self, client: Client, link: Link) -> JoinHandle<Error> {
         let panel = Panel::in_folder(self.folder.path()).unwrap();
         let program = Program::find(panel.run, self.folder.path()).await.unwrap();
+        let game = match panel.game {
+            Some(run) => Some(Program::find(run, self.folder.path()).await.unwrap()),
+            None => None,
+        };
         let said = Arc::clone(&self.said);
         let out: Output = Arc::new(move |text| said.lock().unwrap().push(text));
         let (how, times) = ((panel.kind, panel.every), self.times);
-        tokio::spawn(async move { serve(client, program, how, &link, out, times).await })
+        tokio::spawn(async move { serve(client, (program, game), how, &link, out, times).await })
     }
 
     /// The words on Bob's page.
@@ -326,6 +330,43 @@ async fn the_program_never_runs_twice_at_the_same_moment(pool: PgPool) {
     running.abort();
 }
 
+/// The page shows what the game's program keeps, out of the same folder, and the game isn't let to
+/// any table until somebody names its app. Both end with the helper.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_helper_keeps_a_game_and_its_panel(pool: PgPool) {
+    let toml = "run = ['sh', 'panel.sh']\nevery = '10s'\n[game]\nrun = ['sh', 'game.sh']\n";
+    let page = format!("{PAGE} page \"$(cat best 2>/dev/null)\"");
+    let game = "trap 'echo saved > notes; exit' TERM; echo 'Mira 12' > best
+        while :; do sleep 0.05; done";
+    let files = [
+        ("panel.toml", toml),
+        ("panel.sh", page.as_str()),
+        ("game.sh", game),
+    ];
+    let widget = "[[widgets]]\nid = \"thursday\"\nslot = \"channel.panel\"\ntitle = \"Thursday\"\n";
+    let mut env = Env::with(pool, &["widgets", "games"], widget, &files).await;
+    env.times.game.not_there = LOOK;
+    let running = env.run().await;
+    eventually("the game's notes", async || {
+        env.wrote("best") == "Mira 12\n"
+    })
+    .await;
+    env.add(env.s.a_general, "shown").await;
+    env.shows(env.s.a_general, "Mira 12").await;
+    eventually("why it's at no table", async || {
+        env.said().contains("names the app in the game's note")
+    })
+    .await;
+    let path = format!("/v1/installations/{}/disable", env.app.installation.id);
+    let origin = origin(&env.srv);
+    ask(&env.http, &origin, "POST", &env.alice, &path, Value::Null).await;
+    eventually("it ends in its own time", async || {
+        env.wrote("notes") == "saved\n"
+    })
+    .await;
+    running.abort();
+}
+
 /// Each channel has a page of its own. One that's there when the helper starts isn't
 /// greeted, one that comes later is, once.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -478,7 +519,15 @@ async fn a_token_that_was_taken_back_ends_it(pool: PgPool) {
     env.shows(env.s.a_general, "Hi").await;
     let path = format!("/v1/installations/{}/token", env.app.installation.id);
     let origin = origin(&env.srv);
-    ask(&env.http, &origin, "POST", &env.alice, &path, Value::Null).await;
+    ask(
+        &env.http,
+        &origin,
+        "POST",
+        &env.alice,
+        &path,
+        json!({ "proof": { "password": PW } }),
+    )
+    .await;
     let ended = tokio::time::timeout(T, running).await.unwrap().unwrap();
     assert!(super::link::is_refused(&ended), "{ended}");
 }
@@ -497,7 +546,7 @@ async fn a_code_from_the_page_starts_a_panel(pool: PgPool) {
     std::fs::write(env.folder.path().join("maker"), env.s.alice.to_string()).unwrap();
     let (channel, at) = (env.s.a_general, origin(&env.srv));
     let path = format!("/v1/channels/{channel}/panels/make");
-    let mine = json!({ "name": "Mine" });
+    let mine = json!({ "name": "Mine", "proof": { "password": PW } });
     let made = ask(&env.http, &at, "POST", &env.alice, &path, mine).await;
     let made: MadePanelResponse = serde_json::from_value(made).unwrap();
     let key = PanelKey {

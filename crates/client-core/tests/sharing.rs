@@ -150,6 +150,8 @@ struct Placed {
     programs: Vec<Option<u64>>,
     /// Where your own shares are drawn, and how big, while the app shows them.
     previews: [Option<(PreviewSize, ShareFrames)>; 2],
+    /// Each time how many lines of yours somebody can use.
+    up_to: Vec<u32>,
     hung_up: bool,
     /// The call was last told to send no sound.
     muted: bool,
@@ -298,6 +300,10 @@ impl FakeCall {
 }
 
 impl Call for FakeCall {
+    fn share_up_to(&self, lines: u32) {
+        self.with(|c| c.up_to.push(lines));
+    }
+
     fn apply(&self, controls: CallControls) {
         self.with(|c| {
             c.opened += u32::from(c.muted && controls.send);

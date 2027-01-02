@@ -14,6 +14,7 @@ use super::shell_tests::game;
 use super::*;
 use crate::a11y_tree::tree;
 use crate::composer::ComposeTarget;
+use crate::form::testing::run_jobs_until;
 use crate::shell_fixture::{Opened, message, not_for_you, open, person, workspace};
 
 /// Studio's #games, where Ada asked for a game of Chess.
@@ -97,6 +98,7 @@ impl Asked<'_> {
             game: self.card.game.clone(),
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
             table: Some(self.table),
+            score: None,
         });
         let seats = seats.collect();
         let card = PlayCardDto {
@@ -392,10 +394,9 @@ fn play_without_a_place_costs_you_no_game(cx: &mut TestAppContext) {
         a.app.cx.run_until_parked();
         a.app.tab_to("Play Chess");
         a.app.press("enter");
-        a.app.run_jobs();
-        a.app.cx.run_until_parked();
         // No server answers here.
         let said = "You have no place there: the server didn't answer. Try again.";
+        (a.app).until(|s| s.toasts.showing().is_some_and(|(now, _)| now == said));
         assert_eq!(a.toast().as_deref(), Some(said), "{same}");
         let (shown, now, asked) = a.app.shell(move |s, _, _| {
             let asked = s.client.pretend_game_was_asked(game);
@@ -515,18 +516,20 @@ fn the_dialog_works_by_keyboard_and_says_who_sees_it(cx: &mut TestAppContext) {
     assert_eq!(chosen(&mut a).as_deref(), Some("2048, a board each"));
     // No server hears it: that's said, and what was chosen stays.
     a.app.cx.simulate_keystrokes("enter");
-    a.app.run_jobs();
     // The window under it says so of its own things too.
-    let failed = tree(a.app.cx);
-    let mut inside = failed.children_of(failed.one("Dialog"));
-    while let Some(node) = inside.pop() {
-        let said = node.role == "Alert";
-        inside.extend(failed.children_of(node));
-        if said {
-            break;
+    let says_so = |cx: &mut gpui::VisualTestContext| {
+        let now = tree(cx);
+        let mut inside = now.children_of(now.one("Dialog"));
+        while let Some(node) = inside.pop() {
+            if node.role == "Alert" {
+                return true;
+            }
+            inside.extend(now.children_of(node));
         }
-        assert!(!inside.is_empty(), "nothing says so: {:#?}", failed.nodes);
-    }
+        false
+    };
+    let said = run_jobs_until(&a.app.rt, a.app.cx, says_so);
+    assert!(said, "nothing says so: {:#?}", tree(a.app.cx).nodes);
     assert_eq!(chosen(&mut a).as_deref(), Some("2048, a board each"));
     a.app.cx.simulate_keystrokes("escape");
     a.app.cx.run_until_parked();
@@ -576,11 +579,8 @@ fn once_the_chosen_game_is_gone_nothing_is_chosen(cx: &mut TestAppContext) {
     a.app.cx.simulate_keystrokes("down");
     assert!(on(&mut a).is_some(), "yours to choose");
     a.app.cx.simulate_keystrokes("enter");
-    a.app.run_jobs();
-    assert!(
-        tree(a.app.cx).with_role("Alert").len() > said,
-        "now it asked"
-    );
+    let asked = |cx: &mut gpui::VisualTestContext| tree(cx).with_role("Alert").len() > said;
+    assert!(run_jobs_until(&a.app.rt, a.app.cx, asked), "now it asked");
 }
 
 #[gpui::test]

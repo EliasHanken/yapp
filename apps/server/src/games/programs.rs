@@ -12,11 +12,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tokio::time::Instant;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{AppId, ProgramTableId, UserId};
+use yapp_domain::{AppId, GameId, ProgramTableId, UserId};
 
 use super::players;
 use super::tables::{Program, ProgramOver, Whose};
@@ -28,6 +28,13 @@ use crate::error::AppError;
 /// How many players a program is asked to forget before it has said so of any: those it was to
 /// forget first.
 const FORGETS_AT_ONCE: usize = 100;
+
+/// The games that whoever runs the server gave `app` as their program, by id.
+pub(crate) async fn games_of(db: impl PgExecutor<'_>, app: AppId) -> Result<Vec<GameId>, AppError> {
+    let named = sqlx::query_scalar("SELECT id FROM games WHERE app_id = $1 ORDER BY id");
+    let named: Vec<Uuid> = named.bind(app.as_uuid()).fetch_all(db).await?;
+    Ok(named.into_iter().map(GameId::from_uuid).collect())
+}
 
 /// Whether whoever runs the server named `app` as the program of any game.
 async fn has_a_game(pool: &PgPool, app: AppId) -> Result<bool, AppError> {

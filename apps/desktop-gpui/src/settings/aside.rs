@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, Context, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, px,
+    Styled as _, px,
 };
 
 use super::check::Check;
@@ -14,6 +14,7 @@ use super::{SettingsPanel, SettingsTab, section};
 use crate::remote::Remote;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// What the card is called, on the page and in the search.
 pub(crate) const NAME: &str = "Talking aside";
@@ -91,7 +92,7 @@ impl SettingsPanel {
         let t = self.theme;
         let card = section(&t, NAME);
         let card = match self.privacy.aside.as_ref()? {
-            Remote::Loading => card.child(div().text_color(t.colors.muted).child("Loading…")),
+            Remote::Loading => card.child(loading("Loading…", &t)),
             Remote::Failed(why) => card.child(load_failed(
                 why.clone(),
                 retry_button("aside-retry", &t)

@@ -29,8 +29,8 @@ use crate::ui::focus::{reachable, says_disabled};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
-use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// The widest a poll card gets, so its bars read as a chart.
 const CARD_WIDTH: f32 = 420.0;
@@ -165,7 +165,10 @@ impl Shell {
                 .child(footer)
                 .children(
                     match voters {
-                        Some(Voters::Loading) => Some(note("Loading who voted…", &t)),
+                        Some(Voters::Loading) => {
+                            let coming = loading("Loading who voted…", &t);
+                            Some(div().id("poll-voters-coming").child(coming))
+                        }
                         Some(Voters::Failed(why)) => {
                             Some(problem(why.clone(), &t).text_color(c.muted))
                         }

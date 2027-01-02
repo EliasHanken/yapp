@@ -43,7 +43,13 @@ pub fn check_row(
         .hover(|s| s.text_color(c.text))
         .focus_visible(|s| s.bg(c.hover))
         .child(check_box(t, checked))
-        .child(label)
+        .child(
+            div()
+                .debug_selector(|| "check-row-label".to_owned())
+                // As wide as what's left beside the box, so long words wrap.
+                .min_w_0()
+                .child(label),
+        )
         .takes_found_keys()
 }
 
@@ -95,5 +101,22 @@ mod tests {
             assert_eq!(row.label.as_deref(), Some("Also send to #general"));
             assert_eq!(row.toggled.as_deref(), Some(said), "on: {on}");
         }
+    }
+
+    struct Narrow;
+
+    impl Render for Narrow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let label = "Show cards for GitHub links in The Tin Kettle Club of Lower Mossgate";
+            let row = check_row("cards", label, true, &Theme::load(false));
+            div().flex().flex_col().w(px(240.0)).child(row)
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_label_wraps_instead_of_running_out(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Narrow);
+        let label = cx.debug_bounds("check-row-label").expect("drawn");
+        assert!(label.right() <= px(240.0), "{label:?}");
     }
 }

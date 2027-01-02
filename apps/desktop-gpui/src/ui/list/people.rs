@@ -565,7 +565,7 @@ impl<'a> Person<'a> {
                 let id = SharedString::from(format!("doing-{}", self.user.id));
                 let word = doing.map_or_else(SharedString::default, |doing| doing.word);
                 let says = !word.is_empty();
-                row.end(turning(id, word), says)
+                row.end(turning(id, word).at_the_right(), says)
             }
             None => row,
         };

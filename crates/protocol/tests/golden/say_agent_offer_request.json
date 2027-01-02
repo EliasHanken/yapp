@@ -1,0 +1,33 @@
+{
+  "channel": "00000000-0000-0000-0000-000000000003",
+  "computer": "Mac mini",
+  "deep_model": "opus",
+  "models": [
+    {
+      "efforts": [
+        {
+          "id": "low",
+          "name": "Low"
+        },
+        {
+          "id": "high",
+          "name": "High"
+        }
+      ],
+      "id": "opus",
+      "name": "Opus",
+      "usual_effort": "high"
+    },
+    {
+      "id": "haiku",
+      "name": "Haiku"
+    }
+  ],
+  "quick_model": "haiku",
+  "usual_model": "opus",
+  "ways": [
+    "ask",
+    "plan",
+    "build"
+  ]
+}

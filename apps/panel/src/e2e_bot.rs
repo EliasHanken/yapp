@@ -10,7 +10,7 @@ use yapp_client_core::ClientHandle;
 use yapp_protocol::making::MadeBotResponse;
 
 use super::computer::Computer;
-use super::e2e::{Env, ask, eventually, origin, sign_in, told};
+use super::e2e::{Env, PW, ask, eventually, origin, sign_in, told};
 use super::link::Folder;
 
 const COMMAND: &str = "[[commands]]\nname = \"plants\"\ndescription = \"Who needs water\"\n";
@@ -138,7 +138,7 @@ async fn a_bot_yapp_made_is_its_makers_until_its_open(pool: PgPool) {
     let env = Env::with(pool, &["messages:write"], "", &EXAMPLE).await;
     let (channel, at) = (env.s.a_general, origin(&env.srv));
     let path = format!("/v1/channels/{channel}/bots/make");
-    let plants = json!({ "name": "Plants", "writes": true });
+    let plants = json!({ "name": "Plants", "writes": true, "proof": { "password": PW } });
     let made = ask(&env.http, &at, "POST", &env.alice, &path, plants).await;
     let made: MadeBotResponse = serde_json::from_value(made).unwrap();
     assert_eq!(made.command, "plants");

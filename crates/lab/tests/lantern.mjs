@@ -6,10 +6,10 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../examples/lantern/${name}`, import.meta.url), "utf8");
-const names = "{ WORDS, TRIES, judge, dayOf, dateOf, wordOf, result, known, Round, Memory }";
+const names = "{ WORDS, TRIES, judge, dayOf, dateOf, wordOf, result, goes, known, Round, Memory }";
 const load = (rules) =>
   vm.runInThisContext(`(() => {${read("words.js")}\n${rules}\nreturn ${names};})()`);
-const { WORDS, TRIES, judge, dayOf, dateOf, wordOf, result, known, Round, Memory } = load(
+const { WORDS, TRIES, judge, dayOf, dateOf, wordOf, result, goes, known, Round, Memory } = load(
   read("rules.js"),
 );
 
@@ -57,6 +57,13 @@ assert.deepEqual([six.guess("crane"), six.guess("candle")], [false, true]);
 assert.equal(result(round), "Lantern 16 X/6");
 const quick = new Round("crane", morning, ["stone", "crane"]);
 assert.equal(result(quick), "Lantern 16 2/6");
+
+// What friends read of it: how far, and nothing of the word or of practice.
+assert.equal(goes(new Round("crane", morning)), "");
+assert.equal(goes(new Round("crane", null, ["stone"])), "");
+assert.equal(goes(new Round("crane", morning, ["stone"])), "1 of 6 tries");
+assert.equal(goes(quick), "Found in 2 of 6");
+assert.equal(goes(round), "Not found today");
 
 // What's kept comes back, the day's beside the practice one.
 const kept = new Map();
