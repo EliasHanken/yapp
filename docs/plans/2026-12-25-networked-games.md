@@ -297,8 +297,15 @@ name the program can learn. So Ada sits at the table only after the question, an
 
 **As built** (#698), stricter than the above in four places:
 - **The program gets a seat and, after a yes, a number. Never a name.** Who has one is for the server to fill in, in panels
-  (#699). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
+  (#699, below). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
   name on. A yes brings no names to the pages either (section 9.1).
+- **In panels, as built** (#699): the program writes the number where a person's id goes, in a row, among people or for who a
+  button is pressed for. The server keeps the page as it's written and puts the person there each time somebody reads it, so
+  the program never gets a name back. It does that for the numbers of that app in that community, and only for somebody who
+  can read that channel, and who said yes in an app whose question says that a panel may name them (`games.names.v1`). Anybody
+  else, and whoever took it back, reads as "Someone else" in a row, and as somebody not in the channel among people. As
+  somebody takes it back, whoever has such a page open is told to read it anew. Not in messages yet. **A press on a panel tells the program who
+  pressed,** as on every panel: beside their own row, that's the number and the name together. The question says so.
 - **But for a page that comes with the server** (chess): there page, program and server are one party, so the page shows
   who sits there, as in a game without a program. The program still hears seats and numbers alone. The app says
   which package the open window plays, and the server compares it with the page in its own program each time it would
@@ -615,15 +622,17 @@ The question, word for word, as built (#699). It asks for less than was planned:
 
 > **May Small Blocks know you again next time?**
 > Small Blocks is made by Bo. Tove added its program here, and YAPP doesn't run it. It can keep what it's told, and whoever
-> runs it could work out who you are if they see you play. If you say yes, it gets a number that stands for you in this
-> community. What it keeps for you is there again on your other computers. Either way it gets what you do in the game, and
-> never your name, picture or address.
+> runs it could work out who you are if they see you play, or read your name on its panel. If you say yes, it gets a number
+> that stands for you in this community. What it keeps for you is there again on your other computers, and its panel may show
+> your name, such as in a list of the best: YAPP puts it there. From the game the program gets what you do in
+> it, and never your name, picture or address. If you press a button on that panel, the program is told who you are.
 > **[ Yes, know me ]  [ Play as a guest ]**  Not now
 > *As a guest you're somebody new each time.*
 
 - **For a game that comes with YAPP:** "Chess comes with YAPP and its program runs on this server. If you say yes, it gets a
-  number that stands for you in this community, and what it keeps for you is there again on your other computers. Its
-  program never gets your name, picture or address."
+  number that stands for you in this community, what it keeps for you is there again on your other computers, and its panel may
+  show your name, such as in a list of the best. From the game its program never gets your name, picture or address. If
+  you press a button on that panel, the program is told who you are."
 - **Where its bot may read messages,** one more line: "Its bot can also read messages in the channels it's in."
 - **It comes as you press Play in a channel,** once for a program in a community, and nothing runs before the answer. *Just
   me* asks nothing, and in a conversation everybody is a guest.
@@ -640,7 +649,7 @@ left, and since when; and in the game's list while you play. **Forget me here** 
 
 > **Should Small Blocks forget you in Kitchen?**
 > You get up from its table, and a game that's going on may count as lost. Small Blocks is asked to delete what it has about
-> you here. YAPP can't check that it does. If you play again, you start as somebody new.
+> you here. YAPP can't check that it does. Its panel doesn't show your name any more. If you play again, you start as somebody new.
 
 For YAPP's own games the third sentence isn't there. The game's window closes, and what it kept on this computer goes.
 
