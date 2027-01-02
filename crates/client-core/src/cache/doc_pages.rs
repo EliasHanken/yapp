@@ -275,7 +275,8 @@ mod tests {
             cache.keep_doc_page(page.clone(), true).await.unwrap();
         }
         let listed = cache.kept_docs(there).unwrap();
-        assert_eq!(listed, [other.doc.clone()], "each workspace has its own");
+        let its_own = std::slice::from_ref(&other.doc);
+        assert_eq!(listed, its_own, "each workspace has its own");
         let mut of = cache.workspaces_of_doc_pages().unwrap();
         of.sort();
         let mut both = vec![here, there];
