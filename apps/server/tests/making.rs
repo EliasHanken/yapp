@@ -14,7 +14,7 @@ use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
-use yapp_domain::{ChannelId, InstallationId, UserId};
+use yapp_domain::{ChannelId, GameId, InstallationId, UserId};
 use yapp_protocol::apps::{
     InstallAppResponse, InstallationDto, ListAppsResponse, ListInstallationsResponse,
     WorkspaceAppsResponse,
@@ -148,6 +148,13 @@ impl Making {
         assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
         let there: InstallAppResponse = r.json().await.unwrap();
         (carol, there.installation.id)
+    }
+
+    /// `games` are what they were shown.
+    async fn lets_run(&self, token: &str, id: InstallationId, games: &[GameId]) -> Response {
+        let path = format!("/v1/installations/{id}/games");
+        let shown = json!({ "games": games });
+        self.c.post_json(token, &path, &shown).await
     }
 
     async fn let_write(&self, token: &str, id: InstallationId) -> Response {
@@ -736,45 +743,59 @@ async fn whoever_manages_apps_can_let_it_run_the_game_that_names_it(pool: PgPool
     let m = Making::new(pool).await;
     let made = m.thursday(&m.bob).await;
     let id = made.installation_id;
-    let lets = async |token: &str, id| m.c.act(token, id, "games").await;
-    let r = lets(&m.alice, id).await;
+    let r = m.lets_run(&m.alice, id, &[]).await;
     assert_eq!(r.status(), StatusCode::CONFLICT, "no game names it");
     let app = m.c.installation(&m.alice, id).await;
     assert!(app.games.is_empty());
 
-    for name in ["Pong", "Lantern"] {
-        sqlx::query(
-            "INSERT INTO games (id, name, maker, version, licence, kind, by_keyboard, package, \
-                 size, digest, app_id) \
-             VALUES ($1, $2, 'Ada', '1', 'MIT', 'web', true, $1, 1, $3, $4)",
-        )
-        .bind(uuid::Uuid::now_v7())
-        .bind(name)
-        .bind("0f".repeat(32))
-        .bind(app.app_id.as_uuid())
-        .execute(&m.c.pool)
-        .await
-        .unwrap();
-    }
+    let pong = m.c.names(app.app_id, "Pong").await;
+    let lantern = m.c.names(app.app_id, "Lantern").await;
+    let both = [pong, lantern];
     let app = m.c.installation(&m.alice, id).await;
-    let games: Vec<&str> = app.games.iter().map(|name| name.as_str()).collect();
+    let games: Vec<&str> = app.games.iter().map(|game| game.name.as_str()).collect();
     assert_eq!(games, ["Lantern", "Pong"]);
     assert_eq!(app.scopes, ["widgets"], "being named gives it nothing");
 
     let carol = m.c.login("carol").await;
-    assert_eq!(lets(&carol, id).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        m.lets_run(&carol, id, &both).await.status(),
+        StatusCode::NOT_FOUND
+    );
     m.role(m.c.s.bob, "member").await;
-    let r = lets(&m.bob, id).await;
+    let r = m.lets_run(&m.bob, id, &both).await;
     assert_eq!(
         r.status(),
         StatusCode::FORBIDDEN,
         "its maker, who manages nothing"
     );
-    let r = lets(&m.alice, id).await;
+    let r = m.lets_run(&m.alice, id, &both).await;
     assert_eq!(r.status(), StatusCode::OK);
     let app: InstallationDto = r.json().await.unwrap();
     assert_eq!(app.scopes, ["games", "widgets"]);
     assert_eq!((app.version.as_str(), app.pending_upgrade), ("1.1.0", None));
+}
+
+/// The card was read with Lantern, and a second game names the app before the press.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_yes_counts_only_for_the_games_that_were_shown(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let id = m.thursday(&m.alice).await.installation_id;
+    let app = m.c.installation(&m.alice, id).await.app_id;
+    let lantern = m.c.names(app, "Lantern").await;
+    let pong = m.c.names(app, "Pong").await;
+    for shown in [
+        &[lantern][..],
+        &[],
+        &[lantern, lantern],
+        &[lantern, pong, GameId::new()],
+    ] {
+        let r = m.lets_run(&m.alice, id, shown).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert!(r.text().await.unwrap().contains("look again at which"));
+    }
+    assert_eq!(m.c.installation(&m.alice, id).await.scopes, ["widgets"]);
+    let r = m.lets_run(&m.alice, id, &[pong, lantern]).await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 /// What it asks for is asked of everyone who has it, so that's for whoever made it.
@@ -783,9 +804,13 @@ async fn elsewhere_nobody_changes_someone_elses_app(pool: PgPool) {
     let m = Making::new(pool).await;
     let made = m.thursday(&m.alice).await;
     let app = m.c.installation(&m.alice, made.installation_id).await;
+    let game = m.c.names(app.app_id, "Lantern").await;
     let (carol, there) = m.elsewhere(&m.alice, &app).await;
     for (who, id) in [(&carol, there), (&m.bob, made.installation_id)] {
         let r = m.let_write(who, id).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert!(r.text().await.unwrap().contains("only whoever made it"));
+        let r = m.lets_run(who, id, &[game]).await;
         assert_eq!(r.status(), StatusCode::CONFLICT);
         assert!(r.text().await.unwrap().contains("only whoever made it"));
     }

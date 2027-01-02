@@ -570,7 +570,11 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         ("POST", app_at("/token"), Json(json!({ "proof": proof }))),
         ("POST", app_at("/test-event"), None),
         ("POST", format!("/v1/installations/{served}/writes"), None),
-        ("POST", format!("/v1/installations/{served}/games"), None),
+        (
+            "POST",
+            format!("/v1/installations/{served}/games"),
+            Json(json!({ "games": [served] })),
+        ),
         (
             "POST",
             channel("/panels/make"),

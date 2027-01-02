@@ -10,7 +10,7 @@ use time::macros::datetime;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::{
-    AppActionDto, AppDto, Approval, DeliveryDto, InstallationDto, PendingUpgradeDto,
+    AppActionDto, AppDto, AppGameDto, Approval, DeliveryDto, InstallationDto, PendingUpgradeDto,
 };
 use yapp_protocol::http::UserDto;
 use yapp_protocol::official::OfficialAppsResponse;
@@ -562,7 +562,10 @@ fn an_app_a_game_names_is_let_run_it(cx: &mut TestAppContext) {
     });
     let boxes = |cx: &mut gpui::VisualTestContext, games: &[&str], scopes: &[&str]| {
         view.update(cx, |p, cx| {
-            let label = |name: &&str| yapp_domain::GameLabel::parse(name).unwrap();
+            let label = |name: &&str| AppGameDto {
+                id: yapp_domain::GameId::new(),
+                name: yapp_domain::GameLabel::parse(name).unwrap(),
+            };
             let made = InstallationDto {
                 made_by: Some(UserId::new()),
                 games: games.iter().map(label).collect(),
@@ -590,6 +593,13 @@ fn an_app_a_game_names_is_let_run_it(cx: &mut TestAppContext) {
         boxes(cx, &["Lantern", "Pong"], &["widgets"]),
         is(two, "False")
     );
+    // A yes to five is a yes to each, so none is only counted.
+    let five = ["Chess", "Go", "Lantern", "Pong", "Snow"];
+    let said = "Run Chess, Go, Lantern, Pong and Snow, and hear what people do in them";
+    assert_eq!(boxes(cx, &five, &["widgets"]), is(said, "False"));
+    let tree = a11y_tree::tree(cx);
+    let about = tree.labelled(said).description.as_deref();
+    assert_eq!(about, Some("Also games that name it later."));
 }
 
 #[test]
@@ -732,6 +742,10 @@ fn asking(cx: &mut TestAppContext, listed: InstallationDto) -> Asking<'_> {
                 let made = serde_json::json!({"app": app, "webhook_secret": "yapp_whsec_not-real"});
                 (201, made.to_string())
             }
+            (_, path) if path.ends_with("/games") => (
+                409,
+                r#"{"error":{"code":"conflict","message":"look again at which"}}"#.to_owned(),
+            ),
             _ if body["proof"]["password"] != "right" => (
                 403,
                 r#"{"error":{"code":"wrong_password","message":"-"}}"#.to_owned(),
@@ -799,6 +813,29 @@ impl Asking<'_> {
         let last = |path: &String| path.rsplit('/').next().unwrap_or_default().to_owned();
         sent.iter().map(|(path, _)| last(path)).collect()
     }
+}
+
+/// The games it says yes to are those on the card, and a no of the server's is said there.
+#[gpui::test]
+fn the_box_for_games_sends_which_it_named(cx: &mut TestAppContext) {
+    let game = AppGameDto {
+        id: yapp_domain::GameId::new(),
+        name: yapp_domain::GameLabel::parse("Lantern").unwrap(),
+    };
+    let made = InstallationDto {
+        made_by: Some(UserId::new()),
+        games: vec![game.clone()],
+        ..poll()
+    };
+    let mut o = asking(cx, made.clone());
+    (o.view).update(o.cx, |p, cx| p.let_run_its_games(&made, cx));
+    o.until(|p| p.notice.is_some());
+    let sent = o.sent.lock().unwrap().clone();
+    let path = format!("/v1/installations/{}/games", made.id);
+    assert_eq!(sent, [(path, serde_json::json!({ "games": [game.id] }))]);
+    let notice = o.view.read_with(o.cx, |p, _| p.notice.clone());
+    let why = notice.unwrap().unwrap_err();
+    assert!(why.to_lowercase().contains("look again at which"), "{why}");
 }
 
 /// Registering it worked and the password was wrong: it isn't registered again, and its webhook

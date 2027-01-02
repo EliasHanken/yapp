@@ -7,8 +7,7 @@ use gpui::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::GameLabel;
-use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::apps::{AppGameDto, InstallationDto};
 
 use super::handover::Handover;
 use super::making::WRITES;
@@ -16,9 +15,10 @@ use super::review::{Asked, Change, Review, Target};
 use super::status::{State, delivery_line};
 use super::{AppsPage, Kind, kind_of, runs_its_games, writes};
 use crate::app_scopes::scope_meaning;
+use crate::dm_requests::and_list;
 use crate::icons::Icon;
 use crate::remote::Remote;
-use crate::room_row::all_of;
+use crate::settings::drawn_helper_text;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
 use crate::ui::check_box::check_row;
@@ -32,11 +32,18 @@ use crate::voice_rooms;
 
 /// The box that makes an app the program of `games`, which name it as that: what it may do then,
 /// and what it hears.
-pub(super) fn runs(games: &[GameLabel]) -> String {
-    let names: Vec<String> = games.iter().map(|name| name.as_str().to_owned()).collect();
-    let there = if names.len() == 1 { "it" } else { "them" };
-    format!("Run {}, and hear what people do in {there}", all_of(&names))
+pub(super) fn runs(games: &[AppGameDto]) -> String {
+    let there = if games.len() == 1 { "it" } else { "them" };
+    format!("Run {}, and hear what people do in {there}", named(games))
 }
+
+/// All of `games`, by name: none of them is only counted, since it's a yes to each.
+pub(super) fn named(games: &[AppGameDto]) -> String {
+    and_list(games.iter().map(|game| game.name.as_str()).collect())
+}
+
+/// Under that box: the yes is to the app, so it holds for these too.
+pub(super) const LATER_TOO: &str = "Also games that name it later.";
 
 /// What making your own is, wherever it's offered.
 pub(crate) const MAKE_YOUR_OWN: &str =
@@ -359,8 +366,11 @@ impl AppsPage {
                 }),
             )
             .children((!i.games.is_empty()).then(|| {
-                check_row(("apps-games", ix), runs(&i.games), runs_its_games(i), &t)
-                    .on_click(cx.listener(move |this, _, _, cx| this.let_run_its_games(&run, cx)))
+                let row = check_row(("apps-games", ix), runs(&i.games), runs_its_games(i), &t)
+                    .aria_description(LATER_TOO)
+                    .on_click(cx.listener(move |this, _, _, cx| this.let_run_its_games(&run, cx)));
+                let later = drawn_helper_text(LATER_TOO, &t).pl(Theme::space(7));
+                div().flex().flex_col().child(row).child(later)
             }))
             .children((is_game && i.enabled).then(|| {
                 let does = format!(

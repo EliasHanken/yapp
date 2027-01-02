@@ -21,7 +21,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Scope};
 use yapp_domain::{
-    AppId, ChannelId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
+    AppId, ChannelId, GameId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
 };
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::http::AuditAction;
@@ -42,7 +42,7 @@ use crate::authz::{self, readable_predicate};
 use crate::channel_access::reach::Moved;
 use crate::channel_members;
 use crate::error::AppError;
-use crate::games::programs::has_a_game;
+use crate::games::programs::games_of;
 use crate::standing;
 use crate::two_factor::Key;
 
@@ -386,12 +386,12 @@ async fn use_code(
 }
 
 /// What a made app can be let do once it's there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Lets {
     /// Write messages in the chat.
     Write,
-    /// Be the program of the games that name it.
-    RunItsGames,
+    /// Be the program of the games that name it, which whoever says so was shown.
+    RunItsGames(Vec<GameId>),
 }
 
 /// `POST /v1/installations/{id}/writes` and `/games`: a made app's bot may do that from now on.
@@ -428,13 +428,22 @@ async fn let_it(
     }
     let scope = match lets {
         Lets::Write => Scope::MessagesWrite,
-        // Not ahead of time: it would hold also for a game nobody here thought of.
-        Lets::RunItsGames if !has_a_game(&mut *tx, app.id).await? => {
-            return Err(AppError::Conflict(
-                "no game here names this app as its program",
-            ));
+        Lets::RunItsGames(mut shown) => {
+            // None can name it meanwhile: that waits for the app, which is locked.
+            let games = games_of(&mut *tx, app.id).await?;
+            if games.is_empty() {
+                return Err(AppError::Conflict(
+                    "no game here names this app as its program",
+                ));
+            }
+            shown.sort_unstable();
+            if shown != games {
+                return Err(AppError::Conflict(
+                    "other games name this app as their program by now: look again at which",
+                ));
+            }
+            Scope::Games
         }
-        Lets::RunItsGames => Scope::Games,
     };
     let latest = installs::latest_version(&mut tx, app.id).await?;
     if latest.id != row.version_id {

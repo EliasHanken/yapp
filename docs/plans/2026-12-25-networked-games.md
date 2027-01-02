@@ -434,8 +434,10 @@ run = ["python3", "game.py"]
   Started again, after 1 s and up to a minute if it goes on stopping, it hears every table anew.
 - **When all stops,** its input closes, and on Mac and Linux it gets the system's sign too. It has 3 seconds to save.
 - **The right `games` for an app made in YAPP:** once a game names the app, its card on the page Apps has a box, "**Run
-  Lantern, and hear what people do in it**", for whoever may approve apps (`POST /v1/installations/{id}/games`). Without a
-  game that names it there's no box, and the server refuses. To take it back the app is uninstalled, as with its other box.
+  Lantern, and hear what people do in it**", for whoever may approve apps (`POST /v1/installations/{id}/games`). It names
+  every game, and the app sends which it named: if others name the app by then, the server refuses and they look again. The
+  yes is to the app, so it holds for games that name it later too, and the card says so. Without a game that names it there's
+  no box, and the server refuses. To take it back the app is uninstalled, as with its other box.
 - **Not yet:** starting both from YAPP itself (which asks before it starts a
   program, and knows of one), a game without a panel, and the new name.
 
