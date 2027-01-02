@@ -5,10 +5,11 @@ use gpui::{TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
 use yapp_client_core::call::Speaker;
 use yapp_domain::{ChannelId, Role};
+use yapp_protocol::agent_offer::AgentWay;
 use yapp_protocol::http::MessageDto;
 
 use super::{May, TIME_IN_CALL, is_still, watch};
-use crate::ai_field::made_up::agent;
+use crate::ai_field::made_up::{agent, offering};
 use crate::attachments::LocalFile;
 use crate::gallery::testing::image;
 use crate::moving_picture::testing::gif_file;
@@ -112,6 +113,24 @@ fn the_ai_field_and_the_ball(cx: &mut TestAppContext) {
     is_still(o.cx, "an agent at work", &at_work);
     works(&mut o, false);
     is_still(o.cx, "an agent that's done", &[]);
+}
+
+/// With what there is to choose in it: the pill of Ask, Plan and Build rests where it came to.
+#[gpui::test]
+fn the_ai_field_with_its_ways(cx: &mut TestAppContext) {
+    let (mut o, general) = chat(cx);
+    o.shell(|s, window, cx| {
+        s.client.pretend_server_agents_ways(true);
+        let atlas = agent("Atlas", s.client.user_id(), true);
+        s.pretend_agents(vec![offering(atlas, general)], cx);
+        s.turn_to_ai(true, window, cx);
+    });
+    is_still(o.cx, "Ask, Plan and Build", &[]);
+    assert!(o.cx.debug_bounds("way-plan").is_some());
+    o.shell(|s, _, cx| s.choose_way(AgentWay::Plan, cx));
+    is_still(o.cx, "the AI field at Plan", &[]);
+    o.cx.simulate_keystrokes("h e l l o");
+    is_still(o.cx, "a plan that's being asked for", &[]);
 }
 
 #[gpui::test]
