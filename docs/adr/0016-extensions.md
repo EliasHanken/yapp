@@ -51,7 +51,8 @@ details later slices build on, so they can be built in parallel without guessing
 4. **Approval is all or nothing, and of what the admin saw.** The install request carries
    the manifest version and the exact scope list the admin was shown; the server refuses
    it (`409 manifest_changed`) if either differs from the app's current version, so an
-   upgrade landing between review and approval can't be approved unseen. Partial approval
+   upgrade landing between review and approval can't be approved unseen. What the app asks
+   people a yes for counts the same (amendment of 2026-12-28). Partial approval
    (some scopes, not others) is not in M3.
 5. **The bot is a user row of kind `bot`** (`users.kind`, `person` by default), created
    by the install and owned by that one installation. Its display name is the manifest's
@@ -810,9 +811,10 @@ let people follow a log as it's written, on a sheet of a panel's page.
 ## Amendment 2026-12-28: a bot asks, a person says yes
 
 **Decided. Built so far:** the card's types and its fingerprint (`yapp_protocol::asks`), the manifest's scope and actions, and
-the whole of the server's side. No app shows the card yet, so no bot is told that it can ask (`asks.v1`). From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
-2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't write it before the code,
-with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
+the whole of the server's side. No app shows the card yet, so asking is switched off: the server refuses a new ask
+(`503`), and tells no bot that it can ask (`asks.v1`). From the [plan](../plans/2026-12-26-needs-your-yes.md)
+(approved by the founder, 2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't
+write it before the code, with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
 approved plan or changes it. The founder said yes to all of those on 2026-12-30.
 
 A bot shows one exact thing it wants to do. Someone who may says Yes or No. A Yes counts once, for exactly what was
@@ -826,8 +828,7 @@ that it did.
   A manifest whose `host_api` ends before 1.2, such as `~1.1` or `<1.2`, doesn't fit any more: it's refused. An app
   that is installed with one loses its commands and panels until its developer uploads another version; its bot goes on
   otherwise. With `^1` nothing changes.
-  The scope needs `messages:write` with it. Until an approval names the actions too, the server takes no manifest that
-  asks for it **(new, 2027-01-01)**: else a list that nobody was shown would count as approved.
+  The scope needs `messages:write` with it.
 - **An agent never gets `asks`** ([ADR-0022](0022-agents.md)), whoever would allow it. An agent's command runs on
   somebody's own computer, and here any admin may say yes, in front of the whole channel. So an agent has
   [a question of its own](../plans/2026-12-29-agents-server.md#endpoints): only its owner sees the command and can say
@@ -839,6 +840,11 @@ that it did.
   change unseen. **The action is on the card**, by its id and by its title as the admin approved it
   **(new, 2027-01-01)**: the bot picks what it does by the action, so whoever says yes has to see which one it is. The
   server puts both there, never the bot, and the app says the title in YAPP's own words.
+- **An approval names the actions**, each by its id and title, beside the version and the scopes, at installing as well
+  as for a version that waits **(new, 2027-01-01)**. What counts is what the admin saw. One that names others is
+  refused, by any letter. So is one that names none though the app has some: that's an app from before the actions, which
+  can't show them, and it's told to update. If the server itself can't read all of a version, which a newer one stored,
+  nobody can approve it, and the app says so for a waiting version too.
 - **Where the bot may post**, in a channel of its workspace, and not in a forum. If nobody who may answer reads that
   channel, the ask is refused and says so.
 - **At most** 3 open and 20 a day for each app and channel, and 10 open for each app in a workspace. They're counted
@@ -991,8 +997,13 @@ the app. Pausing, killing, uninstalling and a new version hold the app and then 
 - `does` and `exactly` are types with one kind each, so that a machine's card, or something the server does itself,
   can come later. Each gets a look of its own.
 - An older server refuses a manifest with `asks` or `[[actions]]`. A bot looks in `features` of `GET /v1/bot/me`
-  first, and never does the thing without a yes. The server doesn't list `asks.v1` there before an app can show the
-  card.
+  first, and never does the thing without a yes.
+- **One switch for asking, off for now** (2027-01-01): `asks` in the server's `Config`. Off, `POST …/asks` is refused
+  and `asks.v1` isn't in that list. It's for us and not for who runs a server, so there's no flag: the card in the app
+  turns it on for every server. Only a new ask hangs on it: one sent again gets the ask it made. Installing and approving an app that asks, answering, taking
+  a yes and taking an ask back work either way, so nothing gets stuck if it's turned off again.
+- **Before the switch goes on,** the audit log has to name the actions an admin approved, when an app is installed and
+  when a waiting version is approved. Today it names the version and its scopes.
 - Agents are bots, so none can say yes here either.
 
 ## Amendment 2026-12-30: bots that play in a voice room

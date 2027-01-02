@@ -43,6 +43,8 @@ pub(super) struct Offer {
     /// What it reads, and what it can't do.
     pub(super) reads: String,
     pub(super) cannot: String,
+    /// What it asks people a yes for, if anything.
+    pub(super) asks: Option<String>,
     /// How to start using it: its first command.
     command: Option<String>,
     /// Its panels, by name.
@@ -58,7 +60,10 @@ impl Offer {
         let manifest = Manifest::from_json(&app.manifest.to_string());
         // What it may read is said on its own line.
         let does = review.scopes.iter().filter(|s| !s.ends_with(":read"));
+        let asks = (review.asks.iter()).map(|a| format!("{} ({})", a.action.title, a.action.id));
+        let asks = asks.collect::<Vec<_>>().join(" · ");
         Ok(Offer {
+            asks: (!asks.is_empty()).then(|| format!("For a yes to: {asks}")),
             may: does
                 .map(|s| scope_meaning(s))
                 .collect::<Vec<_>>()
@@ -215,6 +220,7 @@ impl AppsPage {
                 property_list(&t)
                     .text_size(px(t.size.small))
                     .child(property_row("May", offer.may.clone(), &t))
+                    .children((offer.asks.clone()).map(|asks| property_row("Asks", asks, &t)))
                     .child(property_row("Reads", offer.reads.clone(), &t))
                     .child(property_row("Can't", offer.cannot.clone(), &t)),
             )

@@ -290,6 +290,11 @@ pub struct Config {
     /// what goes with it are listed. Off by default. Off, their routes answer as unknown ones,
     /// and what's stored of them is left as it is.
     pub docs: bool,
+    /// Whether a bot may ask people for a yes (ADR-0016's amendment of 2026-12-28). Off until the app
+    /// shows the card, which turns it on here, for every server: it's ours and not the operator's,
+    /// so there's no flag. Off, a new ask answers `503` and no bot is told of `asks.v1`. All else
+    /// of it goes on: what was asked before is answered, taken and taken back.
+    pub asks: bool,
     /// Failed AI token lookups per address (ADR-0020 §5): someone trying made-up tokens.
     pub ai_token_failures_per_address: (usize, Duration),
     /// Requests to `/v1/mcp` per AI token, and per person across their tokens (ADR-0020
@@ -439,6 +444,7 @@ impl Default for Config {
             app_registration: Default::default(),
             mcp: false,
             docs: false,
+            asks: false,
             ai_token_failures_per_address: (20, Duration::from_secs(60)),
             mcp_calls_per_token: (30, Duration::from_secs(60)),
             mcp_calls_per_person: (60, Duration::from_secs(60)),

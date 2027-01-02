@@ -46,7 +46,7 @@ macro_rules! installations_where {
             "SELECT i.id, i.app_id, i.workspace_id, i.enabled, i.created_at, ",
             "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, a.official, ",
             "v.version, v.manifest, v.scopes, ",
-            "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
+            "l.version AS latest_version, l.scopes AS latest_scopes, ",
             "CASE WHEN l.id <> v.id THEN l.manifest END AS latest_manifest, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
             "u.avatar_id AS bot_avatar, i.trying, i.last_delivery_at, i.last_delivery_error, ",
@@ -151,9 +151,7 @@ pub(crate) async fn install(
     }
     let latest = latest_version(&mut tx, request.app_id).await?;
     let manifest = stored(&latest.manifest)?;
-    if !rules::approval_matches(&request.approval, &latest.version, manifest.scopes()) {
-        return Err(AppError::ManifestChanged);
-    }
+    rules::check_approval(&request.approval, &latest.version, &manifest)?;
 
     let (id, bot) = place(
         &mut tx,
@@ -463,6 +461,12 @@ pub(super) async fn managed(
 
 /// Lock `installation`, whoever asks.
 async fn locked(db: &mut PgConnection, installation: InstallationId) -> Result<Managed, AppError> {
+    // By itself: whoever waits for the row while it moves to another version would find none, as
+    // the one query would still look for it on the version before.
+    sqlx::query("SELECT 1 FROM app_installations WHERE id = $1 FOR UPDATE")
+        .bind(installation.as_uuid())
+        .execute(&mut *db)
+        .await?;
     let row: Option<Managed> = sqlx::query_as(concat!(
         "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, v.scopes, \
                 u.display_name AS bot_name, a.official, a.agent, i.trying, a.developer_id, ",
@@ -470,7 +474,7 @@ async fn locked(db: &mut PgConnection, installation: InstallationId) -> Result<M
         " AS live \
          FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id JOIN apps a ON a.id = i.app_id \
-         WHERE i.id = $1 FOR UPDATE OF i",
+         WHERE i.id = $1",
     ))
     .bind(installation.as_uuid())
     .fetch_optional(db)
@@ -525,9 +529,7 @@ pub async fn approve_upgrade(
         ));
     }
     let manifest = stored(&latest.manifest)?;
-    if !rules::approval_matches(approval, &latest.version, manifest.scopes()) {
-        return Err(AppError::ManifestChanged);
-    }
+    rules::check_approval(approval, &latest.version, &manifest)?;
     let bot = UserId::from_uuid(row.bot_id);
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
     if manifest.scopes().contains(&Scope::MessagesRead) && !row.reads_messages() {
@@ -821,9 +823,8 @@ struct InstallationRow {
     scopes: Vec<String>,
     latest_version: String,
     latest_scopes: Vec<String>,
-    /// Of a version that waits.
+    /// Only if that version waits.
     latest_manifest: Option<String>,
-    pending: bool,
     bot_id: Uuid,
     bot_username: String,
     bot_display_name: String,
@@ -861,10 +862,11 @@ impl InstallationRow {
             enabled: self.enabled,
             killed: self.killed,
             paused: self.paused,
-            pending_upgrade: self.pending.then_some(PendingUpgradeDto {
+            pending_upgrade: self.latest_manifest.map(|waiting| PendingUpgradeDto {
                 version: self.latest_version,
                 scopes: self.latest_scopes,
-                actions: self.latest_manifest.map_or(Vec::new(), |m| actions_of(&m)),
+                actions: actions_of(&waiting),
+                needs_newer_server: needs_newer_server(&waiting),
             }),
             installed_at: self.created_at,
             last_delivery: self.last_delivery_at.map(|at| DeliveryDto {
