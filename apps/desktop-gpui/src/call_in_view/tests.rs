@@ -9,6 +9,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 
 use super::*;
 use crate::a11y_tree;
+use crate::at_rest;
 use crate::palette::Command;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::ui::sheet::AROUND;
@@ -920,4 +921,22 @@ fn it_lies_beside_the_edge_of_the_page(cx: &mut TestAppContext) {
     let at = call.at(PICTURE);
     let corner = point(at.right() + px(FROM_EDGE), at.top() - px(FROM_EDGE));
     assert_eq!(corner, messages.top_right());
+}
+
+/// Home with what waits for you, Events, Friends, Requests and Docs, beside the picture of your
+/// call.
+#[gpui::test]
+fn each_page_rests_while_nothing_comes(cx: &mut TestAppContext) {
+    let mut call = with_pages(cx, 1);
+    at_rest::watch(&call.o.shell, call.o.cx);
+    let mut wrong = Vec::new();
+    for (page, opens) in PAGES {
+        call.o.shell(opens);
+        let may = match page {
+            "Docs" => &[at_rest::TIME_IN_CALL, at_rest::SINCE_WHEN][..],
+            _ => &[at_rest::TIME_IN_CALL],
+        };
+        wrong.extend(at_rest::wrongs(call.o.cx, page, may));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

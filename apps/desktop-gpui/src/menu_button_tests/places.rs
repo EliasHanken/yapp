@@ -13,6 +13,7 @@ use yapp_protocol::scheduled::ScheduledMessageDto;
 use yapp_protocol::sections::SectionDto;
 
 use super::{click, middle_of, open_now, problem_with, toggles};
+use crate::at_rest;
 use crate::call_controls::shell_tests::in_call;
 use crate::call_menu::shell_tests::with_devices;
 use crate::channel_events::testing::an_event;
@@ -127,6 +128,31 @@ fn in_a_channel(cx: &mut TestAppContext) {
     o.cx.simulate_mouse_move(text.center(), None, Default::default());
     let more = middle_of(o.cx, "More");
     wrong.extend(problem_with(o.cx, more).map(|why| format!("a message's More: {why}")));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A menu, a list or a card from a button rests once it's there, and when it's gone.
+#[gpui::test]
+fn what_a_button_opens_rests(cx: &mut TestAppContext) {
+    let (mut o, section) = general(cx);
+    at_rest::watch(&o.shell, o.cx);
+    let (poll, event) = (message_of(&mut o, 1), message_of(&mut o, 2));
+    let mut wrong = Vec::new();
+    for button in [
+        "workspace-name".to_owned(),
+        format!("section-menu-{section}"),
+        "composer-add".into(),
+        "composer-emoji".into(),
+        "composer-scheduled".into(),
+        format!("poll-more-{poll}"),
+        format!("event-more-{event}"),
+    ] {
+        let at = middle_of(o.cx, &button);
+        click(o.cx, at);
+        wrong.extend(at_rest::wrongs(o.cx, &format!("{button}, open"), &[]));
+        click(o.cx, at);
+        wrong.extend(at_rest::wrongs(o.cx, &format!("{button}, closed"), &[]));
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 

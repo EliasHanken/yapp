@@ -107,15 +107,23 @@ impl Movement {
 
     /// To `target`, whenever that changes: for `with_spring`. What's drawn for the first time
     /// is there already.
-    pub(crate) fn to<T: SpringTarget>(self, target: T) -> SpringAnimation<T> {
+    #[track_caller]
+    pub(crate) fn to<T: SpringTarget>(self, target: T) -> SpringAnimation<To<T>> {
         SpringAnimation::new(self.spring())
-            .to(target)
+            .to(To::new(target))
             .with_epsilon(NEAR)
     }
 
     /// Once, from 0 to 1, as it's first drawn.
-    pub(crate) fn once(self) -> SpringAnimation<bool> {
-        self.to(true).from(false)
+    #[track_caller]
+    pub(crate) fn once(self) -> SpringAnimation<To<bool>> {
+        self.begins(false, true)
+    }
+
+    /// The same, but what's drawn for the first time begins at `from`.
+    #[track_caller]
+    pub(crate) fn begins<T: SpringTarget>(self, from: T, target: T) -> SpringAnimation<To<T>> {
+        self.to(target).from(To::new(from))
     }
 
     /// When nothing of it is left to draw.
@@ -123,6 +131,39 @@ impl Movement {
     pub(crate) fn over(self) -> std::time::Duration {
         let begins = SpringState::default();
         self.spring().settle_time(begins, 1.0, NEAR)
+    }
+}
+
+/// Where a spring of ours goes. In a test it knows the line it was made at, to be named if it
+/// never gets there (`at_rest.rs`).
+pub(crate) struct To<T> {
+    target: T,
+    #[cfg(test)]
+    at: &'static std::panic::Location<'static>,
+}
+
+impl<T> To<T> {
+    #[track_caller]
+    fn new(target: T) -> Self {
+        To {
+            target,
+            #[cfg(test)]
+            at: std::panic::Location::caller(),
+        }
+    }
+}
+
+impl<T: SpringTarget> SpringTarget for To<T> {
+    type Output = T::Output;
+
+    fn target(&self) -> f32 {
+        self.target.target()
+    }
+
+    fn resolve(&self, value: f32) -> T::Output {
+        #[cfg(test)]
+        crate::at_rest::springs(self.at, value, self.target());
+        self.target.resolve(value)
     }
 }
 

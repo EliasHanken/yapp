@@ -103,7 +103,7 @@ impl Room {
         let measures = canvas(
             move |bounds, window, _| {
                 room.measured(bounds.size.height.into(), now);
-                window.request_animation_frame();
+                crate::wake::again(window);
             },
             |_, _, _, _| {},
         );

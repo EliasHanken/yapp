@@ -208,7 +208,7 @@ impl Shell {
             move |at, window, _| {
                 let wide = at.size.width + px(EDGE + 8.0);
                 if beside.replace(wide) != wide {
-                    window.request_animation_frame();
+                    crate::wake::again(window);
                 }
             },
             |_, _, _, _| {},
@@ -233,7 +233,7 @@ impl Shell {
         let whole = canvas(
             move |at, window, _| {
                 if whole.replace(at.size.width) != at.size.width {
-                    window.request_animation_frame();
+                    crate::wake::again(window);
                 }
             },
             |_, _, _, _| {},

@@ -66,6 +66,13 @@ pub(crate) fn seat_asked(sh: &Shared, channel: ChannelId) {
 /// No call comes of the seat that was asked for: it was refused, or you didn't wait for it.
 /// The hint stays, as nothing was said of where the next one will be.
 pub(crate) fn no_call(sh: &Shared) {
+    // By now another server's may be expected.
+    if sh.calls.one_call().is_with(sh) {
+        none_comes(sh);
+    }
+}
+
+fn none_comes(sh: &Shared) {
     if let Some(engine) = sh.calls.engine()
         && last_server(sh).is_some()
     {
@@ -77,7 +84,7 @@ pub(crate) fn no_call(sh: &Shared) {
 pub(crate) fn leaving(sh: &Shared) {
     let wanted = sh.voice.here().or(sh.voice.joining()).is_some();
     if wanted && sh.calls.state() != CallState::Connected {
-        no_call(sh);
+        none_comes(sh);
     }
 }
 
@@ -94,7 +101,7 @@ pub(crate) fn seat_given(sh: &Shared, pass: Option<&MediaGrantDto>) {
     if server == hint {
         return;
     }
-    if hint.is_some() {
+    if hint.is_some() && sh.calls.one_call().is_with(sh) {
         engine.expect_call(None);
     }
     // Held until it's on its way to disk, so two changes are kept in their order.
@@ -203,6 +210,7 @@ mod tests {
         let c = ClientHandle::without_tasks(&path, UserId::new(), origin).unwrap();
         let engine = Arc::new(Engine::default());
         let _commands = c.shared.calls.set_engine(engine.clone());
+        c.shared.calls.one_call().take(&c.shared).await.unwrap();
         let pass = |url: &str| MediaGrantDto {
             engine: MediaEngine::LiveKit,
             url: url.to_owned(),
