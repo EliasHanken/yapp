@@ -16,6 +16,7 @@
 //! An agent doesn't read threads, and a command, a form or a voice message isn't an order. There
 //! the field is for the chat.
 
+mod begun;
 mod build_it;
 mod layout;
 mod light;
@@ -81,6 +82,8 @@ pub(crate) struct AiField {
     speeds: ContextMenu<()>,
     /// What you chose for each of your agents.
     chosen: HashMap<UserId, ChosenFor>,
+    /// Which fields do no more than what's in them was begun as.
+    begun: begun::Begun,
     /// What you may send again though it goes as more than you chose.
     told: Option<ways::Told>,
     /// Plans you said yes to just now.
@@ -116,6 +119,7 @@ impl AiField {
             out_of_sight: HashSet::new(),
             speeds: ContextMenu::new(cx),
             chosen: HashMap::new(),
+            begun: Default::default(),
             told: None,
             building: HashSet::new(),
             seat: trip::Seat::default(),
@@ -267,6 +271,7 @@ impl Shell {
             }
             self.ai_field.told = None;
             self.ai_field.whom.back_to_chat(channel, &self.client);
+            self.let_go(channel);
             self.close_ai_menus();
         }
         self.composer.stays_open = true;
@@ -323,6 +328,7 @@ impl Shell {
             Some(agent) => self.recall_chosen(agent),
             None => self.close_ai_menus(),
         }
+        self.settle_begun(cx);
         self.follow_asked(cx);
         self.settle_stops();
         self.ai_field.menu.settle(window, cx);

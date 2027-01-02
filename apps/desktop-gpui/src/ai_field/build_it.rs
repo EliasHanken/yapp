@@ -10,6 +10,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_client_core::{AgentChoice, SendOptions};
 use yapp_domain::{MessageId, UserId};
 use yapp_protocol::agent_offer::AgentWay;
+use yapp_protocol::agents::AgentDto;
 
 use super::{order, ways};
 use crate::blocking::shown_name;
@@ -30,17 +31,24 @@ fn is_plan(text: &str) -> bool {
 }
 
 impl Shell {
-    /// The agent that wrote the plan in `row`, if you can say yes to it now.
-    fn plans(&self, row: &MessageView) -> Option<(UserId, MessageId)> {
+    /// The agent that wrote the plan in `row`, the order that it answers, and the plan, if you can say
+    /// yes to it now.
+    fn plans(&self, row: &MessageView) -> Option<(UserId, MessageId, MessageId)> {
         let (plan, asked) = (row.id?, row.reply_to.as_ref()?.id);
         if !row.author.bot || !is_plan(&row.body) {
             return None;
         }
-        let agent = self.offer_of(row.author.id)?;
+        let agent = self.can_build(row.author.id, asked, plan)?;
+        Some((agent.bot.id, asked, plan))
+    }
+
+    /// `agent`, if it can build its `plan` now and wasn't told to yet.
+    fn can_build(&self, agent: UserId, asked: MessageId, plan: MessageId) -> Option<&AgentDto> {
+        let agent = self.offer_of(agent)?;
         let can = agent.ways.contains(&AgentWay::Build)
             && !self.ai_field.building.contains(&plan)
             && self.client.is_open_plan(asked, plan);
-        can.then_some((agent.bot.id, plan))
+        can.then_some(agent)
     }
 
     pub(crate) fn render_build_it(
@@ -48,19 +56,27 @@ impl Shell {
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (agent, plan) = self.plans(row)?;
+        let (agent, asked, plan) = self.plans(row)?;
         let id = format!("build-it-{}", row.local_id);
         let button = low_button(id, SAYS, &self.theme)
             .debug_selector(|| "build-it".into())
             .aria_description("Your agent does what this plan says")
-            .on_click(cx.listener(move |this, _, _, cx| this.build_it(agent, plan, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.build_it(agent, asked, plan, cx)));
         let line = div().flex().pt(px(8.0)).pb(px(4.0)).child(button);
         Some(line.into_any_element())
     }
 
-    fn build_it(&mut self, agent: UserId, plan: MessageId, cx: &mut Context<Self>) {
-        let Some((channel, offer)) = self.channel.zip(self.offer_of(agent)) else {
-            return;
+    /// One press is one order, however fast the next one comes: what was drawn may be over by now.
+    pub(super) fn build_it(
+        &mut self,
+        agent: UserId,
+        asked: MessageId,
+        plan: MessageId,
+        cx: &mut Context<Self>,
+    ) {
+        let offer = self.can_build(agent, asked, plan);
+        let Some((channel, offer)) = self.channel.zip(offer) else {
+            return cx.notify();
         };
         if let Some(left) = self.slow_wait(channel) {
             return self.show_toast(crate::peace::slow_wait_text(left), None, cx);
@@ -71,10 +87,7 @@ impl Shell {
         };
         let text = order(&offer.bot.username, SAYS);
         let says = format!("{} builds it", shown_name(&offer.bot));
-        // One press is one order, however fast the next one comes.
-        if !self.ai_field.building.insert(plan) {
-            return;
-        }
+        self.ai_field.building.insert(plan);
         self.note_order(agent, &text);
         let options = SendOptions {
             reply_to: Some(plan),

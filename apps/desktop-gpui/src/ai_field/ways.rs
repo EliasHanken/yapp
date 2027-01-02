@@ -6,6 +6,9 @@
 //! - **It never does more than was lit.** What can't be sent with the choice isn't sent without it
 //!   either ([`Shell::why_not_so`]).
 //! - **It's kept for each agent** on this device.
+//! - **What you wrote under Ask or Plan stays that** ([`super::begun`]).
+
+use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -20,6 +23,7 @@ use yapp_protocol::http::UserDto;
 use super::speed::{self, Speeds};
 use crate::blocking::shown_name;
 use crate::composer::ComposeTarget;
+use crate::draft_gif::DraftGif;
 use crate::segmented::{low_segment, segmented_low};
 use crate::shell::Shell;
 use crate::ui::focus::keeps_focus;
@@ -67,7 +71,7 @@ pub(super) fn choice_of(agent: &AgentDto, chosen: &ChosenFor) -> AgentChoice {
 }
 
 /// With this way nothing is changed.
-fn narrows(way: Option<AgentWay>) -> bool {
+pub(super) fn narrows(way: Option<AgentWay>) -> bool {
     !matches!(way, None | Some(AgentWay::Build))
 }
 
@@ -79,6 +83,8 @@ pub(super) struct Told {
     channel: Option<ChannelId>,
     answers: Option<MessageId>,
     text: String,
+    files: Vec<PathBuf>,
+    gif: Option<DraftGif>,
 }
 
 /// What goes out of the field.
@@ -126,11 +132,14 @@ impl Shell {
         }
     }
 
+    /// The way that's lit for `agent`.
+    pub(super) fn lit_for(&self, agent: UserId) -> Option<AgentWay> {
+        way_of(&self.offer_of(agent)?.ways, self.meant_for(agent).way)
+    }
+
     /// Whether `agent` offers to do no more than was chosen.
     fn can_narrow(&self, agent: UserId) -> bool {
-        let chosen = self.chosen_for(agent);
-        let offer = self.offer_of(agent);
-        offer.is_some_and(|offer| narrows(choice_of(offer, &chosen).way))
+        narrows(self.lit_for(agent))
     }
 
     /// Something else is chosen for the agent that the field asks.
@@ -149,6 +158,9 @@ impl Shell {
     }
 
     pub(crate) fn choose_way(&mut self, way: AgentWay, cx: &mut Context<Self>) {
+        if let Some(channel) = self.channel {
+            self.let_go(channel);
+        }
         self.choose(|chosen| chosen.way = Some(way), cx);
         if let Some(says) = self.what_it_does() {
             self.say(says, gpui::accesskit::Live::Polite, cx);
@@ -165,19 +177,22 @@ impl Shell {
         if let Some(why) = self.why_not_so(&text) {
             return Err(why);
         }
-        let chosen = self.chosen_for(agent.id);
+        let meant = self.meant_for(agent.id);
         let offer = self.offer_of(agent.id);
-        let choice = offer.map_or_else(AgentChoice::default, |offer| choice_of(offer, &chosen));
+        let choice = offer.map_or_else(AgentChoice::default, |offer| choice_of(offer, &meant));
         let sends = Sends {
             text: super::order(&agent.username, &text),
             choice,
         };
-        let goes_as_more = narrows(chosen.way) && !narrows(sends.choice.way);
+        let goes_as_more = narrows(meant.way) && !narrows(sends.choice.way);
+        let files = self.composer.model().attachments().iter();
         let now = Told {
             agent: agent.id,
             channel: self.channel,
             answers: self.composer.replying_to().map(|to| to.message.id),
             text,
+            files: files.map(|file| file.path.clone()).collect(),
+            gif: self.draft_gif(ComposeTarget::Channel).cloned(),
         };
         if !goes_as_more || told.as_ref() == Some(&now) {
             return Ok(sends);
@@ -195,7 +210,7 @@ impl Shell {
                 self.channel_as_said()
             ),
             false => {
-                let way = WAYS.iter().find(|way| Some(way.0) == chosen.way);
+                let way = WAYS.iter().find(|way| Some(way.0) == meant.way);
                 let way = way.map_or("this", |way| way.1);
                 format!("{name} doesn't offer {way} now, so it may change things")
             }
@@ -235,6 +250,7 @@ impl Shell {
         };
         self.client.set_chosen_for(agent.id, &chosen);
         self.ai_field.chosen.insert(agent.id, chosen);
+        self.begun_again(channel, way.map(|way| (agent.id, way)));
         self.ai_field.whom.set(channel, agent, &self.client);
         cx.notify();
     }
@@ -267,7 +283,7 @@ impl Shell {
     /// What the one that's lit does, in words.
     pub(super) fn what_it_does(&self) -> Option<String> {
         let agent = self.offer_of(self.asks_agent()?.id)?;
-        let lit = way_of(&agent.ways, self.chosen_for(agent.bot.id).way)?;
+        let lit = self.lit_for(agent.bot.id)?;
         let (_, word, _, does) = WAYS.iter().find(|way| way.0 == lit)?;
         Some(format!("{word}: {does}"))
     }
@@ -276,7 +292,7 @@ impl Shell {
     pub(super) fn render_ways(&self, agent: UserId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let offer = self.offer_of(agent)?;
-        let lit = way_of(&offer.ways, self.chosen_for(agent).way)?;
+        let lit = self.lit_for(agent)?;
         // On its way back to the chat there's nothing to press.
         let asks = self.asks_agent().is_some();
         let offered = WAYS.iter().filter(|way| offer.ways.contains(&way.0));

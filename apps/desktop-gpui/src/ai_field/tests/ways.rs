@@ -2,13 +2,14 @@
 
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{AgentChoice, ChosenFor, UndoSend};
-use yapp_domain::MessageId;
+use yapp_domain::{AttachmentId, MessageId};
 use yapp_protocol::agent_offer::AgentWay;
 use yapp_protocol::agents::AgentDto;
-use yapp_protocol::http::{MessageDto, ReplyRef, UserDto};
+use yapp_protocol::http::{AttachmentDto, MessageDto, ReplyRef, UserDto};
 
 use super::*;
 use crate::ai_field::made_up::offering;
+use crate::shell_fixture::open_served;
 
 /// Atlas offers all in #general, as `change` has it.
 fn with_offer<'a>(
@@ -209,6 +210,193 @@ fn an_ask_never_quietly_becomes_more(cx: &mut TestAppContext) {
     assert_eq!(text(&mut o), "and green?");
 }
 
+fn lit(o: &mut Opened<'_>) -> Option<String> {
+    settles(o);
+    o.shell(|s, _, _| s.what_it_does())
+}
+
+const ASKS: &str = "Ask: Reads and answers. Nothing changes.";
+const BUILDS: &str = "Build: Does it, and asks you when it matters.";
+
+/// Atlas offers Ask and Plan alone, and nothing was pressed or only Build: Ask is lit by itself.
+fn lit_by_itself<'a>(
+    cx: &'a mut TestAppContext,
+    build_was_pressed: bool,
+) -> (Opened<'a>, [ChannelId; 2]) {
+    let (mut o, channels) = with_offer(cx, |_| {});
+    if build_was_pressed {
+        click(&mut o, "way-build");
+    }
+    offers(&mut o, channels[0], |atlas| atlas.ways.truncate(2));
+    assert_eq!(lit(&mut o).as_deref(), Some(ASKS));
+    (o, channels)
+}
+
+fn way_sent(o: &mut Opened<'_>) -> Option<AgentWay> {
+    let last = o.shell(|s, _, _| s.client.last_choice());
+    last.and_then(|choice| choice.way)
+}
+
+/// The light doesn't move to Build under your words. Once they're gone it's as it would be.
+#[gpui::test]
+fn whats_begun_as_an_ask_stays_one(cx: &mut TestAppContext) {
+    for build_was_pressed in [false, true] {
+        let (mut o, [general, _]) = lit_by_itself(cx, build_was_pressed);
+        o.cx.simulate_input("is it blue?");
+        offers(&mut o, general, |_| {});
+        assert_eq!(lit(&mut o).as_deref(), Some(ASKS), "{build_was_pressed}");
+        assert!(goes_out(&mut o, ""));
+        assert_eq!(way_sent(&mut o), Some(AgentWay::Ask), "{build_was_pressed}");
+        assert_eq!(lit(&mut o).as_deref(), Some(BUILDS), "it's empty again");
+
+        // A way that you press counts for more.
+        offers(&mut o, general, |atlas| atlas.ways.truncate(2));
+        o.cx.simulate_input("paint it");
+        offers(&mut o, general, |_| {});
+        click(&mut o, "way-build");
+        assert!(goes_out(&mut o, ""));
+        assert_eq!(way_sent(&mut o), Some(AgentWay::Build));
+    }
+}
+
+/// And where there's no Ask any more, that's said before it goes as more.
+#[gpui::test]
+fn whats_begun_as_an_ask_isnt_more_unsaid(cx: &mut TestAppContext) {
+    for build_was_pressed in [false, true] {
+        for gone in GONE {
+            let (mut o, channels) = lit_by_itself(cx, build_was_pressed);
+            o.cx.simulate_input("is it blue?");
+            goes(&mut o, channels, gone);
+            let which = format!("{build_was_pressed} {gone:?}");
+            assert!(!goes_out(&mut o, ""), "{which}: it's said");
+            assert!(goes_out(&mut o, ""), "{which}: a yes");
+            settles(&mut o);
+            assert!(goes_out(&mut o, "and now?"), "{which}: no Ask was lit");
+        }
+    }
+}
+
+/// It's kept beside the draft, in another channel meanwhile and over a restart.
+#[gpui::test]
+fn a_draft_begun_as_an_ask_stays_one(cx: &mut TestAppContext) {
+    let (mut o, [general, plans]) = lit_by_itself(cx, false);
+    o.cx.simulate_input("is it blue?");
+    settles(&mut o);
+    for restarts in [false, true] {
+        o.shell(|s, _, cx| s.select_channel(plans, cx));
+        settles(&mut o);
+        o.run_jobs();
+        if restarts {
+            o.shell(|s, _, _| s.ai_field.begun = Default::default());
+        }
+        o.shell(|s, _, cx| s.select_channel(general, cx));
+        offers(&mut o, general, |_| {});
+        assert_eq!(text(&mut o), "is it blue?", "{restarts}");
+        assert_eq!(lit(&mut o).as_deref(), Some(ASKS), "{restarts}");
+    }
+    o.shell(|s, window, cx| s.focus_composer_of(ComposeTarget::Channel, window, cx));
+    assert!(goes_out(&mut o, ""));
+    assert_eq!(way_sent(&mut o), Some(AgentWay::Ask));
+    settles(&mut o);
+    o.run_jobs();
+    let kept = o.shell(|s, _, _| s.client.begun_in(general));
+    assert_eq!(kept, None, "it went out");
+}
+
+/// Words that come back bring it back, also where it was never pressed and more is offered by now.
+#[gpui::test]
+fn whats_taken_back_stays_an_ask(cx: &mut TestAppContext) {
+    let (mut o, [general, _]) = lit_by_itself(cx, false);
+    let asked = choice(Some(AgentWay::Ask), None, None);
+    offers(&mut o, general, |_| {});
+    o.shell(|s, _, cx| {
+        let words = "@atlas-bot why is it blue?";
+        s.comes_back(Timeline::Channel(general), words, Some(asked), None, cx);
+    });
+    assert_eq!(lit(&mut o).as_deref(), Some(ASKS));
+    let atlas = o.shell(|s, _, _| s.asks_agent().expect("asked").id);
+    let kept = o.shell(|s, _, _| s.ai_field.begun.now(general));
+    assert_eq!(kept, Some((atlas, AgentWay::Ask)));
+}
+
+/// So do words that this device couldn't keep for sending.
+#[gpui::test]
+fn what_couldnt_be_queued_stays_an_ask(cx: &mut TestAppContext) {
+    let (mut o, [general, _]) = lit_by_itself(cx, false);
+    o.cx.simulate_input("is it blue?");
+    let cache = o.shell(|s, _, _| s.client.cache_for_tests());
+    o.rt.block_on(cache.close());
+    o.press("enter");
+    offers(&mut o, general, |_| {});
+    assert!(o.until(|s| s.composer_notice.is_some()));
+    assert_eq!(text(&mut o), "is it blue?");
+    assert_eq!(lit(&mut o).as_deref(), Some(ASKS));
+}
+
+fn attaches(o: &mut Opened<'_>, path: std::path::PathBuf) {
+    o.shell(|s, _, cx| {
+        let file = yapp_client_core::composer::Attachment {
+            path,
+            name: "page.txt".into(),
+            bytes: 4,
+            image: false,
+            approved: None,
+        };
+        s.composer.model_mut().attach(file, 10);
+        cx.notify();
+    });
+    settles(o);
+}
+
+/// What's asked about a file goes as what's lit, once that has gone up.
+#[gpui::test]
+fn with_a_file_it_goes_as_whats_lit(cx: &mut TestAppContext) {
+    let home = workspace("Home", Role::Member, &["general"]);
+    let general = home.channels[0].id;
+    let mut o = open_served(cx, vec![home], |_| async {
+        let up = AttachmentDto {
+            id: AttachmentId::new(),
+            name: "page.txt".into(),
+            size: 4,
+            content_type: "application/octet-stream".into(),
+            image: None,
+            sticker: false,
+            voice: None,
+            video: None,
+        };
+        (200, serde_json::to_vec(&up).expect("written"))
+    });
+    shows_agents(&mut o, general, &["Atlas"]);
+    offers(&mut o, general, |_| {});
+    o.press(AI);
+    settles(&mut o);
+    click(&mut o, "way-ask");
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("page.txt");
+    std::fs::write(&path, "blue").expect("written");
+    attaches(&mut o, path);
+    o.cx.simulate_input("why is it blue?");
+    o.press("enter");
+    assert!(o.until(|s| s.sending.is_empty()));
+    let asks = choice(Some(AgentWay::Ask), Some("swift"), Some("low"));
+    assert_eq!(o.shell(|s, _, _| s.client.last_choice()), Some(asks));
+    assert_eq!(text(&mut o), "", "it went");
+}
+
+/// A yes was to the order without the file.
+#[gpui::test]
+fn a_yes_isnt_for_a_file_that_was_added(cx: &mut TestAppContext) {
+    let (mut o, channels) = with_offer(cx, |_| {});
+    click(&mut o, "way-ask");
+    goes(&mut o, channels, Gone::All);
+    assert!(!goes_out(&mut o, "is it blue?"));
+    attaches(&mut o, "/nowhere/page.txt".into());
+    o.press("enter");
+    assert!(o.shell(|s, _, _| s.sending.is_empty()), "said anew");
+    o.press("enter");
+    assert!(o.shell(|s, _, _| !s.sending.is_empty()), "now it goes");
+}
+
 /// What's offered no longer, and back again.
 #[derive(Clone, Copy, Debug)]
 enum Gone {
@@ -364,29 +552,63 @@ fn says_back(channel: ChannelId, who: &UserDto, to: &MessageDto, text: &str) -> 
     }
 }
 
-/// One press sends it as your answer to the plan, once, also while the field is for the chat.
+/// One press sends it as your answer to the plan, once: while the field is for the chat, and while
+/// Plan is lit in it.
 #[gpui::test]
 fn build_it_answers_the_plan(cx: &mut TestAppContext) {
-    let (mut o, plan) = with_plan(
-        cx,
-        "I'd make one page.\n\n1. Read\n2. Write\n\nShall I build this?",
-    );
-    assert!(a11y_tree::tree(o.cx).has("Button", "Build it"));
-    click(&mut o, "build-it");
-    o.run_jobs();
-    settles(&mut o);
-    let build = choice(Some(AgentWay::Build), Some("swift"), Some("low"));
-    assert_eq!(o.shell(|s, _, _| s.client.last_choice()), Some(build));
-    let (body, answers) = o.shell(|s, _, _| {
+    for plan_is_lit in [false, true] {
+        let (mut o, plan) = with_plan(
+            cx,
+            "I'd make one page.\n\n1. Read\n2. Write\n\nShall I build this?",
+        );
+        assert!(a11y_tree::tree(o.cx).has("Button", "Build it"));
+        if plan_is_lit {
+            o.press(AI);
+            settles(&mut o);
+            click(&mut o, "way-plan");
+        }
+        click(&mut o, "build-it");
+        o.run_jobs();
+        settles(&mut o);
+        let build = choice(Some(AgentWay::Build), Some("swift"), Some("low"));
+        assert_eq!(o.shell(|s, _, _| s.client.last_choice()), Some(build));
+        let (body, answers) = o.shell(|s, _, _| {
+            let list = s.list_of(ComposeTarget::Channel).expect("open");
+            let last = list.row(list.len() - 1).expect("there");
+            (last.body, last.reply_to.map(|to| to.id))
+        });
+        assert_eq!(
+            (body.as_str(), answers),
+            ("@atlas-bot Build it", Some(plan))
+        );
+        assert!(!has(&mut o, "build-it"), "it was said");
+    }
+}
+
+/// However fast the next press comes, and however late.
+#[gpui::test]
+fn build_it_is_told_once(cx: &mut TestAppContext) {
+    let (mut o, plan) = with_plan(cx, "1. Read\n2. Write\n\nShall I build this?");
+    let rows = |o: &mut Opened<'_>| {
+        o.run_jobs();
+        o.shell(|s, _, _| s.list_of(ComposeTarget::Channel).map(|list| list.len()))
+    };
+    let (atlas, asked) = o.shell(|s, _, _| {
         let list = s.list_of(ComposeTarget::Channel).expect("open");
-        let last = list.row(list.len() - 1).expect("there");
-        (last.body, last.reply_to.map(|to| to.id))
+        let asked = list.row(0).and_then(|order| order.id).expect("there");
+        (s.agents_to_ask()[0].bot.id, asked)
     });
-    assert_eq!(
-        (body.as_str(), answers),
-        ("@atlas-bot Build it", Some(plan))
-    );
-    assert!(!has(&mut o, "build-it"), "it was said");
+    assert_eq!(rows(&mut o), Some(2));
+    o.shell(|s, _, cx| {
+        s.build_it(atlas, asked, plan, cx);
+        s.build_it(atlas, asked, plan, cx);
+    });
+    assert_eq!(rows(&mut o), Some(3), "at once");
+    o.shell(|s, _, cx| {
+        assert!(s.ai_field.building.is_empty(), "it was told");
+        s.build_it(atlas, asked, plan, cx);
+    });
+    assert_eq!(rows(&mut o), Some(3), "later");
 }
 
 #[gpui::test]

@@ -474,6 +474,7 @@ impl Shell {
         };
         let client = self.client.clone();
         let channel = timeline.channel();
+        let begun = self.begun_in(channel).filter(|_| asks);
         let job = self.rt.spawn(async move {
             match asks {
                 true => {
@@ -504,6 +505,7 @@ impl Shell {
                     Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
                 s.put_back_unsent(timeline, &draft, NOT_SENT, cx);
+                s.begun_again(channel, begun);
                 // Keep answering, unless another reply was begun or the composer moved
                 // on meanwhile (a reply answers a message in its own timeline).
                 if let Some(composer) = s.composer_showing(timeline).and_then(|t| s.composer_mut(t))
