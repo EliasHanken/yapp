@@ -7,15 +7,9 @@
 //! downward: GPUI's own count is per display on macOS, which won't do for a tile dragged
 //! from one to the next.
 
-// Only the Mac makes these, for now, Windows in debug builds, and `look`: elsewhere they are
-// named and never made.
+// Only the Mac, Windows and `look` make these: elsewhere they are named and never made.
 #![cfg_attr(
-    not(any(
-        target_os = "macos",
-        all(windows, debug_assertions),
-        test,
-        feature = "drawing-bench"
-    )),
+    not(any(target_os = "macos", windows, test, feature = "drawing-bench")),
     allow(dead_code)
 )]
 
@@ -77,13 +71,17 @@ pub(crate) struct Ports {
 
 impl Global for Ports {}
 
+/// This system's own, where a window can float as a tile must.
+pub(crate) fn of_this_system() -> Option<Ports> {
+    #[cfg(target_os = "macos")]
+    return Some(super::mac::ports());
+    #[cfg(windows)]
+    return super::windows::ports();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    None
+}
+
 /// Put `ports` in place, before the first window opens.
-#[cfg(any(
-    target_os = "macos",
-    all(windows, debug_assertions),
-    test,
-    feature = "drawing-bench"
-))]
 pub(crate) fn install(ports: Ports, cx: &mut App) {
     cx.set_global(ports);
 }

@@ -27,7 +27,7 @@ fn display() -> Display {
     }
 }
 
-/// Tiles can pop out here, as on a Mac.
+/// Tiles can pop out here, as on a Mac and on Windows.
 pub(super) fn install(cx: &mut App) {
     ports::install(
         Ports {

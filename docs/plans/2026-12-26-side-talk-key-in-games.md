@@ -32,7 +32,7 @@ While you play, YAPP isn't in front, so there are two signs:
                      let go ♪ down    "the room hears you again" (or: you're muted, if you were)
                      ended by itself  the mute sound: nobody hears you
 
- the popped-out tile (macOS today)      ┌──────────────────────┐
+ the popped-out tile (macOS, Windows)   ┌──────────────────────┐
                                         │        (picture)     │
                                         │ Bo                   │
                                         │ ◖ Only Bo and Eve    │
@@ -185,7 +185,7 @@ anti-cheat, on an account whose owner agrees**, or we go on saying "not known".
 |---|---|---|---|
 | **1** | A one-page trial on a Mac first, for the "to try" of macOS. Then the port, the state machine, macOS, the switch, both sounds, Try it | **It works in games on a Mac** | M |
 | **2** | The line on the popped-out tile, and "Muted: YAPP couldn't tell" when you're back | You see it too | S |
-| **3** | Windows, with the same trial first. The sound is the only sign until tiles pop out there | It works on Windows | M |
+| **3** | Windows, with the same trial first. The sound and the tile are the signs, as on a Mac | It works on Windows | M |
 | **4** | Linux: the portal, then X11 if its trial holds | KDE, Hyprland, perhaps GNOME | M |
 | **5** | Push to talk and mute, with their own words in Settings | Asked for since the first calls | M |
 

@@ -1608,6 +1608,21 @@ fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
     assert!(items(&mut call).is_empty());
 }
 
+/// On an old Windows none is there: `windows/tests.rs`.
+#[test]
+fn tiles_pop_out_on_a_mac_and_on_windows() {
+    let here = cfg!(any(target_os = "macos", windows));
+    assert_eq!(ports::of_this_system().is_some(), here);
+}
+
+#[test]
+fn where_nothing_pops_out_it_says_what_that_needs() {
+    let windows = "Popping out needs a newer Windows: Windows 10 version 2004, or Windows 11.";
+    assert_eq!(super::what_it_needs("windows"), windows);
+    let elsewhere = "Popping out works on a Mac and on Windows for now.";
+    assert_eq!(super::what_it_needs("linux"), elsewhere);
+}
+
 #[gpui::test]
 fn where_a_window_cant_float_nothing_offers_it(cx: &mut TestAppContext) {
     cx.update(crate::keys::bind_keys);
@@ -1618,13 +1633,13 @@ fn where_a_window_cant_float_nothing_offers_it(cx: &mut TestAppContext) {
     call.pop_out(Target::Person(a));
     assert!(call.out().is_empty());
     assert_eq!(call.cx.windows().len(), 1);
-    // A share's menu says where it works.
+    // A share's menu says what it needs.
     call.shares(a, false);
     let menu = call.share_menu(a.into());
-    let only = "Popping out works only on a Mac for now.";
-    let why = [only, "Watch and pop out"].map(|words| (words.to_owned(), false));
+    let needs = super::what_it_needs(std::env::consts::OS);
+    let why = [needs, "Watch and pop out"].map(|words| (words.to_owned(), false));
     assert!(menu.ends_with(&why), "once, and last: {menu:?}");
-    assert_eq!(menu.iter().filter(|(words, _)| words == only).count(), 1);
+    assert_eq!(menu.iter().filter(|(words, _)| words == needs).count(), 1);
     assert_eq!(call.button("Watch and pop out"), None);
 }
 
