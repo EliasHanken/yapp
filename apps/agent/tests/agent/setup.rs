@@ -170,6 +170,14 @@ impl Env {
         panic!("it never said {part}: {last:?}");
     }
 
+    /// Alice deletes `page`.
+    pub async fn deletes(&self, page: &str) {
+        let at = format!("http://{}/v1/docs/{page}", self.server.addr);
+        let http = panel_helper::http::client(Duration::from_secs(20)).unwrap();
+        let answer = http.delete(at).bearer_auth(&self.session).send().await;
+        assert!(answer.unwrap().status().is_success());
+    }
+
     /// Alice says who sees `page`: everybody in the community, or those of `people` by their ids.
     pub async fn is_seen_by(&self, page: &str, everyone: bool, people: &[String]) {
         let at = format!("http://{}/v1/docs/{page}/access", self.server.addr);

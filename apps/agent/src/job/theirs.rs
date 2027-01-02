@@ -11,7 +11,7 @@ use crate::tokens;
 
 const LEFT_OUT: &str = "(left out, as it looked like a password or key)";
 /// What our own lines begin with or are made of.
-const SIGNS: &str = "✓✔☑✅🗸√○◯●•·…⋯";
+const SIGNS: &str = "✓✔☑✅🗸√✗✘✕✖❌❎☒○◯●•·…⋯";
 /// These format, quote, or hide where a link leads.
 const FORMATS: &str = "`*~|<>[]\\";
 /// Whatever could be read as the colon of a label.

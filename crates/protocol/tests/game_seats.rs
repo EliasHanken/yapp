@@ -88,7 +88,7 @@ fn a_score_that_cant_be_read_is_none_and_the_seat_stays() {
     assert_eq!(read.score, Some(GameScore::parse("4 of 6").unwrap()));
 }
 
-fn frames() -> [(&'static str, ServerFrame); 3] {
+fn frames() -> [(&'static str, ServerFrame); 4] {
     [
         (
             "frame_game_snapshot",
@@ -109,6 +109,15 @@ fn frames() -> [(&'static str, ServerFrame); 3] {
             ServerFrame::GameLeft {
                 user_id: UserId::from_uuid(uid(1)),
                 channel_id: channel(),
+                paused: false,
+            },
+        ),
+        (
+            "frame_game_left_paused",
+            ServerFrame::GameLeft {
+                user_id: UserId::from_uuid(uid(1)),
+                channel_id: channel(),
+                paused: true,
             },
         ),
     ]
