@@ -160,11 +160,11 @@ start_panel() {
   start "panel-$folder" target/debug/yapp-panel run "$dir/panels/$folder" "$@"
 }
 
-# Those that were made.
+# Those that were made. yapp-panel keeps what a folder is linked to in it, and the token elsewhere.
 start_panels() {
   local folder
   while read -r -u 3 folder _; do
-    [[ ! -f "$dir/panels/$folder/.yapp/bot-token" ]] || start_panel "$folder"
+    [[ ! -f "$dir/panels/$folder/.yapp/link.toml" ]] || start_panel "$folder"
   done 3<<<"$panels"
 }
 
@@ -345,7 +345,7 @@ late_panels() {
   there="$(<"$dir/rooms")"
   while read -r -u 3 folder story channel _; do
     [[ -n "$folder" && "$story" == northside && " $there " == *" $channel "* ]] || continue
-    if [[ -f "$dir/panel-$folder.late" || ! -f "$dir/panels/$folder/.yapp/bot-token" ]]; then
+    if [[ -f "$dir/panel-$folder.late" || ! -f "$dir/panels/$folder/.yapp/link.toml" ]]; then
       echo "$channel"
     fi
   done 3<<<"$panels"
@@ -362,7 +362,7 @@ make_late_panels() {
   while read -r -u 3 folder story channel title bot; do
     [[ -n "$folder" && "$story" == northside && " $* " == *" $channel "* ]] || continue
     : >"$dir/panel-$folder.late"
-    if [[ ! -f "$dir/panels/$folder/.yapp/bot-token" ]]; then
+    if [[ ! -f "$dir/panels/$folder/.yapp/link.toml" ]]; then
       code="$(lab --story northside make-panel --channel "$channel" --bot "$bot" "$title")" ||
         return 1
       start_panel "$folder" --server "$server" --link "$code" || return 1
