@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use yapp_protocol::live_lines::LINES_SENT_BYTES;
 
 use crate::account::keys as account_keys;
+use crate::apps::asks;
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
 use crate::apps::official;
@@ -1939,6 +1940,11 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
         )
         .route("/v1/bot/interactions/{id}/answer", post(apps::bot_answer))
+        .route("/v1/bot/channels/{id}/asks", post(asks::ask))
+        .route(
+            "/v1/bot/asks/{id}",
+            axum::routing::delete(asks::own::take_back),
+        )
         .route(
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
@@ -2142,6 +2148,7 @@ async fn spawn_inner(
     crate::rooms::spawn_keeper(state.clone());
     crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
+    asks::ends::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
     crate::apps::speaking::spawn_clock(state.clone());

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use yapp_domain::{InstallationId, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 
+use super::asks::ends;
 use super::installs;
 use super::panels::Whose;
 use crate::account::Ends;
@@ -40,9 +41,9 @@ pub(super) async fn hold_all_of(
 
 /// End every bot's token that `person` made, or those that `which` says, and unlink the computers
 /// that have one. The bots stay, and where they are; they're silent until somebody makes a new
-/// token. Each community's audit log says that `person` did it, or who banned them, not why. The
-/// caller holds `person`'s row, locked if making a token is to wait for it, and calls [`ended`]
-/// once it's committed.
+/// token, and what they asked and nobody answered is over. Each community's audit log says that
+/// `person` did it, or who banned them, not why. The caller holds `person`'s row, locked if making
+/// a token is to wait for it, and calls [`ended`] once it's committed.
 pub(crate) async fn end_made_by(
     tx: &mut PgConnection,
     person: UserId,
@@ -66,6 +67,10 @@ pub(crate) async fn end_made_by(
         .bind(&gone)
         .execute(&mut *tx)
         .await?;
+    for installation in &gone {
+        let whose = ends::Whose::Installation(InstallationId::from_uuid(*installation));
+        ends::stop(&mut *tx, whose).await?;
+    }
     let mut ended = Vec::new();
     for (installation, workspace, bot, name) in installs::names_of(&mut *tx, &gone).await? {
         moderation::record(

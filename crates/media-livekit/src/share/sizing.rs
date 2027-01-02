@@ -94,15 +94,17 @@ impl Drop for Sizing {
 
 async fn keep_sized(most: ShareSize, shown: Shown, track: LocalVideoTrack, lines: Arc<AtomicU32>) {
     let (mut steps, mut size) = (Steps::new(most), ShareSize::Smooth);
-    let mut before = None;
+    let mut looks = Looks::default();
     for look in (1..=COUNT_EVERY).cycle() {
         tokio::time::sleep(LOOK_EVERY).await;
         // The smallest is the smallest, whatever gets lost.
         let went = match size > ShareSize::Smooth && look == COUNT_EVERY {
             true => {
-                let now = Counted::of(&track).await;
-                let before = std::mem::replace(&mut before, now);
-                before.zip(now).and_then(|(b, n)| n.since(b, shown.fps()))
+                let went = looks.count(Counted::of(&track).await, shown.fps());
+                if went.is_none() {
+                    steps.paused();
+                }
+                went
             }
             false => None,
         };
@@ -110,13 +112,38 @@ async fn keep_sized(most: ShareSize, shown: Shown, track: LocalVideoTrack, lines
         let next = steps.next(Instant::now(), used, went);
         if next != size {
             tracing::info!(from = ?size, to = ?next, "the share changes its size");
-            (size, before) = (next, None);
+            (size, looks) = (next, Looks::default());
         }
         // Each time: a connection made anew sends as it was published.
         let encoding = shown.resize(size);
-        if let Err(e) = track.limit_to(encoding.max_bitrate, encoding.max_fps) {
-            tracing::warn!(error = %e, "the share keeps its bitrate");
+        match track.limit_to(encoding.max_bitrate, encoding.max_fps) {
+            Ok(sending) => looks.saw(sending),
+            Err(e) => tracing::warn!(error = %e, "the share keeps its bitrate"),
         }
+    }
+}
+
+/// What went between one count and the next.
+#[derive(Debug, Default)]
+struct Looks {
+    before: Option<Counted>,
+    /// It wasn't sent all the while since then.
+    paused: bool,
+}
+
+impl Looks {
+    /// Whether it's being sent, looked at more often than it's counted.
+    fn saw(&mut self, sending: bool) {
+        self.paused |= !sending;
+    }
+
+    /// It's `now`, and `fps` pictures a second are to go. `None` if nothing did since the last
+    /// time, or only for a part of it: those that weren't sent meanwhile aren't lost.
+    fn count(&mut self, now: Option<Counted>, fps: u32) -> Option<Went> {
+        let before = std::mem::replace(&mut self.before, now);
+        let paused = std::mem::take(&mut self.paused);
+        let went = now?.since(before?, fps);
+        went.filter(|_| !paused)
     }
 }
 
@@ -157,5 +184,72 @@ impl Counted {
             sent,
             each: Duration::from_secs_f64(((self.encoding_s - before.encoding_s) / sent).max(0.0)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Somebody has a share large for 40 s, which goes out at 60 pictures a second while their
+    /// line is there. Whether it stays as large.
+    fn stays_sharp(line: impl Fn(f64) -> bool) -> bool {
+        let (mut looks, mut steps) = (Looks::default(), Steps::new(ShareSize::Sharp));
+        let (from, mut sent) = (Instant::now(), 0.0);
+        (1..=160_u32).all(|n| {
+            let at = from + LOOK_EVERY * n;
+            let sending = line((at - from).as_secs_f64());
+            sent += if sending { 15.0 } else { 0.0 };
+            let went = if n % COUNT_EVERY == 0 {
+                let now = Counted {
+                    at,
+                    given: f64::from(n) * 15.0,
+                    sent,
+                    encoding_s: sent * 0.007,
+                };
+                let went = looks.count(Some(now), 60);
+                if went.is_none() {
+                    steps.paused();
+                }
+                went
+            } else {
+                None
+            };
+            looks.saw(sending);
+            steps.next(at, ShareSize::Sharp, went) == ShareSize::Sharp
+        })
+    }
+
+    #[test]
+    fn a_line_that_breaks_for_ten_seconds_isnt_losing_pictures() {
+        assert!(stays_sharp(|_| true));
+        for from in [10.0, 10.5, 11.0, 11.75] {
+            assert!(
+                stays_sharp(|at| !(from..from + 10.0).contains(&at)),
+                "from {from}"
+            );
+        }
+        // And twice within a few seconds.
+        assert!(stays_sharp(|at| at % 3.0 >= 1.0));
+        // While pictures that don't go out though somebody has it do count.
+        let mut nth = 0;
+        let mut looks = Looks::default();
+        let count = |sent: f64| {
+            nth += 1;
+            let at = Instant::now() + Duration::from_secs(2 * nth);
+            let given = nth as f64 * 120.0;
+            Counted {
+                at,
+                given,
+                sent,
+                encoding_s: 0.0,
+            }
+        };
+        let [a, b] = [0.0, 80.0].map(count);
+        looks.saw(true);
+        assert!(looks.count(Some(a), 60).is_none(), "the first");
+        looks.saw(true);
+        let went = looks.count(Some(b), 60).expect("some went");
+        assert_eq!((went.due, went.sent), (120.0, 80.0));
     }
 }

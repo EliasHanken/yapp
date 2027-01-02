@@ -4,6 +4,7 @@ use gpui::{Modifiers, TestAppContext, px, size};
 use yapp_domain::{ChannelId, Role, UserId};
 
 use super::made_up::agent;
+use super::mood::Mood;
 use super::{order, written};
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
@@ -209,7 +210,7 @@ fn the_others_are_in_a_menu(cx: &mut TestAppContext) {
     let (mut o, _) = with_agents(cx, &["Atlas", "Forge"]);
     o.press(AI);
     assert_eq!(asks(&mut o).as_deref(), Some("Atlas"));
-    o.tab_to("Ask Atlas. Choose another");
+    o.tab_to("Ask Atlas. Your agents");
     o.press("enter");
     let tree = a11y_tree::tree(o.cx);
     let items = tree.with_role("MenuItem").len() + tree.with_role("MenuItemRadio").len();
@@ -263,10 +264,10 @@ fn it_is_one_shape_all_the_way(cx: &mut TestAppContext) {
     assert!(ai > open && open == rests, "{rests}, {open}, {ai}");
 }
 
-/// Nothing is drawn for a field at rest, lit or not. While the agent is at work it's drawn as
-/// often as its ball, and no more.
+/// At rest the messages are drawn only as often as the light breathes, and not at all once you've
+/// done nothing for 30 seconds. While the agent is at work it's as often as its ball, and no more.
 #[gpui::test]
-fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
+fn the_light_has_little_drawn(cx: &mut TestAppContext) {
     let (mut o, [general, _]) = with_agents(cx, &["Atlas"]);
     let drawn = |o: &mut Opened<'_>, seconds: u64| {
         let wakes = |o: &mut Opened<'_>| o.shell(|s, _, cx| s.sections.messages.read(cx).drawn);
@@ -280,7 +281,10 @@ fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
     };
     o.press(AI);
     drawn(&mut o, 3);
-    assert_eq!(drawn(&mut o, 5), 0, "lit and at rest");
+    let rests = drawn(&mut o, 5);
+    assert!(rests <= 5 * 15, "{rests} in 5 seconds at rest");
+    drawn(&mut o, 23);
+    assert_eq!(drawn(&mut o, 5), 0, "nobody there");
     let works = |o: &mut Opened<'_>, does: bool| {
         o.shell(|s, _, cx| {
             let atlas = s.asks_agent().expect("asked").id;
@@ -294,13 +298,14 @@ fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
     let working = drawn(&mut o, 1);
     assert!((20..=32).contains(&working), "{working} a second");
     works(&mut o, false);
-    drawn(&mut o, 2);
+    drawn(&mut o, 31);
     assert_eq!(drawn(&mut o, 5), 0);
 
     works(&mut o, true);
     o.cx.update(|_, cx| cx.set_reduce_motion(true));
     works(&mut o, true);
-    drawn(&mut o, 1);
+    // Its colour still changes softly, and then it stands.
+    drawn(&mut o, 4);
     assert_eq!(drawn(&mut o, 3), 0, "less motion");
 }
 
@@ -390,7 +395,10 @@ fn it_says_what_an_agent_does(cx: &mut TestAppContext) {
         let said = tree.with_role("Label").into_iter();
         let said = said.filter_map(|text| text.label.clone().or(text.value.clone()));
         let mut said = said.filter_map(|value| value.strip_prefix("Atlas: ").map(str::to_owned));
-        (said.next(), o.shell(|s, _, _| s.asked_is_at_work()))
+        (
+            said.next(),
+            o.shell(|s, _, _| matches!(s.asked_mood(), Mood::Thinks | Mood::Builds { .. })),
+        )
     };
     for (kind, helpers, words, at_work) in [
         (Kind::Reading, None, "Reading", true),
@@ -411,4 +419,6 @@ fn it_says_what_an_agent_does(cx: &mut TestAppContext) {
 
 mod alive;
 mod ends;
+mod lives;
+mod menu;
 mod whom;
