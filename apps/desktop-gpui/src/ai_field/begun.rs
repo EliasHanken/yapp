@@ -19,7 +19,7 @@ use crate::shell::Shell;
 pub(super) struct Begun(HashMap<ChannelId, Option<(UserId, AgentWay)>>);
 
 impl Begun {
-    pub(super) fn now(&self, channel: ChannelId) -> Option<(UserId, AgentWay)> {
+    fn now(&self, channel: ChannelId) -> Option<(UserId, AgentWay)> {
         self.0.get(&channel).copied().flatten()
     }
 

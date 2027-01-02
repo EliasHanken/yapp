@@ -303,20 +303,29 @@ fn a_draft_begun_as_an_ask_stays_one(cx: &mut TestAppContext) {
     assert_eq!(kept, None, "it went out");
 }
 
-/// Words that come back bring it back, also where it was never pressed and more is offered by now.
+/// Words that come back bring theirs back, also where more is offered by now, and where something
+/// else was begun meanwhile.
 #[gpui::test]
 fn whats_taken_back_stays_an_ask(cx: &mut TestAppContext) {
-    let (mut o, [general, _]) = lit_by_itself(cx, false);
-    let asked = choice(Some(AgentWay::Ask), None, None);
-    offers(&mut o, general, |_| {});
-    o.shell(|s, _, cx| {
-        let words = "@atlas-bot why is it blue?";
-        s.comes_back(Timeline::Channel(general), words, Some(asked), None, cx);
-    });
-    assert_eq!(lit(&mut o).as_deref(), Some(ASKS));
-    let atlas = o.shell(|s, _, _| s.asks_agent().expect("asked").id);
-    let kept = o.shell(|s, _, _| s.ai_field.begun.now(general));
-    assert_eq!(kept, Some((atlas, AgentWay::Ask)));
+    for meanwhile in ["", "a start page"] {
+        let (mut o, [general, _]) = lit_by_itself(cx, false);
+        offers(&mut o, general, |_| {});
+        if !meanwhile.is_empty() {
+            click(&mut o, "way-plan");
+            o.cx.simulate_input(meanwhile);
+            settles(&mut o);
+        }
+        o.shell(|s, _, cx| {
+            let words = "@atlas-bot why is it blue?";
+            let asked = choice(Some(AgentWay::Ask), None, None);
+            s.comes_back(Timeline::Channel(general), words, Some(asked), None, cx);
+        });
+        assert_eq!(lit(&mut o).as_deref(), Some(ASKS), "{meanwhile}");
+        assert!(text(&mut o).starts_with("why is it blue?"));
+        o.shell(|s, window, cx| s.focus_composer_of(ComposeTarget::Channel, window, cx));
+        assert!(goes_out(&mut o, ""));
+        assert_eq!(way_sent(&mut o), Some(AgentWay::Ask), "{meanwhile}");
+    }
 }
 
 /// So do words that this device couldn't keep for sending.
