@@ -58,6 +58,8 @@ pub enum Tells {
     Waiting,
     /// Two others play at this table. Nothing about them.
     Full,
+    /// Somebody plays a computer at this table. Nothing more about their game.
+    Against(Against),
     /// As many games go on as fit.
     Busy,
     /// No game any more, and none begins before the reader says [`Asks::Again`].
@@ -91,6 +93,14 @@ pub struct No {
 pub struct OneOfThem {
     /// What [`Asks::Computer`] calls it.
     pub id: &'static str,
+    pub name: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Against {
+    /// Where who plays it sits. YAPP tells the page who that is.
+    pub seat: u8,
+    /// The computer's.
     pub name: &'static str,
 }
 

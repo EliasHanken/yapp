@@ -30,12 +30,20 @@ const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
 const place = (name) => (8 - Number(name[1])) * 8 + "abcdefgh".indexOf(name[0]);
 const nameOf = (n) => "abcdefgh"[n % 8] + (8 - (n >> 3));
 
+/** Where ↑ and ↓ go from the button at `from` of `count`. Null for any other key, or from none. */
+function nextOfFive(key, from, count) {
+  const step = { ArrowUp: -1, ArrowDown: 1 }[key];
+  return step && from >= 0 ? (from + step + count) % count : null;
+}
+
 class State {
   /** `say(m)` reaches the bot. `now()` is in milliseconds, and never goes back. */
   constructor(say, now) {
     Object.assign(this, { say, now });
     /** "coming", "waiting", "full", "busy", "over" or "game". */
     this.where = "coming";
+    /** The table is full of somebody and a computer: {seat, name}, and the name is the computer's. */
+    this.against = null;
     this.game = null;
     this.moves = [];
     /** A move on its way: {from, to, becomes}, or one that was typed. */
@@ -188,7 +196,7 @@ class State {
     if (m?.computers) return void (this.computers = m.computers) ?? "";
     if (m?.no) return this.refused(m.no);
     if (m?.game) return this.stands(m.game);
-    if (["waiting", "full", "busy", "over"].includes(m)) {
+    if (m?.against || ["waiting", "full", "busy", "over"].includes(m)) {
       // How it ended stays to be read, until the player has seen it.
       if (this.game?.end && !this.seen) this.then = m;
       else this.leaves(m);
@@ -233,19 +241,29 @@ class State {
     return this.game || this.away || !["waiting", "full", "over"].includes(this.where) ? [] : this.computers;
   }
 
+  /** Who plays at the table, where the player has no game and it's full. */
+  get taken() {
+    const { against } = this;
+    const who = against ? `${this.people.get(against.seat) ?? "Somebody"} plays ${against.name}` : null;
+    if (this.wentOn) return who ? `${NOT_FOUND}, and ${who} here` : WENT_ON;
+    return `${who ?? "Two are playing"} at this table already`;
+  }
+
   /** A game against one of them, please. */
-  against(id) {
+  playsOne(id) {
     this.note = "";
     if (this.five.some((one) => one.id === id)) this.say({ computer: id });
   }
 
-  /** No game any more, but `where`. */
-  leaves(where) {
+  /** No game any more, but what the bot said instead. */
+  leaves(said) {
     this.dropPremove();
+    this.against = said.against ?? null;
+    const where = this.against ? "full" : said;
     const { game } = this;
     const before = this.wentOn;
     this.wentOn = where === "full" && (before || (this.seatsAnew && Boolean(game) && !game.over));
-    if (this.wentOn && !before) this.news.push(`${WENT_ON}.`);
+    if (this.wentOn && !before) this.news.push(`${this.taken}.`);
     this.seatsAnew = false;
     Object.assign(this, { where, game: null, moves: [], sent: null, asksMove: null, then: null });
   }

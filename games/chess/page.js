@@ -109,7 +109,6 @@ function fiveOf(computers) {
 const EMPTY = {
   coming: "Coming in…",
   waiting: "Waiting for somebody to play with",
-  full: "Two are playing at this table already",
   over: "Ready for a game?",
   busy: "Too many games are going on. Yours begins as soon as there's room",
 };
@@ -137,10 +136,10 @@ function draw() {
       : silent
         ? "Chess isn't answering"
         : state.wentOn
-          ? WENT_ON
-          : state.note || EMPTY[state.where];
+          ? state.taken
+          : state.note || (state.where === "full" ? state.taken : EMPTY[state.where]);
     fill(byId("them"), "");
-    fill(byId("you"), `<span class="beside alone">${says}</span>`);
+    fill(byId("you"), `<span class="beside alone">${safe(says)}</span>`);
     fill(byId("moves"), "");
     if (says === FOR_TWO && !toldForTwo) tell(`${says}.`);
     toldForTwo = says === FOR_TWO;
@@ -282,7 +281,7 @@ function act(id) {
   if (id === "more") return openMenu(byId("actions").querySelector(".more"));
   closeMenu();
   if (chooses(id)) return;
-  if (id.startsWith("against:")) state.against(id.slice(8));
+  if (id.startsWith("against:")) state.playsOne(id.slice(8));
   else state.act(id);
   draw();
   if (id === "ask") document.querySelector('[data-act="go_on"]')?.focus();
@@ -408,8 +407,9 @@ document.addEventListener("keydown", (event) => {
   const onButton = document.activeElement?.tagName === "BUTTON";
   const five = [...byId("five").querySelectorAll("button")];
   const one = five.indexOf(document.activeElement);
-  if (step?.[1] && one >= 0) {
-    five[(one + step[1] + five.length) % five.length].focus();
+  const next = nextOfFive(key, one, five.length);
+  if (next !== null) {
+    five[next].focus();
   } else if (step) {
     board.svg.focus();
     board.step(...step);

@@ -66,7 +66,7 @@ const SETTINGS_AT_MOST: Duration = Duration::from_secs(30);
 
 /// A computer's move takes at least that: one that comes at once can't be followed. With what
 /// the engine needs it's under half a second.
-const PAUSE: Duration = Duration::from_millis(350);
+pub(super) const PAUSE: Duration = Duration::from_millis(350);
 
 /// Plays until `events` ends, or nobody hears the words any more. `lets_go` hears who was
 /// forgotten ([`Event::Forgotten`]), once nothing that's kept names them.
