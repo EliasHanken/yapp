@@ -28,6 +28,8 @@ struct Pages {
     is_mixed_up: AtomicBool,
     /// It doesn't let you open any.
     is_forbidden: AtomicBool,
+    /// It can't say which docs there are in this one.
+    fails_for: Mutex<Option<WorkspaceId>>,
 }
 
 fn refused(status: u16, code: &str) -> (u16, String) {
@@ -42,6 +44,10 @@ impl Pages {
         }
         let seen = self.seen.lock().unwrap();
         if asked.what.starts_with("GET /v1/workspaces/") {
+            let fails_for = *self.fails_for.lock().unwrap();
+            if fails_for.is_some_and(|id| asked.what.contains(&id.to_string())) {
+                return refused(500, "internal");
+            }
             if self.is_left.load(Ordering::SeqCst) {
                 return refused(404, "not_found");
             }
@@ -89,9 +95,13 @@ struct Fx {
 
 /// Someone in one workspace, without a connection yet.
 async fn fixture() -> Fx {
+    fixture_answering_after(Duration::ZERO).await
+}
+
+async fn fixture_answering_after(wait: Duration) -> Fx {
     let pages = Arc::new(Pages::default());
     let answers = pages.clone();
-    let server = FakeServer::start(move |asked| answers.answer(asked)).await;
+    let server = FakeServer::start_slow(wait, move |asked| answers.answer(asked)).await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.sqlite3");
     let client = ClientHandle::without_tasks(&path, UserId::new(), server.origin.clone()).unwrap();
@@ -172,6 +182,23 @@ impl Fx {
     fn kept(&self, id: DocId) -> Option<String> {
         let page = self.client.shared.cache.doc_page(id).unwrap();
         page.map(|page| page.text)
+    }
+
+    /// A page of `workspace` that was kept `days_ago`, and that the server doesn't have for you.
+    async fn lost(&self, workspace: WorkspaceId, days_ago: i64) -> DocId {
+        let doc = DocSummaryDto {
+            workspace_id: workspace,
+            ..about()
+        };
+        let id = doc.id;
+        let page = KeptPage {
+            doc,
+            text: "Only for some.".into(),
+            seen_ms: now_ms() - days_ago * DAY_MS,
+        };
+        let cache = &self.client.shared.cache;
+        cache.keep_doc_page(page, true).await.unwrap();
+        id
     }
 
     /// A page that says `text`, open and kept.
@@ -335,6 +362,24 @@ async fn a_page_thats_over_and_still_yours_is_kept_anew() {
     LiveDocs::over(&f.client.shared, id);
     assert!(eventually(|| f.kept(id).as_deref() == Some("Be very kind.")).await);
     assert!(is(&live, LiveState::Live).await);
+}
+
+#[tokio::test]
+async fn a_community_whose_list_fails_holds_up_no_other() {
+    let f = fixture().await;
+    let (sh, other) = (&f.client.shared, WorkspaceId::new());
+    f.is_in(&[f.workspace, other]).await;
+    f.lost(f.workspace, 2).await;
+    f.lost(other, 2).await;
+    let left = || sh.cache.workspaces_of_doc_pages(i64::MAX).unwrap();
+    let asked = left();
+    assert_eq!(asked.len(), 2);
+    *f.pages.fails_for.lock().unwrap() = Some(asked[0]);
+    assert!(ask(sh, i64::MAX).await.is_err(), "so that it's asked again");
+    assert_eq!(left(), asked[..1]);
+    *f.pages.fails_for.lock().unwrap() = None;
+    ask(sh, i64::MAX).await.unwrap();
+    assert_eq!(left(), []);
 }
 
 #[tokio::test]

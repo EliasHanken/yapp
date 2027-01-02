@@ -238,18 +238,24 @@ pub(crate) fn connected(sh: &Arc<Shared>, has_docs: bool) {
 }
 
 /// Ask which docs there are in the workspaces of the kept pages that the server hasn't given or
-/// listed since `before_ms`.
+/// listed since `before_ms`. One that fails doesn't hold up the others: the first error is what
+/// comes of it in the end.
 async fn ask(sh: &Arc<Shared>, before_ms: i64) -> crate::error::Result<()> {
+    let mut all = Ok(());
     for workspace in sh.cache.workspaces_of_doc_pages(before_ms)? {
-        let path = format!("/v1/workspaces/{workspace}/docs");
-        let docs = match sh.api.get_json::<DocsResponse>(&path).await {
-            Ok(answer) => answer.docs,
-            Err(e) if sees_none(&e) => Vec::new(),
-            Err(e) => return Err(e.into()),
-        };
-        listed(sh, workspace, &docs).await?;
+        all = all.and(ask_in(sh, workspace).await);
     }
-    Ok(())
+    all
+}
+
+async fn ask_in(sh: &Arc<Shared>, workspace: WorkspaceId) -> crate::error::Result<()> {
+    let path = format!("/v1/workspaces/{workspace}/docs");
+    let docs = match sh.api.get_json::<DocsResponse>(&path).await {
+        Ok(answer) => answer.docs,
+        Err(e) if sees_none(&e) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    listed(sh, workspace, &docs).await
 }
 
 /// See to what's kept now and then, until the client shuts down.
