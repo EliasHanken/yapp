@@ -644,7 +644,7 @@ async fn a_non_admins_webhook_port_is_443_or_unprivileged(pool: PgPool) {
             .http
             .put(c.url(&format!("/v1/apps/{dice}/webhook")))
             .bearer_auth(token)
-            .json(&json!({ "url": url }));
+            .json(&json!({ "url": url, "proof": { "password": support::PW } }));
         async move { req.send().await.unwrap().status() }
     };
     for url in ["https://example.com:22/hook", "https://example.com:1023/"] {

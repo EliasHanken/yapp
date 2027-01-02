@@ -162,10 +162,10 @@ fn an_answer_goes_where_the_agent_reads(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_screen_reader_hears_whom_it_asks(cx: &mut TestAppContext) {
     let (mut o, _) = with_agents(cx, &["Atlas"]);
-    assert!(!says(&mut o, "Asks Atlas"));
+    assert!(!says(&mut o, "Ask Atlas. Your agents"));
     o.press(AI);
     assert!(says(&mut o, "Asking Atlas"), "once");
-    assert!(says(&mut o, "Asks Atlas"), "on the chip");
+    assert!(says(&mut o, "Ask Atlas. Your agents"), "on the pill");
     o.press(AI);
     assert!(says(&mut o, "Writing to people"));
 }

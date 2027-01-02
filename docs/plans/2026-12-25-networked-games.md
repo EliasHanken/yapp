@@ -1,6 +1,6 @@
 # Networked games: how a game talks
 
-**Status: approved by the founder** (2026-12-25), with all five picks in section 15. The first half of slice 1 is on `main` (#679), and the first half
+**Status: approved by the founder** (2026-12-25), with all five picks in section 15. Slice 1 is on `main` (#679, and `score` with #696), and the first half
 of slice 2, the table without a program, is built (#697), and so is the server's end of the program (#698). The rest is for 0.0.11 ([#764](https://github.com/EliasHanken/yapp/issues/764)), but the block world comes later ([#760](https://github.com/EliasHanken/yapp/issues/760)).
 Code read at cda3d8aed. *Not checked* marks what nobody has tried, *read* what we know only from documents or source.
 Sizes (S, M, L) are guesses. The trial is on `spike/net-games`, kept on one Mac and never merged. So is the one with Unity
@@ -101,6 +101,15 @@ yapp.score("4 of 6 tries");            // for the row, as the game says it
 keeps nothing, so a page then asks whoever leads how things are. At no table, `yapp.me` is `null` and what's said goes
 nowhere. **Leading** is whoever has been connected the longest. Who comes back after a dropped line keeps the seat and goes to
 the end of that line, so the lead never jumps back.
+
+**How it goes** (#696): `yapp.score("4 of 6 tries")` stands on the player's line in the channel, as the game's own word:
+`Lantern says “4 of 6 tries”`. An empty text takes it back. It's 1 to 40 characters in one line, without hidden ones;
+anything else changes nothing. It belongs to the seat and not to the table, so a game for one has it too, and nobody at
+the table hears it. The app sends the first at once and then only the newest, every 2 seconds at most; the server takes 40
+a minute from one person and holds it to the community's word filter. It's gone with the seat, when another device takes
+over, and when the player changes tables. What a page says is for where it's seen then: the app doesn't say it again in the
+next channel or at the next table, nor what it said while nobody saw it, and the server takes it only for the table it names.
+In the row, quotes and the dots between people are taken out of it. The feature is `games.score.v1`, the route `PUT /v1/games/seat/score`.
 
 **With a program** (#698): `yapp.program` says whether it's connected, and `{here: …}` comes again when that changes. What's
 said to `"program"` while it isn't goes nowhere. The program hears who sits where and what's said to it, and **not what pages
@@ -407,6 +416,25 @@ token and one connection, and a second one throws the first out. Two helpers wou
   nothing for 5 s,** as most restarts are over by then (9.2). When the whole computer goes, nobody tells us: the helper
   gives a sign every 5 s, and we notice when two are missing. What wasn't saved is gone: save first, then answer.
 - **Bo's program on Tove's computer can do what Tove can,** like any download. We say so before the first start.
+
+**As built** (#701, the first part): a panel's `panel.toml` may have a part for the game, and one helper keeps both with one
+link.
+
+```toml
+run = ["python3", "panel.py"]
+every = "1m"
+
+[game]
+run = ["python3", "game.py"]
+```
+
+- **The program reads and writes the words of section 3,** a line of JSON each, on its input and output. One more is there:
+  `{"away":true}`, when the line to the tables is gone and nobody hears it. What's for its maker goes to its errors.
+- **Its line lives as long as it does,** so the server knows at once when it stops, and the helper keeps nothing of the game.
+  Started again, after 1 s and up to a minute if it goes on stopping, it hears every table anew.
+- **When all stops,** its input closes, and on Mac and Linux it gets the system's sign too. It has 3 seconds to save.
+- **Not yet:** the right `games` for an app made in YAPP, starting both from YAPP itself (which asks before it starts a
+  program, and knows of one), a game without a panel, and the new name.
 
 ## 7. Full screen, its own window, and the pointer
 
@@ -781,6 +809,11 @@ gives a program lines to read and write, as for panels (section 6).
 | | **Pause** · **Remove** |
 
 - **Pause** at once: tables end with "Tove has paused Small Blocks". Panels stay and say so. **Go on** undoes it.
+  *(Built first, for #708: Pause is the app's "Disable" under another name, so nothing new is stored. Everybody gets up at
+  once and reads that it's paused, and so does whoever presses Play. What Pause does is said over the
+  button. Still to come: who paused it, which the log has. Uninstalling the app undoes the pause, for a game whose program isn't official: so a
+  community keeps such a game out only while its app stays there, paused. "Not this game here" can come the day somebody
+  asks for it.)*
 - **Remove** asks first: "Small Blocks and its page in #games go. What it wrote in the chat stays. People's progress is on
   Bo's computer, and removing doesn't delete it."
 - **It paused itself:** "Small Blocks sent far too much three times in an hour, so YAPP paused it." **Go on** · **Remove**.

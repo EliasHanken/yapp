@@ -4,7 +4,7 @@
 //! the app quits first, the old ones keep working.
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _,
 };
@@ -20,6 +20,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
+use crate::ui::waiting::loading;
 
 pub(super) struct RecoveryCodesState {
     /// Codes left; `None` from a server that makes none.
@@ -57,15 +58,20 @@ fn codes_done_note(done: CodesDone) -> Result<String, String> {
 }
 
 /// What changing the password says: that new codes are needed, if none work now (the
-/// change ends the old ones, on a server that does).
-pub(super) fn password_changed_note(codes_needed: Option<bool>) -> String {
-    let changed = "Password changed. Your other devices were signed out.";
+/// change ends the old ones, on a server that does), and that `still` bots and webhooks go on.
+pub(super) fn password_changed_note(codes_needed: Option<bool>, still: usize) -> String {
+    let mut changed = "Password changed. Your other devices were signed out.".to_owned();
+    if still > 0 {
+        changed.push_str(
+            " Bots and webhooks you made go on: they're listed below, where you can end them.",
+        );
+    }
     match codes_needed {
         Some(true) => format!(
             "{changed} Recovery codes you saved before no longer work: make new ones below, \
              or you'd have no way back in if you forget this password."
         ),
-        _ => changed.to_owned(),
+        _ => changed,
     }
 }
 
@@ -171,7 +177,7 @@ impl SettingsPanel {
             return section(&t, "Recovery codes").child(sheet.clone());
         }
         let left = match &state.left {
-            Remote::Loading => note("Loading…", &t),
+            Remote::Loading => div().id("recovery-loading").child(loading("Loading…", &t)),
             Remote::Failed(e) => problem(e.clone(), &t),
             Remote::Loaded(None) => note("This server doesn't make recovery codes.", &t),
             Remote::Loaded(Some(0)) => note(
@@ -210,11 +216,15 @@ mod tests {
 
     #[test]
     fn changing_the_password_says_when_new_codes_are_needed() {
-        let note = password_changed_note(Some(true));
+        let note = password_changed_note(Some(true), 0);
         assert!(note.contains("no longer work") && note.contains("make new ones"));
         // Codes that still work (an older server), or a server that didn't say.
         for unknown in [Some(false), None] {
-            assert!(!password_changed_note(unknown).contains("codes"));
+            assert!(!password_changed_note(unknown, 0).contains("codes"));
+        }
+        assert!(!note.contains("webhooks"));
+        for codes in [Some(true), None] {
+            assert!(password_changed_note(codes, 2).contains("Bots and webhooks you made go on"));
         }
     }
 

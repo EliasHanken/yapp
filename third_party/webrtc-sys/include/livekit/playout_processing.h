@@ -31,6 +31,10 @@
 
 namespace livekit_ffi {
 class PlayoutProcessorWrapper;
+
+struct PlayoutProcessorSink {
+  const std::shared_ptr<webrtc::AudioTrackSinkInterface> sink;
+};
 }  // namespace livekit_ffi
 #include "webrtc-sys/src/playout_processing.rs.h"
 
@@ -42,6 +46,9 @@ namespace livekit_ffi {
 // the one before it. A track's sinks still get the audio as it was received.
 void set_playout_processor(const AudioTrack& track,
                            rust::Box<PlayoutProcessorWrapper> processor);
+// What puts `processor` on a track, as above.
+std::shared_ptr<PlayoutProcessorSink> new_playout_processor_sink(
+    rust::Box<PlayoutProcessorWrapper> processor);
 // Stops processing the track's audio.
 void clear_playout_processor(const AudioTrack& track);
 

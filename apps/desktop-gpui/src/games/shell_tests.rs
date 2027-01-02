@@ -250,6 +250,7 @@ fn who_sees_an_open_game_is_never_said_wrongly(cx: &mut TestAppContext) {
             },
             since: time::OffsetDateTime::UNIX_EPOCH,
             table: None,
+            score: None,
         };
         s.client.pretend_game_joined(seat);
     });
@@ -436,6 +437,7 @@ fn a_game_that_needs_a_table_is_only_played_in_a_channel(cx: &mut TestAppContext
         },
         since: time::OffsetDateTime::UNIX_EPOCH,
         table: None,
+        score: None,
     };
     app.shell(move |s, _, _| s.client.pretend_game_joined(seat));
     assert!(tree(app.cx).has("Status", seen));
@@ -480,9 +482,13 @@ fn a_game_that_needs_a_table_says_why_there_is_none(cx: &mut TestAppContext) {
     assert_eq!(foot(&mut app), ["Delete what 2048 saved"]);
     app.cx.simulate_keystrokes("enter");
     app.run_jobs();
-    let failed = "What the game saved couldn't be deleted, try again in a moment.";
-    let tried = run_jobs_until(&app.rt, app.cx, |cx| tree(cx).has("Alert", failed));
-    assert!(!tried, "only on purpose");
+    let now = |s: &mut Shell| s.client.game_now(id);
+    assert_eq!(app.shell(|s, _, _| now(s)), full, "only on purpose");
+    // On purpose it's deleted, which shows there: that would have been seen above.
+    app.tab_to("Delete what 2048 saved");
+    app.press("enter");
+    assert!(app.until(|s| now(s) == GameNow::Closed));
+    assert_eq!(foot(&mut app), [""; 0]);
 
     app.shell(|s, window, cx| {
         s.close_modal(window, cx);

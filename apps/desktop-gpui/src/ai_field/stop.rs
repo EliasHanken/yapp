@@ -43,6 +43,13 @@ pub(super) struct Stops {
     told: HashMap<Job, Instant>,
 }
 
+impl Stops {
+    /// Whether you told `agent` to stop what it does in `channel` now.
+    pub(super) fn was_told(&self, channel: ChannelId, agent: UserId) -> bool {
+        self.told.contains_key(&(channel, agent))
+    }
+}
+
 /// How long the button is held for the ways to send.
 const HELD_FOR: Duration = Duration::from_millis(450);
 
@@ -55,9 +62,9 @@ pub(super) struct Held {
 }
 
 /// How big the round button and what's in it are.
-const ROUND: f32 = 36.0;
-const SQUARE: f32 = 12.0;
-const ARROW: f32 = 20.0;
+pub(crate) const ROUND: f32 = 32.0;
+const SQUARE: f32 = 11.0;
+const ARROW: f32 = 18.0;
 
 impl Shell {
     /// The agent that the field's button stops now, instead of asking it: the one it asks, while

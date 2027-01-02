@@ -25,6 +25,7 @@ pub(crate) mod comments;
 pub(crate) mod export;
 pub mod live;
 pub(crate) mod mentions;
+pub(crate) mod named;
 pub(crate) mod pictures;
 pub(crate) mod search;
 mod tree;

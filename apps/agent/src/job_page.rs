@@ -726,6 +726,11 @@ impl Job {
         }
     }
 
+    /// Its page, also once it's over.
+    pub fn made(&self) -> Option<DocId> {
+        self.made
+    }
+
     /// Nothing more comes, and `why`. The result stays if the AI gave one.
     pub fn ends(&mut self, why: &str) {
         self.end.get_or_insert_with(|| why.to_owned());

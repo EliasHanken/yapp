@@ -283,6 +283,29 @@ fn a_narrow_list_keeps_the_name_who_is_there_and_when(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_field_is_a_button_until_theres_room_for_its_words(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    let high = px(500.0);
+    f.at_docs();
+    f.o.cx
+        .simulate_resize(size(px(crate::NARROWEST_WINDOW), high));
+    f.o.cx.run_until_parked();
+    assert!(f.o.cx.debug_bounds("docs-find").is_none());
+    f.click("docs-find-button");
+    let field = f.o.cx.debug_bounds("docs-find").expect("the field");
+    assert!(field.size.width > px(200.0), "{field:?}");
+    f.keys("escape");
+    let mut fields = Vec::new();
+    for wide in (560..=1000).step_by(20) {
+        f.o.cx.simulate_resize(size(px(wide as f32), high));
+        f.o.cx.run_until_parked();
+        fields.extend(f.o.cx.debug_bounds("docs-find").map(|at| at.size.width));
+    }
+    assert!(!fields.is_empty());
+    assert!(fields.iter().all(|w| *w >= px(180.0)), "{fields:?}");
+}
+
+#[gpui::test]
 fn the_names_a_page_is_only_for_follow_whats_set_elsewhere(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.shell(|s, _, _| {

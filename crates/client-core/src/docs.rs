@@ -56,6 +56,18 @@ impl ClientHandle {
         (self.shared.server_doc_search).store(true, Ordering::Relaxed);
     }
 
+    /// Whether deleting an account there can take its comments in docs along
+    /// (`account.comments.v1`). Without it they stay, whatever was asked.
+    pub fn server_deletes_comments(&self) -> bool {
+        self.shared.server_deletes_comments.load(Ordering::Relaxed)
+    }
+
+    /// Pretend that it can, or can't.
+    #[cfg(feature = "testing")]
+    pub fn pretend_comments_can_go(&self, can: bool) {
+        (self.shared.server_deletes_comments).store(can, Ordering::Relaxed);
+    }
+
     /// Pretend the server has docs, and whether in a tree and with who sees them, for an app's
     /// tests with an offline client.
     #[cfg(feature = "testing")]

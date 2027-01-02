@@ -32,6 +32,9 @@ function draw() {
     ),
   );
 
+  // YAPP shows it on your line in the channel you play in. Anywhere else there's no `yapp`.
+  window.yapp?.score?.(goes(round));
+
   const tries = TRIES - round.guesses.length;
   at("left").textContent = round.over ? "" : `${tries} ${tries === 1 ? "try" : "tries"} left`;
   at("guesses").replaceChildren(

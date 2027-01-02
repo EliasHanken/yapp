@@ -505,16 +505,16 @@ fn a_thread_that_waits_says_so_and_its_buttons_do_nothing(cx: &mut TestAppContex
     f.did(|kept| kept.threads[1].done_at.is_some());
     f.said_something();
     f.click("doc-comments-done");
-    f.sees("Button", "Open again");
-    assert!(waits(&mut f, "Open again"));
+    f.sees("Button", "Open again: about “kind”");
+    assert!(waits(&mut f, "Open again: about “kind”"));
     assert!(waits(&mut f, "Delete the comment by Tom"));
     // The other one is free.
-    assert!(!waits(&mut f, "Done"));
+    assert!(!waits(&mut f, "Done: about “kind”"));
     assert!(!waits(&mut f, "Delete the comment by Mira"));
     f.click("doc-thread-reopen");
     f.answers();
     f.is_answered();
-    assert!(!waits(&mut f, "Open again"));
+    assert!(!waits(&mut f, "Open again: about “kind”"));
     assert!(f.kept.lock().unwrap().threads[1].done_at.is_some());
     f.click("doc-thread-reopen");
     f.did(|kept| kept.threads[1].done_at.is_none());

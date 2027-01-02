@@ -66,9 +66,10 @@ async fn serve(pool: &PgPool, story: &Story) -> (RunningServer, String) {
     );
     let config = Config {
         sends_per_user: (10_000, std::time::Duration::from_secs(10)),
-        // The owner of all places signs in for each, and waiting out a limit takes as long as
-        // a test may.
+        // The owner of all places signs in for each and makes all their channels, and waiting
+        // out a limit takes as long as a test may.
         login_attempts: (10_000, std::time::Duration::from_secs(60)),
+        changes: (10_000, std::time::Duration::from_secs(60)),
         ..Config::default()
     };
     let state = AppState::with_config(server_pool(pool), config);
@@ -372,7 +373,7 @@ async fn online(address: &str) -> Vec<Status> {
         let (mut socket, _) = tokio_tungstenite::connect_async(gateway).await.unwrap();
         socket.send(Message::Text(hello.into())).await.unwrap();
         let mut shown = HashMap::new();
-        while shown.len() < 14 {
+        while shown.len() < 17 {
             let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
                 continue;
             };
@@ -614,9 +615,9 @@ async fn the_places_have_one_owner_and_each_its_look(pool: PgPool) {
     let shown = online(&address).await;
     let busy = |status| shown.iter().filter(|s| **s == status).count();
     // One away and one busy in each, and with mira about half of all of them.
-    assert_eq!(busy(Status::Idle), 4);
-    assert_eq!(busy(Status::DoNotDisturb), 4);
-    assert_eq!(busy(Status::Online), 6);
+    assert_eq!(busy(Status::Idle), 5);
+    assert_eq!(busy(Status::DoNotDisturb), 5);
+    assert_eq!(busy(Status::Online), 7);
     let all: ListWorkspacesResponse = {
         let api = Api::new(&address).unwrap();
         let mira = api.login("mira", &password("mira")).await.unwrap();

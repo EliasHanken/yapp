@@ -298,6 +298,12 @@ pub const GAMES_PROGRAM: &str = "games.program.v1";
 /// without it is answered as on an unknown route, and shows such a message as its text.
 pub const GAMES_CARD: &str = "games.card.v1";
 
+/// How it goes for somebody at a game, as the game says it ([`crate::game_seats`]):
+/// `PUT /v1/games/seat/score`, and `score` in a seat. Only connections that name it hear each
+/// time that changes. Any other app gets `score` too, when it's told of the seat, and passes
+/// over it. A server without it has no such route.
+pub const GAMES_SCORE: &str = "games.score.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -466,6 +472,10 @@ pub const DOCS_COMMENTS: &str = "docs.comments.v1";
 /// Finding words in the text of docs ([`crate::docs_search`]). An app without it finds pages by
 /// name only, in the list it has; so does any app on a server without it.
 pub const DOCS_SEARCH: &str = "docs.search.v1";
+/// Deleting an account can take the comments its person wrote in docs along
+/// ([`crate::account::DeleteAccountRequest::delete_comments`]). To a server without it an app
+/// doesn't send that, and says that they stay.
+pub const ACCOUNT_COMMENTS: &str = "account.comments.v1";
 /// What your friends are doing ([`crate::doing`], docs/plans/2026-12-30-playing.md): `PUT
 /// /v1/account/doing` and the frame `friend.doing`, which reaches only connections that name
 /// this. An app says nothing to a server without it; an app without it is answered as on an
@@ -480,6 +490,7 @@ pub const DOCS_FEATURES: &[&str] = &[
     DOCS_LIVE,
     DOCS_COMMENTS,
     DOCS_SEARCH,
+    ACCOUNT_COMMENTS,
 ];
 
 /// Agents ([`crate::agents`], docs/plans/2026-12-29-agents-server.md). Listed only by a server its
@@ -510,6 +521,22 @@ pub const AGENTS_TAB: &str = "agents.tab.v1";
 /// of `GET /v1/bot/me`.
 pub const AGENTS_DOING: &str = "agents.doing.v1";
 
+/// An agent may say what came of its job ([`JobPage::made`](crate::agent_tabs::JobPage::made)), which
+/// helper does a step ([`JobStep::by`](crate::agent_tabs::JobStep::by)), how far it is
+/// ([`JobStep::count`](crate::agent_tabs::JobStep::count)) and which one didn't work
+/// ([`JobStep::failed`](crate::agent_tabs::JobStep::failed)). An older server refuses a page with any
+/// of them. For agents alone, as [`AGENTS_PAGES`]. An app needs no feature for what it's told of it.
+pub const AGENTS_TAB_2: &str = "agents.tab.v2";
+
+/// What works without signing in asks for your password to be made, and is listed
+/// ([`crate::keys`]). A server that has this answers an app that doesn't ask with words for people.
+pub const KEYS: &str = "keys.v1";
+
+/// Agents say what their owner may choose with an order ([`crate::agent_offer`]): the way it's done and
+/// the model. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`. An agent
+/// names it in [`FEATURES_HEADER`]: one that doesn't is told of no order with a choice.
+pub const AGENTS_WAYS: &str = "agents.ways.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -520,6 +547,11 @@ pub const BOT_FORWARDED: &str = "bot.forwarded.v1";
 /// the `voice.company` frame, which an app without it shows as a person's. Also in `features` of
 /// `GET /v1/bot/me`. A server without it has none of the routes.
 pub const BOTS_VOICE: &str = "bots.voice.v1";
+
+/// Bots that ask a person for a yes ([`crate::asks`]). For bots alone, so it's in `features` of
+/// `GET /v1/bot/me` and not among [`FEATURES`]. A server without it there takes no new ask, and a
+/// bot never does the thing without a yes.
+pub const ASKS: &str = "asks.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -614,6 +646,10 @@ pub const FEATURES: &[&str] = &[
     APPS_ANSWER,
     AGENTS_TAB,
     AGENTS_DOING,
+    KEYS,
+    ACCOUNT_COMMENTS,
+    GAMES_SCORE,
+    AGENTS_WAYS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

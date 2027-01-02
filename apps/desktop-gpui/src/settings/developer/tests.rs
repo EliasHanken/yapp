@@ -6,6 +6,9 @@
 //! The client is offline, on a runtime with no threads of its own: a page's jobs run
 //! only when [`run_jobs_until`] runs them, on the test's thread (#332's pattern).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, TestAppContext, VisualTestContext, Window, div,
@@ -19,7 +22,7 @@ use yapp_protocol::apps::{
     DeveloperInstallationDto, WebhookSecretResponse,
 };
 
-use super::DeveloperPage;
+use super::{DeveloperEvent, DeveloperPage};
 use crate::a11y_tree::{self, A11yTree};
 use crate::form;
 use crate::remote::Remote;
@@ -196,6 +199,9 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 fn the_list_says_it_is_loading_then_offers_each_app(cx: &mut TestAppContext) {
     let p = page(cx, |_, _| {});
+    a11y_tree::tree(p.cx);
+    p.cx.executor().advance_clock(crate::ui::waiting::SLOW);
+    p.cx.run_until_parked();
     let tree = a11y_tree::tree(p.cx);
     assert_eq!(tree.labelled("Loading your apps…").role, "Status");
 
@@ -672,4 +678,68 @@ fn an_outcome_is_said_in_the_card_it_came_from(cx: &mut TestAppContext) {
     let tree = a11y_tree::tree(p.cx);
     assert_eq!(said_in(&tree, "Workspaces"), ["Not allowed."]);
     assert!(said_in(&tree, "Webhook secret").is_empty());
+}
+
+#[gpui::test]
+fn a_password_does_only_what_its_sheet_named(cx: &mut TestAppContext) {
+    let p = page(cx, dice_page(dice(false, false, false)));
+    let asked: Rc<RefCell<Vec<crate::confirm::Confirmation>>> = Rc::default();
+    let (log, view) = (asked.clone(), p.view.clone());
+    p.cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &DeveloperEvent, _| {
+            if let DeveloperEvent::Confirm(question) = event {
+                log.borrow_mut().push(question.clone());
+            }
+        })
+        .detach();
+    });
+    view.update(p.cx, |p, cx| {
+        p.client.pretend_server_has_keys(true);
+        p.review_add(cx);
+        p.approve(cx);
+        // Another review comes up under the sheet.
+        p.adding.review.as_mut().unwrap().0.version = "2.0.0".into();
+    });
+    p.cx.run_until_parked();
+    let does = asked.borrow()[0].on_password.clone().expect("a password");
+    p.cx.update(|window, cx| does(crate::password_sheet::Given::nothing(), window, cx));
+    view.read_with(p.cx, |p, _| {
+        assert!(!p.busy, "nothing is asked of the server");
+        let (_, said) = p.notice.clone().expect("it says so");
+        assert!(said.unwrap_err().contains("Dice wasn't installed"));
+    });
+}
+
+#[gpui::test]
+fn installing_asks_for_your_password_where_the_server_does(cx: &mut TestAppContext) {
+    let p = page(cx, dice_page(dice(false, false, false)));
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = asked.clone();
+    let view = p.view.clone();
+    p.cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &DeveloperEvent, _| {
+            if let DeveloperEvent::Confirm(question) = event {
+                assert!(question.on_password.is_some());
+                log.borrow_mut().push(question.ask.title.clone());
+            }
+        })
+        .detach();
+    });
+    let approve = |cx: &mut VisualTestContext, keys| {
+        view.update(cx, |p, cx| {
+            p.client.pretend_server_has_keys(keys);
+            p.review_add(cx);
+            p.approve(cx);
+            p.busy
+        })
+    };
+    assert!(!approve(p.cx, true), "nothing is asked of the server yet");
+    p.cx.run_until_parked();
+    assert_eq!(*asked.borrow(), ["Install Dice in Dice test?"]);
+    assert!(
+        approve(p.cx, false),
+        "one that doesn't ask is asked at once"
+    );
+    p.cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 1);
 }

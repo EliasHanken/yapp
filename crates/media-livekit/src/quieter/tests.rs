@@ -272,8 +272,22 @@ fn cough() -> Vec<i16> {
     [burst, vowel(160.0, 7, -16.0), breath].concat()
 }
 
+/// A hiccup: a short, sudden sound with a pitch, and a little air.
+fn hiccup() -> Vec<i16> {
+    let air = noise(1, -35.0)[..4 * FRAME].to_vec();
+    [vowel(220.0, 8, -18.0), air].concat()
+}
+
+fn louder(sound: &[i16], by: f64) -> Vec<i16> {
+    let scale = 10f64.powf(by / 20.0);
+    sound
+        .iter()
+        .map(|s| (f64::from(*s) * scale) as i16)
+        .collect()
+}
+
 #[test]
-fn a_click_typing_a_cough_or_a_fan_change_nothing() {
+fn a_click_typing_a_cough_a_hiccup_or_a_fan_change_nothing() {
     let click = {
         let mut click = quiet(5 * SECOND);
         for at in (RATE..5 * RATE).step_by(RATE) {
@@ -282,18 +296,49 @@ fn a_click_typing_a_cough_or_a_fan_change_nothing() {
         click
     };
     let coughs = [quiet(SECOND), cough(), quiet(20), cough(), quiet(SECOND)].concat();
+    let fit = [quiet(SECOND), [cough(), quiet(5)].concat().repeat(8)].concat();
+    let hiccups = [quiet(SECOND), [hiccup(), quiet(60)].concat().repeat(10)].concat();
     for (what, sound) in [
         ("silence", vec![0; RATE]),
         ("clicks", click),
         ("typing", typing(10)),
+        ("loud typing", louder(&typing(10), 12.0)),
         ("a fan", noise(10, -30.0)),
         ("mains hum", hum(10, 100.0, -40.0)),
         ("two coughs", coughs),
+        ("a fit of coughs", fit),
+        ("hiccups", hiccups),
     ] {
+        for even in [false, true] {
+            let mut you = Listener::of("ada", 100);
+            you.voices.set_on(even);
+            let mut bo = you.voice("bo", 100);
+            let played = you.hears(&mut [(&mut bo, &sound)], sound.len() / FRAME);
+            let least = f64::from(*played.iter().min().unwrap());
+            let is = db(least / f64::from(LEVEL));
+            assert!(is == 0.0, "{what}, evened out: {even}: {is:.1} dB");
+        }
+    }
+}
+
+#[test]
+fn typing_coughs_or_hiccups_after_the_last_word_dont_keep_it_down() {
+    let said = [quiet(SECOND), speech(4, -26.0, 1.0)].concat();
+    let (_, last) = talks(&said);
+    for (what, after) in [
+        ("nothing", quiet(5 * SECOND)),
+        ("typing", typing(5)),
+        ("coughs", [cough(), quiet(75)].concat().repeat(5)),
+        ("hiccups", [hiccup(), quiet(88)].concat().repeat(5)),
+    ] {
+        let sound = [said.clone(), after].concat();
         let mut you = Listener::of("ada", 100);
         let mut bo = you.voice("bo", 100);
         let played = you.hears(&mut [(&mut bo, &sound)], sound.len() / FRAME);
-        assert!(played.iter().all(|s| *s == LEVEL), "{what}");
+        let back = played.iter().rposition(|s| *s < LEVEL).unwrap() + 1;
+        let back = seconds(back) - seconds(last);
+        println!("{what} after the last word: back after {back:.2} s");
+        assert!((2.5..=3.1).contains(&back), "{what}: {back:.2} s");
     }
 }
 

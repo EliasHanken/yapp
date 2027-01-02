@@ -123,6 +123,15 @@ pub(crate) fn watchers(sh: &Shared, of: ShareId) -> Option<Vec<UserId>> {
     })
 }
 
+/// The most lines of your own first share that somebody watching it can use.
+pub(crate) fn your_share_up_to(sh: &Shared) -> u32 {
+    let most = here(sh, |said| {
+        let yours = said.shares.iter().find(|share| share.user_id == sh.user.id);
+        yours?.up_to
+    });
+    most.flatten().unwrap_or(super::share::USUAL_LINES)
+}
+
 /// Those who share only sound; `None` while that isn't known. The server tells whoever knows of
 /// watching, so an app that can't listen leaves it out here.
 pub(crate) fn sounds(sh: &Shared) -> Option<Vec<OnlySoundDto>> {

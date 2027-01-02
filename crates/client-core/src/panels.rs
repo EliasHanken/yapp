@@ -8,7 +8,9 @@ use std::time::Duration;
 use reqwest::Method;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, Known as _};
-use yapp_protocol::agent_tabs::{AllowTabsRequest, KeepTabRequest, TabAgentDto, TabAgentsResponse};
+use yapp_protocol::agent_tabs::{
+    AllowTabsRequest, JobDto, KeepTabRequest, TabAgentDto, TabAgentsResponse,
+};
 use yapp_protocol::panels::{
     AddPanelRequest, AvailablePanelsResponse, ChangePanelRequest, PanelAnswer, PanelDto, PanelState,
 };
@@ -56,6 +58,10 @@ pub struct PanelPage {
     pub quiet_since: Option<OffsetDateTime>,
     /// How far the server's clock was ahead of this one's when the page came.
     pub ahead: time::Duration,
+    /// What else is known of an agent's job. Nothing if the server doesn't say: then the page's
+    /// blocks are all there is. What came of the job can be another for the same `rev`: it's what
+    /// one may see now.
+    pub job: Option<JobDto>,
 }
 
 impl PanelPage {
@@ -97,6 +103,7 @@ impl PanelShows {
                 sent_at,
                 quiet_since,
                 now,
+                job,
             } => Some(PanelShows::Page(PanelPage {
                 rev,
                 content,
@@ -104,16 +111,19 @@ impl PanelShows {
                 sent_at,
                 quiet_since,
                 ahead: now.map_or(time::Duration::ZERO, |now| now - here),
+                job,
             })),
             PanelAnswer::Unchanged {
                 rev,
                 sent_at,
                 quiet_since,
+                made,
             } => match before {
                 Some(PanelShows::Page(page)) if page.rev == rev => {
                     Some(PanelShows::Page(PanelPage {
                         sent_at,
                         quiet_since,
+                        job: page.job.map(|job| JobDto { made, ..job }),
                         ..page
                     }))
                 }
@@ -238,8 +248,24 @@ impl ClientHandle {
 mod tests {
     use super::*;
     use time::macros::datetime;
+    use yapp_domain::DocId;
+    use yapp_protocol::agent_tabs::{JobMadeDto, JobStepDto, MadePageDto, StepStands};
 
     const THEN: OffsetDateTime = datetime!(2026-12-24 20:41 UTC);
+
+    fn job() -> JobDto {
+        JobDto {
+            steps: vec![JobStepDto {
+                title: "Run the tests".into(),
+                how: StepStands::Past,
+                failed: false,
+                instead: None,
+                by: None,
+                count: None,
+            }],
+            made: made(),
+        }
+    }
 
     fn sent(rev: u64) -> PanelAnswer {
         PanelAnswer::Page {
@@ -249,6 +275,7 @@ mod tests {
             sent_at: THEN,
             quiet_since: None,
             now: Some(THEN + time::Duration::minutes(2)),
+            job: Some(job()),
         }
     }
 
@@ -261,7 +288,38 @@ mod tests {
             rev,
             sent_at: THEN,
             quiet_since,
+            made: made(),
         }
+    }
+
+    fn made() -> JobMadeDto {
+        JobMadeDto {
+            pages: vec![MadePageDto {
+                doc: DocId::from_uuid(uuid::Uuid::from_u128(4)),
+                title: "The settings".into(),
+                picture: None,
+                says: None,
+            }],
+            hidden: 0,
+        }
+    }
+
+    /// Somebody may have taken the page away from whoever looks.
+    #[test]
+    fn what_came_of_a_job_is_what_one_sees_now() {
+        let page = after(sent(7), None);
+        assert_eq!(after(unchanged(7, None), page.clone()), page);
+        let mut lost = unchanged(7, None);
+        if let PanelAnswer::Unchanged { made, .. } = &mut lost {
+            *made = JobMadeDto {
+                pages: Vec::new(),
+                hidden: 1,
+            };
+        }
+        let now = after(lost, page).unwrap().page().unwrap().clone();
+        let job = now.job.unwrap();
+        assert!(job.made.pages.is_empty() && job.made.hidden == 1);
+        assert_eq!(job.steps, self::job().steps);
     }
 
     #[test]
@@ -272,6 +330,7 @@ mod tests {
         let quiet = quiet.page().unwrap();
         assert_eq!((quiet.rev, quiet.quiet_since), (7, Some(THEN)));
         assert_eq!(quiet.content, content);
+        assert_eq!(quiet.job, Some(job()));
         assert_eq!(quiet.ahead, time::Duration::minutes(2), "as when it came");
         let heard = after(unchanged(7, None), Some(PanelShows::Page(quiet.clone())));
         assert_eq!(heard.unwrap().page().unwrap().quiet_since, None);

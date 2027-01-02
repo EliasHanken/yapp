@@ -1,3 +1,5 @@
+mod by_keys;
+
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
 
 use super::*;
@@ -151,9 +153,12 @@ const HINT: Size<Pixels> = size(px(100.0), px(26.0));
 
 fn by(side: Side, [x, y, w, h]: [f32; 4], pointer: f32) -> Point<Pixels> {
     let by = By {
-        control: Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+        control: Rc::new(Cell::new(Bounds::new(
+            point(px(x), px(y)),
+            size(px(w), px(h)),
+        ))),
         side,
-        pointer: point(px(pointer), px(y)),
+        pointer: Some(px(pointer)),
     };
     by.place(HINT, WINDOW)
 }
