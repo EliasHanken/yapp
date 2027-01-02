@@ -904,6 +904,10 @@ JOIN users u ON u.id = t.bot_id
 ORDER BY 1, 2, 3;
 ```
 
+From server 0.0.16 the same ends when an account is deleted, 7 days after they asked for it, and so do the invites
+they made. As it first starts it does that once for the accounts deleted before. An admin makes a new token or
+address for what should go on.
+
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:
 `docker run --stop-timeout 30`, or `stop_grace_period: 30s` in a compose file.

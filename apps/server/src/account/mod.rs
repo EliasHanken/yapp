@@ -171,9 +171,9 @@ pub(crate) struct WaysIn {
     pub webhooks: u64,
 }
 
-/// For a recovery code and the operator's reset: end what `user` made that works without signing
-/// in: AI tokens, agents' and other bots' tokens, link codes, and webhooks' addresses. `user`'s row
-/// is locked.
+/// For a recovery code, the operator's reset and an account that's emptied: end what `user` made that
+/// works without signing in: AI tokens, agents' and other bots' tokens, link codes, and webhooks'
+/// addresses. `user`'s row is locked.
 pub(crate) async fn end_ways_in(tx: &mut PgConnection, user: UserId) -> Result<WaysIn, AppError> {
     Ok(WaysIn {
         ai_tokens: crate::ai_tokens::revoke_all_of(&mut *tx, user).await?,

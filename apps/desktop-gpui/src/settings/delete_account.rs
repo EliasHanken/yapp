@@ -75,9 +75,10 @@ fn problem_text(e: &ClientError) -> String {
 }
 
 /// What deleting your account does, a line each.
-const DELETE_NOTES: [&str; 4] = [
+const DELETE_NOTES: [&str; 5] = [
     "Every device signs out at once, this one too.",
     "Your account is deleted 7 days later; signing in before then cancels it.",
+    "Bots and webhooks you set up then go quiet, until an admin renews them.",
     "Your username is kept from others for 90 days.",
     "If you own a workspace or made apps, hand them over or delete them first.",
 ];
