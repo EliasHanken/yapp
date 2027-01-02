@@ -16,6 +16,9 @@
 //! **Muted in one, you're muted in the next**, however it comes to that: after a server that
 //! refused you, a join given up or overtaken, a call that a server ended, or signing out of the
 //! one you were muted on. Only your own unmute ends it.
+//!
+//! **A press counts from when it was made.** One that first asks a server for something, such as
+//! a new room, doesn't join with the answer if you've pressed in another client since.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -24,7 +27,7 @@ use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 
 use super::quiet::Quiet;
-use crate::client::ConnectionState;
+use crate::client::{ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
 use crate::voice;
@@ -53,6 +56,47 @@ struct Latest {
     with: Weak<Shared>,
     /// You were muted in the client before, and haven't come in muted here yet, nor unmuted.
     muted: bool,
+    /// The client of the last press that's to end in a call. It may still wait for an answer.
+    pressed: Weak<Shared>,
+    /// Counts the presses in another client than the one before.
+    went_over: u64,
+}
+
+impl Latest {
+    fn press(&mut self, sh: &Arc<Shared>) {
+        if !std::ptr::eq(self.pressed.as_ptr(), Arc::as_ptr(sh)) {
+            self.pressed = Arc::downgrade(sh);
+            self.went_over += 1;
+        }
+    }
+}
+
+/// When you pressed something that joins a call later ([`ClientHandle::pressed_to_join`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinPress(u64);
+
+impl ClientHandle {
+    /// For a press that joins a call once the server has answered something else, such as making
+    /// the room: say so as it's pressed, and join only if it's [`Self::still_to_join`] then.
+    pub fn pressed_to_join(&self) -> JoinPress {
+        let mut latest = self.shared.calls.one_call().latest();
+        latest.press(&self.shared);
+        JoinPress(latest.went_over)
+    }
+
+    /// Whether you haven't pressed to join a call with another client of the app since `press`.
+    /// Another press with this one changes nothing.
+    pub fn still_to_join(&self, press: JoinPress) -> bool {
+        self.shared.calls.one_call().latest().went_over == press.0
+    }
+
+    /// Pretend you pressed Join in another client of the app.
+    #[cfg(feature = "testing")]
+    pub fn pretend_joining_elsewhere(&self) {
+        let mut latest = self.shared.calls.one_call().latest();
+        latest.pressed = Weak::new();
+        latest.went_over += 1;
+    }
 }
 
 /// The line, for as long as this is kept.
@@ -92,6 +136,7 @@ impl OneCall {
     pub(crate) async fn take(&self, sh: &Arc<Shared>) -> Result<(), ClientError> {
         let before = {
             let mut latest = self.latest();
+            latest.press(sh);
             if std::ptr::eq(latest.with.as_ptr(), Arc::as_ptr(sh)) {
                 return Ok(());
             }
@@ -195,7 +240,6 @@ mod tests {
     use yapp_domain::{ChannelId, UserId};
 
     use super::*;
-    use crate::ClientHandle;
 
     /// Two clients of one app, for the same person's id.
     fn two(dir: &std::path::Path) -> (OneCall, [ClientHandle; 2]) {
@@ -226,6 +270,25 @@ mod tests {
         one.take(b).await.unwrap();
         assert!(one.line(a).await.is_none());
         assert!(one.line(b).await.is_some());
+    }
+
+    /// Such as a room that's made first, and you've pressed Join on another server meanwhile.
+    #[tokio::test]
+    async fn a_press_that_joins_later_gives_way_to_one_in_another_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, [a, b]) = two(dir.path());
+        let on_a = a.pressed_to_join();
+        one.take(&a.shared).await.unwrap();
+        a.pressed_to_join();
+        assert!(a.still_to_join(on_a), "with this one it goes on as ever");
+
+        one.take(&b.shared).await.unwrap();
+        assert!(!a.still_to_join(on_a));
+        // Back here with another press: that one counts, and the first still doesn't.
+        let again = a.pressed_to_join();
+        assert!(a.still_to_join(again) && !a.still_to_join(on_a));
+        let on_b = b.pressed_to_join();
+        assert!(b.still_to_join(on_b) && !a.still_to_join(again));
     }
 
     /// Its mute would go with it.
