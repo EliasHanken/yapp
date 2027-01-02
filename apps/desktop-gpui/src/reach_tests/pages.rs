@@ -54,28 +54,50 @@ fn which(node: &A11yNode) -> String {
     }
 }
 
-/// What's lit where the keys are, and by `keys`, one after another.
-fn lit_by(keys: &[&str], cx: &mut VisualTestContext) -> Vec<String> {
-    let lit = |cx: &mut _| {
+/// What was lit on the way, and all that could be pressed meanwhile: a row may have its
+/// buttons only while the keys are on it.
+#[derive(Default)]
+struct Walk {
+    reached: Vec<String>,
+    seen: std::collections::BTreeMap<String, A11yNode>,
+}
+
+impl Walk {
+    fn looks(&mut self, cx: &mut VisualTestContext) {
         let tree = a11y_tree::tree(cx);
         let on = [tree.active.as_ref(), tree.focus.as_ref()];
         let lit = (tree.nodes.iter()).filter(|n| on.contains(&Some(&n.key)));
-        lit.map(which).collect::<Vec<_>>()
-    };
-    let mut all = lit(cx);
-    for key in keys {
-        cx.simulate_keystrokes(key);
-        all.extend(lit(cx));
+        self.reached.extend(lit.map(which));
+        // Each of them has a key on the message (`message_row::model::Tool::key`, and M for More).
+        let bars = tree.with_role("Toolbar").into_iter();
+        let bars = bars.filter(|bar| bar.label.as_deref() == Some("Message actions"));
+        let tools = bars.flat_map(|bar| pressable(&tree, bar));
+        self.reached.extend(tools.map(which));
+        for n in tree.nodes.into_iter().filter(|n| n.accepts("Click")) {
+            self.seen.entry(which(&n)).or_insert(n);
+        }
     }
-    all
+
+    /// Press `key` so many times, and look where that leads each time.
+    fn by(&mut self, key: &str, times: usize, cx: &mut VisualTestContext) {
+        self.looks(cx);
+        for _ in 0..times {
+            cx.simulate_keystrokes(key);
+            self.looks(cx);
+        }
+    }
 }
+
+/// The most buttons a row has, and a row beside it.
+const BESIDE: usize = 4;
 
 /// What's wrong for the keys on the page that's open: Tab doesn't come round, or something
 /// can't be reached or has no name.
 pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
     let (stops, mut wrong) = round_of(cx);
     let tree = a11y_tree::tree(cx);
-    let mut reached: Vec<String> = stops.iter().map(which).collect();
+    let mut walk = Walk::default();
+    walk.reached.extend(stops.iter().map(which));
     // Round again, from the first, where they are now.
     for stop in &stops {
         let on = cx
@@ -86,45 +108,51 @@ pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
                 // Each goes to its page at once: back to the one it was on.
                 let chosen = |cx: &mut _| a11y_tree::tree(cx).active;
                 let was = chosen(cx);
-                reached.extend(lit_by(&["right"], cx));
-                match chosen(cx) == was {
-                    true => reached.extend(lit_by(&["left", "right"], cx)),
-                    false => reached.extend(lit_by(&["left"], cx)),
+                let mut there = Walk::default();
+                there.by("right", 1, cx);
+                if chosen(cx) == was {
+                    there.by("left", 1, cx);
+                    there.by("right", 1, cx);
+                } else {
+                    there.by("left", 1, cx);
                 }
+                // What's on the other page isn't on this one.
+                walk.reached.extend(there.reached);
             }
             role if is_list(role) => {
-                // To its one end and its other, so that a row they pass over comes out.
+                // To its one end and its other, so that a row they pass over comes out. From
+                // each row to its buttons.
                 let list = tree.nodes.iter().find(|n| n.id == stop.id);
-                let rows = list.map_or(0, |list| rows_of(&tree, list).len()) + 1;
-                reached.extend(lit_by(&vec!["up"; rows], cx));
-                // Up from the first may leave it.
-                cx.update(|window, cx| window.focus(&on, cx));
-                reached.extend(lit_by(&vec!["down"; rows], cx));
-                cx.update(|window, cx| window.focus(&on, cx));
-                // Those beside each other, and then the buttons of the last.
-                reached.extend(lit_by(&["right", "right"], cx));
+                let rows = list.map_or(0, |list| rows_of(&tree, list).len());
+                walk.by("up", rows, cx);
+                for row in 0..rows {
+                    // Up from the first may leave it.
+                    cx.update(|window, cx| window.focus(&on, cx));
+                    walk.by("up", rows, cx);
+                    cx.update(|window, cx| window.focus(&on, cx));
+                    walk.by("down", row, cx);
+                    walk.by("right", BESIDE, cx);
+                }
             }
             // ⇧Tab goes to the messages over it.
             "MultilineTextInput" => {
                 let rows = tree.with_role("ListItem").len();
-                reached.extend(lit_by(
-                    &[&["shift-tab"][..], &vec!["up"; rows], &vec!["down"; rows]].concat(),
-                    cx,
-                ));
+                walk.by("shift-tab", 1, cx);
+                walk.by("up", rows, cx);
+                walk.by("down", rows, cx);
             }
             _ => {
                 // A bar of buttons is one stop.
                 let bars = tree.with_role("Toolbar").into_iter();
                 let mut bars = bars.map(|bar| pressable(&tree, bar));
                 let bar = bars.find(|bar| bar.iter().any(|b| b.id == stop.id));
-                for _ in bar.into_iter().flatten() {
-                    reached.extend(lit_by(&["right"], cx));
-                }
+                walk.by("right", bar.map_or(0, |bar| bar.len()), cx);
             }
         }
         cx.update(|window, cx| window.focus(&on, cx));
         cx.simulate_keystrokes("tab");
     }
+    let Walk { mut reached, seen } = walk;
     // Tabs and choices they go to two of, or to the only one: each has a page of its own.
     let choices = |n: &&A11yNode| ["TabList", "RadioGroup"].contains(&n.role.as_str());
     for list in tree.nodes.iter().filter(choices) {
@@ -134,7 +162,7 @@ pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
             reached.extend(rows.iter().map(|row| which(row)));
         }
     }
-    for n in tree.nodes.iter().filter(|n| n.accepts("Click")) {
+    for n in seen.values() {
         match &n.label {
             None => wrong.push(format!("a {} without a name", n.role)),
             Some(name)
