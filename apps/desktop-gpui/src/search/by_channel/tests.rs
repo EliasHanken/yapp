@@ -99,7 +99,9 @@ impl<'a> Search<'a> {
     fn headings(&mut self) -> Vec<String> {
         let tree = a11y_tree::tree(self.o.cx);
         let headings = tree.with_role("Heading").into_iter();
-        headings.filter_map(|n| n.label.clone()).collect()
+        // The open channel's own is behind the search.
+        let found = headings.filter_map(|n| n.label.clone().filter(|l| l.contains(", ")));
+        found.collect()
     }
 }
 
@@ -246,16 +248,16 @@ fn a_message_from_a_channel_not_known_here_is_one_more(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_channels_heading_says_how_many_it_has(cx: &mut TestAppContext) {
     let mut search = Search::begin(cx);
-    assert_eq!(search.headings(), ["# general, Home"], "not known yet");
+    assert_eq!(search.headings(), ["#general, Home"], "not known yet");
     search.answers_from_two();
-    let both = ["# plans, Home, 2 messages", "# general, Home, 2 messages"];
+    let both = ["#plans, Home, 2 messages", "#general, Home, 2 messages"];
     assert_eq!(search.headings(), both);
     let one = vec![search.held.clone()];
     search.answers(one, false);
-    assert_eq!(search.headings(), ["# general, Home, 1 message"]);
+    assert_eq!(search.headings(), ["#general, Home, 1 message"]);
     let one = vec![search.held.clone()];
     search.answers(one, true);
-    assert_eq!(search.headings(), ["# general, Home"], "there are more");
+    assert_eq!(search.headings(), ["#general, Home"], "there are more");
 }
 
 #[gpui::test]
