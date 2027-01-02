@@ -308,6 +308,9 @@ database. The team's data must go in **before** that, while the database is stil
    ```sh
    pbpaste | ssh ops@yapp-1 'sudo install -o yapp-backup -g yapp-backup -m 600 /dev/stdin /etc/yapp/backup/borg-passphrase'
    ```
+
+   On Ubuntu 26.04 `install` fails on `/dev/stdin` when the file is there already. To do this a
+   second time there, `sudo rm` the file first.
 6. **[Lead]** Finish, run one backup, and check append-only:
 
    ```sh
@@ -413,6 +416,8 @@ here.
    scp -P 23 -i ~/.ssh/yapp-borg-admin authorized_keys u12345-sub1@u12345.your-storagebox.de:.ssh/authorized_keys
    pbpaste | ssh ops@yapp-restore 'sudo install -o yapp-backup -g yapp-backup -m 600 /dev/stdin /etc/yapp/backup/borg-passphrase'
    ```
+
+   A second time on Ubuntu 26.04, `sudo rm` the file first, as in 7.5. So with the two-step key below.
 4. **[Lead]** On `yapp-restore`, write `backup.env` with the first two lines of 7.6. Leave
    the timer off: a rehearsal must not add archives to the real repository. Then:
 
