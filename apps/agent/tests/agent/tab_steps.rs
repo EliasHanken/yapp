@@ -45,11 +45,11 @@ async fn two_helpers_are_at_their_steps_at_once(pool: PgPool) {
         now(&json!({ "step": 1, "helper": 1 })),
         helper("two", "running"),
         now(&json!({ "step": 2, "helper": 2 })),
-        { "wait": 6000 },
+        { "stay": "both" },
         // It begins with its own while one still works.
         helper("one", "idle"),
         now(&json!({ "step": 3 })),
-        { "wait": 6000 },
+        { "stay": "three" },
         helper("two", "idle"),
         now(&json!({ "step": 3 })),
         { "stay": "" },
@@ -58,8 +58,10 @@ async fn two_helpers_are_at_their_steps_at_once(pool: PgPool) {
     let order = work.write("@forge make it dark").await;
     let both = json!([{ "how": "now", "by": 1 }, { "how": "now", "by": 2 }, { "how": "open" }]);
     more(&pool, &order, are(both)).await;
+    work.ai.may_go_on_from("both");
     let three = json!([{ "how": "now", "by": 1 }, { "how": "now", "by": 2 }, { "how": "now" }]);
     more(&pool, &order, are(three)).await;
+    work.ai.may_go_on_from("three");
     let past = json!([{ "how": "past", "by": 1 }, { "how": "past", "by": 2 }, { "how": "now" }]);
     more(&pool, &order, are(past)).await;
     work.ai.may_go_on();
