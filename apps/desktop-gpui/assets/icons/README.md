@@ -23,7 +23,7 @@ aside to someone in a call. Headphones are for Deafen alone.
 `circle-help.svg` for a value that nobody knows yet.
 
 `move.svg` and `layout-grid.svg` are drawn by hand too, in Lucide's style; so are
-`git-pull-request.svg`, `circle-dot.svg`, `workflow.svg`, `list-tree.svg`, `corner-down-left.svg`, `music.svg`, `maximize.svg` and `minimize.svg`, after Lucide's
+`git-pull-request.svg`, `circle-dot.svg`, `workflow.svg`, `list-tree.svg`, `arrow-up.svg`, `music.svg`, `maximize.svg` and `minimize.svg`, after Lucide's
 icons of those names (no package at hand); replace them with the package's at the next
 update. `panel-top-close.svg` and `panel-top-open.svg` are Lucide's own, from the older 1.49.0:
 replace them then too.

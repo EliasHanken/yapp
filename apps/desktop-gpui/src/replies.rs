@@ -13,10 +13,11 @@ use yapp_protocol::http::AttachmentDto;
 use crate::composer::ComposeTarget;
 use crate::files_said::files_said;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::IconButton;
 
 /// How much of the original a quote shows.
 const EXCERPT_CHARS: usize = 90;
@@ -82,6 +83,7 @@ impl Shell {
                     "Replying to {}{whereabouts}: {}",
                     target.author, target.snippet
                 )))
+                .aria_description("Escape cancels")
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
@@ -207,7 +209,9 @@ pub fn excerpt(body: &str) -> String {
 /// Stop replying, by pointer: a small ×. The tool row already says Esc does it, so
 /// the key isn't drawn twice.
 fn reply_cancel(t: &Theme) -> gpui::Stateful<gpui::Div> {
-    icon_button("reply-cancel", Icon::Close, "Don't reply", t).size(px(20.0))
+    let cancel = IconButton::new("reply-cancel", Icon::Close, "Don't reply");
+    let cancel = cancel.shortcut(keys::LEAVE_TEXT.shown()).build(t);
+    cancel.size(px(20.0))
 }
 
 #[cfg(test)]

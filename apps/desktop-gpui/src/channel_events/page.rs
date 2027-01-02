@@ -40,6 +40,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, not_connected};
 use crate::ui::icon_button::IconButton;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::look::Look;
 use crate::ui::menu::{ContextMenu, MenuEvent};
 use crate::ui::pill;
@@ -98,6 +99,7 @@ struct Inside {
     people: Remote<Vec<UserDto>>,
     /// The date as it was when they were asked for; `None` if they weren't, or in vain.
     asked_for: Option<EventDateDto>,
+    scroll: ScrollHandle,
     _task: Option<Task<()>>,
 }
 
@@ -238,6 +240,7 @@ impl EventsPage {
             may_change: false,
             people: Remote::Loading,
             asked_for: None,
+            scroll: ScrollHandle::default(),
             _task: None,
         });
         self.menu.dismiss();
@@ -707,9 +710,13 @@ impl EventsPage {
             named: false,
         };
         let show = act.clone();
+        let scroll = self.inside.as_ref().map(|i| i.scroll.clone());
+        let scroll = scroll.unwrap_or_default();
         let made_by = format!("Made by {} in {}", shown_name(&event.made_by), listed.place);
         div()
+            .on_children_prepainted(follow(&scroll))
             .id("event-inside")
+            .debug_selector(|| "event-inside".into())
             .flex_1()
             .min_h_0()
             .p(Theme::space(5))
@@ -720,7 +727,8 @@ impl EventsPage {
                     .flex_col()
                     .gap(Theme::space(4))
                     .child(card::body(&event, &around, None, act))
-                    .child(
+                    .child(in_view(
+                        "event-ways",
                         div()
                             .flex()
                             .items_center()
@@ -733,7 +741,7 @@ impl EventsPage {
                                     }),
                             )
                             .children(more),
-                    )
+                    ))
                     .child(
                         div()
                             .text_size(px(t.size.caption))
@@ -742,7 +750,7 @@ impl EventsPage {
                     )
                     .children(people),
             )
-            .scrolls(&t)
+            .scrolls_with(&scroll, &t)
             .into_any_element()
     }
 

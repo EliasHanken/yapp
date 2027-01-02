@@ -1724,6 +1724,7 @@ fn voice_types() {
                 token: "header.claims.signature".into(),
                 expires_at: time::macros::datetime!(2026-12-14 12:10 UTC),
                 sources: vec![yapp_protocol::share::MediaSource::Microphone],
+                share_max_kbps: None,
             }),
             direct: None,
         },
@@ -1850,6 +1851,20 @@ fn share_types() {
                 MediaSource::ScreenShare,
                 MediaSource::ScreenShareAudio,
             ],
+            share_max_kbps: None,
+        },
+    );
+    // A server whose owner set how much a share may use.
+    check(
+        "media_grant_with_share_limit",
+        &MediaGrantDto {
+            engine: MediaEngine::LiveKit,
+            url: "wss://media.example.org".into(),
+            room: "01900000-0000-7000-8000-000000000003".into(),
+            token: "header.claims.signature".into(),
+            expires_at: datetime!(2027-01-01 18:31 UTC),
+            sources: vec![MediaSource::Microphone, MediaSource::ScreenShare],
+            share_max_kbps: Some(12_000),
         },
     );
 }
@@ -1889,6 +1904,7 @@ fn camera_types() {
                 MediaSource::ScreenShareAudio,
                 MediaSource::Camera,
             ],
+            share_max_kbps: None,
         },
     );
     check(

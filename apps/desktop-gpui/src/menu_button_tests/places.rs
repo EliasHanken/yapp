@@ -16,7 +16,6 @@ use super::{click, middle_of, open_now, problem_with, toggles};
 use crate::call_controls::shell_tests::in_call;
 use crate::call_menu::shell_tests::with_devices;
 use crate::channel_events::testing::an_event;
-use crate::send_menu::SendPage;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 
 /// #general with a message of Kim's that names Kim, a poll and an event of yours, one message
@@ -110,12 +109,9 @@ fn in_a_channel(cx: &mut TestAppContext) {
     for button in [
         "workspace-name".to_owned(),
         format!("section-menu-{section}"),
-        "composer-actions-button".into(),
         "composer-add".into(),
-        "composer-format".into(),
         "composer-emoji".into(),
         "composer-scheduled".into(),
-        "send-options".into(),
         format!("poll-more-{poll}"),
         format!("event-more-{event}"),
         format!("play-more-{card}"),
@@ -141,12 +137,9 @@ fn one_press_on_another_button_closes_the_first_and_opens_the_second(cx: &mut Te
     let (poll, event) = (format!("poll-more-{poll}"), format!("event-more-{event}"));
     let mut wrong = Vec::new();
     for (first, second) in [
-        ("composer-add", "send-options"),
-        // Two pages of the same menu.
-        ("composer-scheduled", "send-options"),
-        ("send-options", "composer-scheduled"),
+        ("composer-add", "composer-scheduled"),
         (poll.as_str(), event.as_str()),
-        ("workspace-name", "send-options"),
+        ("workspace-name", "composer-scheduled"),
     ] {
         let (a, b) = (middle_of(o.cx, first), middle_of(o.cx, second));
         click(o.cx, b);
@@ -199,27 +192,12 @@ fn someone_in_a_voice_room(cx: &mut TestAppContext) {
     assert_eq!(open_now(o.cx), before);
 }
 
-/// ⇧⌘J's "Send later" opens the menu of Send's options on another page than their button does.
-#[gpui::test]
-fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
-    let (mut o, _) = general(cx);
-    let button = middle_of(o.cx, "send-options");
-    let before = open_now(o.cx);
-    o.shell(|s, window, cx| s.toggle_send_menu(SendPage::Later, None, window, cx));
-    o.cx.run_until_parked();
-    assert_ne!(open_now(o.cx), before);
-    click(o.cx, button);
-    assert_eq!(open_now(o.cx), before);
-    click(o.cx, button);
-    assert_ne!(open_now(o.cx), before, "the next press opens them");
-}
-
 /// Only a left press goes on to click the button, so only that one is kept.
 #[gpui::test]
 fn a_right_press_on_the_button_does_not_cost_the_next_left_one(cx: &mut TestAppContext) {
     let (o, _) = general(cx);
     let mut wrong = Vec::new();
-    for button in ["composer-actions-button", "composer-add", "send-options"] {
+    for button in ["composer-add", "composer-scheduled"] {
         let at = middle_of(o.cx, button);
         click(o.cx, at);
         let wanted = open_now(o.cx);
