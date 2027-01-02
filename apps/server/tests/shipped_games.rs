@@ -304,11 +304,11 @@ async fn without_its_bot_nobody_plays_it_and_saves_stay_until_its_removed(pool: 
     assert_eq!(listed().await, (vec![ws], true));
     assert_eq!(sits().await, StatusCode::OK);
 
-    // An admin of the community switches it off there. It's the server's as before.
+    // An admin of the community switches it off there: it's paused. It's the server's as before.
     switch(false).await;
     assert_eq!(players(), 0, "switched off there");
     assert_eq!(listed().await, (vec![], true));
-    assert_eq!(sits().await, StatusCode::NOT_FOUND);
+    assert_eq!(sits().await, StatusCode::CONFLICT);
     switch(true).await;
     assert_eq!(listed().await, (vec![ws], true));
     assert_eq!(sits().await, StatusCode::OK);

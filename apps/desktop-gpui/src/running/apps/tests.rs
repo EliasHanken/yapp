@@ -350,6 +350,43 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
     );
 }
 
+/// An app that's a game's program is paused and goes on, in those words.
+#[gpui::test]
+fn a_game_is_paused_and_goes_on(cx: &mut TestAppContext) {
+    let (chess, poll) = (poll(), poll());
+    let mut game = crate::games::shell_tests::game("Chess");
+    game.program = Some(chess.app_id);
+    let listed = vec![chess.clone(), poll];
+    let (view, cx, _held) = page(cx, move |p| {
+        p.client.pretend_games(vec![game]);
+        p.installations = Remote::Loaded(listed);
+    });
+    let tree = a11y_tree::tree(cx);
+    let buttons = tree.with_role("Button");
+    let called = |label: &str| {
+        let label = Some(label);
+        let same = buttons.iter().filter(|b| b.label.as_deref() == label);
+        same.count()
+    };
+    assert_eq!((called("Pause Poll"), called("Disable Poll")), (1, 1));
+
+    let mut paused = chess.clone();
+    paused.enabled = false;
+    view.update(cx, |p, cx| {
+        assert_eq!(
+            p.switched(&paused),
+            "Poll is paused: nobody can play it here, and its bot answers nobody, until you press \
+             Go on."
+        );
+        assert_eq!(p.switched(&chess), "Poll goes on.");
+        p.installations = Remote::Loaded(vec![paused]);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(cx);
+    assert!(tree.has("Button", "Go on with Poll"));
+    tree.labelled("Poll (bot), version 1.0.0, Paused");
+}
+
 #[gpui::test]
 fn a_new_token_says_who_gets_it_and_that_its_shown_once(cx: &mut TestAppContext) {
     let (view, cx, _held) = page(cx, |p| p.installations = Remote::Loaded(vec![]));

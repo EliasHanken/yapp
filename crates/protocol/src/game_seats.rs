@@ -9,7 +9,8 @@
 //!   `not_found`: no such channel for you, or no such game. `forbidden`: you may not write
 //!   there, or its community turned games off. `invalid_request`: a forum, no connection, or
 //!   overtaken: since asking, this device got up or you sat down again. `conflict`: the
-//!   channel is full.
+//!   channel is full, or the game is paused in its community (its program's app is disabled
+//!   there, which also ends every seat at it).
 //! - `DELETE /v1/games/seat`: get up. `204`, also without a seat; a seat another device of
 //!   yours holds stays. It counts for every `PUT` this device sent before it, also one that
 //!   is still on its way.

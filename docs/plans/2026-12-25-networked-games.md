@@ -781,6 +781,8 @@ gives a program lines to read and write, as for panels (section 6).
 | | **Pause** · **Remove** |
 
 - **Pause** at once: tables end with "Tove has paused Small Blocks". Panels stay and say so. **Go on** undoes it.
+  *(Built first, for #708: Pause is the app's "Disable" under another name, so nothing new is stored. Everybody gets up at
+  once, and whoever presses Play reads that it's paused. Still to come: the sentence on the screen of those who sat there.)*
 - **Remove** asks first: "Small Blocks and its page in #games go. What it wrote in the chat stays. People's progress is on
   Bo's computer, and removing doesn't delete it."
 - **It paused itself:** "Small Blocks sent far too much three times in an hour, so YAPP paused it." **Go on** · **Remove**.

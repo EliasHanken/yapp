@@ -219,9 +219,17 @@ impl AppsPage {
                 .collect::<Vec<_>>()
                 .join(" · ")
         };
-        let (enable_label, enable) = match i.enabled {
-            true => ("Disable", false),
-            false => ("Enable", true),
+        let is_game = self.is_a_game(i);
+        let (enable_label, of_it) = match (i.enabled, is_game) {
+            (true, false) => ("Disable", "Disable"),
+            (false, false) => ("Enable", "Enable"),
+            (true, true) => ("Pause", "Pause"),
+            (false, true) => ("Go on", "Go on with"),
+        };
+        let enable = !i.enabled;
+        let doing = match state {
+            State::Off if is_game => "Paused",
+            state => state.label(),
         };
         let remove = if i.official { "Remove" } else { "Uninstall" };
         let id = i.id;
@@ -238,7 +246,7 @@ impl AppsPage {
                 i.bot.display_name,
                 pill::spoken(i.official),
                 i.version,
-                state.label(),
+                doing,
                 match (i.needs_token, i.made_by) {
                     (true, Some(_)) => ", no computer linked",
                     (true, None) => ", needs a new token",
@@ -274,7 +282,7 @@ impl AppsPage {
                                 State::SwitchedOff => c.danger,
                                 State::NeedsNewerServer => c.warning,
                             })
-                            .child(state.label()),
+                            .child(doing),
                     ),
             )
             .children(i.pending_upgrade.as_ref().map(|p| {
@@ -338,7 +346,7 @@ impl AppsPage {
                     .child(
                         secondary_button(("apps-enable", ix), enable_label, &t)
                             // Each card has these: they say whose they are.
-                            .aria_label(format!("{enable_label} {}", i.bot.display_name))
+                            .aria_label(format!("{of_it} {}", i.bot.display_name))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
                             ),
