@@ -568,6 +568,10 @@ use, too: take it out of the folder, or say `--leave-out` to go on without all o
 Hidden files and links always stay out. An app from before servers took `.gz` and `.unityweb` files can't open such a game:
 it says "Couldn't get it from the server", and fetches all of it again at each press on Play. Update the app.
 
+**Pong for two** is ready to add, in `games/pong-for-two` of YAPP's source. Two play from a channel, others watch, and it has
+no program, so nobody runs anything for it. It's also an example to copy: its README says how a game stays one game when
+whoever leads it loses the internet.
+
 Adding one with the same name and maker replaces it, and what people had saved in it stays.
 Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
 `remove` they go: each app deletes them when it next looks at the list.

@@ -116,6 +116,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/box-game` | Apache-2.0 OR MIT | What a Play box game is made of, what it may draw, and what the app and the box say to each other | game-package, domain |
 | `crates/play-pack` | Apache-2.0 OR MIT | Builds a Play box game written in Rust into one file | box-game |
 | `games/pong` | Apache-2.0 OR MIT | The first game for the Play box | none |
+| `games/pong-for-two` | Apache-2.0 OR MIT | A web game for two without a program, to play and to copy from. Not a crate | none |
 | `benchmarks/` | AGPL-3.0-only | Measures the server (`load`) and the app (`harness`) | several |
 
 `third_party/` holds copies of other people's crates with our changes; its README says why.

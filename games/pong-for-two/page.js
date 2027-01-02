@@ -53,7 +53,7 @@ requestAnimationFrame(picture);
 const WAYS = { arrowup: -1, w: -1, arrowdown: 1, s: 1 };
 const held = new Set();
 const steer = () => {
-  table.way = Math.sign([...held].reduce((all, key) => all + WAYS[key], 0));
+  table.way = Math.sign([...held].reduce((sum, key) => sum + WAYS[key], 0));
 };
 addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();

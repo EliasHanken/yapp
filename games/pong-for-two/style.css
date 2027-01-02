@@ -50,8 +50,8 @@ footer { width: max(var(--wide), min(100vw - 28px, 420px)); display: flex; align
 footer p { flex: 1; margin: 0; color: var(--muted); }
 #buttons { display: flex; gap: 8px; flex: none; }
 button {
-  min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px;
-  background: none; color: var(--text); font: inherit; cursor: pointer;
+  min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--raised); color: var(--text); font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer;
 }
 button:hover { background: var(--hover); }
 button.main { background: var(--strong); border-color: var(--strong); color: #fff; }
