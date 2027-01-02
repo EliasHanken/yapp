@@ -502,6 +502,7 @@ mod tests {
             body: "b".into(),
             created_at_ms: 0,
             state,
+            held_until_ms: None,
             edited: false,
             attachments: Vec::new(),
             reply_to: None,

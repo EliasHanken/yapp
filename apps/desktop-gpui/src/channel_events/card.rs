@@ -22,6 +22,7 @@ use crate::room_row::ONLY_SOME_JOIN;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::{reachable, ring_around, says_disabled};
+use crate::ui::in_view::in_view;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::ui::note::note;
 use crate::ui::pill;
@@ -236,7 +237,11 @@ pub(super) fn body(
                 .map(|d| line(Icon::Members, words::going(d), around.named).text_color(c.soft)),
         )
         .when(answerable(event, around.now), |d| {
-            d.children(answers(event, around, act))
+            let answers = answers(event, around, act);
+            d.children(answers.map(|answers| match around.named {
+                true => answers,
+                false => in_view("event-answers", answers).into_any_element(),
+            }))
         })
 }
 

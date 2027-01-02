@@ -56,7 +56,7 @@ pub(crate) mod test_screens;
 pub(crate) mod turns;
 // Its plain-data parts are tested on every platform.
 #[cfg(target_os = "windows")]
-mod win_build;
+pub(crate) mod win_build;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod win_camera;
 #[cfg(target_os = "windows")]

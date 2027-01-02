@@ -8,6 +8,11 @@ from server to pixels: an [axum](https://github.com/tokio-rs/axum) server on Pos
 portable client core with an offline cache, and a desktop app on
 [GPUI](https://www.gpui.rs).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/channel-dark.png">
+  <img src="docs/pictures/channel-light.png" alt="A channel in YAPP. On the left, four communities and the channels of the one that's open. In the middle, messages from friends, and an event on Monday evening with the buttons Going and Interested. On the right, who is online, and the channel's bots.">
+</picture>
+
 **Status: pre-alpha.** We use it ourselves every day, and test builds are out for Mac, Windows
 and Linux. It will have flaws: don't run it where a security flaw would hurt anyone
 ([SECURITY.md](SECURITY.md)). What comes next is in [the roadmap](docs/roadmap.md).
@@ -37,6 +42,18 @@ from [the releases](https://github.com/EliasHanken/yapp/releases).
 **To update,** run the same line again. YAPP also looks for updates by itself every six
 hours and offers **Restart to update** just above your name, at the bottom of the sidebar.
 You can check by hand in Settings › About and updates.
+
+## What it looks like
+
+| | |
+|---|---|
+| ![A call with six people, in dark. Three have their camera on, one is muted, and a green frame shows who is speaking. Below are the buttons for the microphone, sound, sharing your screen and leaving.](docs/pictures/call-dark.png) | ![A panel in a channel, in light: a game server that's running, who plays on it, when it was last backed up, and a chart of its memory this evening, near 3 of 4 GB.](docs/pictures/panel-light.png) |
+| **A call,** in dark | **A panel:** a game server, kept up to date by a bot |
+| ![A band's channel, in light: messages with replies and reactions, and a poll about which song to open with. Night Bus leads with half of the votes.](docs/pictures/poll-light.png) | ![Game night's scores in a channel, in dark: this month's ladder with Rosa first, a button to start a quiz, and today's results in a word game.](docs/pictures/scores-dark.png) |
+| **A poll** among messages, in light | **Scores** from the small games in a channel |
+
+Everyone in the pictures is made up, and the people on camera are drawn.
+[How they're made](docs/pictures/README.md).
 
 ## What it does today
 

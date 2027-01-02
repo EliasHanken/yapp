@@ -28,7 +28,8 @@ macro_rules! select_rows {
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
          m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted, \
-         m.forwarded, m.link_cards, m.event, q.event, m.play \
+         m.forwarded, m.link_cards, m.event, q.event, m.play, \
+         (SELECT held_until_ms FROM outbox WHERE local_id = m.local_id) \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -64,6 +65,9 @@ pub struct MessageView {
     pub body: String,
     pub created_at_ms: i64,
     pub state: DeliveryState,
+    /// It waits for Undo Send and can be taken back (Unix ms): until then nothing keeps it from
+    /// going.
+    pub held_until_ms: Option<i64>,
     /// The text was changed after sending.
     pub edited: bool,
     pub attachments: Vec<AttachmentDto>,
@@ -317,6 +321,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>, over: &Over) -> rusqlite::Result<Me
             },
             _ => DeliveryState::Sent,
         },
+        held_until_ms: r.get(44)?,
         edited: r.get::<_, Option<i64>>(10)?.is_some(),
         attachments: super::attachments_from(&r.get::<_, String>(11)?),
         reactions: match id {
