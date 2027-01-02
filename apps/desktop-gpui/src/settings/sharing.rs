@@ -217,9 +217,9 @@ impl SettingsPanel {
 }
 
 /// As the engine does it (media-livekit's share/chip).
-const CHIP_DETAIL: &str = "With a GeForce or an Intel chip, your shared screen takes much less of \
-    your processor. If the chip can't, your processor does it. Turn it off if others see your \
-    screen badly. Off works right away, Automatic from your next share.";
+const CHIP_DETAIL: &str = "Automatic: a GeForce encodes your shared screen, which takes much less \
+    of your processor. Without one, your processor does it, as it always did. Turn it off if others \
+    see your screen badly. Off works right away, Automatic from your next share.";
 
 #[cfg(test)]
 mod tests {

@@ -57,9 +57,10 @@ fn a_share_up_to_1080p60_is_for_the_chip_either_way_round() {
 }
 
 #[test]
-fn amds_chips_stay_off() {
-    assert!(is_good(0x10de) && is_good(0x8086));
-    assert!(!is_good(0x1002) && !is_good(0x1414));
+fn only_geforce_is_used_for_now() {
+    assert!(is_good(0x10de));
+    let (amd, intel, microsoft) = (0x1002, 0x8086, 0x1414);
+    assert!(![amd, intel, microsoft].into_iter().any(is_good));
 }
 
 #[test]

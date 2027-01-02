@@ -4,8 +4,8 @@
 //!
 //! - **Automatic, or off** ([`use_chip`]). Off goes at once, for a share that is on too; back on
 //!   goes for the next one.
-//! - **Which chips** ([`is_good`]): GeForce and Intel. AMD's in the processor made fast pictures
-//!   clearly coarser than the processor does, and its cards weren't measured.
+//! - **Which chips** ([`is_good`]): GeForce. AMD's in the processor made fast pictures clearly
+//!   coarser than the processor does. Its cards and Intel's chips weren't measured.
 //! - **Up to 1080p60** ([`is_for_the_chip`]): larger ones weren't measured enough yet.
 //! - **The way back**: where no chip can, and from the very picture on at which one fails or
 //!   hangs, libwebrtc's own encoder does it, and who watches gets that picture. A share tries the
@@ -58,8 +58,7 @@ fn failed(why: &str) {
 /// Whether the maker's chips (by PCI number) do a share at least as well as the processor.
 fn is_good(maker: u32) -> bool {
     const NVIDIA: u32 = 0x10de;
-    const INTEL: u32 = 0x8086;
-    matches!(maker, NVIDIA | INTEL)
+    maker == NVIDIA
 }
 
 /// No more dots and pictures a second than 1080p60 has, either way round.
