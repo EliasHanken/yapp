@@ -11,7 +11,7 @@ use yapp_client_core::{ClientEvent, call::ScreenShare};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 
-use super::in_sight::{InSight, say_it_all};
+use super::in_sight::{InSight, LEAST, say_it_all};
 use super::shell_tests::{HIDDEN, VISIBLE, back};
 use crate::a11y_tree::tree;
 use crate::call_controls::shell_tests::in_call;

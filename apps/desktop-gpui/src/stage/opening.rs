@@ -126,7 +126,7 @@ impl Opening {
         (self.way.at(self.now) / FAR).clamp(0.0, 1.0)
     }
 
-    fn moves(&self) -> bool {
+    pub(super) fn moves(&self) -> bool {
         self.way.moves(self.now)
     }
 
