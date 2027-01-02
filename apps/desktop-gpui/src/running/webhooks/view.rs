@@ -26,6 +26,7 @@ use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 impl Render for WebhooksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -154,12 +155,8 @@ impl WebhooksPage {
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let body: AnyElement = match &self.webhooks {
-            Remote::Loading => div()
-                .text_color(c.muted)
-                .child("Loading…")
-                .into_any_element(),
+            Remote::Loading => loading("Loading…", &t).into_any_element(),
             Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => empty_state(
                 Icon::Link,

@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::in_view::in_view;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
+use crate::ui::waiting::loading;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -278,7 +279,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => div().child(note("No one is banned.", &t)),
             Remote::Loaded(list) => {
@@ -344,7 +345,7 @@ impl RunPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match log {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(log) if log.entries.is_empty() => div().child(note(
                 "Nothing yet. Removals, bans, role changes, deleted messages and join links show \

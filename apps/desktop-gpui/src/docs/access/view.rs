@@ -27,6 +27,7 @@ use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::waiting::loading;
 
 /// How high the cards are before they scroll.
 const CARDS_HIGH: Pixels = px(460.0);
@@ -41,7 +42,7 @@ impl Render for DocAccess {
         let title = format!("Who can see and change {}", self.target.doc.title);
         let title = SharedString::from(title);
         let cards = match &self.here {
-            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Loading => vec![loading("Loading…", &t).small().into_any_element()],
             Remote::Failed(why) => {
                 let retry =
                     retry_button("doc-access-retry", &t).on_click(cx.listener(|this, _, _, cx| {

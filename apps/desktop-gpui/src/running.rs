@@ -46,6 +46,7 @@ use crate::ui::list::FACE;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 use crate::workspace_apps::WorkspaceApps;
 
 #[cfg(test)]
@@ -816,7 +817,7 @@ impl RunPanel {
         let c = t.colors;
         let now_s = now_ms() / 1000;
         let list = match invites {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No open links.")

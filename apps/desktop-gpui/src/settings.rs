@@ -32,6 +32,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::note::note;
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::loading;
 
 mod about;
 pub(crate) mod ai_tools;
@@ -828,7 +829,7 @@ impl SettingsPanel {
         let t = self.theme;
         let c = t.colors;
         let body = match &self.sessions {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => div().child(loading("Loading…", &t)),
             Remote::Failed(e) => div().child(load_failed(
                 e.clone(),
                 retry_button("devices-retry", &t).on_click(
@@ -914,7 +915,7 @@ impl SettingsPanel {
         };
         let list =
             match invites {
-                Remote::Loading => div().text_color(c.muted).child("Loading…"),
+                Remote::Loading => div().child(loading("Loading…", &t)),
                 Remote::Failed(e) => {
                     div().child(load_failed(
                         e.clone(),
