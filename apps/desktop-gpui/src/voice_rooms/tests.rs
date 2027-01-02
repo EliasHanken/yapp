@@ -125,6 +125,7 @@ fn music(scopes: &[&str]) -> InstallationDto {
         official: false,
         needs_token: false,
         sends_to: None,
+        games: Vec::new(),
         made_by: None,
     }
 }

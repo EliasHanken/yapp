@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tokio::time::Instant;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
@@ -30,9 +30,9 @@ use crate::error::AppError;
 const FORGETS_AT_ONCE: usize = 100;
 
 /// Whether whoever runs the server named `app` as the program of any game.
-async fn has_a_game(pool: &PgPool, app: AppId) -> Result<bool, AppError> {
+pub(crate) async fn has_a_game(db: impl PgExecutor<'_>, app: AppId) -> Result<bool, AppError> {
     let named = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM games WHERE app_id = $1)");
-    Ok(named.bind(app.as_uuid()).fetch_one(pool).await?)
+    Ok(named.bind(app.as_uuid()).fetch_one(db).await?)
 }
 
 /// Whose places the program of `bot`'s app takes. `None`: no game names it.

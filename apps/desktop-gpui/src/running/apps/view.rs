@@ -7,16 +7,18 @@ use gpui::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
+use yapp_domain::GameLabel;
 use yapp_protocol::apps::InstallationDto;
 
 use super::handover::Handover;
 use super::making::WRITES;
 use super::review::{Asked, Change, Review, Target};
 use super::status::{State, delivery_line};
-use super::{AppsPage, Kind, kind_of, writes};
+use super::{AppsPage, Kind, kind_of, runs_its_games, writes};
 use crate::app_scopes::scope_meaning;
 use crate::icons::Icon;
 use crate::remote::Remote;
+use crate::room_row::all_of;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
 use crate::ui::check_box::check_row;
@@ -27,6 +29,14 @@ use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 use crate::voice_rooms;
+
+/// The box that makes an app the program of `games`, which name it as that: what it may do then,
+/// and what it hears.
+pub(super) fn runs(games: &[GameLabel]) -> String {
+    let names: Vec<String> = games.iter().map(|name| name.as_str().to_owned()).collect();
+    let there = if names.len() == 1 { "it" } else { "them" };
+    format!("Run {}, and hear what people do in {there}", all_of(&names))
+}
 
 /// What making your own is, wherever it's offered.
 pub(crate) const MAKE_YOUR_OWN: &str =
@@ -240,7 +250,8 @@ impl AppsPage {
         let remove = if i.official { "Remove" } else { "Uninstall" };
         let id = i.id;
         let (upgrade, token, uninstall) = (i.clone(), i.clone(), i.clone());
-        let (yours, written) = (self.made_by_you(i), i.clone());
+        let yours = self.made_by_you(i);
+        let (written, run) = (i.clone(), i.clone());
         // The app an app card asked about stands out.
         let pointed = self.pointed == Some(i.bot.id);
         card(&t)
@@ -347,6 +358,10 @@ impl AppsPage {
                         .on_click(cx.listener(move |this, _, _, cx| this.let_write(&written, cx)))
                 }),
             )
+            .children((!i.games.is_empty()).then(|| {
+                check_row(("apps-games", ix), runs(&i.games), runs_its_games(i), &t)
+                    .on_click(cx.listener(move |this, _, _, cx| this.let_run_its_games(&run, cx)))
+            }))
             .children((is_game && i.enabled).then(|| {
                 let does = format!(
                     "Pause: everyone who plays {} here gets up, and nobody can play it here \

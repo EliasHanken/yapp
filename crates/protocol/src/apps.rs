@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_domain::{AppId, GameLabel, InstallationId, UserId, WorkspaceId};
 
 use crate::http::{Redacted, UserDto};
 use crate::keys::Proof;
@@ -200,6 +200,10 @@ pub struct InstallationDto {
     /// again once there's a new one. Whoever makes that looks at it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sends_to: Option<String>,
+    /// The games that name an app the server made as their program, whether or not it may be that
+    /// yet: only then is there something to allow (`POST /v1/installations/{id}/games`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<GameLabel>,
 }
 
 /// One try at sending a bot an event, by webhook or over its gateway.

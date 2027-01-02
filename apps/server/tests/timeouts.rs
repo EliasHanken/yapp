@@ -481,6 +481,16 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
     let served = Json(json!({ "name": "Friday", "proof": proof }));
     let served = ("POST", format!("/v1/channels/{ch}/panels/make"), served);
     let served = id(&made(served).await, "/installation_id");
+    sqlx::query(
+        "INSERT INTO games (id, name, maker, version, licence, kind, by_keyboard, package, size, \
+             digest, app_id) \
+         SELECT id, 'Lantern', 'Ada', '1', 'MIT', 'web', true, id, 1, repeat('0f', 32), app_id \
+         FROM app_installations WHERE id = $1::uuid",
+    )
+    .bind(&served)
+    .execute(&c.pool)
+    .await
+    .unwrap();
     let word = json!({ "pattern": "durian", "action": "hold" });
     let word = made(("POST", workspace("/word-filter"), Json(word))).await;
     let word = id(&word, "/id");
@@ -560,6 +570,7 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         ("POST", app_at("/token"), Json(json!({ "proof": proof }))),
         ("POST", app_at("/test-event"), None),
         ("POST", format!("/v1/installations/{served}/writes"), None),
+        ("POST", format!("/v1/installations/{served}/games"), None),
         (
             "POST",
             channel("/panels/make"),

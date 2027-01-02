@@ -1448,6 +1448,10 @@ pub fn router(state: AppState) -> Router {
             get(making::link).post(making::new_code),
         )
         .route("/v1/installations/{id}/writes", post(making::let_write))
+        .route(
+            "/v1/installations/{id}/games",
+            post(making::let_run_its_games),
+        )
         .route("/v1/channels/{id}/panels/make", post(making::make))
         .route("/v1/channels/{id}/bots/make", post(making::make_bot))
         .route("/v1/installations/{id}/bot", get(making::bot))

@@ -729,6 +729,54 @@ async fn whoever_manages_apps_can_let_it_write_later(pool: PgPool) {
     assert_eq!(upgrades.count(), 1);
 }
 
+/// Which app is a game's program is for whoever runs the server to say, and what that app may do
+/// for whoever manages apps here.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_manages_apps_can_let_it_run_the_game_that_names_it(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let made = m.thursday(&m.bob).await;
+    let id = made.installation_id;
+    let lets = async |token: &str, id| m.c.act(token, id, "games").await;
+    let r = lets(&m.alice, id).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "no game names it");
+    let app = m.c.installation(&m.alice, id).await;
+    assert!(app.games.is_empty());
+
+    for name in ["Pong", "Lantern"] {
+        sqlx::query(
+            "INSERT INTO games (id, name, maker, version, licence, kind, by_keyboard, package, \
+                 size, digest, app_id) \
+             VALUES ($1, $2, 'Ada', '1', 'MIT', 'web', true, $1, 1, $3, $4)",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(name)
+        .bind("0f".repeat(32))
+        .bind(app.app_id.as_uuid())
+        .execute(&m.c.pool)
+        .await
+        .unwrap();
+    }
+    let app = m.c.installation(&m.alice, id).await;
+    let games: Vec<&str> = app.games.iter().map(|name| name.as_str()).collect();
+    assert_eq!(games, ["Lantern", "Pong"]);
+    assert_eq!(app.scopes, ["widgets"], "being named gives it nothing");
+
+    let carol = m.c.login("carol").await;
+    assert_eq!(lets(&carol, id).await.status(), StatusCode::NOT_FOUND);
+    m.role(m.c.s.bob, "member").await;
+    let r = lets(&m.bob, id).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::FORBIDDEN,
+        "its maker, who manages nothing"
+    );
+    let r = lets(&m.alice, id).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let app: InstallationDto = r.json().await.unwrap();
+    assert_eq!(app.scopes, ["games", "widgets"]);
+    assert_eq!((app.version.as_str(), app.pending_upgrade), ("1.1.0", None));
+}
+
 /// What it asks for is asked of everyone who has it, so that's for whoever made it.
 #[sqlx::test(migrations = "./migrations")]
 async fn elsewhere_nobody_changes_someone_elses_app(pool: PgPool) {

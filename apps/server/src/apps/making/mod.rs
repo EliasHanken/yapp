@@ -42,6 +42,7 @@ use crate::authz::{self, readable_predicate};
 use crate::channel_access::reach::Moved;
 use crate::channel_members;
 use crate::error::AppError;
+use crate::games::programs::has_a_game;
 use crate::standing;
 use crate::two_factor::Key;
 
@@ -384,13 +385,23 @@ async fn use_code(
     Ok((installation, maker, given))
 }
 
-/// `POST /v1/installations/{id}/writes`: a made app's bot may write messages in the chat from
-/// now on. `actor` manages the workspace's apps: it's for them to approve, not the maker alone,
+/// What a made app can be let do once it's there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lets {
+    /// Write messages in the chat.
+    Write,
+    /// Be the program of the games that name it.
+    RunItsGames,
+}
+
+/// `POST /v1/installations/{id}/writes` and `/games`: a made app's bot may do that from now on.
+/// `actor` manages the workspace's apps: it's for them to approve, not the maker alone,
 /// as long as no other workspace has the app.
-async fn let_write(
+async fn let_it(
     state: &AppState,
     actor: UserId,
     installation: InstallationId,
+    lets: Lets,
 ) -> Result<InstallationDto, AppError> {
     let mut tx = state.pool.begin().await?;
     let app = registry::lock_app_of(&mut tx, installation).await?;
@@ -412,9 +423,19 @@ async fn let_write(
     if app.developer != Some(actor) && installed_elsewhere(&mut tx, app.id, installation).await? {
         return Err(AppError::Conflict(
             "other workspaces have this app too, so only whoever made it can have it ask to \
-             write messages",
+             do more",
         ));
     }
+    let scope = match lets {
+        Lets::Write => Scope::MessagesWrite,
+        // Not ahead of time: it would hold also for a game nobody here thought of.
+        Lets::RunItsGames if !has_a_game(&mut *tx, app.id).await? => {
+            return Err(AppError::Conflict(
+                "no game here names this app as its program",
+            ));
+        }
+        Lets::RunItsGames => Scope::Games,
+    };
     let latest = installs::latest_version(&mut tx, app.id).await?;
     if latest.id != row.version_id {
         return Err(AppError::Conflict(
@@ -422,7 +443,7 @@ async fn let_write(
         ));
     }
     let now = registry::stored(&row.manifest)?;
-    if let Some(next) = manifest::with_scope(&now, Scope::MessagesWrite)? {
+    if let Some(next) = manifest::with_scope(&now, scope)? {
         let ordinal = latest.ordinal + 1;
         let version = registry::insert_version(&mut tx, app.id, ordinal, &next).await?;
         installs::move_approved(&mut tx, actor, installation, &row, version, &next).await?;

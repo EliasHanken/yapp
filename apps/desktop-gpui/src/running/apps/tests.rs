@@ -60,6 +60,7 @@ pub(super) fn poll() -> InstallationDto {
         made_by: None,
         needs_token: false,
         sends_to: None,
+        games: Vec::new(),
     }
 }
 
@@ -550,6 +551,45 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
     // Where the way to make one isn't shown, neither is the box.
     view.update(cx, |p, _| p.client.pretend_server_makes_apps(false));
     assert_eq!(made_by(cx, other, &["widgets"]).1, None);
+}
+
+/// Which game it runs is the server's to say, so nothing is offered before one names it.
+#[gpui::test]
+fn an_app_a_game_names_is_let_run_it(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| {
+        p.client.pretend_server_makes_apps(true);
+        p.installations = Remote::Loaded(vec![poll()]);
+    });
+    let boxes = |cx: &mut gpui::VisualTestContext, games: &[&str], scopes: &[&str]| {
+        view.update(cx, |p, cx| {
+            let label = |name: &&str| yapp_domain::GameLabel::parse(name).unwrap();
+            let made = InstallationDto {
+                made_by: Some(UserId::new()),
+                games: games.iter().map(label).collect(),
+                scopes: scopes.iter().map(|s| s.to_string()).collect(),
+                ..poll()
+            };
+            p.installations = Remote::Loaded(vec![made]);
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(cx);
+        let boxes = tree.nodes.iter().filter(|n| n.role == "CheckBox");
+        let said = boxes.map(|n| (n.label.clone().unwrap(), n.toggled.clone().unwrap()));
+        said.skip(1).collect::<Vec<_>>()
+    };
+    assert_eq!(boxes(cx, &[], &["widgets"]), []);
+    let one = "Run Lantern, and hear what people do in it";
+    let is = |words: &str, on: &str| vec![(words.to_owned(), on.to_owned())];
+    assert_eq!(boxes(cx, &["Lantern"], &["widgets"]), is(one, "False"));
+    assert_eq!(
+        boxes(cx, &["Lantern"], &["games", "widgets"]),
+        is(one, "True")
+    );
+    let two = "Run Lantern and Pong, and hear what people do in them";
+    assert_eq!(
+        boxes(cx, &["Lantern", "Pong"], &["widgets"]),
+        is(two, "False")
+    );
 }
 
 #[test]

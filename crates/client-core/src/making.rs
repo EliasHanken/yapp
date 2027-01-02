@@ -118,6 +118,15 @@ impl ClientHandle {
         self.of_made(installation, "writes", &nothing).await
     }
 
+    /// Let the app be the program of the games that name it ([`InstallationDto::games`]).
+    pub async fn let_app_run_its_games(
+        &self,
+        installation: InstallationId,
+    ) -> Result<InstallationDto> {
+        let nothing = serde_json::json!({});
+        self.of_made(installation, "games", &nothing).await
+    }
+
     async fn of_made<T: serde::de::DeserializeOwned>(
         &self,
         installation: InstallationId,

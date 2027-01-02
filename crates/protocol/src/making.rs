@@ -4,7 +4,8 @@
 //!
 //! For people: `POST /v1/channels/{id}/panels/make` ([`MakePanelRequest`]), `GET` and `POST
 //! /v1/installations/{id}/link` ([`AppLinkDto`], [`LinkCodeDto`]), and `POST
-//! /v1/installations/{id}/writes`.
+//! /v1/installations/{id}/writes` and `/games`: its bot may write in the chat, or be the program of
+//! the games that name it ([`InstallationDto::games`](crate::apps::InstallationDto::games)).
 //! For people who want a bot that answers ([`APPS_ANSWER`](crate::version::APPS_ANSWER)): `POST
 //! /v1/channels/{id}/bots/make` ([`MakeBotRequest`]), `GET /v1/installations/{id}/bot`
 //! ([`MadeBotDto`]) and `POST /v1/installations/{id}/open`.

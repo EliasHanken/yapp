@@ -15,7 +15,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Scope};
-use yapp_domain::{AppId, InstallationId, Power, UserId, WorkspaceId};
+use yapp_domain::{AppId, GameLabel, InstallationId, Power, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     AppActionDto, Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest,
     InstallationDto, PendingUpgradeDto,
@@ -52,7 +52,9 @@ macro_rules! installations_where {
             "u.avatar_id AS bot_avatar, i.trying, i.last_delivery_at, i.last_delivery_error, ",
             "CASE WHEN a.made THEN a.developer_id END AS made_by, ",
             "NOT a.official AND NOT EXISTS (SELECT 1 FROM bot_tokens t ",
-            "WHERE t.installation_id = i.id) AS needs_token, a.webhook_url ",
+            "WHERE t.installation_id = i.id) AS needs_token, a.webhook_url, ",
+            "ARRAY(SELECT g.name FROM games g WHERE a.made AND g.app_id = a.id ",
+            "ORDER BY lower(g.name), g.id) AS games ",
             "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
             "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
             "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes, lv.manifest FROM app_versions lv ",
@@ -835,6 +837,7 @@ struct InstallationRow {
     made_by: Option<Uuid>,
     needs_token: bool,
     webhook_url: Option<String>,
+    games: Vec<String>,
 }
 
 impl InstallationRow {
@@ -884,6 +887,9 @@ impl InstallationRow {
                     .host_str()
                     .map(str::to_owned)
             }),
+            games: (self.games.iter())
+                .filter_map(|name| GameLabel::parse(name).ok())
+                .collect(),
         })
     }
 }

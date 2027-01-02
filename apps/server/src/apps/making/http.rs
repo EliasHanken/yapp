@@ -12,7 +12,7 @@ use yapp_protocol::making::{
     MakePanelRequest, TradeCodeRequest, TradeCodeResponse,
 };
 
-use super::bots;
+use super::{Lets, bots};
 use crate::account::{Proven, proof_in};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
@@ -110,7 +110,20 @@ pub async fn let_write(
 ) -> Result<Json<InstallationDto>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
     state.limit_change(session.user.id)?;
-    super::let_write(&state, session.user.id, installation)
+    super::let_it(&state, session.user.id, installation, Lets::Write)
+        .await
+        .map(Json)
+}
+
+/// `POST /v1/installations/{id}/games`: the app may be the program of the games that name it.
+pub async fn let_run_its_games(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<InstallationDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    state.limit_change(session.user.id)?;
+    super::let_it(&state, session.user.id, installation, Lets::RunItsGames)
         .await
         .map(Json)
 }

@@ -28,6 +28,7 @@ use crate::file_dialog;
 use crate::going_here;
 use crate::password_sheet::Given;
 use crate::remote::Remote;
+use crate::room_row::all_of;
 use crate::theme::Theme;
 use crate::ui::keys_to::{self, KeysTo};
 use crate::voice_rooms::{VoiceRooms, WantsNewToken};
@@ -436,6 +437,33 @@ impl AppsPage {
         let done = |_: &Self, i: &InstallationDto| {
             let name = &i.bot.display_name;
             format!("{name} can write messages in the chat now.")
+        };
+        self.after(job, done, cx);
+        cx.notify();
+    }
+
+    /// Let an app that was made here be the program of the games that name it.
+    fn let_run_its_games(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let name = installation.bot.display_name.clone();
+        if runs_its_games(installation) {
+            self.notice = Some(Ok(format!(
+                "{name} can do that already. To take that back, uninstall it."
+            )));
+            return cx.notify();
+        }
+        self.notice = None;
+        let (client, id) = (self.client.clone(), installation.id);
+        let job = (self.rt).spawn(async move { client.let_app_run_its_games(id).await });
+        let done = |_: &Self, i: &InstallationDto| {
+            let names: Vec<String> = i.games.iter().map(|g| g.as_str().to_owned()).collect();
+            format!(
+                "{}'s bot can run {} now.",
+                i.bot.display_name,
+                all_of(&names)
+            )
         };
         self.after(job, done, cx);
         cx.notify();
@@ -989,6 +1017,11 @@ fn kind_of(installation: &InstallationDto) -> Kind {
         true => Kind::Bot,
         false => Kind::Panel,
     }
+}
+
+/// Whether it may be the program of the games that name it.
+fn runs_its_games(installation: &InstallationDto) -> bool {
+    installation.scopes.iter().any(|s| s == "games")
 }
 
 /// Whether its bot may write messages.
