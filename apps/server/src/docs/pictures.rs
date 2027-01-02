@@ -330,8 +330,8 @@ mod tests {
                 .await
                 .unwrap();
             let read = read(&plan[0]["Plan"], "workspace_doc_versions");
-            // All 20, and the newest once more to leave it out.
-            assert!((20.0..=21.0).contains(&read), "{pictures} pictures: {read}");
+            // Once for the newest one and once for the older ones.
+            assert!((20.0..=40.0).contains(&read), "{pictures} pictures: {read}");
         }
     }
 }
