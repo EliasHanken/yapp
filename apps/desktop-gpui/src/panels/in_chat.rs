@@ -680,19 +680,21 @@ impl Shell {
         let side = t.layout.avatar_size;
         let id = format!("work-ball-{order}-{agent}");
         let id = gpui::SharedString::from(id);
-        let inside = side - 2.0;
-        let dots = |wide: f32| {
-            let dots = ball(id, Pattern::of(agent), does, wide, &t.colors);
-            dots.into_any_element()
+        let round = |wide: f32| {
+            let dots = ball(id, Pattern::of(agent), does, wide - 2.0, &t.colors);
+            let round = div().flex_none().size(px(wide)).rounded_full();
+            let round = round.border_1().border_color(t.colors.line).child(dots);
+            round.into_any_element()
         };
         let trip = self.panels.in_chat.trips.get(&job);
-        let dots = match trip.filter(|trip| trip.goes_on(now)) {
-            Some(trip) => trip.ball(inside, now, dots),
-            None => dots(inside),
-        };
-        let round = div().relative().flex_none().size(px(side)).rounded_full();
-        let round = round.border_1().border_color(t.colors.line);
-        round.child(dots).into_any_element()
+        match trip.filter(|trip| trip.goes_on(now)) {
+            // Its place is empty until it's there.
+            Some(trip) => {
+                let place = div().relative().flex_none().size(px(side));
+                place.child(trip.ball(side, now, round)).into_any_element()
+            }
+            None => round(side),
+        }
     }
 
     fn on_work_pressed(
