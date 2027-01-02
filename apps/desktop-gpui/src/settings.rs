@@ -55,6 +55,7 @@ mod recovery;
 mod safety;
 mod sharing;
 pub(crate) mod sounds;
+mod still_sign_in;
 mod two_factor;
 mod video;
 mod voice;
@@ -279,6 +280,8 @@ pub struct SettingsPanel {
     two_factor: two_factor::TwoFactorSection,
     /// Your passkeys, and which ones a password change keeps.
     passkeys: Entity<passkeys::PasskeysSection>,
+    /// The bots and webhooks that work with what you made.
+    still_sign_in: Entity<still_sign_in::StillSignIn>,
     /// Recovery codes: how many are left, and making new ones.
     recovery: recovery::RecoveryCodesState,
     /// Exporting your data.
@@ -477,6 +480,14 @@ impl SettingsPanel {
         });
         // The password change lists them too.
         subs.push(cx.observe(&passkeys, |_, _, cx| cx.notify()));
+        let still_sign_in =
+            cx.new(|cx| still_sign_in::StillSignIn::new(rt.clone(), client.clone(), theme, cx));
+        subs.push(cx.subscribe(
+            &still_sign_in,
+            |_, _, event: &still_sign_in::StillEvent, cx| match event {
+                still_sign_in::StillEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+            },
+        ));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
         for input in [&delete_account.username, &delete_account.password] {
             subs.push(
@@ -508,6 +519,7 @@ impl SettingsPanel {
             changing: false,
             two_factor,
             passkeys,
+            still_sign_in,
             recovery,
             your_data,
             delete_account,
@@ -570,6 +582,7 @@ impl SettingsPanel {
         self.frame.finder.set_theme(&theme, cx);
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.passkeys.update(cx, |p, cx| p.set_theme(theme, cx));
+        (self.still_sign_in).update(cx, |s, cx| s.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         self.video.update(cx, |p, cx| p.set_theme(theme, cx));
         self.licences.set_theme(theme, cx);
@@ -796,8 +809,10 @@ impl SettingsPanel {
                         for f in this.fields() {
                             f.update(cx, |f, cx| f.clear(window, cx));
                         }
+                        let still = this.still_sign_in.read(cx).going_on();
                         this.password_result =
-                            Some(Ok(recovery::password_changed_note(codes_needed)));
+                            Some(Ok(recovery::password_changed_note(codes_needed, still)));
+                        (this.still_sign_in).update(cx, |still, cx| still.reload(cx));
                         this.load_sessions(cx);
                         this.password_changed_codes(codes_needed, cx);
                     }
@@ -1379,6 +1394,10 @@ impl Render for SettingsPanel {
                 .children(
                     find::available(&self.client, SettingsTab::Account, "Passkeys")
                         .then(|| self.passkeys.clone()),
+                )
+                .children(
+                    find::available(&self.client, SettingsTab::Account, still_sign_in::NAME)
+                        .then(|| self.still_sign_in.clone()),
                 )
                 .child(self.render_recovery(window, cx))
                 .child(self.render_your_data(window, cx))
@@ -2141,6 +2160,7 @@ mod tests {
         client.pretend_server_has_game_programs(has.game_programs);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
+        client.pretend_server_has_keys(has.keys);
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());

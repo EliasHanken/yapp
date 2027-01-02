@@ -234,11 +234,16 @@ impl AppsPage {
             .id(("apps-installation", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
-                "{} {}, version {}, {}",
+                "{} {}, version {}, {}{}",
                 i.bot.display_name,
                 pill::spoken(i.official),
                 i.version,
-                state.label()
+                state.label(),
+                match (i.needs_token, i.made_by) {
+                    (true, Some(_)) => ", no computer linked",
+                    (true, None) => ", needs a new token",
+                    _ => "",
+                }
             )))
             .child(
                 div()
@@ -288,9 +293,19 @@ impl AppsPage {
                             ),
                     )
             }))
+            .children(i.needs_token.then(|| {
+                let line = match i.made_by {
+                    Some(_) => "No computer is linked to it: its bot is offline until one is.",
+                    None => "Needs a new token: its bot is offline until it has one.",
+                };
+                div().text_color(c.warning).child(line)
+            }))
             .child(
                 property_list(&t)
                     .text_size(px(t.size.small))
+                    .children(
+                        (i.sends_to.clone()).map(|host| property_row("Sends events to", host, &t)),
+                    )
                     .child(property_row("May", scopes, &t))
                     .child(property_row(
                         "Events",

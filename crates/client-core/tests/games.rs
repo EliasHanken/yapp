@@ -942,7 +942,7 @@ impl Served {
         let app = it.asks(here, Method::POST, &alice, "/v1/apps", body).await;
         it.app = serde_json::from_value(app["app"]["id"].clone()).unwrap();
         let path = format!("/v1/workspaces/{}/apps", here.env.s.ws_a);
-        let body = json!({ "app_id": it.app, "version": "1.0.0", "scopes": ["games"] });
+        let body = json!({ "app_id": it.app, "version": "1.0.0", "scopes": ["games"], "proof": { "password": PW } });
         let installed = it.asks(here, Method::POST, &alice, &path, body).await;
         it.token = installed["token"].as_str().unwrap().to_owned();
         it
@@ -1756,7 +1756,7 @@ async fn a_game_comes_and_goes_with_its_bot(pool: PgPool) {
     assert!(gone, "it's still offered");
 
     let path = format!("/v1/workspaces/{ws}/apps");
-    let body = json!({ "app_id": served.app, "version": "1.0.0", "scopes": ["games"] });
+    let body = json!({ "app_id": served.app, "version": "1.0.0", "scopes": ["games"], "proof": { "password": PW } });
     served.asks(&here, Method::POST, &alice, &path, body).await;
     assert_eq!(the_game(&bob).await, game);
 }

@@ -14,7 +14,7 @@ use std::time::Duration;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::Ctx;
+use support::{Ctx, PW};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, InstallationId, UserId};
 use yapp_protocol::apps::InstallationDto;
@@ -66,7 +66,8 @@ impl Bots {
         assert_eq!(done.execute(&self.c.pool).await.unwrap().rows_affected(), 1);
     }
 
-    async fn make(&self, token: &str, channel: ChannelId, body: Value) -> Response {
+    async fn make(&self, token: &str, channel: ChannelId, mut body: Value) -> Response {
+        body["proof"] = json!({ "password": PW });
         let path = format!("/v1/channels/{channel}/bots/make");
         self.c.post_json(token, &path, &body).await
     }
@@ -406,7 +407,8 @@ async fn only_its_maker_gets_a_token_while_its_being_tried(pool: PgPool) {
     let b = Bots::new(pool).await;
     let plants = b.plants(b.c.s.a_general).await;
     let new_token = format!("/v1/installations/{}/token", plants.id);
-    let r = b.c.post_json(&b.bob, &new_token, &json!({})).await;
+    let proof = json!({ "proof": { "password": PW } });
+    let r = b.c.post_json(&b.bob, &new_token, &proof).await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
     let said = r.text().await.unwrap();
     assert!(
@@ -416,13 +418,13 @@ async fn only_its_maker_gets_a_token_while_its_being_tried(pool: PgPool) {
     // The one its maker has goes on, for nothing was changed.
     assert_eq!(b.c.bot_me(&plants.token).await.status(), StatusCode::OK);
     let path = format!("/v1/installations/{}/link", plants.id);
-    let r = b.c.post_json(&b.bob, &path, &json!({})).await;
+    let r = b.c.post_json(&b.bob, &path, &proof).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 
-    let r = b.c.post_json(&b.alice, &new_token, &json!({})).await;
+    let r = b.c.post_json(&b.alice, &new_token, &proof).await;
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(b.open(&b.alice, plants.id).await, StatusCode::NO_CONTENT);
-    let r = b.c.post_json(&b.bob, &new_token, &json!({})).await;
+    let r = b.c.post_json(&b.bob, &new_token, &proof).await;
     assert_eq!(r.status(), StatusCode::OK, "as for any app");
 }
 
@@ -531,8 +533,8 @@ async fn opening_and_a_new_code_at_once_both_work(pool: PgPool) {
     let sql = "SELECT 1 FROM app_installations WHERE id = ANY($1) FOR UPDATE";
     let held = b.c.hold(sql, &[plants.id.as_uuid()]).await;
     let path = format!("/v1/installations/{}/link", plants.id);
-    let nothing = json!({});
-    let code = b.c.post_json(&b.alice, &path, &nothing);
+    let proof = json!({ "proof": { "password": PW } });
+    let code = b.c.post_json(&b.alice, &path, &proof);
     let (opened, code) = (b.c)
         .one_behind_the_other(held, b.open(&b.alice, plants.id), code)
         .await;

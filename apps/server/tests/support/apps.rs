@@ -151,7 +151,7 @@ impl Ctx {
         self.post_json(
             token,
             &format!("/v1/workspaces/{ws}/apps"),
-            &json!({ "app_id": app, "version": version, "scopes": scopes }),
+            &json!({ "app_id": app, "version": version, "scopes": scopes, "proof": { "password": super::support::PW } }),
         )
         .await
     }
@@ -177,7 +177,11 @@ impl Ctx {
     }
 
     pub async fn act(&self, token: &str, id: InstallationId, what: &str) -> reqwest::Response {
-        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &json!({}))
+        let body = match what {
+            "token" | "link" => json!({ "proof": { "password": super::support::PW } }),
+            _ => json!({}),
+        };
+        self.post_json(token, &format!("/v1/installations/{id}/{what}"), &body)
             .await
     }
 
