@@ -1,6 +1,8 @@
 //! No dead ends: whatever covers the app can be walked and left with the keys only. A new
 //! dialog doesn't compile until it says here how it opens ([`openings`]).
 
+pub(crate) mod pages;
+
 use gpui::{
     Entity, Focusable, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window,
 };
@@ -862,7 +864,7 @@ fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
 
 /// Whether arrows go through what's in it: a list, or a row of choices.
 fn is_list(role: &str) -> bool {
-    ["Grid", "List", "ListBox", "RadioGroup", "TabList"].contains(&role)
+    ["Grid", "List", "ListBox", "RadioGroup", "TabList", "Tree"].contains(&role)
 }
 
 /// What's in `node` that can be pressed.
